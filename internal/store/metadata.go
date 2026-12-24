@@ -228,12 +228,13 @@ type metadataProvenance struct {
 }
 
 type metadataWatchSource struct {
-	Type      string `json:"type"`
-	WatchName string `json:"watch_name" db:"watch_name,bytes"`
-	SourceRef string `json:"source_ref" db:"source_ref,bytes"`
-	NodeID    int64  `json:"node_id" db:"node_id"`
-	BlobHash  string `json:"blob_hash" db:"blob_hash"`
-	Size      int64  `json:"size" db:"size"`
+	Type             string  `json:"type"`
+	WatchName        string  `json:"watch_name" db:"watch_name,bytes"`
+	SourceRef        string  `json:"source_ref" db:"source_ref,bytes"`
+	NodeID           int64   `json:"node_id" db:"node_id"`
+	BlobHash         string  `json:"blob_hash" db:"blob_hash"`
+	Size             int64   `json:"size" db:"size"`
+	PendingVersionID *string `json:"pending_version_id,omitempty" db:"pending_version_id"`
 }
 
 type metadataPushSource struct {
@@ -601,7 +602,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportWatchSources(ctx, tx, write); err != nil {
+	if err := exportWatchSources(ctx, tx, write, layout.schemaVersion); err != nil {
 		return err
 	}
 	if layout.hasPushSources() {
@@ -949,8 +950,12 @@ func exportProvenance(ctx context.Context, tx metadataQuerier, write metadataWri
 	return provenanceMetadata.export(ctx, tx, write)
 }
 
-func exportWatchSources(ctx context.Context, tx metadataQuerier, write metadataWrite) error {
-	return watchSourceMetadata.export(ctx, tx, write)
+func exportWatchSources(ctx context.Context, tx metadataQuerier, write metadataWrite, schemaVersion int) error {
+	table := *watchSourceMetadata
+	if schemaVersion < 53 {
+		table.table = "(SELECT *, NULL AS pending_version_id FROM watch_sources)"
+	}
+	return table.export(ctx, tx, write)
 }
 
 func exportPushSources(ctx context.Context, tx metadataQuerier, write metadataWrite) error {

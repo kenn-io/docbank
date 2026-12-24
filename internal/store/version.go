@@ -458,7 +458,7 @@ func (s *Store) confirmContentWithReceiptTx(
 // cursor is deliberately independent of the node's selected version: a manual
 // edit or revert must survive daemon restart when the source did not change.
 func (s *Store) SyncWatchedContent(
-	ctx context.Context, watchName, sourceRef, blobHash string, size int64, mimeType string,
+	ctx context.Context, watchName, sourceRef, blobHash string, size int64, mimeType string, queue bool,
 	physical ...BlobPhysical,
 ) (Node, ContentVersion, bool, error) {
 	if err := validateWatchSourceRecord(metadataWatchSource{
@@ -480,7 +480,7 @@ func (s *Store) SyncWatchedContent(
 		if err != nil {
 			return err
 		}
-		if cursor.blobHash == blobHash && cursor.size == size {
+		if cursor.Matches(blobHash, size) {
 			if err := s.EnsureBlobTx(ctx, tx, blobHash, size, physical...); err != nil {
 				return fmt.Errorf("reconciling unchanged watched content: %w", err)
 			}
@@ -497,7 +497,7 @@ func (s *Store) SyncWatchedContent(
 				return fmt.Errorf("checking unchanged watched content: %w", err)
 			}
 			updated = n
-			return updateWatchSourceTx(ctx, tx, watchName, sourceRef, blobHash, size, s.postgresSchema != "")
+			return updateWatchSourceTx(ctx, tx, watchName, sourceRef, blobHash, size, s.postgresSchema != "", false, "")
 		}
 		updated, version, err = s.replaceContentTx(
 			ctx, tx, n, UnconditionalRev, blobHash, size, mimeType, physical...,
@@ -505,7 +505,7 @@ func (s *Store) SyncWatchedContent(
 		if err != nil {
 			return err
 		}
-		if err := updateWatchSourceTx(ctx, tx, watchName, sourceRef, blobHash, size, s.postgresSchema != ""); err != nil {
+		if err := updateWatchSourceTx(ctx, tx, watchName, sourceRef, blobHash, size, s.postgresSchema != "", queue, version.ID); err != nil {
 			return err
 		}
 		changed = true
@@ -523,13 +523,21 @@ type watchSourceState struct {
 	size     int64
 }
 
-// HasWatchSource reports whether a watch has recorded sourceRef to a live file.
-func (s *Store) HasWatchSource(ctx context.Context, watchName, sourceRef string) (bool, error) {
-	_, _, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
-	if errors.Is(err, ErrNotFound) {
-		return false, nil
-	}
-	return err == nil, err
+func (s watchSourceState) Matches(hash string, size int64) bool {
+	return s.blobHash == hash && s.size == size
+}
+
+// WatchedTarget pairs the live file name with the last content seen by the watch.
+type WatchedTarget struct {
+	watchSourceState
+
+	Name string
+}
+
+// WatchTarget resolves a watched source before preparing its content.
+func (s *Store) WatchTarget(ctx context.Context, watchName, sourceRef string) (WatchedTarget, error) {
+	cursor, node, err := watchTargetTx(ctx, s.db, watchName, sourceRef, s.postgresSchema != "")
+	return WatchedTarget{Name: node.Name, watchSourceState: cursor}, err
 }
 
 // watchTargetTx resolves a recorded watched source to the live file its edits replace.
@@ -543,7 +551,7 @@ func watchTargetTx(ctx context.Context, q rowQuerier, watchName, sourceRef strin
 		return watchSourceState{}, Node{}, err
 	}
 	if n.TrashedAt != nil {
-		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to trashed node %d", watchName, sourceRef, n.ID)
+		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to document id:%d: %w", watchName, sourceRef, n.ID, ErrWatchSourceTrashed)
 	}
 	return cursor, n, validateContentReplacementTarget(n, UnconditionalRev)
 }
@@ -570,12 +578,13 @@ func watchSourceTx(
 }
 
 func updateWatchSourceTx(
-	ctx context.Context, tx *sql.Tx, watchName, sourceRef, blobHash string, size int64, postgres bool,
+	ctx context.Context, tx *sql.Tx, watchName, sourceRef, blobHash string, size int64, postgres, queue bool, versionID string,
 ) error {
 	result, err := tx.ExecContext(ctx, `
-		UPDATE watch_sources SET blob_hash = $1, size = $2
-		WHERE watch_name = $3 AND source_ref = $4`,
-		blobHash, size, storedString(postgres, watchName), storedString(postgres, sourceRef),
+		UPDATE watch_sources SET blob_hash = $1, size = $2,
+			pending_version_id = CASE WHEN $3 = '' THEN pending_version_id WHEN $4 THEN $3 ELSE NULL END
+		WHERE watch_name = $5 AND source_ref = $6`,
+		blobHash, size, versionID, queue, storedString(postgres, watchName), storedString(postgres, sourceRef),
 	)
 	if err != nil {
 		return fmt.Errorf("updating watched source %q/%q: %w", watchName, sourceRef, err)
@@ -737,7 +746,7 @@ func (s *Store) installContentVersionWithOperationTx(
 	if err := s.promoteContentBlobTx(ctx, tx, blobHash); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
-	if err := queueTextExtractionTx(ctx, tx, operation.versionID, blobHash, mimeType); err != nil {
+	if err := s.queueVersionTextTx(ctx, tx, operation.versionID, blobHash, mimeType, size); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
 	if _, err := tx.ExecContext(ctx,

@@ -171,9 +171,7 @@ func TestEmbeddedVaultLifecyclePostgres(t *testing.T) {
 	setup, owner := pgtest.NewDatabase(t)
 	ctx := t.Context()
 	sourceRoot := filepath.Join(t.TempDir(), "source")
-	source, err := New(ctx, Config{Root: sourceRoot})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, source.Close()) })
+	source := OpenTestVault(t, Config{Root: sourceRoot})
 
 	alpha, err := source.Create(ctx, "/alpha.txt", strings.NewReader("alpha"), CreateOptions{
 		MediaType: "text/plain", Expected: contentIdentity([]byte("alpha")),
@@ -306,9 +304,7 @@ func TestEmbeddedVaultLifecyclePostgres(t *testing.T) {
 	_, err = reopened.RestoreBackup(ctx, recoveryRepository, BackupRestoreOptions{SnapshotID: recoverySnapshot.ID, Target: sqliteTarget, Jobs: 1})
 	require.NoError(t, err)
 	require.NoError(t, reopened.Close())
-	recovered, err := New(ctx, Config{Root: sqliteTarget})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, recovered.Close()) })
+	recovered := OpenTestVault(t, Config{Root: sqliteTarget})
 	require.NoError(t, recovered.metadata.ValidateMetadata(ctx))
 	checkEmbeddedContent(t, recovered, "/alpha.txt", beta.Node.ID, "beta")
 	checkEmbeddedContent(t, recovered, "/beta.txt", alpha.Node.ID, "alpha")

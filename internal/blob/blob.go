@@ -5,6 +5,8 @@ package blob
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -759,6 +761,54 @@ func (s *Store) OpenSeekableContext(
 	return reader, size, nil
 }
 
+// VerifySeekableSource hashes the complete logical content before random access.
+func VerifySeekableSource(ctx context.Context, reader io.ReadSeeker, expectedSHA256 string, expectedSize int64) error {
+	if _, err := reader.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("seeking to start: %w", err)
+	}
+	hasher := sha256.New()
+	buffer := make([]byte, 128<<10)
+	var read int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := reader.Read(buffer)
+		if n > 0 {
+			read += int64(n)
+			_, _ = hasher.Write(buffer[:n])
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrNoProgress
+		}
+	}
+	if read != expectedSize {
+		return fmt.Errorf("length changed: catalog=%d read=%d", expectedSize, read)
+	}
+	if actual := hex.EncodeToString(hasher.Sum(nil)); actual != expectedSHA256 {
+		return fmt.Errorf("SHA-256 changed: expected=%s actual=%s", expectedSHA256, actual)
+	}
+	return nil
+}
+
+// SeekReaderAt adapts a seekable source for sequential calls to ReadAt.
+type SeekReaderAt struct {
+	Seeker io.ReadSeeker
+}
+
+func (r *SeekReaderAt) ReadAt(target []byte, offset int64) (int, error) {
+	if _, err := r.Seeker.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.ReadFull(r.Seeker, target)
+}
+
 // OpenStreamContext returns catalog-authorized loose or packed content without
 // buffering the complete object. The bytes become authoritative only after
 // terminal EOF or a successful Verify call; an early Close reports incomplete
@@ -840,6 +890,15 @@ func (s *Store) Exists(ctx context.Context, hash string) (bool, error) {
 		return false, nil
 	}
 	return false, err
+}
+
+// HasLoose reports, without syncing, whether written bytes are still loose.
+func (s *Store) HasLoose(hash string, size int64) (bool, error) {
+	_, found, err := s.loose.Verify(packstore.Hash(hash), size, packstore.VerifyTypeAndSize, packstore.AtomicPublication)
+	if err != nil {
+		return false, fmt.Errorf("checking loose blob %s: %w", hash, err)
+	}
+	return found, nil
 }
 
 // Remove deletes the canonical loose copy durably. Packed authority, if any,

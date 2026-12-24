@@ -18,9 +18,7 @@ func TestFormatCapabilitiesFiltersAndLooksUp(t *testing.T) {
 	ts, _ := newTestServer(t, nil)
 
 	resp, body := get(t, ts, "/api/v1/formats/capabilities", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var topLevel map[string]any
-	require.NoError(t, json.Unmarshal([]byte(body), &topLevel))
+	topLevel := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 	assert.Contains(t, topLevel, "contract_version")
 	assert.Contains(t, topLevel, "formats")
 	assert.Contains(t, topLevel, "pending")
@@ -33,36 +31,28 @@ func TestFormatCapabilitiesFiltersAndLooksUp(t *testing.T) {
 	assert.Nil(t, all.Lookup)
 
 	resp, body = get(t, ts, "/api/v1/formats/capabilities?family=archive", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var archives api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &archives))
+	archives := decodeReply[api.FormatCoverageResponse](t, http.StatusOK, resp, body)
 	require.NotEmpty(t, archives.Formats)
 	for _, format := range archives.Formats {
 		assert.Equal(t, "archive", format.QueryFamily)
 	}
 
 	resp, body = get(t, ts, "/api/v1/formats/capabilities?format=zip", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var zip api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &zip))
+	zip := decodeReply[api.FormatCoverageResponse](t, http.StatusOK, resp, body)
 	require.Len(t, zip.Formats, 1)
 	require.NotNil(t, zip.Lookup)
 	assert.Equal(t, document.FormatLookupFormat, zip.Lookup.Match)
 	assert.Equal(t, "zip", zip.Lookup.Format.ID)
 
 	resp, body = get(t, ts, "/api/v1/formats/capabilities?extension=wpd", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var pending api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &pending))
+	pending := decodeReply[api.FormatCoverageResponse](t, http.StatusOK, resp, body)
 	require.NotNil(t, pending.Lookup)
 	assert.Equal(t, document.FormatLookupPending, pending.Lookup.Match)
 	require.NotNil(t, pending.Lookup.Pending)
 	assert.Equal(t, "WPD", pending.Lookup.Pending.Label)
 
 	resp, body = get(t, ts, "/api/v1/formats/capabilities?extension=qqq", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var unknown api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &unknown))
+	unknown := decodeReply[api.FormatCoverageResponse](t, http.StatusOK, resp, body)
 	require.NotNil(t, unknown.Lookup)
 	assert.Equal(t, document.FormatLookupUnknown, unknown.Lookup.Match)
 	assert.Equal(t, "qqq", unknown.Lookup.Query)
@@ -77,11 +67,7 @@ func TestFormatCapabilitiesFiltersAndLooksUp(t *testing.T) {
 func TestFormatCapabilitiesLookupUsesFullSnapshotBeforeFamilyFilter(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	resp, body := get(t, ts,
-		"/api/v1/formats/capabilities?family=archive&format=pdf", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var got api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	got := getJSON[api.FormatCoverageResponse](t, ts, "/api/v1/formats/capabilities?family=archive&format=pdf")
 	require.NotNil(t, got.Lookup)
 	assert.Equal(t, document.FormatLookupFormat, got.Lookup.Match)
 	assert.Equal(t, "pdf", got.Lookup.Format.ID)
@@ -114,9 +100,7 @@ func TestFormatCapabilitiesSnapshotIsFrozenAndDeepCopied(t *testing.T) {
 	resp, _ := get(t, ts, "/api/v1/formats/capabilities?family=archive", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	resp, body := get(t, ts, "/api/v1/formats/capabilities", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var got api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	got := decodeReply[api.FormatCoverageResponse](t, http.StatusOK, resp, body)
 	require.Len(t, got.Formats, originalCount)
 	assert.Equal(t, originalState, got.Formats[0].Capabilities[document.CapabilityDetect])
 	assert.NotContains(t, got.Formats[0].Extensions, "mutated")
@@ -152,9 +136,7 @@ func TestFormatsRouteEnforcesSelectorByteLimits(t *testing.T) {
 
 	resp, body := get(t, ts,
 		"/api/v1/formats/capabilities?extension="+strings.Repeat("é", 9), nil)
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := decodeReply[api.Error](t, http.StatusUnprocessableEntity, resp, body)
 	assert.Equal(t, "invalid_format_query", problem.Code)
 	assert.Contains(t, problem.Detail, "16 bytes")
 }

@@ -111,7 +111,7 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_package", title: "Get package", description: "Read one load-file package and its retained source authority.", schemas: getPackageSchemas},
 	{name: "list_package_members", title: "List package members", description: "Page through one package's immutable document occurrences.", schemas: listPackageMembersSchemas},
 	{name: "get_package_record", title: "Get package record", description: "Read one immutable sender row by its package-scoped record key.", schemas: getPackageRecordSchemas},
-	{name: "lookup_bates_label", title: "Look up Bates label", description: "Find every bounded package-scoped match for an exact received or assigned label.", schemas: lookupBatesLabelSchemas},
+	{name: "lookup_bates_label", title: "Look up Bates label", description: "Find bounded matches for an exact label. A match may have no package.", schemas: lookupBatesLabelSchemas},
 	{name: "list_bates_namespaces", title: "List Bates namespaces", description: "Page through bounded Bates label namespaces.", schemas: listBatesNamespacesSchemas},
 	{name: "preview_bates_stamp", title: "Preview Bates stamp", description: "Preview tentative Bates labels for one sealed snapshot without reserving or stamping anything.", schemas: previewBatesStampSchemas},
 	{name: "get_bates_allocation", title: "Get Bates allocation", description: "Read one exact Bates allocation.", schemas: getBatesAllocationSchemas},
@@ -682,7 +682,7 @@ func stableDomainError(err error) (string, int) {
 		"invalid_text_citation", "citation_unavailable", "citation_limit", "invalid_citation_range",
 		"citation_timeout", "citation_canceled", "citation_integrity", "citation_failed":
 		return facts.Code, 0
-	case "invalid_report_request", "invalid_query", "invalid_profile", "invalid_report_scope",
+	case "invalid_report_request", "invalid_query", "unknown_query_reference", "invalid_profile", "invalid_report_scope",
 		"report_selection_changed", "invalid_report_choice", "stale_evidence", "incomplete_coverage",
 		"incomplete_date_coverage", "date_review_required", "report_unavailable", "report_capacity",
 		"report_limit", "report_timeout", "report_retained":
@@ -824,7 +824,7 @@ func domainErrorMessage(code string) string {
 		return "The report summary, stream, or packet evidence disagreed; no file was published."
 	case "report_local_io":
 		return "A local file operation failed before publication; check the operator log."
-	case "invalid_report_request", "invalid_query", "invalid_profile", "invalid_report_scope":
+	case "invalid_report_request", "invalid_query", "unknown_query_reference", "invalid_profile", "invalid_report_scope":
 		return "Correct the report request, query, profile, or scope."
 	case "report_selection_changed":
 		return "The selected documents changed; refresh and explicitly reselect current versions."

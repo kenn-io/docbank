@@ -21,6 +21,9 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
+// RenditionProviderAttemptLimit includes the initial submission.
+const RenditionProviderAttemptLimit = 3
+
 // RenditionJobState is the bounded durable execution state exposed to
 // aggregate status. Provider bodies and source data are never job status.
 type RenditionJobState string
@@ -540,6 +543,9 @@ func (s *Store) EnqueueRenditionJob(
 	if err != nil {
 		return RenditionJob{}, RenditionJobWaiter{}, fmt.Errorf("enqueueing rendition job: %w", err)
 	}
+	if job.State == RenditionJobQueued {
+		s.renditionQueued.notify()
+	}
 	return job, waiter, nil
 }
 
@@ -584,6 +590,31 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 		return RenditionJobWaiter{}, fmt.Errorf("rendition waiter %s: %w", id, err)
 	}
 	return waiter, nil
+}
+
+const requeueRenditionSQL = `
+	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
+	lease_expires_at=NULL,provider_started=0,execution_snapshot_json=NULL,
+	selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
+	authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1`
+
+// ExpireInterruptedRenditionLeases requires the exclusive SQLite vault lock and
+// must run before any workers start.
+func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		now := at.UTC().Format(timestampLayout)
+		// Leave Docling's audio and video transcription claims held.
+		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
+		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
+			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
+			  AND provider_attempts < $2 AND phase NOT IN ('build_staged','generation_staged')
+			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($3,$4,$5,$6)`,
+			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
+			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
+		return err
+	})
 }
 
 // ClaimRenditionJob claims or reclaims one exact job. An expired provider
@@ -646,12 +677,7 @@ func (s *Store) ClaimRenditionJob(
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {
-					if _, err := tx.ExecContext(ctx, `
-						UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
-						lease_expires_at=NULL,provider_started=0,execution_snapshot_json=NULL,
-						selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
-						authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1 WHERE job_id=$2`,
-						at.Format(timestampLayout), jobID); err != nil {
+					if _, err := tx.ExecContext(ctx, requeueRenditionSQL+" WHERE job_id=$2", at.Format(timestampLayout), jobID); err != nil {
 						return fmt.Errorf("requeueing replay-safe rendition: %w", err)
 					}
 					state, phase, providerStarted = RenditionJobQueued, RenditionPhaseQueued, false

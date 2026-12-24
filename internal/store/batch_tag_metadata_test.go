@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,37 +52,34 @@ func TestBatchTagReceiptRejectsImpossibleFinalTagState(t *testing.T) {
 func TestBatchTagReceiptMetadataRejectsTamperingTransactionally(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	node, err := source.Mkdir(t.Context(), source.RootID(), "portable")
-	require.NoError(t, err)
-	tag, err := source.CreateTag(t.Context(), "Portable")
-	require.NoError(t, err)
-	_, err = source.BatchTags(t.Context(), BatchTagRequest{
+	node := mustDir(t, source, source.RootID(), "portable")
+	tag := mustTag(t, source, "Portable")
+	_, err := source.BatchTags(t.Context(), BatchTagRequest{
 		OperationID: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
 		TagID:       tag.ID, Assign: true,
 		Nodes: []BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}},
 	})
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	record := batchTagMetadataRecordFromExport(t, exported.Bytes())
+	exported := exportMetadata(t, source)
+	record := batchTagMetadataRecordFromExport(t, exported)
 
-	duplicate := appendMetadataRecords(t, exported.Bytes(), record)
-	missingField := mutateBatchTagMetadataLine(t, exported.Bytes(), func(fields map[string]jsontext.Value) {
+	duplicate := appendMetadataRecords(t, exported, record)
+	missingField := mutateBatchTagMetadataLine(t, exported, func(fields map[string]jsontext.Value) {
 		delete(fields, auditOperationIDField)
 	})
-	unknownField := mutateBatchTagMetadataLine(t, exported.Bytes(), func(fields map[string]jsontext.Value) {
+	unknownField := mutateBatchTagMetadataLine(t, exported, func(fields map[string]jsontext.Value) {
 		fields["unexpected"] = jsontext.Value(`true`)
 	})
-	mismatchedOperation := mutateBatchTagMetadata(t, exported.Bytes(), func(record *metadataBatchTagReceipt) {
+	mismatchedOperation := mutateBatchTagMetadata(t, exported, func(record *metadataBatchTagReceipt) {
 		record.OperationID = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	})
-	mismatchedDigest := mutateBatchTagMetadata(t, exported.Bytes(), func(record *metadataBatchTagReceipt) {
+	mismatchedDigest := mutateBatchTagMetadata(t, exported, func(record *metadataBatchTagReceipt) {
 		record.RequestDigest = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 	})
-	noncanonicalReceipt := mutateBatchTagMetadata(t, exported.Bytes(), func(record *metadataBatchTagReceipt) {
+	noncanonicalReceipt := mutateBatchTagMetadata(t, exported, func(record *metadataBatchTagReceipt) {
 		record.ReceiptJSON = append(record.ReceiptJSON, '\n')
 	})
-	invalidTransition := mutateBatchTagMetadata(t, exported.Bytes(), func(record *metadataBatchTagReceipt) {
+	invalidTransition := mutateBatchTagMetadata(t, exported, func(record *metadataBatchTagReceipt) {
 		var receipt BatchTagReceiptV1
 		require.NoError(t, json.Unmarshal(record.ReceiptJSON, &receipt))
 		receipt.Nodes[0].Revision++
@@ -122,10 +118,8 @@ func TestBatchTagReceiptMetadataRejectsTamperingTransactionally(t *testing.T) {
 func TestBatchTagReceiptStateValidationRejectsCorruptStoredBytes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.Mkdir(t.Context(), s.RootID(), "corrupt")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "Corrupt")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "corrupt")
+	tag := mustTag(t, s, "Corrupt")
 	receipt, err := s.BatchTags(t.Context(), BatchTagRequest{
 		OperationID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
 		TagID:       tag.ID, Assign: true,
@@ -134,9 +128,8 @@ func TestBatchTagReceiptStateValidationRejectsCorruptStoredBytes(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER batch_tag_receipts_immutable_update`)
 	require.NoError(t, err, "simulate corruption outside the supported Store boundary")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE batch_tag_receipts SET receipt_json=receipt_json||x'0a'
+	mustExec(t, s.db, `UPDATE batch_tag_receipts SET receipt_json=receipt_json||x'0a'
 		WHERE operation_id=?`, receipt.OperationID)
-	require.NoError(t, err)
 	err = s.ValidateMetadata(t.Context())
 	require.ErrorContains(t, err, "not canonical")
 	_, err = s.BatchTags(t.Context(), BatchTagRequest{
@@ -149,10 +142,8 @@ func TestBatchTagReceiptStateValidationRejectsCorruptStoredBytes(t *testing.T) {
 func TestBatchTagReceiptRowsAreImmutable(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.Mkdir(t.Context(), s.RootID(), "immutable")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "Immutable")
-	require.NoError(t, err)
+	node := mustDir(t, s, s.RootID(), "immutable")
+	tag := mustTag(t, s, "Immutable")
 	receipt, err := s.BatchTags(t.Context(), BatchTagRequest{
 		OperationID: "13131313-1313-4313-8313-131313131313",
 		TagID:       tag.ID, Assign: true,
@@ -173,20 +164,17 @@ func TestBatchTagReceiptRowsAreImmutable(t *testing.T) {
 func TestBatchTagReceiptMakesMetadataTargetNonPristine(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	var emptyExport bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &emptyExport))
+	emptyExport := exportMetadata(t, source)
 	target := newTestStore(t)
-	node, err := target.Mkdir(t.Context(), target.RootID(), "existing")
-	require.NoError(t, err)
-	tag, err := target.CreateTag(t.Context(), "Existing")
-	require.NoError(t, err)
-	_, err = target.BatchTags(t.Context(), BatchTagRequest{
+	node := mustDir(t, target, target.RootID(), "existing")
+	tag := mustTag(t, target, "Existing")
+	_, err := target.BatchTags(t.Context(), BatchTagRequest{
 		OperationID: "ffffffff-ffff-4fff-8fff-ffffffffffff",
 		TagID:       tag.ID, Assign: true,
 		Nodes: []BatchTagTarget{{NodeID: node.ID, Revision: node.Revision}},
 	})
 	require.NoError(t, err)
-	err = target.ImportMetadata(t.Context(), bytes.NewReader(emptyExport.Bytes()))
+	err = target.ImportMetadata(t.Context(), bytes.NewReader(emptyExport))
 	require.ErrorContains(t, err, "not pristine")
 	var receipts int
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM batch_tag_receipts`).Scan(&receipts))
@@ -208,9 +196,7 @@ func TestAuditedBatchTagReceiptSurvivesBackupMetadataSnapshot(t *testing.T) {
 	require.NoError(t, snapshot.ExportBackup(t.Context(), &backup))
 	require.NoError(t, snapshot.Close())
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored := newTestStore(t)
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(backup.Bytes())))
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
 	replayed, err := restored.BatchTags(t.Context(), BatchTagRequest{
@@ -219,9 +205,8 @@ func TestAuditedBatchTagReceiptSurvivesBackupMetadataSnapshot(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, receipt, replayed)
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, backup.Bytes(), roundTrip.Bytes())
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, backup.Bytes(), roundTrip)
 }
 
 func validBatchTagReceiptForTest() BatchTagReceiptV1 {
@@ -256,56 +241,12 @@ func batchTagMetadataRecordFromExport(t *testing.T, input []byte) metadataBatchT
 	return metadataBatchTagReceipt{}
 }
 
-func mutateBatchTagMetadata(
-	t *testing.T, input []byte, mutate func(*metadataBatchTagReceipt),
-) []byte {
+func mutateBatchTagMetadata(t *testing.T, input []byte, mutate func(*metadataBatchTagReceipt)) []byte {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
-	found := false
-	for i, line := range lines {
-		var kind struct {
-			Type string `json:"type"`
-		}
-		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataBatchTagReceiptType {
-			continue
-		}
-		var record metadataBatchTagReceipt
-		require.NoError(t, json.Unmarshal(line, &record))
-		mutate(&record)
-		var err error
-		lines[i], err = json.Marshal(record, json.Deterministic(true))
-		require.NoError(t, err)
-		found = true
-		break
-	}
-	require.True(t, found)
-	return append(bytes.Join(lines, []byte{'\n'}), '\n')
+	return editMetadataRecord(t, input, metadataBatchTagReceiptType, mutate)
 }
 
-func mutateBatchTagMetadataLine(
-	t *testing.T, input []byte, mutate func(map[string]jsontext.Value),
-) []byte {
+func mutateBatchTagMetadataLine(t *testing.T, input []byte, mutate func(map[string]jsontext.Value)) []byte {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace(input), []byte{'\n'})
-	found := false
-	for i, line := range lines {
-		var kind struct {
-			Type string `json:"type"`
-		}
-		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataBatchTagReceiptType {
-			continue
-		}
-		var fields map[string]jsontext.Value
-		require.NoError(t, json.Unmarshal(line, &fields))
-		mutate(fields)
-		var err error
-		lines[i], err = json.Marshal(fields, json.Deterministic(true))
-		require.NoError(t, err)
-		found = true
-		break
-	}
-	require.True(t, found)
-	return append(bytes.Join(lines, []byte{'\n'}), '\n')
+	return mutateFirstProcessingMetadataRecord(t, input, metadataBatchTagReceiptType, mutate)
 }

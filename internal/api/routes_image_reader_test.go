@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"testing"
 
@@ -14,10 +13,7 @@ func TestUnavailablePDFReaderPlan(t *testing.T) {
 	ts, _ := newTestServer(t, func(d *api.Deps) {
 		d.ImageReaderSource = api.ImageReaderSource{Manager: "Example", Provider: "Provider", Model: "model"}
 	})
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/processing/image-reader/pdf/plans", nil, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var plan api.ImageReaderPlan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := doJSON[api.ImageReaderPlan](t, ts, http.MethodPost, "/api/v1/processing/image-reader/pdf/plans", nil, nil, http.StatusOK)
 	require.Empty(t, plan.Provider)
 	require.Empty(t, plan.Model)
 }

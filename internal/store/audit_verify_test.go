@@ -1,7 +1,6 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -10,9 +9,7 @@ import (
 
 func TestVerifyAuditReturnsReplayedEvidenceAndProtectedBlobs(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
 
 	dormant, err := s.VerifyAudit(t.Context(), nil)
@@ -21,8 +18,7 @@ func TestVerifyAuditReturnsReplayedEvidenceAndProtectedBlobs(t *testing.T) {
 	assert.Empty(t, dormant.ProtectedBlobs)
 	assert.Zero(t, dormant.ProtectedBytes)
 
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	projects := mustNodeAt(t, s, "/Projects")
 	plan, err := s.PreviewInitialAudit(t.Context(), projects.ID, "api", nil)
 	require.NoError(t, err)
 	enabled, err := s.EnableInitialAudit(t.Context(), plan)
@@ -51,37 +47,25 @@ func TestVerifyAuditReturnsReplayedEvidenceAndProtectedBlobs(t *testing.T) {
 
 func TestVerifyAuditRejectsAuthorityThatDoesNotMatchReplay(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, projects.ID)
+	s := newTestStore(t)
+	auditProjects(t, s)
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE audit_scopes SET chain_head=(
+	mustExec(t, s.db, `UPDATE audit_scopes SET chain_head=(
 		SELECT digest FROM audit_records WHERE kind='enrollment_baseline' LIMIT 1
 	)`)
-	require.NoError(t, err)
-	_, err = s.VerifyAudit(t.Context(), nil)
+	_, err := s.VerifyAudit(t.Context(), nil)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "audit scope authority does not match replayed history")
 }
 
 func TestVerifyAuditProvesRecordedEvidenceIsAnExactPrefix(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, projects.ID)
+	s := newTestStore(t)
+	projects := auditProjects(t, s)
 
 	recorded, err := s.VerifyAudit(t.Context(), nil)
 	require.NoError(t, err)
-	_, err = s.Mkdir(t.Context(), projects.ID, "Later")
-	require.NoError(t, err)
+	mustDir(t, s, projects.ID, "Later")
 
 	current, err := s.VerifyAudit(t.Context(), &recorded.Evidence)
 	require.NoError(t, err)
@@ -96,13 +80,8 @@ func TestVerifyAuditProvesRecordedEvidenceIsAnExactPrefix(t *testing.T) {
 
 func TestVerifyAuditReportsExpectedEvidenceDivergence(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	projects, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, projects.ID)
+	s := newTestStore(t)
+	auditProjects(t, s)
 
 	recorded, err := s.VerifyAudit(t.Context(), nil)
 	require.NoError(t, err)
@@ -121,10 +100,8 @@ func TestVerifyAuditReportsExpectedEvidenceDivergence(t *testing.T) {
 
 func TestVerifyAuditRejectsMalformedExpectedEvidence(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 
-	_, err = s.VerifyAudit(t.Context(), &AuditEvidence{})
+	_, err := s.VerifyAudit(t.Context(), &AuditEvidence{})
 	require.ErrorContains(t, err, "invalid expected audit evidence")
 }

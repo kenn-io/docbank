@@ -26,6 +26,11 @@ func (q *membershipCountingQuerier) QueryContext(ctx context.Context, query stri
 	return q.metadataQuerier.QueryContext(ctx, query, args...)
 }
 
+func (q *membershipCountingQuerier) QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row {
+	q.queries++
+	return q.metadataQuerier.QueryRowContext(ctx, query, args...)
+}
+
 func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -37,13 +42,11 @@ func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T,
 		var err error
 		ids[i], err = newUUIDv4()
 		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`, ids[i], nowRFC3339(), "file", "Synthetic collection")
-		require.NoError(t, err)
+		mustExec(t, s.db, `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`, ids[i], nowRFC3339(), "file", "Synthetic collection")
 	}
 	members := make([]CollectionSnapshotMember, 3)
 	for i := range members {
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("source-%d.txt", i), hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("source-%d.txt", i), hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
 		members[i] = CollectionSnapshotMember{NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 		for _, id := range ids {
 			if i == 2 && id == ids[0] {
@@ -51,8 +54,7 @@ func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T,
 			}
 			provenanceID, err := provenanceIdentity(metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID, IngestID: id, OriginalPath: node.Name})
 			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.ID, id, node.Name)
-			require.NoError(t, err)
+			mustExec(t, s.db, `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.ID, id, node.Name)
 		}
 		members[i].SourceCollectionIDs = slices.Clone(ids)
 		if i == 2 {
@@ -74,12 +76,12 @@ func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T,
 	require.ErrorIs(t, matchSnapshotSourcesBatch(t.Context(), q, ids, matched, members, s.postgresSchema != ""), ErrPackageConflict)
 }
 
-func streamSnapshotMembers(t *testing.T, members ...CollectionSnapshotMember) *bytes.Reader {
-	t.Helper()
+func streamSnapshotMembers(tb testing.TB, members ...CollectionSnapshotMember) *bytes.Reader {
+	tb.Helper()
 	var lines bytes.Buffer
 	for _, member := range members {
 		encoded, err := canonical.Marshal(member)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		lines.Write(encoded)
 		lines.WriteByte('\n')
 	}
@@ -92,10 +94,8 @@ func checkSealCollectionSnapshotStreamAcceptsLargeManifestAndMatchesCanonicalDig
 	s := newStore(t)
 	content := "Synthetic stream source"
 	hash := sha256.Sum256([]byte(content))
-	node, err := s.CreateFile(t.Context(), s.RootID(), "stream.txt", hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
-	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "stream.txt", hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
+	version := mustVersion(t, s, node.CurrentVersionID)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
 	occurrence := strings.Repeat("a", 32)
@@ -123,13 +123,10 @@ func checkSealCollectionSnapshotStreamAcceptsLargeManifestAndMatchesCanonicalDig
 	require.NoError(t, err)
 	require.Equal(t, []CollectionSnapshotMember{member}, stored)
 	if s.postgresSchema == "" {
-		var exported bytes.Buffer
-		require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-		restored := newTestStore(t)
-		require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-		var again bytes.Buffer
-		require.NoError(t, restored.ExportMetadata(t.Context(), &again))
-		require.Equal(t, exported.Bytes(), again.Bytes())
+		exported := exportMetadata(t, s)
+		restored := restoreMetadata(t, exported)
+		again := exportMetadata(t, restored)
+		require.Equal(t, exported, again)
 	}
 }
 
@@ -139,10 +136,8 @@ func checkSealCollectionSnapshotStreamRollsBackAndReplaysExactly(t *testing.T, n
 	s := newStore(t)
 	content := "Synthetic stream source"
 	hash := sha256.Sum256([]byte(content))
-	node, err := s.CreateFile(t.Context(), s.RootID(), "stream.txt", hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
-	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "stream.txt", hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
+	version := mustVersion(t, s, node.CurrentVersionID)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
 	occurrence := strings.Repeat("b", 32)
@@ -196,8 +191,7 @@ func checkSealCollectionSnapshotStreamValidatesFamilyAcrossBatches(t *testing.T,
 		var err error
 		sourceIDs[i], err = newUUIDv4()
 		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`, sourceIDs[i], nowRFC3339(), "file", "Synthetic batch collection")
-		require.NoError(t, err)
+		mustExec(t, s.db, `INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES($1,$2,$3,$4)`, sourceIDs[i], nowRFC3339(), "file", "Synthetic batch collection")
 	}
 	content := "Synthetic batch source"
 	hash := sha256.Sum256([]byte(content))
@@ -209,10 +203,8 @@ func checkSealCollectionSnapshotStreamValidatesFamilyAcrossBatches(t *testing.T,
 	}
 	var sourceNodes []sourceNode
 	for ordinal := 1; ordinal <= count; ordinal++ {
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("batch-%04d.txt", ordinal), hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
-		require.NoError(t, err)
-		version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("batch-%04d.txt", ordinal), hex.EncodeToString(hash[:]), int64(len(content)), "text/plain")
+		version := mustVersion(t, s, node.CurrentVersionID)
 		member := CollectionSnapshotMember{Ordinal: ordinal, OccurrenceID: fmt.Sprintf("%032x", ordinal),
 			NodeID: node.ID, ContentVersionID: version.ID, BlobSHA256: version.BlobHash,
 			Size: version.Size, FamilyID: root, FamilyOrder: ordinal,
@@ -232,8 +224,7 @@ func checkSealCollectionSnapshotStreamValidatesFamilyAcrossBatches(t *testing.T,
 			}
 			provenanceID, err := provenanceIdentity(metadataProvenance{Type: metadataProvenanceType, NodeID: node.id, IngestID: sourceID, OriginalPath: node.name})
 			require.NoError(t, err)
-			_, err = tx.ExecContext(t.Context(), `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.id, sourceID, node.name)
-			require.NoError(t, err)
+			mustExec(t, tx, `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.id, sourceID, node.name)
 		}
 	}
 	require.NoError(t, tx.Commit())

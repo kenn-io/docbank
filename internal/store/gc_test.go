@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"database/sql"
 	"fmt"
 	"math"
@@ -53,15 +52,13 @@ func TestLifecycleMetadataRoundTripPreservesDurableRootsAndZeroSegmentMembership
 	} {
 		require.NoError(t, s.PutCurrentRenditionRoot(ctx, root))
 	}
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	assert.Contains(t, exported.String(), `"root_id":"durable-retention"`)
-	assert.Contains(t, exported.String(), `"root_id":"durable-audit"`)
-	assert.NotContains(t, exported.String(), "ephemeral-worker")
-	assert.NotContains(t, exported.String(), "operational-backup")
+	exported := exportMetadata(t, s)
+	assert.Contains(t, string(exported), `"root_id":"durable-retention"`)
+	assert.Contains(t, string(exported), `"root_id":"durable-audit"`)
+	assert.NotContains(t, string(exported), "ephemeral-worker")
+	assert.NotContains(t, string(exported), "operational-backup")
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.RebuildRenditionLexicalProjection(ctx))
 	rebuilt, err := restored.ActiveLexicalGeneration(ctx)
 	require.NoError(t, err)
@@ -87,9 +84,8 @@ func TestLifecycleMetadataRoundTripPreservesDurableRootsAndZeroSegmentMembership
 	assert.Equal(t, 2, durable)
 	assert.Zero(t, unsafe)
 	require.NoError(t, restored.ValidateMetadata(ctx))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(ctx, &roundTrip))
-	assert.Equal(t, exported.String(), roundTrip.String())
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, string(exported), string(roundTrip))
 }
 
 func TestPageLimitWithSentinelRejectsOverflow(t *testing.T) {
@@ -108,9 +104,8 @@ func TestUnreachableBlobsPageBoundsCandidatesAcrossCatalogSizes(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			for i := range liveCount {
-				_, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("live-%03d", i),
+				mustFile(t, s, s.RootID(), fmt.Sprintf("live-%03d", i),
 					fmt.Sprintf("%064x", 1000+i), 1, "application/octet-stream")
-				require.NoError(t, err)
 			}
 			want := []string{
 				fmt.Sprintf("%064x", 10), fmt.Sprintf("%064x", 20),
@@ -119,10 +114,8 @@ func TestUnreachableBlobsPageBoundsCandidatesAcrossCatalogSizes(t *testing.T) {
 				fmt.Sprintf("%064x", 70),
 			}
 			for _, hash := range want {
-				_, err := s.db.ExecContext(ctx,
-					`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+				mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 					hash, "2026-01-01T00:00:00Z")
-				require.NoError(t, err)
 			}
 
 			var got []string
@@ -555,20 +548,7 @@ func checkPurgeDerivativesRemovesCompleteLiveManifestButNeverOriginal(t *testing
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	generation, err := s.StageLexicalGeneration(ctx, fakeHash("84"))
-	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(),
-		ContentVersionID: versions[0], BuildID: build.ID, Profile: profile,
-		AttachedAt: "2026-08-23T12:00:00.000000000Z",
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment,
-		RenditionHeadRecord{
-			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T12:01:00.000000000Z",
-		}, generation.ID))
+	publishCatalogHead(t, s, versions[0], profile, fakeHash("84"))
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: catalogSourceHash, Extractor: "plain-text", ExtractorVersion: 1,
 		Status: ExtractionOK, Text: "portable legacy sensitive text",
@@ -635,9 +615,8 @@ func TestPurgeDerivativesPreservesLiveContentBlobSharingArtifactHash(t *testing.
 	t.Parallel()
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
-	_, err := s.CreateFile(ctx, s.RootID(), "ordinary.txt", catalogEvidenceBlobHash,
+	mustFile(t, s, s.RootID(), "ordinary.txt", catalogEvidenceBlobHash,
 		int64(len(catalogBlobContents[catalogEvidenceBlobHash])), "text/plain")
-	require.NoError(t, err)
 
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
@@ -673,9 +652,8 @@ func TestExactNonLegacyPurgePreservesLegacySearchAuthority(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			const legacyText = "legacy searchable phrase"
-			node, err := s.CreateFile(ctx, s.RootID(), "legacy.txt", catalogSourceHash,
+			node := mustFile(t, s, s.RootID(), "legacy.txt", catalogSourceHash,
 				int64(len(legacyText)), "text/plain")
-			require.NoError(t, err)
 			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				if err := s.EnsureBlobTx(t.Context(), tx, catalogEvidenceBlobHash,
 					int64(len(catalogBlobContents[catalogEvidenceBlobHash]))); err != nil {
@@ -697,12 +675,50 @@ func TestExactNonLegacyPurgePreservesLegacySearchAuthority(t *testing.T) {
 			}
 			require.NoError(t, publishAttachmentForTest(t, s, attachment))
 
-			_, err = s.PurgeDerivatives(ctx, request(attachment))
+			_, err := s.PurgeDerivatives(ctx, request(attachment))
 			require.NoError(t, err)
 			var searchableVersions int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM text_searchable_versions
 				WHERE version_id=?`, node.CurrentVersionID).Scan(&searchableVersions))
 			assert.Equal(t, 1, searchableVersions)
+		})
+	}
+}
+
+func TestPurgedExtractionStaysHiddenAfterHTMLCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ first, firstType, rename, second, secondType string }{
+		{"page.txt", "text/plain", "", "page.html", "text/html"},
+		{"page.html", "text/html", "", "page.txt", "text/plain"},
+		{"a.html", "text/html", "a.txt", "b.txt", "text/plain"},
+	} {
+		t.Run(tc.first+" first", func(t *testing.T) {
+			t.Parallel()
+			s := newTestStore(t)
+			ctx := t.Context()
+			const page = "<p>sensitivephrase</p>"
+			node, err := s.CreateFile(ctx, s.RootID(), tc.first, testSHA256([]byte(page)), int64(len(page)), tc.firstType)
+			require.NoError(t, err)
+			result := ExtractionResult{BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: page}
+			require.NoError(t, s.RecordExtraction(ctx, result))
+			_, err = s.MigrateLegacyPlainText(ctx)
+			require.NoError(t, err)
+			_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+			require.NoError(t, err)
+			hits, _, err := s.SearchPage(ctx, "sensitivephrase", 10)
+			require.NoError(t, err)
+			require.Empty(t, hits)
+
+			if tc.rename != "" {
+				_, _, err = s.Move(ctx, node.ID, s.RootID(), tc.rename, UnconditionalRev)
+				require.NoError(t, err)
+			}
+			_, err = s.CreateFile(ctx, s.RootID(), tc.second, node.BlobHash, node.Size, tc.secondType)
+			require.NoError(t, err)
+			require.NoError(t, s.RecordExtraction(ctx, result))
+			hits, _, err = s.SearchPage(ctx, "sensitivephrase", 10)
+			require.NoError(t, err)
+			require.Empty(t, hits, "replaying the purged extraction must not restore search hits")
 		})
 	}
 }
@@ -715,13 +731,12 @@ func TestLateLegacyExtractionCannotRecreatePurgedDerivativeAfterRestore(t *testi
 	ctx := t.Context()
 	const text = "late-sensitive-derivative"
 	hash := fakeHash("1b")
-	node, err := s.CreateFile(ctx, s.RootID(), "late.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "late.txt", hash, int64(len(text)), "text/plain")
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: hash, Extractor: legacyPlainTextExtractor,
 		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
 	}))
-	_, err = s.MigrateLegacyPlainText(ctx)
+	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	_, err = s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{node.CurrentVersionID},
@@ -734,10 +749,8 @@ func TestLateLegacyExtractionCannotRecreatePurgedDerivativeAfterRestore(t *testi
 	}))
 	assertNoLegacyDerivativeState(t, s, hash, text)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	pending, err := restored.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending, "restore must not recreate suppressed extraction work")
@@ -754,12 +767,10 @@ func TestPurgeBeforeLegacyExtractionSuppressesQueuedAndRestoredWorkByVersion(t *
 	ctx := t.Context()
 	const text = "queued-sensitive-derivative"
 	hash := fakeHash("1f")
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
 
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{
+	_, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
 	})
 	require.NoError(t, err)
@@ -791,10 +802,8 @@ func TestPurgeBeforeLegacyExtractionSuppressesQueuedAndRestoredWorkByVersion(t *
 	}))
 	assertNoLegacyDerivativeState(t, s, hash, text)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.SeedTextExtractionQueue(
 		ctx, legacyPlainTextExtractor, legacyPlainTextExtractorVersion))
 	pending, err := restored.PendingTextExtractions(ctx, 10)
@@ -808,14 +817,9 @@ func TestPurgeUnmigratedLegacyExtractionScopesSharedBlobByVersion(t *testing.T) 
 	ctx := t.Context()
 	const text = "shared unmigrated sensitive derivative"
 	hash := fakeHash("1c")
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	first := mustFile(t, s, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
+	seedCachedPlainText(t, s, hash, text)
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
@@ -849,14 +853,9 @@ func TestPurgeHistoricalLegacyExtractionRemovesCacheWithoutCurrentConsumers(t *t
 	ctx := t.Context()
 	const text = "historical orphan sensitive derivative"
 	hash := fakeHash("1d")
-	node, err := s.CreateFile(ctx, s.RootID(), "historical.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("1e"), 12, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "historical.txt", hash, int64(len(text)), "text/plain")
+	seedCachedPlainText(t, s, hash, text)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("1e"), 12, "text/plain")
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{node.CurrentVersionID},
@@ -872,17 +871,11 @@ func TestLegacyCacheRemainsUntilHistoricalAndCurrentSharedBlobScopesArePurged(t 
 	ctx := t.Context()
 	const text = "retained history shared sensitive derivative"
 	hash := fakeHash("20")
-	node, err := s.CreateFile(ctx, s.RootID(), "history.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "history.txt", hash, int64(len(text)), "text/plain")
 	historicalVersion := node.CurrentVersionID
-	node, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("21"), 12, "text/plain")
-	require.NoError(t, err)
-	node, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("21"), 12, "text/plain")
+	node, _ = mustReplace(t, s, node.ID, node.Revision, hash, int64(len(text)), "text/plain")
+	seedCachedPlainText(t, s, hash, text)
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{node.CurrentVersionID},
@@ -1390,19 +1383,7 @@ func TestPurgeDerivativesDefersExactLiveBackupPinWithoutClaimingRepositoryErasur
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	generation, err := s.StageLexicalGeneration(ctx, fakeHash("85"))
-	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-23T14:00:00.000000000Z",
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment,
-		RenditionHeadRecord{
-			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T14:01:00.000000000Z",
-		}, generation.ID))
+	build, generation := publishCatalogHead(t, s, versions[0], profile, fakeHash("85"))
 	require.NoError(t, s.PutCurrentRenditionRoot(ctx, CurrentRenditionRoot{
 		ID: "live-snapshot", Kind: RenditionRootBackupPin,
 		TargetKind: RenditionRootLexicalGeneration, TargetID: generation.ID,
@@ -1433,19 +1414,7 @@ func TestPurgeDerivativesKeepsExactBuildButRevokesItsServingGeneration(t *testin
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	generation, err := s.StageLexicalGeneration(ctx, fakeHash("89"))
-	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-23T14:10:00.000000000Z",
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment,
-		RenditionHeadRecord{
-			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T14:11:00.000000000Z",
-		}, generation.ID))
+	build, _ := publishCatalogHead(t, s, versions[0], profile, fakeHash("89"))
 	require.NoError(t, s.PutCurrentRenditionRoot(ctx, CurrentRenditionRoot{
 		ID: "exact-build-backup-pin", Kind: RenditionRootBackupPin,
 		TargetKind: RenditionRootBuild, TargetID: build.ID,
@@ -1469,19 +1438,7 @@ func TestPurgeDerivativesCannotCollectGenerationUnderActiveReader(t *testing.T) 
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	generation, err := s.StageLexicalGeneration(ctx, fakeHash("86"))
-	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-23T15:00:00.000000000Z",
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment,
-		RenditionHeadRecord{
-			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T15:01:00.000000000Z",
-		}, generation.ID))
+	build, generation := publishCatalogHead(t, s, versions[0], profile, fakeHash("86"))
 	lease, err := s.AcquireLexicalGeneration(ctx)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, lease.Release()) })
@@ -1508,25 +1465,12 @@ func TestPurgeDerivativesRollsBackEveryAuthorityOnManifestFailure(t *testing.T) 
 	s, versions := newRenditionCatalogFixture(t)
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
-	build := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(ctx, build))
-	generation, err := s.StageLexicalGeneration(ctx, fakeHash("87"))
-	require.NoError(t, err)
-	attachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: build.ID, Profile: profile, AttachedAt: "2026-08-23T16:00:00.000000000Z",
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(ctx, attachment,
-		RenditionHeadRecord{
-			ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: attachment.ID, PublishedAt: "2026-08-23T16:01:00.000000000Z",
-		}, generation.ID))
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_derivative_manifest_purge
+	build, generation := publishCatalogHead(t, s, versions[0], profile, fakeHash("87"))
+	mustExec(t, s.db, `CREATE TRIGGER fail_derivative_manifest_purge
 		BEFORE DELETE ON rendition_artifacts BEGIN
 		SELECT RAISE(ABORT, 'synthetic derivative purge failure'); END`)
-	require.NoError(t, err)
 
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{versions[0]}})
+	_, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{versions[0]}})
 	require.ErrorContains(t, err, "synthetic derivative purge failure")
 	active, err := s.ActiveRendition(ctx, versions[0], profile.Fingerprint)
 	require.NoError(t, err)
@@ -1619,10 +1563,8 @@ func TestPurgeDerivativesRecordsAuditedSuppressionAndHonorsExactAuditRoot(t *tes
 	assert.Equal(t, resultingSequence+1, authorizedSequence,
 		"explicit suppression supersession is one idempotent audited transition")
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 }
 
@@ -1703,10 +1645,8 @@ func TestBlobHashesPageNearEndUsesResumeKey(t *testing.T) {
 	require.NoError(t, err)
 	const totalBlobs = 20
 	for i := range totalBlobs {
-		_, err = tx.ExecContext(t.Context(),
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, tx, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			fmt.Sprintf("%064x", i), "2026-01-01T00:00:00.000000000Z")
-		require.NoError(t, err)
 	}
 	require.NoError(t, tx.Commit())
 
@@ -1726,10 +1666,8 @@ func TestUnreachableBlobPageDistinguishesEmptyStoredKeyFromStart(t *testing.T) {
 	s := newTestStore(t)
 	later := "1000000000000000000000000000000000000000000000000000000000000000"
 	for _, hash := range []string{"", later} {
-		_, err := s.db.ExecContext(t.Context(),
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			hash, "2026-01-01T00:00:00.000000000Z")
-		require.NoError(t, err)
 	}
 
 	first, err := s.UnreachableBlobsPageFrom(t.Context(), nil, 1)
@@ -1753,15 +1691,12 @@ func TestUnreachableBlobScanBoundsExaminedLiveRun(t *testing.T) {
 		t.Run(fmt.Sprintf("live=%d", liveCount), func(t *testing.T) {
 			s := newTestStore(t)
 			for i := 1; i <= liveCount; i++ {
-				_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("live-%03d", i),
+				mustFile(t, s, s.RootID(), fmt.Sprintf("live-%03d", i),
 					fmt.Sprintf("%064x", i), 1, "application/octet-stream")
-				require.NoError(t, err)
 			}
 			unreachable := "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-			_, err := s.db.ExecContext(t.Context(),
-				`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+			mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 				unreachable, "2026-01-01T00:00:00.000000000Z")
-			require.NoError(t, err)
 
 			page, err := s.UnreachableBlobsPageFrom(t.Context(), nil, 4)
 			require.NoError(t, err)
@@ -1800,24 +1735,20 @@ func TestUnreferencedMappingScanBoundsExaminedLiveRun(t *testing.T) {
 			require.NoError(t, err)
 			for i := 1; i <= liveCount; i++ {
 				hash := fmt.Sprintf("%064x", i)
-				_, err = tx.ExecContext(t.Context(),
-					`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+				mustExec(t, tx, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 					hash, "2026-01-01T00:00:00.000000000Z")
-				require.NoError(t, err)
-				_, err = tx.ExecContext(t.Context(), `
+				mustExec(t, tx, `
 					INSERT INTO blob_pack_entries
 						(blob_hash, store_id, pack_id, pack_offset, stored_len, raw_len, flags, crc32c)
 					VALUES (?, ?, ?, ?, 5, 1, 0, 0)`, hash, s.primaryStoreID, packID,
 					pack.MinEntryOffset+int64(i-1)*32)
-				require.NoError(t, err)
 			}
 			dangling := "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-			_, err = tx.ExecContext(t.Context(), `
+			mustExec(t, tx, `
 				INSERT INTO blob_pack_entries
 					(blob_hash, store_id, pack_id, pack_offset, stored_len, raw_len, flags, crc32c)
 				VALUES (?, ?, ?, ?, 5, 1, 0, 0)`, dangling, s.primaryStoreID, packID,
 				pack.MinEntryOffset+int64(liveCount)*32)
-			require.NoError(t, err)
 			require.NoError(t, tx.Commit())
 
 			page, err := s.UnreferencedPackMappingsPage(t.Context(), nil, 4)
@@ -1852,10 +1783,8 @@ func TestBlobPageUsesHashKeysetAcrossDeletionAndLowerInsertion(t *testing.T) {
 	hash20 := fmt.Sprintf("%064x", 20)
 	hash30 := fmt.Sprintf("%064x", 30)
 	for _, hash := range []string{hash10, hash20, hash30} {
-		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			hash, "2026-01-01T00:00:00.000000000Z")
-		require.NoError(t, err)
 	}
 
 	first, more, err := s.BlobsPage(ctx, "", 1)
@@ -1865,10 +1794,8 @@ func TestBlobPageUsesHashKeysetAcrossDeletionAndLowerInsertion(t *testing.T) {
 	assert.Equal(t, hash10, first[0].Hash)
 
 	require.NoError(t, s.DeleteBlobRows(ctx, []string{hash10, hash20}))
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+	mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 		hash05, "2026-01-01T00:00:00Z")
-	require.NoError(t, err)
 
 	resumed, more, err := s.BlobsPage(ctx, hash10, 10)
 	require.NoError(t, err)
@@ -1891,10 +1818,8 @@ func TestSparseRepackPageUsesCanonicalLiveHashKeyset(t *testing.T) {
 	for i, hash := range []string{
 		fmt.Sprintf("%064x", 30), fmt.Sprintf("%064x", 10), fmt.Sprintf("%064x", 20),
 	} {
-		_, err := s.db.ExecContext(ctx,
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			hash, "2026-01-01T00:00:00Z")
-		require.NoError(t, err)
 		packID := pack.NewPackID()
 		addTestPack(t, s, packID, 3, 30, "2026-01-01T00:00:00.000000000Z")
 		addTestPackEntry(t, s, hash, packID, pack.MinEntryOffset+int64(i)*32, 5, 1)
@@ -1942,9 +1867,7 @@ func TestUnreferencedPackMappingsPageIsCanonicalAndBounded(t *testing.T) {
 	assert.False(t, second.More)
 	assert.Equal(t, []string{fmt.Sprintf("%064x", 30), fmt.Sprintf("%064x", 40)}, second.Items)
 
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`, second.Items[0], nowRFC3339())
-	require.NoError(t, err)
+	mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`, second.Items[0], nowRFC3339())
 	removed, err = s.DeleteUnreferencedPackMappings(ctx, second.Items)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), removed, "a concurrently restored authority row protects its mapping")
@@ -1971,10 +1894,8 @@ func TestSparseRepackScanBoundsExaminedIneligiblePacks(t *testing.T) {
 			for i := range total {
 				hash := fmt.Sprintf("%064x", i+1)
 				packID := pack.NewPackID()
-				_, err := s.db.ExecContext(t.Context(),
-					`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+				mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 					hash, "2026-01-01T00:00:00.000000000Z")
-				require.NoError(t, err)
 				addTestPack(t, s, packID, 1, 5, "2026-01-01T00:00:00.000000000Z")
 				addTestPackEntry(t, s, hash, packID, pack.MinEntryOffset, 5, 1)
 			}
@@ -2003,10 +1924,8 @@ func TestSparseRepackScanIncludesExactlyHalfLiveEvenPack(t *testing.T) {
 	s := newTestStore(t)
 	hash := fmt.Sprintf("%064x", 1)
 	packID := pack.NewPackID()
-	_, err := s.db.ExecContext(t.Context(),
-		`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+	mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 		hash, "2026-01-01T00:00:00.000000000Z")
-	require.NoError(t, err)
 	addTestPack(t, s, packID, 2, 10, "2026-01-01T00:00:00.000000000Z")
 	addTestPackEntry(t, s, hash, packID, pack.MinEntryOffset, 5, 1)
 
@@ -2028,10 +1947,8 @@ func TestSparseRepackScanKeyStaysStableWhenEarlierPackLosesLiveness(t *testing.T
 		"2000000000000000000000000000000000000000000000000000000000000000",
 	}
 	for i, packID := range packIDs {
-		_, err := s.db.ExecContext(t.Context(),
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			hashes[i], "2026-01-01T00:00:00.000000000Z")
-		require.NoError(t, err)
 		addTestPack(t, s, packID, 3, 30, "2026-01-01T00:00:00.000000000Z")
 		addTestPackEntry(t, s, hashes[i], packID, pack.MinEntryOffset, 5, 1)
 	}
@@ -2044,8 +1961,7 @@ func TestSparseRepackScanKeyStaysStableWhenEarlierPackLosesLiveness(t *testing.T
 	assert.Equal(t, packIDs[0], first.Items[0].Usage.PackID)
 	assert.Equal(t, hashes[0], first.Items[0].Hash)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM blobs WHERE hash = ?`, hashes[0])
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM blobs WHERE hash = ?`, hashes[0])
 	var retainedScanHash string
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
 		`SELECT scan_hash FROM blob_packs WHERE pack_id = ?`, packIDs[0]).Scan(&retainedScanHash))
@@ -2066,10 +1982,8 @@ func TestPackScanHashDoesNotChangeAfterPackCreation(t *testing.T) {
 	originalHash := "8000000000000000000000000000000000000000000000000000000000000000"
 	laterHash := "1000000000000000000000000000000000000000000000000000000000000000"
 	for _, hash := range []string{originalHash, laterHash} {
-		_, err := s.db.ExecContext(t.Context(),
-			`INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+		mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 			hash, "2026-01-01T00:00:00.000000000Z")
-		require.NoError(t, err)
 	}
 	addTestPack(t, s, packID, 2, 10, "2026-01-01T00:00:00.000000000Z", originalHash)
 	addTestPackEntry(t, s, originalHash, packID, pack.MinEntryOffset, 5, 1)
@@ -2122,28 +2036,21 @@ func TestUnreachableBlobs(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	live, err := s.CreateFile(ctx, s.RootID(), "live.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, s.RootID(), "trashed.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
-	gone, err := s.CreateFile(ctx, s.RootID(), "gone.txt", fakeHash("c3"), 1, "text/plain")
-	require.NoError(t, err)
+	live := mustFile(t, s, s.RootID(), "live.txt", fakeHash("a1"), 1, "text/plain")
+	trashed := mustFile(t, s, s.RootID(), "trashed.txt", fakeHash("b2"), 1, "text/plain")
+	gone := mustFile(t, s, s.RootID(), "gone.txt", fakeHash("c3"), 1, "text/plain")
 
 	// Replacing the current pointer leaves the original version as a root.
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO blobs (hash, size, created_at) VALUES (?, 9, ?)`,
+	mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 9, ?)`,
 		fakeHash("d4"), "2026-01-01T00:00:00.000000000Z")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO content_versions (
+	mustExec(t, s.db, `INSERT INTO content_versions (
 			version_id, node_id, blob_hash, size, recorded_at, node_revision,
 			introduced_operation_id, transition_kind
 		) VALUES ('44444444-4444-4444-8444-444444444444', ?, ?, 9, ?, 2,
 			'dddddddd-dddd-4ddd-8ddd-dddddddddddd', 'content_replace')`,
 		live.ID, fakeHash("d4"), "2026-01-01T00:00:00.000000000Z")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET current_version_id =
+	mustExec(t, s.db, `UPDATE nodes SET current_version_id =
 		'44444444-4444-4444-8444-444444444444', revision = 2 WHERE id = ?`, live.ID)
-	require.NoError(t, err)
 
 	// Nothing unreachable yet.
 	un, err := s.UnreachableBlobs(ctx)
@@ -2151,19 +2058,16 @@ func TestUnreachableBlobs(t *testing.T) {
 	assert.Empty(t, un)
 
 	// Trashed-but-not-emptied stays reachable.
-	_, _, err = s.Trash(ctx, trashed.ID, -1)
-	require.NoError(t, err)
+	mustTrash(t, s, trashed.ID, -1)
 	un, err = s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, un)
 
 	// Hard-deleting a node makes its blob unreachable.
-	_, _, err = s.Trash(ctx, gone.ID, -1)
-	require.NoError(t, err)
+	mustTrash(t, s, gone.ID, -1)
 	// Only 'gone' and 'trashed' are in the trash; empty just 'gone' by
 	// deleting it directly (EmptyTrash cutoffs are time-based).
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE id = ?`, gone.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM nodes WHERE id = ?`, gone.ID)
 
 	un, err = s.UnreachableBlobs(ctx)
 	require.NoError(t, err)
@@ -2180,12 +2084,10 @@ func TestUnreachableBlobsKeepsRenditionBuildBytesReachable(t *testing.T) {
 
 	// Remove every content-version reference so the rendition build and its
 	// artifacts are the only remaining authority for these three blobs.
-	_, err := s.db.ExecContext(t.Context(), `DELETE FROM nodes WHERE parent_id IS NOT NULL`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM nodes WHERE parent_id IS NOT NULL`)
 	orphan := fakeHash("f9")
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO blobs(hash,size,created_at) VALUES(?,1,?)`,
+	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES(?,1,?)`,
 		orphan, "2026-01-01T00:00:00.000000000Z")
-	require.NoError(t, err)
 
 	unreachable, err := s.UnreachableBlobs(t.Context())
 	require.NoError(t, err)
@@ -2204,37 +2106,30 @@ func TestDeleteBlobRows(t *testing.T) {
 	ctx := t.Context()
 	packID := pack.NewPackID()
 
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
+	mustExec(t, s.db, `INSERT INTO blobs (hash, size, created_at) VALUES (?, 1, ?)`,
 		fakeHash("a1"), "2026-01-01T00:00:00Z")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_packs(store_id,pack_id,entry_count,stored_bytes,created_at)
 		VALUES(?,?,1,32,?)`,
 		s.primaryStoreID, packID, "2026-01-01T00:00:00Z",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_pack_entries(
 			blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		) VALUES(?,?,?,?,1,1,0,0)`,
 		fakeHash("a1"), s.primaryStoreID, packID, pack.MinEntryOffset,
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,stored_size,pack_eligible
 		) VALUES(?,?,?,'packed',1,1)`,
 		fakeHash("a1"), s.primaryStoreID, "30000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO extracted_text (blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
+	mustExec(t, s.db, `INSERT INTO extracted_text (blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
 		 VALUES (?, 'plain-text', 1, 'ok', 1, 'searchable', ?)`,
 		fakeHash("a1"), "2026-01-01T00:00:00Z")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+	mustExec(t, s.db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
 		SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=?`, fakeHash("a1"))
-	require.NoError(t, err)
 
 	require.NoError(t, s.DeleteBlobRows(ctx, []string{fakeHash("a1")}))
 
@@ -2263,10 +2158,8 @@ func TestAllBlobs(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	_, err := s.CreateFile(ctx, s.RootID(), "b.txt", fakeHash("b2"), 2, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "b.txt", fakeHash("b2"), 2, "text/plain")
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
 
 	blobs, err := s.AllBlobs(ctx)
 	require.NoError(t, err)
@@ -2327,12 +2220,10 @@ func TestSelectedDerivativePurgeLeavesUnrelatedEmbeddingArtifactsForGC(t *testin
 	ctx := t.Context()
 	selected := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, "original_file", "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(ctx, selected))
-	other, err := s.CreateFile(ctx, s.RootID(), "unrelated.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "unrelated.pdf", catalogSourceHash, 20, "application/pdf")
 	unrelated := embeddingSetFixture(t.Context(), s, other.CurrentVersionID, profile.Fingerprint, "original_file", "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(ctx, unrelated))
-	_, _, err = s.ReplaceContent(ctx, other.ID, UnconditionalRev, fakeHash("fd"), 20, "application/pdf")
-	require.NoError(t, err)
+	mustReplace(t, s, other.ID, UnconditionalRev, fakeHash("fd"), 20, "application/pdf")
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{versionID}})
 	require.NoError(t, err)
 	assert.Equal(t, 1, report.RemovedEmbeddingSets)
@@ -2356,11 +2247,9 @@ func TestAllDerivativePurgeCollectsVectorsAfterVersionPrune(t *testing.T) {
 	ctx := t.Context()
 	set := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, "original_file", "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(ctx, set))
-	version, err := s.ContentVersionByID(ctx, versionID)
-	require.NoError(t, err)
-	node, _, err := s.ReplaceContent(ctx, version.NodeID, UnconditionalRev, fakeHash("fe"), 20, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{VersionIDs: []string{versionID}}, true)
+	version := mustVersion(t, s, versionID)
+	node, _ := mustReplace(t, s, version.NodeID, UnconditionalRev, fakeHash("fe"), 20, "application/pdf")
+	_, err := s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 	require.NoError(t, err)
 	require.NoError(t, s.PutCurrentRenditionRoot(ctx, CurrentRenditionRoot{
 		ID: "expired-vector-reader", Kind: RenditionRootReaderLease,
@@ -2412,10 +2301,8 @@ func TestImportedSupersededLexicalGenerationIsCollectedAfterRootRelease(t *testi
 			AttachmentID: replacementAttachment.ID, PublishedAt: "2026-08-23T13:33:00.000000000Z",
 		}, current.ID))
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	countGeneration := func(id string) int {
 		var count int
 		require.NoError(t, restored.db.QueryRowContext(t.Context(),

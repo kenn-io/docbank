@@ -41,8 +41,7 @@ func newQueryPopulationFixture(t *testing.T) queryPopulationFixture {
 	}
 	nodes := make(map[string]Node, len(files))
 	for _, file := range files {
-		node, err := s.CreateFile(ctx, s.RootID(), file.name, file.hash, 20, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), file.name, file.hash, 20, "text/plain")
 		nodes[file.key] = node
 	}
 	for key, modified := range map[string]string{
@@ -50,27 +49,21 @@ func newQueryPopulationFixture(t *testing.T) queryPopulationFixture {
 		"alpha-beta":  "2026-01-02T00:00:00.000000000Z",
 		"alpha-copy":  "2026-01-03T00:00:00.000000000Z",
 	} {
-		_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, nodes[key].ID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, nodes[key].ID)
 	}
 	seedCompiledLegacyText(t, s, nodes["mercury"], "cobalt orbit")
 	seedCompiledLegacyText(t, s, nodes["venus"], "cobalt transit")
 	seedCompiledLegacyText(t, s, nodes["replaced"], "obsolete signal")
-	replaced, _, err := s.ReplaceContent(ctx, nodes["replaced"].ID, nodes["replaced"].Revision,
+	replaced, _ := mustReplace(t, s, nodes["replaced"].ID, nodes["replaced"].Revision,
 		fakeHash("population-new"), 21, "text/plain")
-	require.NoError(t, err)
 	nodes["replaced"] = replaced
 
-	outer, err := s.CreateTag(ctx, "outer")
-	require.NoError(t, err)
-	keep, err := s.CreateTag(ctx, "keep")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, outer.ID, nodes["alpha-beta"].ID, nodes["alpha-beta"].Revision)
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, keep.ID, nodes["alpha-copy"].ID, nodes["alpha-copy"].Revision)
-	require.NoError(t, err)
+	outer := mustTag(t, s, "outer")
+	keep := mustTag(t, s, "keep")
+	mustAssignTag(t, s, outer.ID, nodes["alpha-beta"].ID, nodes["alpha-beta"].Revision)
+	mustAssignTag(t, s, keep.ID, nodes["alpha-copy"].ID, nodes["alpha-copy"].Revision)
 
-	_, err = s.CreateSavedQuery(ctx, "Collapsed alpha", "", SavedQueryKindQuery,
+	_, err := s.CreateSavedQuery(ctx, "Collapsed alpha", "", SavedQueryKindQuery,
 		[]byte(`{"syntax":"advanced","text":"name:alpha","filters":{"has_duplicates":true,"collapse_duplicates":true}}`))
 	require.NoError(t, err)
 	_, err = s.CreateSavedQuery(ctx, "Named alpha", "", SavedQueryKindQuery,
@@ -209,15 +202,12 @@ func TestQueryPopulationSavedCollapseUsesOnlyLiveCurrentVersions(t *testing.T) {
 	t.Parallel()
 	t.Run("replacement", func(t *testing.T) {
 		fixture := newQueryPopulationFixture(t)
-		original, err := fixture.store.NodeByID(t.Context(), fixture.nodes["alpha-beta"].ID)
-		require.NoError(t, err)
-		replaced, _, err := fixture.store.ReplaceContent(t.Context(), original.ID, original.Revision,
+		original := mustNode(t, fixture.store, fixture.nodes["alpha-beta"].ID)
+		replaced, _ := mustReplace(t, fixture.store, original.ID, original.Revision,
 			fakeHash("population-alpha-replacement"), 20, "text/plain")
-		require.NoError(t, err)
 		fixture.nodes["alpha-beta"] = replaced
-		_, err = fixture.store.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
+		mustExec(t, fixture.store.db, `UPDATE nodes SET modified_at=? WHERE id=?`,
 			"2025-12-31T00:00:00.000000000Z", replaced.ID)
-		require.NoError(t, err)
 
 		members := fixture.MatchedPopulation(t, queryPopulationQuery(t,
 			`saved:"Collapsed alpha"`, query.Filters{}), CoverageSelection{}, "")
@@ -226,13 +216,10 @@ func TestQueryPopulationSavedCollapseUsesOnlyLiveCurrentVersions(t *testing.T) {
 
 	t.Run("trash", func(t *testing.T) {
 		fixture := newQueryPopulationFixture(t)
-		first, err := fixture.store.NodeByID(t.Context(), fixture.nodes["alpha-beta"].ID)
-		require.NoError(t, err)
-		_, _, err = fixture.store.Trash(t.Context(), first.ID, first.Revision)
-		require.NoError(t, err)
-		_, err = fixture.store.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=? WHERE id=?`,
+		first := mustNode(t, fixture.store, fixture.nodes["alpha-beta"].ID)
+		mustTrash(t, fixture.store, first.ID, first.Revision)
+		mustExec(t, fixture.store.db, `UPDATE nodes SET modified_at=? WHERE id=?`,
 			"2025-12-31T00:00:00.000000000Z", first.ID)
-		require.NoError(t, err)
 
 		members := fixture.MatchedPopulation(t, queryPopulationQuery(t,
 			`saved:"Collapsed alpha"`, query.Filters{}), CoverageSelection{}, "")

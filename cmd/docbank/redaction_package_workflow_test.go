@@ -69,10 +69,8 @@ func qualifyRecipientPackage(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), cfg.Bytes(), 0600))
 	stop := startServe(t)
 	waitForDaemon(t, home)
-	out, err := runCLI(t, "bates", "namespaces", "--create", "--prefix", "CASE", "--padding", "6", "--json")
-	require.NoError(t, err)
-	var ns api.BatesNamespace
-	require.NoError(t, json.Unmarshal([]byte(out), &ns))
+	out := mustCLI(t, "bates", "namespaces", "--create", "--prefix", "CASE", "--padding", "6", "--json")
+	ns := decodeJSON[api.BatesNamespace](t, out)
 	root := t.TempDir()
 	selection := daemonconn.RecipientSelection{Contract: "native-pdf-recipient-selection/v1"}
 	var expectedPDFs, expectedTexts [][]byte
@@ -106,14 +104,10 @@ func qualifyRecipientPackage(t *testing.T) {
 			waitForDaemon(t, home)
 		}
 		start := []string{"101", "200"}[i]
-		out, err = runCLI(t, "redaction", "reserve", f.preparation, f.masks, f.review, "--namespace", ns.NamespaceID, "--start", start, "--retain-original", "--json")
-		require.NoError(t, err, out)
-		var allocation processing.NumberedReservation
-		require.NoError(t, json.Unmarshal([]byte(out), &allocation))
+		allocation := cliJSON[processing.NumberedReservation](t, "redaction", "reserve", f.preparation, f.masks, f.review, "--namespace", ns.NamespaceID, "--start", start, "--retain-original", "--json")
 		lastSnapshot = allocation.SnapshotID.String()
 		archive := filepath.Join(f.dir, "delivery.zip")
-		out, err = runCLI(t, "redaction", "render", f.preparation, f.masks, f.review, archive, "--allocation", allocation.AllocationID.String(), "--json")
-		require.NoError(t, err, out)
+		mustCLI(t, "redaction", "render", f.preparation, f.masks, f.review, archive, "--allocation", allocation.AllocationID.String(), "--json")
 		files, _ := readNativeRedactionZIP(t, archive)
 		expectedPDFs = append(expectedPDFs, files["redacted.pdf"])
 		expectedTexts = append(expectedTexts, files["redacted.txt"])
@@ -127,8 +121,7 @@ func qualifyRecipientPackage(t *testing.T) {
 	slices.Reverse(expectedPDFs)
 	slices.Reverse(expectedTexts)
 	for _, args := range [][]string{{"rm", "/redaction/source-0.pdf"}, {"rm", "/redaction/source-1.pdf"}, {"trash", "empty", "--run"}, {"gc", "--run"}} {
-		_, err = runCLI(t, args...)
-		require.NoError(t, err)
+		mustCLI(t, args...)
 	}
 
 	stop()
@@ -147,16 +140,12 @@ func qualifyRecipientPackage(t *testing.T) {
 	selectionPath := filepath.Join(root, "selection.json")
 	require.NoError(t, os.WriteFile(selectionPath, encoded, 0600))
 	destination := filepath.Join(root, "recipient.zip")
-	before, err := runCLI(t, "bates", "export", "history", "--json")
-	require.NoError(t, err)
+	before := mustCLI(t, "bates", "export", "history", "--json")
 	started := time.Now()
-	out, err = runCLI(t, "redaction", "package", selectionPath, destination, "--json")
-	require.NoError(t, err, out)
-	after, err := runCLI(t, "bates", "export", "history", "--json")
-	require.NoError(t, err)
+	out = mustCLI(t, "redaction", "package", selectionPath, destination, "--json")
+	after := mustCLI(t, "bates", "export", "history", "--json")
 	require.Equal(t, before, after)
-	var result recipientPackageResult
-	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	result := decodeJSON[recipientPackageResult](t, out)
 	require.Equal(t, "masks_text_and_numbers", result.Verification)
 	require.Equal(t, 3, result.Receipt.PageCount)
 	data, err := os.ReadFile(destination)
@@ -190,8 +179,7 @@ func qualifyRecipientPackage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, redactionPDFHash(data), delivered.SHA256)
 	require.Equal(t, int64(len(data)), delivered.Size)
-	after, err = runCLI(t, "bates", "export", "history", "--json")
-	require.NoError(t, err)
+	after = mustCLI(t, "bates", "export", "history", "--json")
 	require.Equal(t, before, after)
 	agent.call(t, "get_bates_export", map[string]any{"allocation_id": selection.Documents[0].AllocationID})
 	agent.stop(t)
@@ -219,28 +207,18 @@ func qualifyRecipientPackage(t *testing.T) {
 	stop = startServe(t)
 	waitForDaemon(t, fresh)
 
-	out, err = runCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1", "--encoding", "utf-8", "--map", filepath.Join(root, "mapping.json"), "--json")
-	require.NoError(t, err, out)
-	var pre api.PackagePreflight
-	require.NoError(t, json.Unmarshal([]byte(out), &pre))
+	out = mustCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1", "--encoding", "utf-8", "--map", filepath.Join(root, "mapping.json"), "--json")
+	pre := decodeJSON[api.PackagePreflight](t, out)
 	require.False(t, pre.Blocking, out)
 	require.Equal(t, 2, pre.Records)
-	out, err = runCLI(t, "package", "import", pre.PreflightID, "--name", "recipient", "--index-supplied-text", "--json")
-	require.NoError(t, err, out)
-	var job api.PackageImportJob
-	require.NoError(t, json.Unmarshal([]byte(out), &job))
+	job := cliJSON[api.PackageImportJob](t, "package", "import", pre.PreflightID, "--name", "recipient", "--index-supplied-text", "--json")
 	settleDaemon(t)
-	out, err = runCLI(t, "package", "import", "status", job.OperationID, "--json")
-	require.NoError(t, err, out)
+	out = mustCLI(t, "package", "import", "status", job.OperationID, "--json")
 	require.NoError(t, json.Unmarshal([]byte(out), &job))
 	require.Equal(t, "complete", job.State, out)
-	out, err = runCLI(t, "package", "members", job.PackageID, "--json")
-	require.NoError(t, err, out)
-	var members api.PackageMemberPage
-	require.NoError(t, json.Unmarshal([]byte(out), &members))
+	members := cliJSON[api.PackageMemberPage](t, "package", "members", job.PackageID, "--json")
 	require.Len(t, members.Items, 2)
-	recipient, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	recipient := daemonClient(t)
 	for i, member := range members.Items {
 		require.Equal(t, redactionPDFHash(expectedPDFs[i]), member.BlobSHA256)
 		roles := map[string]bool{}
@@ -266,11 +244,9 @@ func qualifyRecipientPackage(t *testing.T) {
 	}
 	require.NoError(t, recipient.Close())
 	for _, label := range []string{"CASE000101", "CASE000102", "CASE000200"} {
-		out, err = runCLI(t, "labels", "lookup", label, "--package", job.PackageID, "--json")
-		require.NoError(t, err, out)
+		out = mustCLI(t, "labels", "lookup", label, "--package", job.PackageID, "--json")
 		require.Contains(t, out, label)
-		var matches api.PackageLabelCandidatePage
-		require.NoError(t, json.Unmarshal([]byte(out), &matches))
+		matches := decodeJSON[api.PackageLabelCandidatePage](t, out)
 		sets := map[string]bool{}
 		for _, m := range matches.Items {
 			require.Equal(t, "received", m.Provenance)
@@ -286,10 +262,7 @@ func qualifyRecipientPackage(t *testing.T) {
 		require.True(t, sets["received"])
 		require.True(t, sets[ns.NamespaceID], "all three fixture labels are range endpoints")
 	}
-	out, err = runCLI(t, "bates", "namespaces", "--json")
-	require.NoError(t, err)
-	var namespaces api.BatesNamespacePage
-	require.NoError(t, json.Unmarshal([]byte(out), &namespaces))
+	namespaces := cliJSON[api.BatesNamespacePage](t, "bates", "namespaces", "--json")
 	require.Empty(t, namespaces.Items)
 	stop()
 }
@@ -428,13 +401,8 @@ func seedRecipientV2Reservation(t *testing.T, home string, namespace api.BatesNa
 func recipientStampedFixture(t *testing.T, snapshot, namespace string) string {
 	t.Helper()
 	recipe := filepath.Join(t.TempDir(), "stamp.json")
-	out, err := runCLI(t, "bates", "plan", snapshot, "--namespace", namespace, "--start-at", "500", "--recipe-out", recipe, "--json")
-	require.NoError(t, err, out)
-	out, err = runCLI(t, "bates", "reserve", snapshot, "--recipe", recipe, "--operation-id", uuid.New().String(), "--json")
-	require.NoError(t, err, out)
-	var allocation api.BatesAllocation
-	require.NoError(t, json.Unmarshal([]byte(out), &allocation))
-	out, err = runCLI(t, "bates", "export", "run", allocation.AllocationID, "--recipe", recipe, "--json")
-	require.NoError(t, err, out)
+	mustCLI(t, "bates", "plan", snapshot, "--namespace", namespace, "--start-at", "500", "--recipe-out", recipe, "--json")
+	allocation := cliJSON[api.BatesAllocation](t, "bates", "reserve", snapshot, "--recipe", recipe, "--operation-id", uuid.New().String(), "--json")
+	mustCLI(t, "bates", "export", "run", allocation.AllocationID, "--recipe", recipe, "--json")
 	return allocation.AllocationID
 }

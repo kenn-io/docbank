@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/redactiontest"
 )
 
@@ -65,8 +65,7 @@ func TestNativeGeometryPipelineControlIdentities(t *testing.T) {
 	}
 	require.Len(t, prep.Frames, len(wantFrames))
 	for i, frame := range prep.Frames {
-		_, digest, err := document.MarshalPageFrameV1(frame)
-		require.NoError(t, err)
+		digest := mustFrameJSON(t, frame)
 		require.Equal(t, wantFrames[i], digest, "page %d", i+1)
 	}
 	require.Equal(t, "92084e9a003f9fd40cd95946a0d38c7dd2d9e80a90dd9a76bac0feee0e1a7cde", prep.EvidenceSHA256)
@@ -105,26 +104,22 @@ func TestNativeGeometryPipeline(t *testing.T) {
 						Span: &redaction.Span{Start: page.Span.Start, End: page.Span.Start + 6}},
 				})
 			}
-			plan, err := redaction.Resolve(prep.Map, "redact_selected", decisions, recipe)
-			require.NoError(t, err)
+			plan := mustResolve(t, prep.Map, decisions, recipe)
 			text, err := redaction.Text(plan)
 			require.NoError(t, err)
 			require.Equal(t, strings.Repeat("[REDACTED] KEEP\f", 4), string(text))
-			engine, err := NewPDFium(recipe)
-			require.NoError(t, err)
+			engine := mustPDFium(t, recipe)
 			defer func() { require.NoError(t, engine.Close()) }()
 			artifacts := []PageArtifact{}
 			for _, page := range plan.Pages {
-				raster, err := engine.Render(t.Context(), input, page, recipe)
-				require.NoError(t, err)
+				raster := mustRender(t, engine, input, page, recipe)
 				boxes := []redaction.Box{}
 				for _, b := range plan.RedactBoxes {
 					if b.Page == page.Number {
 						boxes = append(boxes, b)
 					}
 				}
-				burned, err := Burn(raster, boxes, recipe)
-				require.NoError(t, err)
+				burned := mustBurn(t, raster, boxes, recipe)
 				// These source-pixel windows are independent of map atoms and resolved masks.
 				// They enclose Helvetica SECRET and KEEP at (72,72), rotated with the page.
 				regions := [][4]image.Rectangle{
@@ -173,11 +168,9 @@ func TestNativeGeometryPipeline(t *testing.T) {
 				require.NoError(t, png.Encode(&encoded, burned.Pixels))
 				pngData := encoded.Bytes()
 				layout := redaction.PageLayout{Source: page, Output: page}
-				lb, err := canonical.Marshal(layout)
-				require.NoError(t, err)
+				lb := mustCanonical(t, layout)
 				endorsements := []redaction.Endorsement{}
-				eb, err := canonical.Marshal(endorsements)
-				require.NoError(t, err)
+				eb := mustCanonical(t, endorsements)
 				runs := []redaction.Run{}
 				for _, run := range plan.Runs {
 					if run.Page == page.Number {

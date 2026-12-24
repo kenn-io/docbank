@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -18,8 +19,7 @@ func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
 	for _, view := range []string{"packages", "members", "labels"} {
 		t.Run(view, func(t *testing.T) {
 			backend := newFakeBackend()
-			model, err := New(t.Context(), backend)
-			require.NoError(t, err)
+			model := newTestModel(t, backend)
 			model.width, model.height, model.packagesOpen = 120, 24, true
 			pkg := api.PackageSummary{PackageID: "11111111-1111-4111-8111-111111111111", PackageName: "synthetic", SnapshotID: "22222222-2222-4222-8222-222222222222"}
 			model.packages = []api.PackageSummary{pkg}
@@ -65,8 +65,7 @@ func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
 			case packageLabelLoadedMsg:
 				backend.packageLabels = page.page
 			}
-			model, cmd = updateModel(t, model, key('r'))
-			model = runModelCommand(t, model, cmd)
+			model = updateAndRun(t, model, key('r'))
 			assert.Empty(t, backend.packagesAfter)
 			assert.Zero(t, backend.packageMembersAfter)
 			assert.Empty(t, backend.packageLabelsCursor)
@@ -92,8 +91,7 @@ func TestTUIPackageViewsReplaceNextPageAndRefreshFirst(t *testing.T) {
 }
 
 func TestTUIPackageLabelsScrollWithoutChangingSelectedPackage(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height, model.packagesOpen = 120, 20, true
 	model.packages = []api.PackageSummary{{PackageName: "selected"}, {PackageName: "other"}}
 	var matches []store.PackageLabelRow
@@ -117,8 +115,7 @@ func TestTUIPackageLabelsScrollWithoutChangingSelectedPackage(t *testing.T) {
 func TestTUIPackageLabelReplyCannotReopenClosedLookup(t *testing.T) {
 	backend := newFakeBackend()
 	backend.packageLabels = api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{Label: "EXT000001"}}, NextCursor: "more"}
-	model, err := New(t.Context(), backend)
-	require.NoError(t, err)
+	model := newTestModel(t, backend)
 	model.packagesOpen = true
 	model.packages = []api.PackageSummary{{PackageID: "11111111-1111-4111-8111-111111111111"}}
 	model, _ = updateModel(t, model, key('l'))
@@ -165,9 +162,19 @@ func TestTUIPackagesLabelLookupStaysScopedToSelectedPackage(t *testing.T) {
 	assert.Contains(t, view, "received")
 }
 
-func TestTUIPackagesScreenReportsTruncatedPagesAndHelp(t *testing.T) {
+func TestTUIPackageLabelMatchKeepsPageOnScreen(t *testing.T) {
 	model, err := New(t.Context(), newFakeBackend())
 	require.NoError(t, err)
+	model.width, model.height, model.packagesOpen = 80, 24, true
+	model.packageLabel = "ACME000002"
+	model.packageLabelMatches = []store.PackageLabelRow{{Label: "ACME000002",
+		LabelSet: "11111111-1111-4111-8111-111111111111", Provenance: "assigned", PageState: "verified", PageNumber: 2}}
+
+	assert.Regexp(t, `"11111111-1111-\S*… +assigned +2 *\n`, ansi.Strip(model.renderPackages(4)))
+}
+
+func TestTUIPackagesScreenReportsTruncatedPagesAndHelp(t *testing.T) {
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height = 120, 32
 	model.packagesOpen = true
 	updated, _ := model.Update(packagesLoadedMsg{requestID: model.packagesRequestID,
@@ -182,8 +189,7 @@ func TestTUIPackagesScreenReportsTruncatedPagesAndHelp(t *testing.T) {
 }
 
 func TestTUIPackagesScreenDropsStaleRequestIDs(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.packagesOpen, model.packagesRequestID = true, 7
 
 	updated, _ := model.Update(packagesLoadedMsg{requestID: 6, page: api.PackagePage{Items: []api.PackageSummary{{PackageName: "stale"}}}})
@@ -199,8 +205,7 @@ func TestTUIPackagesScreenDropsStaleRequestIDs(t *testing.T) {
 }
 
 func TestTUIPackagesScreenRendersReceivedAndProducedCounters(t *testing.T) {
-	model, err := New(t.Context(), newFakeBackend())
-	require.NoError(t, err)
+	model := newTestModel(t, newFakeBackend())
 	model.width, model.height = 96, 28
 	model.packagesOpen = true
 	model.packages = []api.PackageSummary{
@@ -222,8 +227,7 @@ func TestTUIPackageViewsEscapeDisplayText(t *testing.T) {
 	const escaped = `"résumé\x1b[31m\x1b]8;;https://example.invalid\aOPEN\x1b]8;;\a\r\b\u009b"`
 	for _, field := range []string{"package name", "package heading", "member name", "label", "label set"} {
 		t.Run(field, func(t *testing.T) {
-			model, err := New(t.Context(), newFakeBackend())
-			require.NoError(t, err)
+			model := newTestModel(t, newFakeBackend())
 			model.width, model.height, model.packagesOpen = 240, 24, true
 			model.packages = []api.PackageSummary{{PackageName: "synthetic", Direction: "received", State: "complete"}}
 			switch field {

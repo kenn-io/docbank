@@ -3,7 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
+
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +26,8 @@ func BenchmarkPeopleRecentAtVaultScale(b *testing.B) {
 		{name: "1000-people-100000-photos", people: 1000, photos: 100000},
 		{name: "1000-people-100000-photos-hidden-locked", people: 1000, photos: 100000, hidden: true},
 		{name: "3000-people-40000-photos", people: 3000, photos: 40000},
+		// Nearly everyone is depicted, each in only two or three photos.
+		{name: "50000-people-40000-photos", people: 50000, photos: 40000},
 		{name: "5000-people", people: 5000},
 		{name: "50000-people-mail-heavy", people: 50000, contacts: 10000},
 		{name: "100000-people", people: 100000},
@@ -40,9 +42,7 @@ func benchmarkPeopleRecent(b *testing.B, people, contacts, photos int, hidden bo
 	b.Helper()
 	const evidencePeople, photosPerPerson = 100, 250
 	const heavyPeople, heavyPhotos = 8, 300
-	s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-	require.NoError(b, err)
-	b.Cleanup(func() { require.NoError(b, s.Close()) })
+	s := newTestStore(b)
 	ctx := b.Context()
 	photoCount := heavyPhotos
 	if photos > 0 {

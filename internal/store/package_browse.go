@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/pdfstamp"
 )
 
 type packageLabelCursor struct {
@@ -65,6 +67,55 @@ func (s *Store) PackageMembers(ctx context.Context, packageID string, afterOrdin
 	return members, tx.Commit()
 }
 
+// PackageCommittedReceipt identifies the version retained for a sender row.
+type PackageCommittedReceipt struct {
+	PackageID        string `json:"package_id" format:"uuid"`
+	RowID            string `json:"row_id" pattern:"^[0-9a-f]{64}$"`
+	LoadFile         string `json:"load_file"`
+	RowOrdinal       int    `json:"row_ordinal" minimum:"1"`
+	ContentVersionID string `json:"content_version_id" format:"uuid"`
+}
+
+// PackageCommittedReceipts pages committed rows by record key, independently
+// of whether the import published a snapshot.
+func (s *Store) PackageCommittedReceipts(ctx context.Context, packageID, afterRowID string, limit int) ([]PackageCommittedReceipt, error) {
+	if validateUUIDv4(packageID) != nil || afterRowID != "" && !canonical.IsSHA256Hex(afterRowID) || limit < 1 || limit > 250 {
+		return nil, ErrPackageConflict
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var exists bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM packages WHERE package_id=$1)`, packageID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.record_key,p.load_file,p.row_ordinal,r.content_version_id
+		FROM package_import_receipts r JOIN package_records p ON p.package_id=r.package_id AND p.row_id=r.record_key
+		WHERE r.package_id=$1 AND r.state='committed' AND r.record_key>$2
+		ORDER BY r.record_key LIMIT $3`, packageID, afterRowID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]PackageCommittedReceipt, 0)
+	for rows.Next() {
+		item := PackageCommittedReceipt{PackageID: packageID}
+		if err := rows.Scan(&item.RowID, &item.LoadFile, &item.RowOrdinal, &item.ContentVersionID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	return items, tx.Commit()
+}
+
 // PackageRecordRowIDs maps each occurrence on one member page to its retained
 // row key. Occurrences without a retained row are absent from the result.
 func (s *Store) PackageRecordRowIDs(ctx context.Context, packageID string, occurrenceIDs []string) (map[string]string, error) {
@@ -97,6 +148,21 @@ func (s *Store) PackageRecordRowIDs(ctx context.Context, packageID string, occur
 		result[occurrenceID] = rowID
 	}
 	return result, rows.Err()
+}
+
+// PackageSourcePath returns the path recorded at package import for this version,
+// or an empty string if the version didn't come from a package.
+func (s *Store) PackageSourcePath(ctx context.Context, versionID string) (string, error) {
+	var original string
+	err := s.db.QueryRowContext(ctx, `SELECT p.original_path
+		FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
+		JOIN ingests i ON i.id=p.ingest_id AND i.source_kind='package:loadfile'
+		WHERE b.content_version_id=$1
+		ORDER BY p.identity LIMIT 1`, versionID).Scan(&original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return original, err
 }
 
 // PackageRecordByOccurrence resolves the opaque record key used by package
@@ -211,7 +277,7 @@ func (s *Store) PackageTimelineInputs(ctx context.Context, packageID, afterRowID
 // PackageLabelCandidates returns a bounded stable page without collapsing
 // reused sender labels. The opaque cursor is safe to pass directly to an API.
 func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, labelSet, provenance, after string, limit int) ([]PackageLabelRow, string, error) {
-	if label == "" || len(label) > MaxPackageLabelBytes || packageID != "" && validateUUIDv4(packageID) != nil ||
+	if label == "" || len(label) > pdfstamp.MaxLabelChars || packageID != "" && validateUUIDv4(packageID) != nil ||
 		labelSet != "" && len(labelSet) > 256 ||
 		provenance != "" && !slices.Contains([]string{packageDirectionReceived, "assigned"}, provenance) ||
 		limit < 1 || limit > 250 {
@@ -224,21 +290,41 @@ func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, la
 			return nil, "", ErrPackageConflict
 		}
 		cursor, err = canonical.Decode[packageLabelCursor](raw)
-		if err != nil || validateUUIDv4(cursor.PackageID) != nil || cursor.OccurrenceID == "" ||
+		if err != nil || cursor.PackageID != "" && validateUUIDv4(cursor.PackageID) != nil || cursor.OccurrenceID == "" ||
 			cursor.Label != label || cursor.FilterPackageID != packageID ||
 			cursor.FilterLabelSet != labelSet || cursor.FilterProvenance != provenance {
 			return nil, "", ErrPackageConflict
 		}
 	}
+	// PostgreSQL text cannot hold NUL, but imported labels can. Stamps are printable ASCII.
+	stampLabel := label
+	if strings.ContainsRune(label, '\x00') {
+		stampLabel = ""
+	}
+	// Published pages carry their own labels, even for packages imported before
+	// stamping. Use the namespace as the label set and the source document's page.
+	pg := s.postgresSchema != ""
 	rows, err := s.db.QueryContext(ctx, `SELECT package_id,provenance,label_set,label,
 		occurrence_id,content_version_id,COALESCE(artifact_id,''),COALESCE(page_number,0),page_state,endpoint
-		FROM package_labels WHERE label=$1 AND ($2='' OR package_id=$3) AND ($4 OR label_set=$5)
-		AND ($6='' OR provenance=$7) AND ($8='' OR (package_id,provenance,label_set,occurrence_id,
-		COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint)>($9,$10,$11,$12,$13,$14,$15))
+		FROM (
+			SELECT package_id,provenance,label_set,label,occurrence_id,content_version_id,artifact_id,page_number,page_state,endpoint
+			FROM package_labels WHERE label=$1
+			UNION ALL
+			SELECT COALESCE(p.package_id,''),'assigned',`+storedStringSQL(pg, "l.namespace_id")+`,`+storedStringSQL(pg, "ap.label")+`,
+				ap.occurrence_id,sm.content_version_id,`+storedStringSQL(pg, "a.artifact_id")+`,ap.source_page,'verified','page'
+			FROM bates_artifact_pages ap JOIN bates_artifacts a USING(artifact_id)
+			JOIN bates_allocations l USING(allocation_id)
+			LEFT JOIN packages p ON p.snapshot_id=l.snapshot_id
+			JOIN collection_snapshot_members sm ON sm.snapshot_id=l.snapshot_id AND sm.occurrence_id=ap.occurrence_id
+			WHERE ap.label=$2
+		) labels WHERE ($3='' OR package_id=$4) AND ($5 OR label_set=$6)
+		AND ($7='' OR provenance=$8)
+		AND ($9='' OR (package_id,provenance,label_set,occurrence_id,
+		COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint)>($10,$11,$12,$13,$14,$15,$16))
 		ORDER BY package_id,provenance,label_set,occurrence_id,COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint
-		LIMIT $16`, storedString(s.postgresSchema != "", label), packageID, packageID, labelSet == "", storedString(s.postgresSchema != "", labelSet), provenance, provenance,
-		after, cursor.PackageID, cursor.Provenance, storedString(s.postgresSchema != "", cursor.LabelSet), storedString(s.postgresSchema != "", cursor.OccurrenceID),
-		storedString(s.postgresSchema != "", cursor.ArtifactID), cursor.PageNumber, cursor.Endpoint, limit+1)
+		LIMIT $17`, storedString(pg, label), stampLabel, packageID, packageID, labelSet == "", storedString(pg, labelSet), provenance, provenance,
+		after, cursor.PackageID, cursor.Provenance, storedString(pg, cursor.LabelSet), storedString(pg, cursor.OccurrenceID),
+		storedString(pg, cursor.ArtifactID), cursor.PageNumber, cursor.Endpoint, limit+1)
 	if err != nil {
 		return nil, "", err
 	}

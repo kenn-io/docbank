@@ -1,9 +1,14 @@
 package store
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -267,4 +272,49 @@ func TestCacheRevisionKeepsEarlierDateChoices(t *testing.T) {
 		}
 	}
 	cache.InvalidateAll()
+}
+
+func TestFallbackLeftOutWarningNamesTermWhenDatesDiffer(t *testing.T) {
+	t.Parallel()
+	const want = "2 matching documents weren't counted for at least one term. They have no usable creation dates, and they were added to Docbank outside that term's date range."
+	if got := fallbackLeftOutWarning(2, false); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
+	t.Parallel()
+	budget := report.NewBudget(16 << 20)
+	defer func() { _ = budget.Close() }()
+	cache := NewReportCache(time.Now, budget)
+	defer cache.InvalidateAll()
+	request := testRequest()
+	request.Terms[0].Dates = report.DateRange{Start: "2023-01-01", End: "2023-12-31"}
+	summary, err := cache.Create(t.Context(), "owner", cacheFixture(time.Now(), new(int)), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const warning = "1 matching document wasn't counted. It has no usable creation date, and it was added to Docbank outside the date range."
+	if summary.Counts[0].Hits != 0 || !slices.Contains(summary.Coverage.Warnings, warning) {
+		t.Fatalf("counts=%+v warnings=%v", summary.Counts, summary.Coverage.Warnings)
+	}
+
+	packet := readReleasePacket(t, cache, summary.ID)
+	archive, err := zip.NewReader(bytes.NewReader(packet), int64(len(packet)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := fs.ReadFile(archive, "manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Coverage report.Coverage `json:"coverage"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(manifest.Coverage.Warnings, warning) {
+		t.Fatalf("manifest warnings=%v", manifest.Coverage.Warnings)
+	}
 }

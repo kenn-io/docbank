@@ -8,9 +8,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
+func sealedMailboxContainer(t *testing.T, s *Store) MailboxContainerRequest {
+	t.Helper()
 	ctx := t.Context()
 	f := newEmailFixture(t, s, "source.eml")
 	source, err := emailVersion(ctx, s.db, f.publication.ContentVersionID)
@@ -21,6 +20,14 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
 	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
 	require.NoError(t, err)
+	return c
+}
+
+func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	c := sealedMailboxContainer(t, s)
 	for _, item := range []struct{ id, started string }{
 		{"oldest", "2026-01-01T00:00:00.000000000Z"},
 		{"newer-b", "2026-02-01T00:00:00.000000000Z"},
@@ -39,7 +46,7 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 	}
 	other := c
 	other.ID, other.Owner = "other-source", "another-owner"
-	_, err = s.BeginMailboxContainer(ctx, other)
+	_, err := s.BeginMailboxContainer(ctx, other)
 	require.NoError(t, err)
 	require.NoError(t, s.PutMailboxChunk(ctx, other.Owner, other.ID, MailboxChunk{SHA256: other.SHA256, Size: other.Size}))
 	_, err = s.SealMailboxContainer(ctx, other.Owner, other.ID, other.SHA256, other.Size)
@@ -51,8 +58,7 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 	require.NoError(t, err)
 	// Page order must not depend on SQLite's traversal of the selected-row join.
 	s.db.SetMaxOpenConns(1)
-	_, err = s.db.ExecContext(ctx, `PRAGMA reverse_unordered_selects=ON`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `PRAGMA reverse_unordered_selects=ON`)
 	first, err := s.MailboxJobs(ctx, c.Owner, "", 1)
 	require.NoError(t, err)
 	require.Len(t, first, 1)
@@ -91,8 +97,7 @@ func TestMailboxJobsNewestFirstWithStablePages(t *testing.T) {
 			if tc.name == "oversized" {
 				args = append(args, strings.Repeat(" ", 128<<10))
 			}
-			_, err = s.db.ExecContext(ctx, `UPDATE mailbox_jobs SET job_json=`+tc.update+` WHERE id='oldest'`, args...)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=`+tc.update+` WHERE id='oldest'`, args...)
 			t.Cleanup(func() {
 				_, err := s.db.ExecContext(ctx, `UPDATE mailbox_jobs SET job_json=? WHERE id='oldest'`, original)
 				require.NoError(t, err)

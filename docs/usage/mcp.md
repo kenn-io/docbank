@@ -348,11 +348,11 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
 | `get_text_outline` | Reads the headings and whole-section bounds of [retained text](#read-complete-retained-sections). |
 | `read_text_section` | Reads an exact page of a retained section, with explicit completion. |
-| `resolve_rendition` | Finds compatible Markdown for each visible match. |
+| `resolve_rendition` | Finds compatible Markdown for each visible match. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `read_rendition_text` | Reads the exact vault/node/version/attachment tuple described under [Resources](#resources-and-rendition-windows). |
-| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. |
+| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_processing_status` | Reads one stable 64-hex-character job identity. A response contains at most 64 embedding job IDs. |
-| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. |
+| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_package_import` | Reads durable progress for one import operation UUID. |
 | `get_package_preflight` | Reads one retained preflight by its exact identity. |
 | `list_package_preflight_diagnostics` | Pages through bounded diagnostics for a retained preflight. |
@@ -365,7 +365,11 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_package` | Reads one package and its retained source authority. |
 | `list_package_members` | Pages through a package's immutable document occurrences. |
 | `get_package_record` | Reads one immutable sender row by its package-scoped record key. |
-| `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
+| `lookup_bates_label` | Finds bounded matches for an exact received or assigned label. A match may have no package. |
+| `list_bates_namespaces` | Pages through Bates label namespaces (a prefix, suffix, and number width). Limit defaults to 100 and is capped at 250; pass `next_cursor` as `cursor` to continue. |
+| `preview_bates_stamp` | Shows the labels one sealed snapshot would get from `namespace_id` and `start_at`, up to 250 pages. Reserves and stamps nothing. |
+| `get_bates_allocation` | Reads one reserved or committed number range and its page labels by `allocation_id`. |
+| `list_bates_exports` | Pages through verified Bates PDF receipts. Limit defaults to 100 and is capped at 250; pass `next_after` as `after` to continue. |
 | `get_photo_faces` | Reads up to 100 face boxes and depicted-person assertions per page, plus canonical `people` with `person_id`, `display_name`, and `state` for that page. Pages shrink together to fit the response byte limit. Pass `next_offset` as `offset` to continue. |
 | `get_photo_asset` | Reads one photo asset by asset UUID or positive node ID. Returns the selected display source, `total_files`, `file_offset`, and a page of complete file decisions. Pass `next_file_offset` as `file_offset` to continue. Pages are live; restart if the asset revision or a member's file revision changes. |
 
@@ -390,6 +394,16 @@ Starting the server with `--allow-kata-writes` adds this write tool:
 | Tool | Contract and important bounds |
 | --- | --- |
 | `cite_kata_evidence` | Quotes up to 1,000 Unicode code points from a verified document passage into a new or existing [Kata issue](kata-evidence.md). |
+
+Starting the server with `--allow-package-writes` adds these write tools, along
+with the [package write tools](#optional-package-writes):
+
+| Tool | Contract and important bounds |
+| --- | --- |
+| `ensure_bates_namespace` | Creates or finds the namespace with an exact `prefix`, `padding`, and optional `suffix`. |
+| `reserve_bates_range` | Reserves one number range for a sealed snapshot and reviewed recipe without stamping files. Reuse `operation_id` to retry. |
+| `publish_bates_export` | Publishes one verified Bates PDF from a reserved `allocation_id` and the same recipe, up to 250 pages. |
+| `export_load_file_package` | Writes one verified load-file package from a `snapshot_id` to `destination_path` on the MCP host. `overwrite` must be stated. |
 
 Starting the server with `--allow-photo-edits` adds these write tools:
 
@@ -591,9 +605,10 @@ The tool uses lexical search, so it needs no embedding provider. It rejects
 
 `find_conflicts` compares money in the same currency, percentages written as `%`
 or `percent`, and durations in the same unit from minutes through years.
-Sentences must match exactly after lowercasing, collapsing whitespace, and
-masking the figure and its unit, and each sentence must contain exactly one
-figure. A second figure, including a date, makes the sentence ambiguous. The
+Percentages keep their sign, so `-7%` conflicts with `7%`; `±` percentages and
+signed money or durations are not compared. Sentences must match exactly after
+lowercasing, collapsing whitespace, and masking the figure and its unit, and
+each sentence must contain exactly one figure. A second figure, including a date, makes the sentence ambiguous. The
 text outside the figure and its unit must contain at least one letter. Headings,
 titles, and neighbouring paragraphs sit outside the match, so sentences that
 differ only in that context can appear as conflicts to inspect. List items

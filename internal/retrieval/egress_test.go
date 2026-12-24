@@ -63,8 +63,7 @@ func TestProviderStagesHoldConsentThroughExecution(t *testing.T) {
 						config.Reranking = RerankingConfig{Enabled: true, Profile: RerankingProfile{ID: "reranking", MaxCandidates: 1},
 							Provider: provider, Authorizer: authorizer, Deadline: time.Second, FailurePolicy: ProviderFailureFailClosed}
 					}
-					searcher, err := NewSearcher(config)
-					require.NoError(t, err)
+					searcher := mustSearcher(t, config)
 					done := make(chan error, 1)
 					go func() { _, err := searcher.Search(ctx, Query{Text: "needle", Mode: ModeLexical}); done <- err }()
 					<-authorized

@@ -21,6 +21,10 @@ const (
 	PDFPagesAdapterContract = "docbank-compatible-pdf-pages/v1"
 	// PDFPagesProviderID selects scanned PDF transcription.
 	PDFPagesProviderID = "compatible-vision.pdf-pages-v1"
+	// MistralOCRProviderID selects Mistral document OCR.
+	MistralOCRProviderID = "mistral.ocr-v1"
+	// DoclingProviderID selects Docling Serve.
+	DoclingProviderID = "docling.serve-v1"
 	// VisionProbePrompt is the question the adapter's readiness probe asks of a
 	// synthetic red and blue image, and the text test fixtures recognize it by.
 	VisionProbePrompt = "What are the colors of the left and right halves of this image? Reply with two lowercase color names separated by a comma and no other text."

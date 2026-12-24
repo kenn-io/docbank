@@ -25,8 +25,50 @@ import (
 //go:embed schema.sql
 var schemaSQL string
 
+// Keep one pending hint even when a commit races the worker's last poll.
+type workSignal struct {
+	once sync.Once
+	ch   atomic.Pointer[chan struct{}]
+}
+
+func (w *workSignal) channel() chan struct{} {
+	w.once.Do(func() { w.ch.Store(new(make(chan struct{}, 1))) })
+	return *w.ch.Load()
+}
+
+func (w *workSignal) subscriber() chan struct{} {
+	if ch := w.ch.Load(); ch != nil {
+		return *ch
+	}
+	return nil
+}
+
+func (w *workSignal) notify() {
+	select {
+	case w.subscriber() <- struct{}{}:
+	default:
+	}
+}
+
+// PDFAdded wakes the automatic text scan after a PDF version commits.
+func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
+
+// ScannedPDFAdded wakes the OCR scan independently of embedded text extraction.
+func (s *Store) ScannedPDFAdded() <-chan struct{} { return s.scannedPDFAdded.channel() }
+
+func (s *Store) notifyPDFReaders() {
+	s.pdfAdded.notify()
+	s.scannedPDFAdded.notify()
+}
+
+// RenditionQueued wakes one worker to drain ready jobs.
+func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.channel() }
+
 // Store is the single access path to the docbank database.
 type Store struct {
+	pdfAdded                 workSignal
+	scannedPDFAdded          workSignal
+	renditionQueued          workSignal
 	db                       *sql.DB
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64
@@ -55,12 +97,12 @@ type Store struct {
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
 	vectorBackend            vectorStoreState
-	activeWriteTxs           sync.Map // *sql.Tx -> struct{}, active storageTx handles holding the single-writer lock.
+	activeWriteTxs           sync.Map // *sql.Tx -> bool, whether the active write installed PDF content.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
 	photoHiddenSessions      map[string]time.Time
-	exportChunkSize          int // Test override; zero uses bundle.ChunkMembers.
+	exportChunkSize          int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
 	maxPeopleInputRows       int // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
 	maxSearchSourceFenceIDs  int // Test override; zero uses MaxSearchSourceFenceIDs.
 	maxOpenPersonCandidates  int // Test override; zero uses maxOpenPersonCandidates.
@@ -80,8 +122,8 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 53
-const msgvaultSendersStorageSchemaVersion = 53
+const currentStorageSchemaVersion = 54
+const msgvaultSendersStorageSchemaVersion = 54
 const auditEventSequenceStorageSchemaVersion = 46
 const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
@@ -227,6 +269,8 @@ func openCurrentStoreOnce(
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s with %s: %w", path, driver.Name(), err)
 	}
+	// Reuse SQLite connections across parallel backup and import reads.
+	db.SetMaxIdleConns(32)
 	writeDB, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
@@ -663,7 +707,7 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	s.activeWriteTxs.Store(tx, struct{}{})
+	s.activeWriteTxs.Store(tx, false)
 	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
@@ -708,6 +752,9 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	}
 	if commitErr != nil {
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
+	}
+	if pdf, _ := s.activeWriteTxs.Load(tx); pdf == true {
+		s.notifyPDFReaders()
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)

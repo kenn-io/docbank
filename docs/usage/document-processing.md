@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-23
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -70,6 +70,26 @@ media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
 If nothing can move, the command saves nothing and exits with an error.
 
+If the server requires an API key, save the key in a
+[secret file](../configuration.md#secret-files) and pass its path, absolute or
+starting with `~/`:
+
+```bash
+docbank processing local --embedding-server https://embedding.example.com/v1 --embedding-model gemini-embedding-2 --embedding-dimensions 3072 --embedding-api-key-file ~/.config/embedding/api.key
+```
+
+Docbank saves the file's path, not the key, and reads the file for each request,
+so keep it in place. You can replace the key in the file without running setup
+again. If you add a key file to a server you already use, or move the file, run
+setup again; it reuses stored vectors. Pass the flag every time you run setup
+for a server that requires a key.
+
+When you switch from a Gemini model to a text-only model, Docbank keeps using the
+earlier server for photos and media, and rerunning setup with a key file updates
+that server's key file too if both use the same URL. If the URLs differ, set up
+the media model again with the new key file, then the text model with
+its own key file if it needs one.
+
 For opt-in Nemotron 3.5 Embed 8B on a shared Kennembed server, select the Q4_K_M
 text model and its native vector width:
 
@@ -103,7 +123,7 @@ again. Invalid server settings return the same error as setup. The report leaves
 and run it again.
 
 Use HTTPS for public servers. HTTP supports loopback, private, and shared
-network addresses.
+network addresses, and sends the API key unencrypted.
 
 Setup checks the server, grants consent, rebuilds each profile, saves the choice,
 and restarts the daemon. If the check fails, the previous consent and choice stay
@@ -208,6 +228,18 @@ the job ID to inspect aggregate state and any failure code:
 ```bash
 docbank processing status <job-id>
 ```
+
+If Docbank can't connect to your OCR, conversion, transcription, or image
+description server, the job shows `retry_wait` and tries again while the daemon
+runs. The wait starts at one second and doubles to at most 10 minutes. Start the
+server, or restore the certificate your profile expects, and the job continues
+without a second build. You can interrupt `processing build` while it waits; the daemon
+keeps the job, and `processing status <job-id>` shows its progress.
+
+A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
+tries of a page fail and any of them lost its reply or got an HTTP 503, even if
+the last try couldn't connect. Earlier attempts that couldn't connect count toward that
+limit.
 
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact
@@ -639,12 +671,12 @@ verifier from the checked recipe before download, and a failed full check never
 retries a narrower one. Recovery without review files works after restart and
 backup/restore without a configured page runtime or the original renderer,
 writer, or font version; its assurance depends on the vault's retained record.
-Full verification requires a supported engine recipe. Both the original v2
-writer and the compressed-font v3 writer are supported for verification, and
-unfinished v2 reservations still render with their original review and numbers.
-To start a new reservation or plain render from an old v2 review, resolve again;
-otherwise the command exits 4. New reviews use v3, saving about 3.62 MB per PDF
-without changing its font or character coverage. Other unqualified engine
+Full verification requires a supported engine recipe. The original v2
+writer and the compressed-font v3 and v4 writers are supported for verification, and
+unfinished v2 and v3 reservations still render with their original review and numbers.
+To start a new reservation or plain render from an old v2 or v3 review, resolve again;
+otherwise the command exits 4. New reviews use v4, saving about 3.62 MB per PDF
+over v2 without changing its font or character coverage. Other unqualified engine
 identities report "verifier version differs" and exit 1, rather than reporting
 an integrity failure. Footer text and placement must match exactly. Docbank
 compares visible numbers against independently rendered expected labels: each
@@ -760,7 +792,7 @@ reviewed text file's size and SHA-256. It then reads each document's inputs
 again and requires the same review digest; a changed file is refused and never
 silently adopted. The command reads each input twice and keeps only one full
 review and one downloaded PDF in memory or staging at a time. You can mix
-supported v2 and v3 deliveries. The daemon must hold the completed artifacts,
+supported v2, v3, and v4 deliveries. The daemon must hold the completed artifacts,
 though a live source or configured page runtime is not needed. Embedded PDFium
 still performs full verification with no reduced-check fallback.
 
@@ -918,6 +950,13 @@ Alternatively, configure a
 [Mistral OCR profile](../configuration.md#document-ocr-with-mistral), then run
 `processing plan` and `processing build` with consent. Neither profile runs
 automatically.
+
+If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
+PDFs, or an image reader is reading a document or image, the daemon retries
+the job at startup if it has made fewer than three attempts. A retry may send
+the file or its pages again, so a hosted service may bill you again. After
+three attempts, you must resolve the interrupted job. A Docling job with a
+saved task handle resumes instead.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
@@ -1107,9 +1146,12 @@ useful:
   `docbank-plaintext-rendition/v1` and select it from a processing profile to
   run in process with no network connection. It accepts supported UTF-8
   text-like media types up to 16 MiB and produces one generic evidence unit, so
-  Docbank reports its provenance as degraded. The `docbank-epub-rendition/v1`
-  adapter also runs locally, extracting ordered XHTML spine text from supported
-  EPUB packages while keeping source locations. Its plan reports `local_process`
+  Docbank reports its provenance as degraded. To find any local adapter's
+  `descriptor_fingerprint`, follow the
+  [steps for EPUB](configuration.md#local-epub-rendition). The
+  `docbank-epub-rendition/v1` adapter also runs locally, extracting ordered
+  XHTML spine text from supported EPUB packages while keeping source locations.
+  Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
   limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads

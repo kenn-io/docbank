@@ -404,10 +404,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 			path := filepath.Join(t.TempDir(), filename)
 			require.NoError(t, os.WriteFile(path, source, 0o600))
-			_, err := runCLI(t, "add", path, "--dest", "/documents")
-			require.NoError(t, err)
-			node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/documents/" + filename}})
-			require.NoError(t, err)
+			mustCLI(t, "add", path, "--dest", "/documents")
+			node := resolveNode(t, daemon, "/documents/"+filename)
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)

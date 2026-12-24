@@ -162,8 +162,54 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	assert.Contains(t, string(infoBody), "vault_upgrading")
 	assert.NotEmpty(t, infoResp.Header.Get("Retry-After"))
 
-	// Release real cutover and confirm the daemon swaps atomically to the upgraded vault.
-	close(releaseUpgrade)
+	release := sync.OnceFunc(func() { close(releaseUpgrade) })
+	defer release()
+	path := writeSourceFile(t, "during-upgrade.txt", "added during upgrade")
+	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
+	defer cancel()
+	bin := buildDocbank(t)
+	out, err = runCLI(t, "jobs")
+	require.NoError(t, err)
+	require.Contains(t, out, "maintenance:schema-upgrade")
+
+	listCmd := exec.CommandContext(ctx, bin, "document", "list")
+	var listing, listErr bytes.Buffer
+	listCmd.Stdout = &listing
+	waiting := make(chan struct{})
+	notify := sync.OnceFunc(func() { close(waiting) })
+	listCmd.Stderr = reportTestWriter(func(p []byte) (int, error) {
+		_, _ = listErr.Write(p)
+		if strings.Contains(listErr.String(), "Waiting for the vault upgrade") {
+			notify()
+		}
+		return len(p), nil
+	})
+	done := make(chan error, 1)
+	go func() { done <- listCmd.Run() }()
+	select {
+	case err := <-done:
+		t.Fatalf("document list exited before cutover: %v: %s", err, listErr.String())
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	add := exec.CommandContext(ctx, bin, "document", "add", path)
+	var stderr bytes.Buffer
+	add.Stderr = reportTestWriter(func(p []byte) (int, error) {
+		n, _ := stderr.Write(p)
+		if strings.Contains(stderr.String(), "Waiting for the vault upgrade to finish…") {
+			release()
+		}
+		return n, nil
+	})
+	err = add.Run()
+	release()
+	require.NoError(t, <-done)
+	require.Contains(t, listing.String(), "hello.txt")
+	require.NoError(t, err, stderr.String())
+	require.Contains(t, stderr.String(), "Waiting for the vault upgrade to finish…")
+
 	settleDaemon(t)
 	out, readyErr = runCLI(t, "daemon", "status", "--ready")
 	require.NoError(t, readyErr)
@@ -172,13 +218,18 @@ func TestDaemonRealReleasedSchemaUpgradeDoesNotBlockReadiness(t *testing.T) {
 	info, err := client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, wantVaultID, info.VaultID)
-	assert.Equal(t, int64(1), info.LiveFiles)
+	assert.Equal(t, int64(2), info.LiveFiles)
 
 	resolved, err := client.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
 		Query: &apiclient.ResolvePathQuery{Path: "/hello.txt"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "hello.txt", resolved.Name)
+	resolved, err = client.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
+		Query: &apiclient.ResolvePathQuery{Path: "/inbox/during-upgrade.txt"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "during-upgrade.txt", resolved.Name)
 
 	list, err = client.API().ListJobs(t.Context())
 	require.NoError(t, err)

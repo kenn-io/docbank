@@ -101,6 +101,8 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
 	var raw []byte
+	// A sent page may be charged, so later dial failures must keep the retry limit.
+	possiblySent := usage.Requests > 0
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
@@ -110,14 +112,17 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		if err == nil {
 			break
 		}
-		// Transcription has no remote task to reconcile, so a lost reply can retry the page.
-		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
+		classified, ok := errors.AsType[*document.RenditionProviderError](err)
+		possiblySent = possiblySent || !ok || classified.Code() != document.RenditionErrorCapacity
+		if ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
 				err = cause
 			}
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
-			err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+			if possiblySent {
+				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
+			}
 			if attempt < 2 {
 				delay := classified.RetryAfter()
 				if delay <= 0 {

@@ -38,8 +38,7 @@ func checkAuditStatusPostgres(t *testing.T) {
 	_, err = reader.AuditStatus(ctx, new(int64(999)))
 	require.ErrorIs(t, err, ErrNotFound)
 
-	_, _, err = source.Trash(ctx, child.ID, child.Revision)
-	require.NoError(t, err)
+	mustTrash(t, source, child.ID, child.Revision)
 	publish()
 	want, err := source.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
@@ -73,8 +72,7 @@ func checkAuditStatusSnapshotPostgres(t *testing.T) {
 	require.NoError(t, conn.Close())
 	require.NoError(t, err)
 	config.Tracer = &afterFirstSelect{run: func() {
-		_, _, err := source.Move(ctx, child.ID, *child.ParentID, "later", child.Revision)
-		require.NoError(t, err)
+		mustMove(t, source, child.ID, *child.ParentID, "later", child.Revision)
 		publish()
 	}}
 	db := stdlib.OpenDB(*config)

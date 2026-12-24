@@ -11,8 +11,7 @@ import (
 // This test fails if an invalid model-input declaration becomes executable or
 // two distinct role envelopes collapse to one durable compatibility identity.
 func TestEmbeddingContractCanonicalizesRoleSpecificModelInput(t *testing.T) {
-	base, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
-	require.NoError(t, err)
+	base := mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileOpenAICompatible})
 	assert.Equal(t, "passage", base.EncodeDocument("passage"))
 	assert.Equal(t, "question", base.EncodeQuery("question"))
 
@@ -32,24 +31,21 @@ func TestEmbeddingContractCanonicalizesRoleSpecificModelInput(t *testing.T) {
 		})
 	}
 
-	documentEnvelope, err := document.NewModelInputContract(document.ModelInputContractConfig{
+	documentEnvelope := mustInputContract(t, document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "custom-space",
 		Document: document.ModelInputEncoder{Mode: document.ModelInputModeDocument, Template: "document: {{content}}"},
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeQuery, Template: "query: {{content}}"},
 	})
-	require.NoError(t, err)
 	assert.Equal(t, "document: alpha", documentEnvelope.EncodeDocument("alpha"))
 	assert.Equal(t, "query: alpha", documentEnvelope.EncodeQuery("alpha"))
 	assert.NotEqual(t, base.Fingerprint, documentEnvelope.Fingerprint)
-	voyage, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileVoyage})
-	require.NoError(t, err)
+	voyage := mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileVoyage})
 	assert.Equal(t, "passage", voyage.EncodeDocument("passage"))
 	assert.Equal(t, "question", voyage.EncodeQuery("question"))
 	assert.NotEqual(t, base.Fingerprint, voyage.Fingerprint)
 	assert.NotEqual(t, voyage.Document.Mode, voyage.Query.Mode)
 
-	empty, err := document.NewModelInputContract(document.ModelInputContractConfig{})
-	require.NoError(t, err)
+	empty := mustInputContract(t, document.ModelInputContractConfig{})
 	assert.NotEqual(t, base.Fingerprint, empty.Fingerprint)
 	assert.NotEqual(t, documentEnvelope.Fingerprint, empty.Fingerprint)
 }
@@ -57,13 +53,12 @@ func TestEmbeddingContractCanonicalizesRoleSpecificModelInput(t *testing.T) {
 // This test fails if an adapter's declared native request modes cease to gate
 // the model-input contract selected for its descriptor.
 func TestEmbeddingContractRejectsUnsupportedProviderRequestMode(t *testing.T) {
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{
+	contract := mustInputContract(t, document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "custom-space",
 		Document: document.ModelInputEncoder{Mode: document.ModelInputModeDocument, Template: "{{content}}"},
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeQuery, Template: "{{content}}"},
 	})
-	require.NoError(t, err)
-	_, err = document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
+	_, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{
 		ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion,
 		PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess,
 		Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine,
@@ -76,21 +71,18 @@ func TestEmbeddingContractRejectsUnsupportedProviderRequestMode(t *testing.T) {
 }
 
 func TestEmbeddingContractRequiresOnlyExecutableRequestModes(t *testing.T) {
-	contract, err := document.NewModelInputContract(document.ModelInputContractConfig{Profile: document.ModelInputProfileCustom, CompatibilityID: "custom-space", Document: document.ModelInputEncoder{Mode: document.ModelInputModeDocument, Template: "{{content}}"}, Query: document.ModelInputEncoder{Mode: document.ModelInputModeQuery, Template: "{{content}}"}})
-	require.NoError(t, err)
+	contract := mustInputContract(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileCustom, CompatibilityID: "custom-space", Document: document.ModelInputEncoder{Mode: document.ModelInputModeDocument, Template: "{{content}}"}, Query: document.ModelInputEncoder{Mode: document.ModelInputModeQuery, Template: "{{content}}"}})
 	descriptor := document.EmbeddingDescriptor{ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine, InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, CompatibilityID: "custom-space", ModelInput: contract, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeDocument}, DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength, ScalarEncoding: "float32"}
-	_, err = document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	mustEmbeddingDescriptor(t, descriptor)
 	descriptor.SupportsTextQuery = true
-	_, err = document.NewEmbeddingDescriptor(descriptor)
+	_, err := document.NewEmbeddingDescriptor(descriptor)
 	require.ErrorContains(t, err, "request mode")
 }
 
 func TestEmbeddingContractRejectsForgedEmptyModelInput(t *testing.T) {
-	empty, err := document.NewModelInputContract(document.ModelInputContractConfig{})
-	require.NoError(t, err)
+	empty := mustInputContract(t, document.ModelInputContractConfig{})
 	empty.CompatibilityID = "forged"
-	_, err = document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine, InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, CompatibilityID: "forged", ModelInput: empty, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}, DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength, ScalarEncoding: "float32"})
+	_, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine, InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, CompatibilityID: "forged", ModelInput: empty, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}, DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength, ScalarEncoding: "float32"})
 	require.ErrorContains(t, err, "empty model-input")
 }
 
@@ -111,8 +103,7 @@ func TestEmbeddingContractReviewedRetrievalProfiles(t *testing.T) {
 		{"generic query instruction", document.ModelInputContractConfig{Profile: document.ModelInputProfileQueryInstruction, QueryInstruction: "Retrieve relevant passages"}, "passage", "Instruct: Retrieve relevant passages\nQuery:question", "query-instruction/text/v1"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			contract, err := document.NewModelInputContract(testCase.config)
-			require.NoError(t, err)
+			contract := mustInputContract(t, testCase.config)
 			assert.Equal(t, testCase.document, contract.EncodeDocument("passage"))
 			assert.Equal(t, testCase.query, contract.EncodeQuery("question"))
 			assert.Equal(t, testCase.compatible, contract.CompatibilityID)
@@ -130,13 +121,12 @@ func TestEmbeddingContractRejectsImplicitOrUnboundedQueryInstructions(t *testing
 }
 
 func TestEmbeddingContractRejectsCustomQueryInstructionOnValidation(t *testing.T) {
-	custom, err := document.NewModelInputContract(document.ModelInputContractConfig{
+	custom := mustInputContract(t, document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "custom/v1",
 		Document: document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "{{content}}"},
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeText, Template: "Instruct: fixed\nQuery:{{content}}"},
 	})
-	require.NoError(t, err)
 	custom.QueryInstruction = "never rendered"
-	_, err = document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine, InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, CompatibilityID: "custom/v1", ModelInput: custom, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}, DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength, ScalarEncoding: "float32"})
+	_, err := document.NewEmbeddingDescriptor(document.EmbeddingDescriptor{ID: "synthetic-embedder", ContractVersion: document.EmbeddingProviderContractVersion, PolicyFingerprint: testFingerprint(), TrustBoundary: document.EmbeddingTrustLocalProcess, Model: "synthetic-model", ModelRevision: "r1", Dimension: 2, Metric: document.VectorMetricCosine, InputKinds: []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, CompatibilityID: "custom/v1", ModelInput: custom, SupportedRequestModes: []document.ModelInputMode{document.ModelInputModeText}, DocumentFormatter: "document/v1", QueryFormatter: "query/v1", Normalization: document.VectorNormalizationUnitLength, ScalarEncoding: "float32"})
 	require.ErrorContains(t, err, "custom model-input contracts must encode instructions")
 }

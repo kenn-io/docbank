@@ -197,3 +197,41 @@ func TestSelectedReportCountsAndMembership(t *testing.T) {
 		})
 	}
 }
+
+func TestFallbackLeftOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode, reason string
+		matches            []bool
+		outside            int
+		want               int64
+	}{
+		{"inside", "automatic", "vault_addition", []bool{true, false}, 0, 0},
+		{"no match", "automatic", "vault_addition", []bool{false, false}, 2, 0},
+		{"document date", "automatic", "content", []bool{true, false}, 1, 0},
+		{"reviewed", "override", "vault_addition", []bool{true, false}, 1, 0},
+		{"outside both", "automatic", "vault_addition", []bool{true, true}, 2, 1},
+		{"recorded", "automatic", "recorded_fallback", []bool{true, false}, 1, 1},
+		{"inside another", "automatic", "vault_addition", []bool{true, true}, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := oracleFrame()
+			frame.Members = frame.Members[5:6]
+			frame.Relations = nil
+			member := &frame.Members[0]
+			member.Selection.Mode, member.Selection.Reason = tc.mode, tc.reason
+			member.RawMatches = tc.matches
+			for i := range tc.outside {
+				frame.Request.Terms[i].Dates = DateRange{"2023-01-01", "2023-12-31"}
+			}
+			budget := NewBudget(1 << 20)
+			defer func() { _ = budget.Close() }()
+			result, err := Calculate(t.Context(), budget, frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.FallbackLeftOut != tc.want {
+				t.Fatalf("left out %d, want %d", result.FallbackLeftOut, tc.want)
+			}
+		})
+	}
+}

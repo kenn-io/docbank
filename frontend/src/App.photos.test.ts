@@ -79,6 +79,87 @@ const stubPhotoFetch = (fetcher: (url: string, init: RequestInit) => unknown) =>
   });
 };
 
+const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
+const openHidden = { configured: true, expires_at: "2099-01-01T00:00:00Z", expires_in: 300 };
+
+function sizeViewport(height = 800) {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(height);
+}
+
+// Opens a signed-in browser at `path` with empty browser storage and a sized viewport.
+function visit(path: string, { height = 800, hash = "" } = {}) {
+  history.replaceState(null, "", `${path}#web_session=synthetic&web_upload_secret=proof${hash}`);
+  sizeViewport(height);
+  return storage();
+}
+
+// Serves a Photos library of `rows` with its Hidden status, albums, and Documents root.
+// `route` answers first. A request it leaves unanswered falls through to the library.
+function serveLibrary({
+  rows = [photo(1)],
+  hidden = { configured: false } as object,
+  albums = [] as ReturnType<typeof photoAlbum>[],
+  route = undefined as ((url: string, init: RequestInit) => unknown) | undefined,
+} = {}) {
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    const own = await route?.(url, init);
+    if (own) return own as Response;
+    if (url.endsWith("/photos/hidden")) return Response.json(hidden);
+    if (url.endsWith("/photos/albums")) return albumResponse(albums);
+    if (url.endsWith("/photos/assets/query")) {
+      const ids: string[] | undefined = JSON.parse(String(init.body)).query.filters?.asset_ids;
+      const items = ids ? rows.filter((row) => ids.includes(row.asset_id)) : rows;
+      return Response.json({ items, total: items.length });
+    }
+    if (url.endsWith("/nodes/1")) return Response.json(root);
+    return Response.json({ items: [], total: 0, nodes: [], tags: [], profiles: [] });
+  });
+  stubPhotoFetch(fetcher);
+  return fetcher;
+}
+
+// The daemon advertises a map tile provider through this page tag.
+function offerMapTiles() {
+  const meta = document.createElement("meta");
+  meta.name = "docbank-map-tiles";
+  meta.content = JSON.stringify({
+    tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
+    host: "tiles.example.org",
+    attribution: "Example",
+    max_zoom: 19,
+    provider: "custom",
+  });
+  document.head.append(meta);
+}
+
+// Keeps the 2 s status poll from running on its own and returns a way to run it.
+function capturePoll() {
+  let poll!: () => void;
+  const interval = globalThis.setInterval;
+  vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
+    if (delay !== 2000) return interval(callback, delay, ...args);
+    poll = callback as () => void;
+    return 0 as unknown as ReturnType<typeof setInterval>;
+  });
+  return () => poll();
+}
+
+// jsdom cannot mint object URLs. Returns the revocations so a test can see previews released.
+function stubObjectURLs(blob = "blob:synthetic") {
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL() {
+        return blob;
+      }
+      static revokeObjectURL = revoke;
+    },
+  );
+  return revoke;
+}
+
 const map = vi.hoisted(() => ({
   props: undefined as
     | {
@@ -111,40 +192,20 @@ afterEach(() => {
     Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
   else Reflect.deleteProperty(URL, "revokeObjectURL");
   localStorage.clear();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   new Photos("scoped", vi.fn()).setDensity("comfortable");
 });
 
 it("hides top-bar Photos search when a denied access check conceals Library", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  let poll!: () => void;
-  const interval = globalThis.setInterval;
-  vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
-    if (delay === 2000) {
-      poll = callback as () => void;
-      return 0 as unknown as ReturnType<typeof setInterval>;
-    }
-    return interval(callback, delay, ...args);
-  });
+  visit("/photos", { height: 400 });
+  const poll = capturePoll();
   let denied = false;
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden"))
-      return denied
-        ? Response.json({ detail: "Access denied" }, { status: 403 })
-        : Response.json({ configured: true });
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string) => {
+      if (url.endsWith("/photos/hidden"))
+        return denied
+          ? Response.json({ detail: "Access denied" }, { status: 403 })
+          : Response.json({ configured: true });
+    },
   });
   render(App);
   await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
@@ -157,29 +218,13 @@ it("hides top-bar Photos search when a denied access check conceals Library", as
 });
 
 it("shows Find people instead of retained Library search in the People directory", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos");
   const ada = person("00000000-0000-4000-8000-000000000001", {
     display_name: "Ada",
     photo_summary: { library_count: 1 },
   });
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
+  serveLibrary();
   render(App);
   const search = await screen.findByRole("searchbox", { name: "Search photos" });
   await fireEvent.input(search, { target: { value: "mountains" } });
@@ -191,32 +236,22 @@ it("shows Find people instead of retained Library search in the People directory
 });
 
 it("retains the navigated comparison and closeup across a browser tab switch", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  visit("/photos", { height: 400 });
   const rows = [photo(1), photo(2), photo(3)];
   const lookup = vi.spyOn(Photos.prototype, "lookupMany");
   const lookups: string[][] = [];
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: true });
-    if (url.endsWith("/photos/assets/query")) {
-      const ids: string[] | undefined = JSON.parse(String(init.body)).query.filters?.asset_ids;
-      if (ids) lookups.push(ids);
-      return Response.json({
-        items: ids ? rows.filter((row) => ids.includes(row.asset_id)) : rows,
-        total: rows.length,
-      });
-    }
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    hidden: { configured: true },
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/assets/query")) {
+        const ids: string[] | undefined = JSON.parse(String(init.body)).query.filters?.asset_ids;
+        if (ids) lookups.push(ids);
+        return Response.json({
+          items: ids ? rows.filter((row) => ids.includes(row.asset_id)) : rows,
+          total: rows.length,
+        });
+      }
+    },
   });
   render(App);
   for (const id of [1, 2])
@@ -265,26 +300,9 @@ it("retains the navigated comparison and closeup across a browser tab switch", a
 it.each(["workspace switch", "Clear filters"])(
   "discards unsent search text and mode on %s",
   async (trigger) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    Element.prototype.scrollIntoView = vi.fn();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+    visit("/photos", { height: 400 });
     vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
-      if (url.endsWith("/photos/hidden"))
-        return Response.json({
-          configured: true,
-          expires_at: "2099-01-01T00:00:00Z",
-          expires_in: 300,
-        });
+      if (url.endsWith("/photos/hidden")) return Response.json(openHidden);
       if (url.endsWith("/photos/assets/query")) {
         const request = JSON.parse(String(init.body));
         return Response.json({
@@ -345,18 +363,7 @@ it.each(["workspace switch", "Clear filters"])(
 );
 
 it.each(["viewer", "compare", "cull"] as const)("makes search inert during %s", async (surface) => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  visit("/photos", { height: 400 });
   if (surface === "cull") {
     vi.stubGlobal("indexedDB", new IDBFactory());
     vi.stubGlobal("IDBKeyRange", IDBKeyRange);
@@ -380,18 +387,19 @@ it.each(["viewer", "compare", "cull"] as const)("makes search inert during %s", 
     });
   }
   const rows = [photo(1), photo(2), photo(3)];
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: true });
-    if (url.includes("/audit/status"))
-      return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
-    if (url.endsWith("/photos/assets/query")) {
-      const ids: string[] | undefined = JSON.parse(String(init.body)).query.filters?.asset_ids;
-      return Response.json({
-        items: ids ? rows.filter((row) => ids.includes(row.asset_id)) : rows,
-        total: rows.length,
-      });
-    }
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    hidden: { configured: true },
+    route: async (url: string, init: RequestInit) => {
+      if (url.includes("/audit/status"))
+        return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
+      if (url.endsWith("/photos/assets/query")) {
+        const ids: string[] | undefined = JSON.parse(String(init.body)).query.filters?.asset_ids;
+        return Response.json({
+          items: ids ? rows.filter((row) => ids.includes(row.asset_id)) : rows,
+          total: rows.length,
+        });
+      }
+    },
   });
   render(App);
   const searchControls = () => document.querySelector<HTMLElement>(".search-controls");
@@ -421,20 +429,15 @@ it.each(["viewer", "compare", "cull"] as const)("makes search inert during %s", 
 });
 
 it("removes a delayed direct-link photo fragment on tab switch without history.back", async () => {
-  history.replaceState(
-    null,
-    "",
-    "/photos/hidden#web_session=synthetic&web_upload_secret=proof&photo=photo-1",
-  );
-  storage();
+  visit("/photos/hidden", { hash: "&photo=photo-1" });
   let finish!: (response: Response) => void;
-  stubPhotoFetch(
-    vi.fn(async (url: string) => {
+  serveLibrary({
+    rows: [],
+    route: async (url: string) => {
       if (url.endsWith("/photos/hidden"))
         return new Promise<Response>((resolve) => (finish = resolve));
-      return Response.json({ items: [], total: 0 });
-    }),
-  );
+    },
+  });
   const back = vi.spyOn(history, "back");
   render(App);
   await waitFor(() => expect(finish).toBeTypeOf("function"));
@@ -448,12 +451,7 @@ it("removes a delayed direct-link photo fragment on tab switch without history.b
 });
 
 it("locks once when an authenticated photo direct link starts in a hidden tab", async () => {
-  history.replaceState(
-    null,
-    "",
-    "/photos/hidden#web_session=synthetic&web_upload_secret=proof&photo=photo-1",
-  );
-  storage();
+  visit("/photos/hidden", { hash: "&photo=photo-1" });
   vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
   const fetcher = vi.fn(async (_url: string) =>
     Response.json({ configured: true, items: [], total: 0 }),
@@ -501,16 +499,7 @@ it("locks once when sign-in completes after the Photos tab was hidden", async ()
 it.each(["setup", "unlock", "change", "disable"])(
   "preserves submitted %s passcodes when navigating to Library behind a held leave lock",
   async (kind) => {
-    history.replaceState(null, "", "/photos/hidden#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    visit("/photos/hidden");
     let finish!: () => void;
     const requests: { kind: string; body: unknown }[] = [];
     stubPhotoFetch(
@@ -583,18 +572,7 @@ it.each(["setup", "unlock", "change", "disable"])(
 it.each(["unhide", "trash", "rejects"])(
   "finishes every submitted %s before locking when the tab is hidden",
   async (action) => {
-    history.replaceState(null, "", "/photos/hidden#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    visit("/photos/hidden");
     let finish!: () => void;
     let locked = false;
     const completed: string[] = [];
@@ -605,12 +583,7 @@ it.each(["unhide", "trash", "rejects"])(
           completed.push("lock");
           return Response.json({});
         }
-        if (url.endsWith("/photos/hidden"))
-          return Response.json({
-            configured: true,
-            expires_at: "2099-01-01T00:00:00Z",
-            expires_in: 300,
-          });
+        if (url.endsWith("/photos/hidden")) return Response.json(openHidden);
         if (url.endsWith("/photos/rejects/preflight"))
           return Response.json({
             targets: [1, 2, 3].map((i) => ({
@@ -685,18 +658,7 @@ it.each(["unhide", "trash", "rejects"])(
 );
 
 it("renders no hidden photo buttons after a failed leave lock and return", async () => {
-  history.replaceState(null, "", "/photos/hidden#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos/hidden");
   let locks = 0;
   let unlocked = true;
   let finish!: () => void;
@@ -737,16 +699,7 @@ it("renders no hidden photo buttons after a failed leave lock and return", async
 });
 
 it("conceals People after a failed Hidden lock until retry succeeds", async () => {
-  history.replaceState(null, "", "/photos/hidden#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  visit("/photos/hidden");
   vi.stubGlobal(
     "Image",
     class {
@@ -789,18 +742,20 @@ it("conceals People after a failed Hidden lock until retry succeeds", async () =
   const directory = vi.spyOn(api, "listPeople").mockImplementation(async () => ({
     items: unlocked ? [hiddenPerson, publicPerson] : [publicPerson],
   }));
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden/unlock")) unlocked = true;
-    if (url.endsWith("/photos/hidden/lock")) {
-      if (++locks === 1) return Response.json({ detail: "Lock unavailable" }, { status: 503 });
-      unlocked = false;
-    }
-    if (url.endsWith("/photos/hidden") || url.endsWith("/photos/hidden/unlock"))
-      return Response.json({
-        configured: true,
-        ...(unlocked ? { expires_at: "2099-01-01T00:00:00Z", expires_in: 300 } : {}),
-      });
-    return Response.json({ items: [], total: 0, nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    rows: [],
+    route: async (url: string) => {
+      if (url.endsWith("/photos/hidden/unlock")) unlocked = true;
+      if (url.endsWith("/photos/hidden/lock")) {
+        if (++locks === 1) return Response.json({ detail: "Lock unavailable" }, { status: 503 });
+        unlocked = false;
+      }
+      if (url.endsWith("/photos/hidden") || url.endsWith("/photos/hidden/unlock"))
+        return Response.json({
+          configured: true,
+          ...(unlocked ? { expires_at: "2099-01-01T00:00:00Z", expires_in: 300 } : {}),
+        });
+    },
   });
   render(App);
   await screen.findByRole("button", { name: "Unlock" });
@@ -835,38 +790,22 @@ it("conceals People after a failed Hidden lock until retry succeeds", async () =
 it.each(["hide", "close", "Documents after Photos", "Documents only", "failed lock"])(
   "locks Hidden when leaving %s",
   async (mode) => {
-    history.replaceState(
-      null,
-      "",
-      `${mode === "Documents only" ? "/" : "/photos"}#web_session=synthetic&web_upload_secret=proof`,
-    );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+    visit(`${mode === "Documents only" ? "/" : "/photos"}`, { height: 200 });
     let locks = 0;
-    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
-      if (url.endsWith("/photos/hidden/lock")) {
-        locks++;
-        if (mode === "failed lock" && locks === 1)
-          return Response.json({ detail: "Lock unavailable" }, { status: 503 });
-        return Response.json({ configured: true });
-      }
-      if (url.endsWith("/photos/hidden")) return Response.json({ configured: true });
-      if (url.endsWith("/photos/assets/query"))
-        return Response.json({ items: [photo(1)], total: 1 });
-      const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
-      if (url.includes("/children")) return Response.json({ directory: root, items: [], total: 0 });
-      if (url.includes("/nodes/1") || url.startsWith("/api/v1/path")) return Response.json(root);
-      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+    const fetcher = serveLibrary({
+      hidden: { configured: true },
+      route: async (url: string) => {
+        if (url.endsWith("/photos/hidden/lock")) {
+          locks++;
+          if (mode === "failed lock" && locks === 1)
+            return Response.json({ detail: "Lock unavailable" }, { status: 503 });
+          return Response.json({ configured: true });
+        }
+        if (url.includes("/children"))
+          return Response.json({ directory: root, items: [], total: 0 });
+        if (url.includes("/nodes/1") || url.startsWith("/api/v1/path")) return Response.json(root);
+      },
     });
-    stubPhotoFetch(fetcher);
     render(App);
     if (mode === "Documents only") await screen.findByRole("button", { name: "Photos" });
     else await screen.findByRole("button", { name: "Select Photo 1.jpg" });
@@ -910,25 +849,14 @@ it.each(["hide", "close", "Documents after Photos", "Documents only", "failed lo
 it.each(["server", "stale first page"])(
   "refreshes an album opened again during a delayed membership write with a %s response",
   async (outcome) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-    Element.prototype.scrollIntoView = vi.fn();
+    visit("/photos", { height: 200 });
     const album = photoAlbum();
     let included = false;
     let finish!: () => void;
     let releaseStale: (() => void) | undefined;
     let scopedReads = 0;
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/albums"))
           return albumResponse([{ ...album, included_count: included ? 1 : 0 }]);
         if (url.endsWith("/photos/assets/query")) {
@@ -949,11 +877,8 @@ it.each(["server", "stale first page"])(
             ? albumResponse({ detail: "Add unavailable" }, 503)
             : albumResponse({ ...album, revision: 2 });
         }
-        if (url.includes("/nodes/1"))
-          return albumResponse({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
-        return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
     await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
@@ -982,24 +907,12 @@ it.each(["server", "stale first page"])(
 );
 
 it("keeps the album choices selectable while a live pass rereads the albums", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos", { height: 200 });
   stubPhotoTimeline();
-  storage();
   let holdAlbums = false;
   let finishAlbums: (() => void) | undefined;
-  stubPhotoFetch(
-    vi.fn(async (url: string) => {
+  serveLibrary({
+    route: async (url: string) => {
       if (url.endsWith("/photos/albums")) {
         if (holdAlbums)
           await new Promise<void>((resolve) => {
@@ -1007,13 +920,8 @@ it("keeps the album choices selectable while a live pass rereads the albums", as
           });
         return albumResponse([photoAlbum()]);
       }
-      if (url.endsWith("/photos/assets/query"))
-        return albumResponse({ items: [photo(1)], total: 1 });
-      if (url.includes("/nodes/1"))
-        return albumResponse({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
-      return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
-    }),
-  );
+    },
+  });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Select Photo 1.jpg" }));
   await fireEvent.click(screen.getByRole("button", { name: /Add to album/ }));
@@ -1028,18 +936,7 @@ it("keeps the album choices selectable while a live pass rereads the albums", as
 });
 
 it("reloads Library album counts after adding photos to an album", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos", { height: 200 });
   const album = photoAlbum();
   let included = false;
   let countRequests = 0;
@@ -1075,8 +972,7 @@ it("reloads Library album counts after adding photos to an album", async () => {
         included = true;
         return albumResponse({ ...album, revision: 2 });
       }
-      if (url.includes("/nodes/1"))
-        return albumResponse({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
+      if (url.includes("/nodes/1")) return albumResponse(root);
       return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
     }),
   );
@@ -1096,33 +992,20 @@ it("reloads Library album counts after adding photos to an album", async () => {
 });
 
 it("opens an album from the index, preserves its sort scope, and unstars without refetching", async () => {
-  history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos/albums", { height: 200 });
   const album = photoAlbum({ starred: true, member_count: 1, included_count: 1 });
   const queries: unknown[] = [];
-  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
-    if (url.endsWith("/photos/albums")) return new Response(JSON.stringify([album]));
-    if (url.endsWith(`/photos/albums/${album.id}`) && init.method === "PUT")
-      return albumResponse({ ...album, revision: 2, starred: false });
-    if (url.endsWith("/photos/assets/query")) {
-      queries.push(JSON.parse(init.body as string).query);
-      return new Response(JSON.stringify({ items: [photo(1)], total: 1 }));
-    }
-    if (url.includes("/nodes/1"))
-      return new Response(JSON.stringify({ id: 1, kind: "dir", name: "", revision: 1, path: "/" }));
-    return new Response(JSON.stringify({ items: [], nodes: [], tags: [], profiles: [] }));
+  const fetcher = serveLibrary({
+    albums: [album],
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith(`/photos/albums/${album.id}`) && init.method === "PUT")
+        return albumResponse({ ...album, revision: 2, starred: false });
+      if (url.endsWith("/photos/assets/query")) {
+        queries.push(JSON.parse(init.body as string).query);
+        return Response.json({ items: [photo(1)], total: 1 });
+      }
+    },
   });
-  stubPhotoFetch(fetcher);
   render(App);
   await fireEvent.click(await screen.findByRole("link", { name: /Trip.*1 photo/ }));
   expect(location.pathname).toBe(`/photos/albums/${album.id}`);
@@ -1170,19 +1053,9 @@ it("opens an album from the index, preserves its sort scope, and unstars without
 it.each(["document trash", "delayed photo trash", "restore"])(
   "refreshes albums and both started photo views after %s",
   async (operation) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-    Element.prototype.scrollIntoView = vi.fn();
+    sizeViewport(200);
     const album = photoAlbum({ member_count: 1, included_count: operation === "restore" ? 0 : 1 });
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+    visit("/photos");
     const node = {
       created_at: "2026-07-28T12:00:00Z",
       modified_at: "2026-07-28T12:00:00Z",
@@ -1217,7 +1090,7 @@ it.each(["document trash", "delayed photo trash", "restore"])(
     stubPhotoFetch(
       vi.fn(async (url: string, init?: RequestInit) => {
         const json = (value: unknown) =>
-          new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
+          Response.json(value, { headers: { "Content-Type": "application/json" } });
         if (url.endsWith("/photos/albums")) {
           reads.albums++;
           return json([{ ...album, included_count: trashed ? 0 : 1 }, otherAlbum]);
@@ -1310,32 +1183,8 @@ it.each(["document trash", "delayed photo trash", "restore"])(
 it.each([false, true])(
   "retains failed selection and browsing position through partial visibility changes, hidden=%s",
   async (hidden) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
-    const revoke = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static createObjectURL() {
-          return "blob:synthetic";
-        }
-        static revokeObjectURL = revoke;
-      },
-    );
-    const stored = storage();
+    const stored = visit("/photos", { height: 400 });
+    const revoke = stubObjectURLs();
     const writes = vi.spyOn(Photos.prototype, "setHidden");
     const polls = new Map<number, () => void>();
     let nextPoll = 0;
@@ -1361,8 +1210,8 @@ it.each([false, true])(
       ...photo(index + 1, new Date(Date.UTC(2025, 5, 1, 12, 60 - index)).toISOString()),
       previews: { grid: { state: "ready", generation_id: "synthetic" } },
     }));
-    stubPhotoFetch(
-      vi.fn(async (url: string, options?: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, options: RequestInit) => {
         if (url.endsWith("/photos/hidden"))
           return Response.json({
             configured: true,
@@ -1384,9 +1233,8 @@ it.each([false, true])(
         }
         if (url.endsWith(`/assets/photo-2/${hidden ? "unhide" : "hide"}`))
           return new Promise<Response>((resolve) => (finish = resolve));
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     if (hidden) {
       await screen.findByText("Your photo library is empty");
@@ -1448,26 +1296,8 @@ it.each([false, true])(
 it.each([false, true])(
   "keeps concealed rows hidden when Trash restore interrupts revalidation, failed=%s",
   async (failed) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    let poll!: () => void;
-    const interval = globalThis.setInterval;
-    vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
-      if (delay === 2000) {
-        poll = callback as () => void;
-        return 0 as unknown as ReturnType<typeof setInterval>;
-      }
-      return interval(callback, delay, ...args);
-    });
+    visit("/photos");
+    const poll = capturePoll();
     const refresh = vi.spyOn(Photos.prototype, "refresh");
     let changed = false;
     let reads = 0;
@@ -1484,8 +1314,8 @@ it.each([false, true])(
       path: "/Restored.jpg",
       trashed_at: "2026-07-28T12:01:00Z",
     };
-    stubPhotoFetch(
-      vi.fn(async (url: string, options?: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, options: RequestInit) => {
         if (url.endsWith("/photos/hidden"))
           return Response.json({ configured: true, change_id: changed ? "second" : "first" });
         if (url.endsWith("/assets/query")) {
@@ -1501,9 +1331,8 @@ it.each([false, true])(
           return Response.json({ items: [node], total: 1, limit: 1000, offset: 0 });
         if (url.endsWith("/nodes/2/restore"))
           return Response.json({ ...node, revision: 2, trashed_at: null });
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
     changed = true;
@@ -1543,40 +1372,20 @@ async function failStatusReads(reads: () => number, count: number) {
 it.each(["change", "failure", "background", "delayed page", "album route", "unrelated mutation"])(
   "validates retained photo state after %s",
   async (kind) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+    const stored = visit("/photos");
     const album = photoAlbum({
       id: "22222222-2222-4222-8222-0000000000ac",
       included_count: 1,
       member_count: 1,
     });
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    const revoke = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static createObjectURL() {
-          return "blob:synthetic";
-        }
-        static revokeObjectURL = revoke;
-      },
-    );
-    const stored = storage();
+    const revoke = stubObjectURLs();
     let changed = false;
     let statusReads = 0;
     let delay = false;
     let accessFailed = true;
     let finish!: (response: Response) => void;
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/hidden")) {
           statusReads++;
           if (changed && kind === "failure" && accessFailed) throw new Error("Status unavailable");
@@ -1609,9 +1418,8 @@ it.each(["change", "failure", "background", "delayed page", "album route", "unre
           });
         }
         if (url.includes("/previews/")) return new Response("synthetic-jpeg");
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     await fireEvent.click(
       await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }),
@@ -1689,34 +1497,14 @@ it.each(["change", "failure", "background", "delayed page", "album route", "unre
 );
 
 it("refreshes a remounted Hidden grid after a delayed unhide", async () => {
-  history.replaceState(null, "", "/photos/hidden#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  storage();
+  visit("/photos/hidden");
   let changed = false;
   let finish!: (response: Response) => void;
-  vi.stubGlobal(
-    "fetch",
+  stubPhotoFetch(
     vi.fn(async (url: string, options?: RequestInit) => {
-      const metadata = photoMetadataResponse(url, options);
-      if (metadata) return metadata;
-      if (url.endsWith("/photos/hidden"))
-        return Response.json({
-          configured: true,
-          expires_at: "2099-01-01T00:00:00Z",
-          expires_in: 300,
-        });
+      if (url.endsWith("/photos/hidden")) return Response.json(openHidden);
       if (url.includes("/assets/query")) {
         const request = JSON.parse(String(options?.body));
-        if (request.facets?.length) return Response.json({ items: [], total: 0, facets: [] });
         const hidden = request.hidden;
         const items = hidden && !changed ? [photo(1)] : [];
         return Response.json({ items, total: items.length });
@@ -1744,27 +1532,8 @@ it("refreshes a remounted Hidden grid after a delayed unhide", async () => {
 });
 
 it("clears previews on sidebar and history departure while retaining eligible selection", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  vi.stubGlobal(
-    "URL",
-    class extends URL {
-      static createObjectURL() {
-        return "blob:synthetic";
-      }
-      static revokeObjectURL() {}
-    },
-  );
-  const stored = storage();
+  const stored = visit("/photos");
+  stubObjectURLs();
   let changed = false;
   const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/photos/albums")) return new Response("[]");
@@ -1772,21 +1541,18 @@ it("clears previews on sidebar and history departure while retaining eligible se
       return Response.json({ configured: true, change_id: changed ? "second" : "first" });
     if (url.includes("/photos/assets/query")) {
       if (JSON.parse(init!.body as string).facets?.length)
-        return new Response(JSON.stringify({ items: [], total: 1, facets: [] }));
-      return new Response(
-        JSON.stringify({
-          items: (changed ? [] : [photo(1)]).map((item) => ({
-            ...item,
-            previews: { ...item.previews, grid: { state: "ready", generation_id: "synthetic" } },
-          })),
-          total: changed ? 0 : 1,
-        }),
-      );
+        return Response.json({ items: [], total: 1, facets: [] });
+      return Response.json({
+        items: (changed ? [] : [photo(1)]).map((item) => ({
+          ...item,
+          previews: { ...item.previews, grid: { state: "ready", generation_id: "synthetic" } },
+        })),
+        total: changed ? 0 : 1,
+      });
     }
     if (url.includes("/previews/")) return new Response("synthetic-jpeg");
-    if (url.includes("/nodes/1"))
-      return new Response(JSON.stringify({ id: 1, kind: "dir", name: "", revision: 1, path: "/" }));
-    return new Response(JSON.stringify({ items: [], nodes: [], tags: [], profiles: [] }));
+    if (url.includes("/nodes/1")) return Response.json(root);
+    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
   });
   vi.stubGlobal("fetch", fetcher);
   render(App);
@@ -1836,17 +1602,7 @@ it("clears previews on sidebar and history departure while retaining eligible se
 it.each([false, true])(
   "Hidden trash invalidates Documents and Trash restore refreshes only an unlocked grid, locked=%s",
   async (locked) => {
-    history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    visit("/");
     const root = {
       id: 1,
       name: "",
@@ -1886,7 +1642,6 @@ it.each([false, true])(
         });
       if (url.includes("/assets/query")) {
         const request = JSON.parse(String(options?.body));
-        if (request.facets?.length) return Response.json({ items: [], total: 0, facets: [] });
         const hidden = request.hidden;
         if (hidden) hiddenReads++;
         return Response.json({
@@ -1977,26 +1732,8 @@ it.each([false, true])(
       "",
       `${path}#web_session=synthetic&web_upload_secret=proof&photo=photo-1`,
     );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    const revoke = vi.fn();
-    vi.stubGlobal(
-      "URL",
-      class extends URL {
-        static createObjectURL() {
-          return "blob:hidden-viewer";
-        }
-        static revokeObjectURL = revoke;
-      },
-    );
+    sizeViewport(400);
+    const revoke = stubObjectURLs("blob:hidden-viewer");
     Object.defineProperty(HTMLImageElement.prototype, "decode", {
       configurable: true,
       value: vi.fn(async () => {}),
@@ -2012,36 +1749,32 @@ it.each([false, true])(
     const item = photo(1);
     item.previews.grid = { state: "ready", generation_id: "grid" };
     item.previews.fit = { state: "ready", generation_id: "fit" };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string, options?: RequestInit) => {
-        const metadata = photoMetadataResponse(url, options);
-        if (metadata) return metadata;
-        if (url.endsWith("/photos/hidden")) {
-          statusReads++;
-          if (unavailable) throw new Error("Status unavailable");
-          return Response.json({
-            configured: true,
-            change_id: changeID,
-            ...(unlocked ? { expires_at: "2099-01-01T00:00:00Z", expires_in: 300 } : {}),
-          });
+    const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.endsWith("/photos/hidden")) {
+        statusReads++;
+        if (unavailable) throw new Error("Status unavailable");
+        return Response.json({
+          configured: true,
+          change_id: changeID,
+          ...(unlocked ? { expires_at: "2099-01-01T00:00:00Z", expires_in: 300 } : {}),
+        });
+      }
+      if (url.endsWith("/hidden/lock")) {
+        unlocked = false;
+        return Response.json({ configured: true });
+      }
+      if (url.endsWith("/assets/query")) {
+        expect(JSON.parse(String(options?.body)).hidden).toBe(hidden);
+        if (holdRefresh) {
+          holdRefresh = false;
+          return new Promise<Response>((resolve) => (finishRefresh = resolve));
         }
-        if (url.endsWith("/hidden/lock")) {
-          unlocked = false;
-          return Response.json({ configured: true });
-        }
-        if (url.endsWith("/assets/query")) {
-          expect(JSON.parse(String(options?.body)).hidden).toBe(hidden);
-          if (holdRefresh) {
-            holdRefresh = false;
-            return new Promise<Response>((resolve) => (finishRefresh = resolve));
-          }
-          return Response.json(listed ? { items: [item], total: 1 } : { items: [], total: 0 });
-        }
-        if (url.includes("/previews/")) return new Response("synthetic-jpeg");
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+        return Response.json(listed ? { items: [item], total: 1 } : { items: [], total: 0 });
+      }
+      if (url.includes("/previews/")) return new Response("synthetic-jpeg");
+      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+    });
+    stubPhotoFetch(fetcher);
     render(App);
     await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
     await screen.findByText("Fit preview");
@@ -2085,7 +1818,7 @@ it.each([false, true])(
       await fireEvent.click(screen.getByRole("button", { name: "Open Photo 1.jpg" }));
       await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
       const queries = () =>
-        vi.mocked(fetch).mock.calls.filter(([url]) => String(url).endsWith("/assets/query")).length;
+        fetcher.mock.calls.filter(([url]) => url.endsWith("/assets/query")).length;
       let refreshed = queries();
       changeID = "second";
       await fireEvent(document, new Event("visibilitychange"));
@@ -2130,39 +1863,13 @@ it.each([
     `${direct ? (cause.includes("album") ? `/photos/map/${album.id}` : "/photos/map") : "/photos"}#web_session=synthetic&web_upload_secret=proof`,
   );
   storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  const meta = document.createElement("meta");
-  meta.name = "docbank-map-tiles";
-  meta.content = JSON.stringify({
-    tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-    host: "tiles.example.org",
-    attribution: "Example",
-    max_zoom: 19,
-    provider: "custom",
-  });
-  document.head.append(meta);
+  sizeViewport();
+  offerMapTiles();
   let finish!: (value: Response) => void,
     changed = false,
     reload = false,
     pages = 0;
-  let poll!: () => void;
-  const interval = globalThis.setInterval;
-  vi.spyOn(globalThis, "setInterval").mockImplementation((callback, delay, ...args) => {
-    if (delay === 2000) {
-      poll = callback as () => void;
-      return 0 as unknown as ReturnType<typeof setInterval>;
-    }
-    return interval(callback, delay, ...args);
-  });
+  const poll = capturePoll();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string, init: RequestInit) => {
@@ -2249,28 +1956,8 @@ it.each([
 it.each(["retry", "poll", "changed authority"])(
   "retains staged Map pages after a transient access refresh failure, %s",
   async (recovery) => {
-    history.replaceState(null, "", "/photos/map#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    const meta = document.createElement("meta");
-    meta.name = "docbank-map-tiles";
-    meta.content = JSON.stringify({
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    });
-    document.head.append(meta);
+    visit("/photos/map");
+    offerMapTiles();
     let changeID = "first",
       failed = false,
       poll!: () => void;
@@ -2283,8 +1970,8 @@ it.each(["retry", "poll", "changed authority"])(
       }
       return interval(callback, delay, ...args);
     });
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/hidden"))
           return Response.json({ configured: true, change_id: changeID });
         if (url.endsWith("/photos/assets/query")) {
@@ -2304,9 +1991,8 @@ it.each(["retry", "poll", "changed authority"])(
             next_cursor: request.cursor ? undefined : "second",
           });
         }
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     await waitFor(() => expect(map.props?.items.map((row) => row.asset_id)).toEqual(["photo-1"]));
     changeID = "second";
@@ -2328,18 +2014,7 @@ it.each(["retry", "poll", "changed authority"])(
 );
 
 it("re-pages Library on return with an unchanged hidden change ID", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos");
   let pages = 0,
     finish!: (value: Response) => void;
   const interval = globalThis.setInterval;
@@ -2348,17 +2023,15 @@ it("re-pages Library on return with an unchanged hidden change ID", async () => 
       ? (0 as unknown as ReturnType<typeof setInterval>)
       : interval(callback, delay, ...args),
   );
-  stubPhotoFetch(
-    vi.fn(async (url: string) => {
-      if (url.endsWith("/photos/hidden"))
-        return Response.json({ configured: true, change_id: "first" });
+  serveLibrary({
+    hidden: { configured: true, change_id: "first" },
+    route: async (url: string) => {
       if (url.endsWith("/photos/assets/query")) {
         if (++pages > 1) return new Promise<Response>((resolve) => (finish = resolve));
         return Response.json({ items: [photo(1)], total: 1 });
       }
-      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-    }),
-  );
+    },
+  });
   render(App);
   await screen.findByRole("button", { name: "Open Photo 1.jpg" });
   const visibility = vi.spyOn(document, "visibilityState", "get");
@@ -2382,16 +2055,7 @@ it.each(["albums", "map"])("shows Album not found for an unknown %s", async (vie
     `/photos/${view}/${album.id}#web_session=synthetic&web_upload_secret=proof`,
   );
   storage();
-  const meta = document.createElement("meta");
-  meta.name = "docbank-map-tiles";
-  meta.content = JSON.stringify({
-    tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-    host: "tiles.example.org",
-    attribution: "Example",
-    max_zoom: 19,
-    provider: "custom",
-  });
-  document.head.append(meta);
+  offerMapTiles();
   stubPhotoFetch(
     vi.fn(async (url: string) => {
       if (url.endsWith("/photos/albums")) return albumResponse([]);
@@ -2430,26 +2094,8 @@ it.each(["album", "direct album", "Hidden", "existing gps_bounds"])(
       `${source === "direct album" ? mapPath : "/photos"}?retained=library#web_session=synthetic&web_upload_secret=proof`,
     );
     storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    const meta = document.createElement("meta");
-    meta.name = "docbank-map-tiles";
-    meta.content = JSON.stringify({
-      tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-      host: "tiles.example.org",
-      attribution: "Example",
-      max_zoom: 19,
-      provider: "custom",
-    });
-    document.head.append(meta);
+    sizeViewport();
+    offerMapTiles();
     const queries: { projection?: string; hidden: boolean; query: Query }[] = [];
     let library: Photos | undefined;
     const resume = Photos.prototype.resume;
@@ -2457,15 +2103,10 @@ it.each(["album", "direct album", "Hidden", "existing gps_bounds"])(
       if (!this.projection && !this.hidden && !this.query.filters?.set_ids) library = this;
       return resume.apply(this, args);
     });
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
-        if (url.endsWith("/photos/albums")) return albumResponse([album]);
-        if (url.endsWith("/photos/hidden"))
-          return albumResponse({
-            configured: true,
-            expires_at: "2099-01-01T00:00:00Z",
-            expires_in: 300,
-          });
+    serveLibrary({
+      hidden: openHidden,
+      albums: [album],
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/assets/query")) {
           const request = JSON.parse(String(init.body));
           queries.push(request);
@@ -2475,9 +2116,8 @@ it.each(["album", "direct album", "Hidden", "existing gps_bounds"])(
               : { items: [photo(1)], total: 1 },
           );
         }
-        return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     if (source !== "direct album") {
       await screen.findByRole("button", { name: "Open Photo 1.jpg" });
@@ -2566,18 +2206,7 @@ it.each(["Library", "album"])(
       member_count: 3,
     });
     const path = kind === "album" ? `/photos/albums/${album.id}` : "/photos";
-    history.replaceState(null, "", `${path}#web_session=synthetic&web_upload_secret=proof`);
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-    Element.prototype.scrollIntoView = vi.fn();
+    visit(`${path}`, { height: 200 });
     vi.spyOn(snapshots, "fetchPhotoTimeline").mockResolvedValue(
       photoTimelineCounts([
         ["2025-06-01", 1],
@@ -2586,25 +2215,18 @@ it.each(["Library", "album"])(
       ]),
     );
     const queries: { filters?: { set_ids?: string[] } }[] = [];
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
-        if (url.endsWith("/photos/albums")) return new Response(JSON.stringify([album]));
+    serveLibrary({
+      albums: [album],
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/assets/query")) {
           queries.push(JSON.parse(init.body as string).query);
-          return new Response(
-            JSON.stringify({
-              items: [photo(1, "2025-06-01"), photo(2, "2024-03-01"), photo(3, "2024-01-01")],
-              total: 3,
-            }),
-          );
+          return Response.json({
+            items: [photo(1, "2025-06-01"), photo(2, "2024-03-01"), photo(3, "2024-01-01")],
+            total: 3,
+          });
         }
-        if (url.includes("/nodes/1"))
-          return new Response(
-            JSON.stringify({ id: 1, kind: "dir", name: "", revision: 1, path: "/" }),
-          );
-        return new Response(JSON.stringify({ items: [], nodes: [], tags: [], profiles: [] }));
-      }),
-    );
+      },
+    });
     render(App);
     await fireEvent.keyDown(await screen.findByRole("button", { name: "Select Photo 1.jpg" }), {
       key: "Enter",
@@ -2653,22 +2275,13 @@ it.each([undefined, "first"])(
       "",
       `/photos/albums/${album.id}#web_session=synthetic&web_upload_secret=proof`,
     );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
     storage();
+    sizeViewport();
     let changed = false;
     let albumReads = 0;
     const listFilters: unknown[] = [];
-    stubPhotoFetch(
-      vi.fn(async (url: string, init: RequestInit) => {
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
         if (url.endsWith("/photos/hidden"))
           return Response.json({ configured: true, change_id: changed ? "second" : initial });
         if (url.endsWith("/photos/albums")) {
@@ -2680,9 +2293,8 @@ it.each([undefined, "first"])(
           listFilters.push(filters);
           return Response.json({ items: changed ? [] : [photo(1)], total: changed ? 0 : 1 });
         }
-        return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-      }),
-    );
+      },
+    });
     render(App);
     await fireEvent.click(
       await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }),
@@ -2705,18 +2317,7 @@ it.each([undefined, "first"])(
 );
 
 it("restores photo scroll while resumed counts are pending and keeps subsequent scrolling", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-  storage();
+  visit("/photos");
   const counts: { signal: AbortSignal; finish: (response: Response) => void }[] = [];
   let listings = 0;
   let finishListing: ((response: Response) => void) | undefined;
@@ -2734,8 +2335,7 @@ it("restores photo scroll while resumed counts are pending and keeps subsequent 
     }
     if (url.endsWith("/photos/hidden"))
       return Response.json({ configured: true, change_id: "first" });
-    if (url.includes("/nodes/1"))
-      return Response.json({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
+    if (url.includes("/nodes/1")) return Response.json(root);
     return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
   });
   render(App);
@@ -2776,18 +2376,7 @@ it("restores photo scroll while resumed counts are pending and keeps subsequent 
 
 it("refreshes Documents, Library, and album counts after adding photos", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos", { height: 200 });
   vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
   vi.spyOn(VerifiedUploadChannel.prototype, "planPhotoImport").mockResolvedValue({
     import_id: "import-1",
@@ -2799,7 +2388,6 @@ it("refreshes Documents, Library, and album counts after adding photos", async (
     imported = true;
     return { status: "added", asset_id: "photo-1" };
   });
-  const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
   const file = {
     id: 3,
     parent_id: 1,
@@ -2815,27 +2403,28 @@ it("refreshes Documents, Library, and album counts after adding photos", async (
     modified_at: "2026-07-28T12:00:00Z",
   };
   const reads = { documents: 0, albums: 0, library: 0 };
-  stubPhotoFetch(async (url: string) => {
-    if (url.startsWith("/api/v1/audit/status"))
-      return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
-    if (url.endsWith("/photos/albums")) {
-      reads.albums++;
-      return albumResponse([photoAlbum({ included_count: imported ? 1 : 0 })]);
-    }
-    if (url.endsWith("/photos/assets/query")) {
-      reads.library++;
-      return albumResponse({ items: imported ? [photo(1)] : [], total: imported ? 1 : 0 });
-    }
-    if (url === "/api/v1/path?path=%2F") return albumResponse(root);
-    if (url.includes("/nodes/1/children")) {
-      reads.documents++;
-      return albumResponse({
-        directory: root,
-        items: imported ? [file] : [],
-        total: imported ? 1 : 0,
-      });
-    }
-    return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string) => {
+      if (url.startsWith("/api/v1/audit/status"))
+        return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
+      if (url.endsWith("/photos/albums")) {
+        reads.albums++;
+        return albumResponse([photoAlbum({ included_count: imported ? 1 : 0 })]);
+      }
+      if (url.endsWith("/photos/assets/query")) {
+        reads.library++;
+        return albumResponse({ items: imported ? [photo(1)] : [], total: imported ? 1 : 0 });
+      }
+      if (url === "/api/v1/path?path=%2F") return albumResponse(root);
+      if (url.includes("/nodes/1/children")) {
+        reads.documents++;
+        return albumResponse({
+          directory: root,
+          items: imported ? [file] : [],
+          total: imported ? 1 : 0,
+        });
+      }
+    },
   });
   render(App);
   await screen.findByText("Your photo library is empty");
@@ -2872,17 +2461,7 @@ it.each(["search", "tag", "snapshot"] as const)(
       "",
       `/#web_session=synthetic&web_upload_secret=proof${mode === "snapshot" ? `&query=${encodeURIComponent(JSON.stringify(query))}` : ""}`,
     );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-    Element.prototype.scrollIntoView = vi.fn();
+    sizeViewport(200);
     vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
     vi.spyOn(VerifiedUploadChannel.prototype, "planPhotoImport").mockResolvedValue({
       import_id: "import-1",
@@ -2892,7 +2471,6 @@ it.each(["search", "tag", "snapshot"] as const)(
     const upload = vi
       .spyOn(VerifiedUploadChannel.prototype, "uploadPhotoGroup")
       .mockResolvedValue({ status: "added", asset_id: "photo-1" });
-    const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
     const tag = {
       id: "33333333-3333-4333-8333-333333333333",
       name: "reviewed",
@@ -2900,58 +2478,59 @@ it.each(["search", "tag", "snapshot"] as const)(
       assignment_count: 1,
     };
     const reads = { directory: 0, search: 0, tag: 0, snapshot: 0, photos: 0 };
-    stubPhotoFetch(async (url: string, init: RequestInit) => {
-      if (url.startsWith("/api/v1/audit/status"))
-        return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
-      if (url.endsWith("/processing/profiles")) return albumResponse([]);
-      if (url.endsWith("/photos/assets/query")) {
-        reads.photos++;
-        return albumResponse({ items: [], total: 0 });
-      }
-      if (url === "/api/v1/path?path=%2F") return albumResponse(root);
-      if (url.includes("/nodes/1/children")) {
-        reads.directory++;
-        return albumResponse({ directory: root, items: [], total: 0 });
-      }
-      if (url.startsWith("/api/v1/search?")) {
-        reads.search++;
-        return albumResponse({ hits: [], limit: 1000, truncated: false });
-      }
-      if (url.includes(`/tags/${tag.id}/nodes`)) {
-        reads.tag++;
-        return albumResponse({ items: [], total: 0, omitted_trashed: 0 });
-      }
-      if (url.startsWith("/api/v1/tags?")) return albumResponse({ items: [tag], total: 1 });
-      if (url.endsWith("/queries/parse"))
-        return albumResponse({ query, query_fingerprint: fingerprint, dependencies: [] });
-      if (url.endsWith("/workspace/queries")) {
-        reads.snapshot++;
-        return albumResponse({
-          query,
-          dependencies: [],
-          query_fingerprint: fingerprint,
-          member_hash: "a".repeat(64),
-          snapshot_fingerprint: `sha256:${"b".repeat(64)}`,
-          generation: { kind: "native" },
-          coverage: { configuration: "unconfigured" },
-          observed_at: "2026-10-14T12:00:00Z",
-          page_size: 100,
-          total: 0,
-          total_bytes: 0,
-          rows: [],
-          facets: JSON.parse(String(init.body)).facets.map((dimension: string) => ({
-            dimension,
-            available: false,
-            reason: "not_requested",
-            values: [],
-          })),
-          snapshot: true,
-          snapshot_id: "a".repeat(32),
-          created_at: "2026-10-14T12:00:00Z",
-          expires_at: "2026-10-14T12:30:00Z",
-        });
-      }
-      return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
+        if (url.startsWith("/api/v1/audit/status"))
+          return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
+        if (url.endsWith("/processing/profiles")) return albumResponse([]);
+        if (url.endsWith("/photos/assets/query")) {
+          reads.photos++;
+          return albumResponse({ items: [], total: 0 });
+        }
+        if (url === "/api/v1/path?path=%2F") return albumResponse(root);
+        if (url.includes("/nodes/1/children")) {
+          reads.directory++;
+          return albumResponse({ directory: root, items: [], total: 0 });
+        }
+        if (url.startsWith("/api/v1/search?")) {
+          reads.search++;
+          return albumResponse({ hits: [], limit: 1000, truncated: false });
+        }
+        if (url.includes(`/tags/${tag.id}/nodes`)) {
+          reads.tag++;
+          return albumResponse({ items: [], total: 0, omitted_trashed: 0 });
+        }
+        if (url.startsWith("/api/v1/tags?")) return albumResponse({ items: [tag], total: 1 });
+        if (url.endsWith("/queries/parse"))
+          return albumResponse({ query, query_fingerprint: fingerprint, dependencies: [] });
+        if (url.endsWith("/workspace/queries")) {
+          reads.snapshot++;
+          return albumResponse({
+            query,
+            dependencies: [],
+            query_fingerprint: fingerprint,
+            member_hash: "a".repeat(64),
+            snapshot_fingerprint: `sha256:${"b".repeat(64)}`,
+            generation: { kind: "native" },
+            coverage: { configuration: "unconfigured" },
+            observed_at: "2026-10-14T12:00:00Z",
+            page_size: 100,
+            total: 0,
+            total_bytes: 0,
+            rows: [],
+            facets: JSON.parse(String(init.body)).facets.map((dimension: string) => ({
+              dimension,
+              available: false,
+              reason: "not_requested",
+              values: [],
+            })),
+            snapshot: true,
+            snapshot_id: "a".repeat(32),
+            created_at: "2026-10-14T12:00:00Z",
+            expires_at: "2026-10-14T12:30:00Z",
+          });
+        }
+      },
     });
     render(App);
     await waitFor(() => expect(reads.directory).toBe(1));
@@ -3006,9 +2585,8 @@ it.each(["search", "tag", "snapshot"] as const)(
 );
 
 it("shows a photo imported by a live event when the user returns to Documents", async () => {
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
+  visit("/");
   livePhotoStubs();
-  const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
   const imported = {
     id: 7,
     parent_id: 1,
@@ -3024,18 +2602,16 @@ it("shows a photo imported by a live event when the user returns to Documents", 
     path: "/imported.jpg",
   };
   let arrived = false;
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    if (url === "/api/v1/path?path=%2F") return Response.json(root);
-    if (url.includes("/nodes/1/children"))
-      return Response.json({
-        directory: root,
-        items: arrived ? [imported] : [],
-        total: arrived ? 1 : 0,
-      });
-    return Response.json({ items: [], total: 0, nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string) => {
+      if (url === "/api/v1/path?path=%2F") return Response.json(root);
+      if (url.includes("/nodes/1/children"))
+        return Response.json({
+          directory: root,
+          items: arrived ? [imported] : [],
+          total: arrived ? 1 : 0,
+        });
+    },
   });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
@@ -3054,19 +2630,8 @@ it("rereads sibling photo views, album covers, and a frozen Documents selection 
     "",
     `/#web_session=synthetic&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
   );
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  sizeViewport(200);
   const prepare = vi.spyOn(PhotoAuthoredEditor.prototype, "prepare");
-  const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
   const node = {
     id: 7,
     parent_id: 1,
@@ -3083,76 +2648,79 @@ it("rereads sibling photo views, album covers, and a frozen Documents selection 
   };
   const album = photoAlbum({ member_count: 1, included_count: 1 });
   const reads = { tags: 0, audit: 0, albums: 0, library: 0, album: 0 };
-  stubPhotoFetch(async (url: string, init: RequestInit) => {
-    if (url.endsWith("/photos/authored/prepare"))
-      return Response.json(
-        photoPreparation([preparedPhoto(1, { file_id: "file-1", xmp: { state: "synced" } })]),
-      );
-    if (url.endsWith("/photos/albums")) {
-      reads.albums++;
-      return albumResponse([album]);
-    }
-    if (url.endsWith("/photos/assets/query")) {
-      reads[JSON.parse(String(init.body ?? "{}")).query?.filters?.set_ids ? "album" : "library"]++;
-      return albumResponse({ items: [photo(1)], total: 1, facets: [] });
-    }
-    if (url === "/api/v1/path?path=%2F") return albumResponse(root);
-    if (url.includes("/nodes/1/children"))
-      return albumResponse({ directory: root, items: [], total: 0 });
-    if (url.startsWith("/api/v1/tags?")) return albumResponse({ items: [], total: 0 });
-    if (url.endsWith("/queries/parse"))
-      return albumResponse({ query, query_fingerprint: fingerprint, dependencies: [] });
-    if (url.endsWith("/workspace/queries"))
-      return albumResponse({
-        query,
-        dependencies: [],
-        query_fingerprint: fingerprint,
-        member_hash: "a".repeat(64),
-        snapshot_fingerprint: `sha256:${"b".repeat(64)}`,
-        generation: { kind: "native" },
-        coverage: { configuration: "unconfigured" },
-        observed_at: "2026-10-14T12:00:00Z",
-        page_size: 100,
-        total: 1,
-        total_bytes: node.size,
-        rows: [
-          {
-            node_id: node.id,
-            content_version_id: node.current_version_id,
-            blob_hash: node.blob_hash,
-            size: node.size,
-            revision: node.revision,
-            name: node.name,
-            path: node.path,
-            mime_type: node.mime_type,
-            media_family: "document",
-            modified_at: node.modified_at,
-            sort_key: node.name,
-            tags: [],
-            collection_ids: [],
-          },
-        ],
-        facets: JSON.parse(String(init.body)).facets.map((dimension: string) => ({
-          dimension,
-          available: false,
-          reason: "not_requested",
-          values: [],
-        })),
-        snapshot: true,
-        snapshot_id: "a".repeat(32),
-        created_at: "2026-10-14T12:00:00Z",
-        expires_at: "2026-10-14T12:30:00Z",
-      });
-    if (url === "/api/v1/nodes/7") return albumResponse(node);
-    if (url.startsWith("/api/v1/nodes/7/tags")) {
-      reads.tags++;
-      return albumResponse({ node, items: [], total: 0 });
-    }
-    if (url.startsWith("/api/v1/audit/status?node_id=7")) {
-      reads.audit++;
-      return albumResponse({ enabled: false, scopes: [] });
-    }
-    return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/authored/prepare"))
+        return Response.json(
+          photoPreparation([preparedPhoto(1, { file_id: "file-1", xmp: { state: "synced" } })]),
+        );
+      if (url.endsWith("/photos/albums")) {
+        reads.albums++;
+        return albumResponse([album]);
+      }
+      if (url.endsWith("/photos/assets/query")) {
+        reads[
+          JSON.parse(String(init.body ?? "{}")).query?.filters?.set_ids ? "album" : "library"
+        ]++;
+        return albumResponse({ items: [photo(1)], total: 1, facets: [] });
+      }
+      if (url === "/api/v1/path?path=%2F") return albumResponse(root);
+      if (url.includes("/nodes/1/children"))
+        return albumResponse({ directory: root, items: [], total: 0 });
+      if (url.startsWith("/api/v1/tags?")) return albumResponse({ items: [], total: 0 });
+      if (url.endsWith("/queries/parse"))
+        return albumResponse({ query, query_fingerprint: fingerprint, dependencies: [] });
+      if (url.endsWith("/workspace/queries"))
+        return albumResponse({
+          query,
+          dependencies: [],
+          query_fingerprint: fingerprint,
+          member_hash: "a".repeat(64),
+          snapshot_fingerprint: `sha256:${"b".repeat(64)}`,
+          generation: { kind: "native" },
+          coverage: { configuration: "unconfigured" },
+          observed_at: "2026-10-14T12:00:00Z",
+          page_size: 100,
+          total: 1,
+          total_bytes: node.size,
+          rows: [
+            {
+              node_id: node.id,
+              content_version_id: node.current_version_id,
+              blob_hash: node.blob_hash,
+              size: node.size,
+              revision: node.revision,
+              name: node.name,
+              path: node.path,
+              mime_type: node.mime_type,
+              media_family: "document",
+              modified_at: node.modified_at,
+              sort_key: node.name,
+              tags: [],
+              collection_ids: [],
+            },
+          ],
+          facets: JSON.parse(String(init.body)).facets.map((dimension: string) => ({
+            dimension,
+            available: false,
+            reason: "not_requested",
+            values: [],
+          })),
+          snapshot: true,
+          snapshot_id: "a".repeat(32),
+          created_at: "2026-10-14T12:00:00Z",
+          expires_at: "2026-10-14T12:30:00Z",
+        });
+      if (url === "/api/v1/nodes/7") return albumResponse(node);
+      if (url.startsWith("/api/v1/nodes/7/tags")) {
+        reads.tags++;
+        return albumResponse({ node, items: [], total: 0 });
+      }
+      if (url.startsWith("/api/v1/audit/status?node_id=7")) {
+        reads.audit++;
+        return albumResponse({ enabled: false, scopes: [] });
+      }
+    },
   });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Search" }));
@@ -3180,39 +2748,24 @@ it("rereads sibling photo views, album covers, and a frozen Documents selection 
 });
 
 it.each([false, true])("opens a smart set through Albums when search fails=%s", async (failed) => {
-  history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos/albums", { height: 200 });
   const payload = parseQuery(
     '{"syntax":"advanced","text":"rating:5","filters":{"kinds":["photo"]},"sort":{"field":"size","direction":"desc"}}',
   );
   const saved = savedSmartSet(payload, await queryFingerprint(payload), { revision: 2 });
   const open = vi.spyOn(Photos.prototype, "openSmartSet");
   let searchFails = failed;
-  stubPhotoFetch(
-    vi.fn(async (url: string, init: RequestInit) => {
+  serveLibrary({
+    route: async (url: string, init: RequestInit) => {
       if (url.includes("/saved-queries?"))
         return Response.json({ items: [saved], total: 1, limit: 100, offset: 0 });
-      if (url.endsWith("/photos/albums")) return albumResponse([]);
       if (url.endsWith("/photos/assets/query")) {
         if (searchFails && JSON.parse(String(init.body)).query.text === "rating:5")
           return Response.json({ detail: "Search unavailable" }, { status: 503 });
         return albumResponse({ items: [photo(1)], total: 1 });
       }
-      if (url.includes("/nodes/1"))
-        return albumResponse({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
-      return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
-    }),
-  );
+    },
+  });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Five stars" }));
   await waitFor(() => expect(location.pathname).toBe("/photos"));
@@ -3228,23 +2781,8 @@ it.each([false, true])("opens a smart set through Albums when search fails=%s", 
 });
 
 it("passes a registered Photos shortcut into the help dialog", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1)], total: 1, facets: [] });
-    return Response.json({ items: [], total: 0 });
-  });
+  visit("/photos", { height: 200 });
+  serveLibrary();
   render(App);
   await screen.findByRole("button", { name: "Select Photo 1.jpg" });
   await waitFor(() =>
@@ -3281,28 +2819,15 @@ it("passes a registered Photos shortcut into the help dialog", async () => {
 });
 
 it("refuses draft navigation until Clear edits releases it", async () => {
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
+  visit("/", { height: 400 });
   vi.stubGlobal("navigation", undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+  serveLibrary({
+    rows: [photo(1), photo(2)],
+    route: async (url: string) => {
+      if (url.startsWith("/api/v1/path?") || url === "/api/v1/nodes/1") return Response.json(root);
+      if (url.startsWith("/api/v1/nodes/1/children"))
+        return Response.json({ directory: root, items: [], total: 0 });
     },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
-  const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1), photo(2)], total: 2 });
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.startsWith("/api/v1/path?") || url === "/api/v1/nodes/1") return Response.json(root);
-    if (url.startsWith("/api/v1/nodes/1/children"))
-      return Response.json({ directory: root, items: [], total: 0 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
   });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
@@ -3333,19 +2858,8 @@ it("refuses draft navigation until Clear edits releases it", async () => {
 it("guards reload for a failed cull decision after vault identity arrives", async () => {
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
+  visit("/", { height: 400 });
   vi.stubGlobal("navigation", undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
   vi.spyOn(PhotoCull.prototype, "restore").mockResolvedValue(false);
   vi.spyOn(PhotoCull.prototype, "flush").mockResolvedValue();
   vi.spyOn(PhotoCull.prototype, "start").mockImplementation(async function (this: PhotoCull) {
@@ -3366,22 +2880,20 @@ it("guards reload for a failed cull decision after vault identity arrives", asyn
     await photoCullStorage("11111111-1111-4111-8111-111111111111").replace(this.run);
     return true;
   });
-  const root = { id: 1, kind: "dir", name: "", revision: 1, path: "/" };
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1), photo(2)], total: 2 });
-    if (url.endsWith("/photos/authored/edit"))
-      return Response.json(
-        { title: "Unavailable", status: 503, detail: "Metadata store offline" },
-        { status: 503 },
-      );
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.includes("/audit/status"))
-      return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
-    if (url.startsWith("/api/v1/path?") || url === "/api/v1/nodes/1") return Response.json(root);
-    if (url.startsWith("/api/v1/nodes/1/children"))
-      return Response.json({ directory: root, items: [], total: 0 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    rows: [photo(1), photo(2)],
+    route: async (url: string) => {
+      if (url.endsWith("/photos/authored/edit"))
+        return Response.json(
+          { title: "Unavailable", status: 503, detail: "Metadata store offline" },
+          { status: 503 },
+        );
+      if (url.includes("/audit/status"))
+        return Response.json({ vault_id: "11111111-1111-4111-8111-111111111111" });
+      if (url.startsWith("/api/v1/path?") || url === "/api/v1/nodes/1") return Response.json(root);
+      if (url.startsWith("/api/v1/nodes/1/children"))
+        return Response.json({ directory: root, items: [], total: 0 });
+    },
   });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Photos" }));
@@ -3402,25 +2914,9 @@ it("guards reload for a failed cull decision after vault identity arrives", asyn
 });
 
 it("closes the viewer to the grid after refusing a typed photo hash", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos", { height: 400 });
   vi.stubGlobal("navigation", undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1), photo(2)], total: 2 });
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
+  serveLibrary({ rows: [photo(1), photo(2)] });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Open Photo 1.jpg" }));
   const viewer = await screen.findByRole("dialog", { name: "Photo viewer, Photo 1.jpg" });
@@ -3445,18 +2941,7 @@ it("closes the viewer to the grid after refusing a typed photo hash", async () =
 });
 
 async function applyAlbumKeyword() {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos", { height: 200 });
   const album = photoAlbum({ member_count: 1, included_count: 1 });
   let coverRotation = 0;
   const albumRotations: number[] = [];
@@ -3503,71 +2988,68 @@ async function applyAlbumKeyword() {
   let documentRevision = 1;
   let keywordApplied = false;
   let editCount = 0;
-  const fetcher = vi.fn(async (url: string) => {
-    if (url.endsWith("/photos/albums")) {
-      albumRotations.push(coverRotation);
-      return albumResponse([{ ...album, cover_rotation: coverRotation }]);
-    }
-    if (url.endsWith("/photos/assets/query")) {
-      return albumResponse({ items: [photo(1)], total: 1 });
-    }
-    if (url === "/api/v1/path?path=%2F") return albumResponse(root);
-    if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0")
-      return albumResponse({
-        directory: root,
-        items: [document()],
-        total: 1,
-        limit: 1000,
-        offset: 0,
-      });
-    if (url === "/api/v1/nodes/1") return albumResponse(document());
-    if (url === "/api/v1/nodes/1/tags?limit=1000&offset=0")
-      return albumResponse({
-        items: keywordApplied ? [tag] : [],
-        total: Number(keywordApplied),
-        limit: 1000,
-        offset: 0,
-      });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return albumResponse({ items: [tag], total: 1, limit: 1000, offset: 0 });
-    if (url === `/api/v1/tags/${tag.id}`)
-      return albumResponse({
-        ...tag,
-        revision: documentRevision,
-        assignment_count: keywordApplied ? 2 : 1,
-      });
-    if (url.endsWith("/photos/authored/edit")) {
-      if (editCount++ === 0) {
-        coverRotation = 90;
-        documentRevision = 2;
-        return albumResponse({ receipt_id: "rotated", before: [before], after: [rotated] });
+  const fetcher = serveLibrary({
+    route: async (url: string) => {
+      if (url.endsWith("/photos/albums")) {
+        albumRotations.push(coverRotation);
+        return albumResponse([{ ...album, cover_rotation: coverRotation }]);
       }
-      keywordApplied = true;
-      documentRevision = 3;
-      return albumResponse({
-        receipt_id: "edited",
-        before: [rotated],
-        after: [edited],
-        keywords: [{ node_id: 1, tag_id: tag.id, before: false, after: true }],
-        keyword_nodes: [{ node_id: 1, after_revision: 3 }],
-      });
-    }
-    if (url.endsWith("/photos/authored/edited/undo")) {
-      keywordApplied = false;
-      documentRevision = 4;
-      return albumResponse({
-        receipt_id: "undone",
-        before: [edited],
-        after: [{ ...rotated, revision: 4 }],
-        keywords: [{ node_id: 1, tag_id: tag.id, before: true, after: false }],
-        keyword_nodes: [{ node_id: 1, after_revision: 4 }],
-      });
-    }
-    if (url.startsWith("/api/v1/audit/status"))
-      return albumResponse({ enabled: false, scopes: [] });
-    return albumResponse({ items: [], nodes: [], tags: [], profiles: [] });
+      if (url === "/api/v1/path?path=%2F") return albumResponse(root);
+      if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0")
+        return albumResponse({
+          directory: root,
+          items: [document()],
+          total: 1,
+          limit: 1000,
+          offset: 0,
+        });
+      if (url === "/api/v1/nodes/1") return albumResponse(document());
+      if (url === "/api/v1/nodes/1/tags?limit=1000&offset=0")
+        return albumResponse({
+          items: keywordApplied ? [tag] : [],
+          total: Number(keywordApplied),
+          limit: 1000,
+          offset: 0,
+        });
+      if (url === "/api/v1/tags?limit=1000&offset=0")
+        return albumResponse({ items: [tag], total: 1, limit: 1000, offset: 0 });
+      if (url === `/api/v1/tags/${tag.id}`)
+        return albumResponse({
+          ...tag,
+          revision: documentRevision,
+          assignment_count: keywordApplied ? 2 : 1,
+        });
+      if (url.endsWith("/photos/authored/edit")) {
+        if (editCount++ === 0) {
+          coverRotation = 90;
+          documentRevision = 2;
+          return albumResponse({ receipt_id: "rotated", before: [before], after: [rotated] });
+        }
+        keywordApplied = true;
+        documentRevision = 3;
+        return albumResponse({
+          receipt_id: "edited",
+          before: [rotated],
+          after: [edited],
+          keywords: [{ node_id: 1, tag_id: tag.id, before: false, after: true }],
+          keyword_nodes: [{ node_id: 1, after_revision: 3 }],
+        });
+      }
+      if (url.endsWith("/photos/authored/edited/undo")) {
+        keywordApplied = false;
+        documentRevision = 4;
+        return albumResponse({
+          receipt_id: "undone",
+          before: [edited],
+          after: [{ ...rotated, revision: 4 }],
+          keywords: [{ node_id: 1, tag_id: tag.id, before: true, after: false }],
+          keyword_nodes: [{ node_id: 1, after_revision: 4 }],
+        });
+      }
+      if (url.startsWith("/api/v1/audit/status"))
+        return albumResponse({ enabled: false, scopes: [] });
+    },
   });
-  stubPhotoFetch(fetcher);
   const changed = vi.spyOn(Photos.prototype, "metadataChanged");
   render(App);
   await screen.findByRole("button", { name: "Select Photo 1.jpg" });
@@ -3638,18 +3120,7 @@ it("forwards photo edit and Undo receipts to Library, Albums, and Documents", as
 });
 
 it("refreshes a retained Documents person search after clearing a face in Photos", async () => {
-  history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  visit("/", { height: 400 });
   const item = photo(1);
   const root = { id: 1000, kind: "dir", name: "", revision: 1, path: "/" };
   const node = {
@@ -3683,23 +3154,23 @@ it("refreshes a retained Documents person search after clearing a face in Photos
     cleared = true;
     return { receipt_id: "cleared-face" };
   });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/processing/profiles")) return Response.json([]);
-    if (url === "/api/v1/path?path=%2F") return Response.json(root);
-    if (url === `/api/v1/nodes/${node.id}`) return Response.json(node);
-    if (url.includes("/nodes/1000/children"))
-      return Response.json({ directory: root, items: [], total: 0 });
-    if (url.startsWith("/api/v1/search?")) {
-      searches++;
-      return Response.json({
-        hits: cleared ? [] : [{ node, path: node.path, match: "name" }],
-        limit: 1000,
-        truncated: false,
-      });
-    }
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [item], total: 1 });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    rows: [item],
+    route: async (url: string) => {
+      if (url.endsWith("/processing/profiles")) return Response.json([]);
+      if (url === "/api/v1/path?path=%2F") return Response.json(root);
+      if (url === `/api/v1/nodes/${node.id}`) return Response.json(node);
+      if (url.includes("/nodes/1000/children"))
+        return Response.json({ directory: root, items: [], total: 0 });
+      if (url.startsWith("/api/v1/search?")) {
+        searches++;
+        return Response.json({
+          hits: cleared ? [] : [{ node, path: node.path, match: "name" }],
+          limit: 1000,
+          truncated: false,
+        });
+      }
+    },
   });
   render(App);
   const search = await screen.findByRole("searchbox", { name: "Search documents" });
@@ -3730,18 +3201,7 @@ it("refreshes a retained Documents person search after clearing a face in Photos
 });
 
 it("refreshes a person-filtered Library behind an album after a face write", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  visit("/photos", { height: 400 });
   const resume = vi.spyOn(Photos.prototype, "resume");
   const item = photo(1);
   const personID = "00000000-0000-4000-8000-000000000001";
@@ -3769,16 +3229,16 @@ it("refreshes a person-filtered Library behind an album after a face write", asy
     cleared = true;
     return { receipt_id: "cleared-face" };
   });
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/assets/query")) {
-      const filters = JSON.parse(String(init.body)).query.filters;
-      if (filters?.person_ids?.includes(personID)) libraryReads++;
-      const items = cleared && filters?.person_ids?.includes(personID) ? [] : [item];
-      return Response.json({ items, total: items.length });
-    }
-    if (url.endsWith("/photos/albums"))
-      return Response.json([photoAlbum({ member_count: 1, included_count: 1 })]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    albums: [photoAlbum({ member_count: 1, included_count: 1 })],
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/assets/query")) {
+        const filters = JSON.parse(String(init.body)).query.filters;
+        if (filters?.person_ids?.includes(personID)) libraryReads++;
+        const items = cleared && filters?.person_ids?.includes(personID) ? [] : [item];
+        return Response.json({ items, total: items.length });
+      }
+    },
   });
   render(App);
   await screen.findByRole("button", { name: `Select ${item.name}` });
@@ -3835,29 +3295,18 @@ it("updates unfiltered Library and album rows after edits without reloading them
 });
 
 it("discards shared photo Undo when signing into a replacement web session", async () => {
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
+  sizeViewport(200);
   history.replaceState(null, "", "/photos");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   let sessions = 0;
-  stubPhotoFetch(async (url) => {
-    if (url === "/api/daemon/web-auth") return Response.json({ enabled: true });
-    if (url === "/api/daemon/web-auth/login")
-      return Response.json({
-        enabled: true,
-        session: { token: `session-${++sessions}`, upload_secret: "synthetic-proof" },
-      });
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1)], total: 1, facets: [] });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string) => {
+      if (url === "/api/daemon/web-auth") return Response.json({ enabled: true });
+      if (url === "/api/daemon/web-auth/login")
+        return Response.json({
+          enabled: true,
+          session: { token: `session-${++sessions}`, upload_secret: "synthetic-proof" },
+        });
+    },
   });
   const resumed = vi.spyOn(Photos.prototype, "resume");
   vi.spyOn(PhotoAuthoredEditor.prototype, "edit").mockImplementation(async function (
@@ -3890,22 +3339,10 @@ it("discards shared photo Undo when signing into a replacement web session", asy
 // Opens Metadata over a vault with more keywords than one catalog page, loads the second page,
 // and opens the keyword list. `hold` makes the next first-page read wait until `release` is called.
 async function openKeywordsPastFirstPage() {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(200);
-  Element.prototype.scrollIntoView = vi.fn();
+  visit("/photos", { height: 200 });
   stubPhotoTimeline();
-  storage();
   const prepare = vi.spyOn(PhotoAuthoredEditor.prototype, "prepare");
-  const catalog = Array.from({ length: 1000 }, (_, index) => ({
+  const catalog = Array.from({ length: 2 }, (_, index) => ({
     id: `tag-${index}`,
     name: `Keyword ${index}`,
     revision: 1,
@@ -3913,24 +3350,19 @@ async function openKeywordsPastFirstPage() {
   }));
   const last = { id: "last", name: "Beyond the first page", revision: 1, assignment_count: 0 };
   const hold = { active: false, release: undefined as (() => void) | undefined };
-  const fetcher = vi.fn(async (url: string) => {
-    if (url === "/api/v1/tags?limit=1000&offset=0") {
-      if (hold.active)
-        await new Promise<void>((resolve) => {
-          hold.release = resolve;
-        });
-      return Response.json({ items: catalog, total: 1001 });
-    }
-    if (url === "/api/v1/tags?limit=1000&offset=1000")
-      return Response.json({ items: [last], total: 1001 });
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    if (url.includes("/nodes/1"))
-      return Response.json({ id: 1, kind: "dir", name: "", revision: 1, path: "/" });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  const fetcher = serveLibrary({
+    route: async (url: string) => {
+      if (url === "/api/v1/tags?limit=1000&offset=0") {
+        if (hold.active)
+          await new Promise<void>((resolve) => {
+            hold.release = resolve;
+          });
+        return Response.json({ items: catalog, total: 3 });
+      }
+      if (url === "/api/v1/tags?limit=1000&offset=2")
+        return Response.json({ items: [last], total: 3 });
+    },
   });
-  stubPhotoFetch(fetcher);
   render(App);
   await fireEvent.click(await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }));
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
@@ -3941,9 +3373,7 @@ async function openKeywordsPastFirstPage() {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Load more keywords" })).toBeNull(),
   );
-  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=1000")).toBe(
-    true,
-  );
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=2")).toBe(true);
   const picker = within(inspector).getByRole("combobox", { name: "Keyword" });
   await fireEvent.input(picker, { target: { value: "Beyond the first page" } });
   expect(
@@ -3978,28 +3408,16 @@ it("keeps the open keyword list and every loaded page through a live pass", asyn
 });
 
 it("guards a Hidden draft while a status failure conceals its workspace", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
+  visit("/photos", { height: 400 });
   vi.stubGlobal("navigation", undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
   let unavailable = false;
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden"))
-      return unavailable
-        ? Response.json({ detail: "Status unavailable" }, { status: 503 })
-        : Response.json({ configured: true, expires_at: "2099-01-01T00:00:00Z", expires_in: 300 });
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string) => {
+      if (url.endsWith("/photos/hidden"))
+        return unavailable
+          ? Response.json({ detail: "Status unavailable" }, { status: 503 })
+          : Response.json(openHidden);
+    },
   });
   render(App);
   await screen.findByRole("button", { name: "Open Photo 1.jpg" });
@@ -4025,29 +3443,17 @@ it("guards a Hidden draft while a status failure conceals its workspace", async 
 });
 
 it("keeps a Hidden viewer's return point while a status failure refuses to close its draft", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
+  visit("/photos", { height: 400 });
   vi.stubGlobal("navigation", undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
   let unavailable = false;
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden"))
-      return unavailable
-        ? Response.json({ detail: "Status unavailable" }, { status: 503 })
-        : Response.json({ configured: true, expires_at: "2099-01-01T00:00:00Z", expires_in: 300 });
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [photo(1), photo(2)], total: 2 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    rows: [photo(1), photo(2)],
+    route: async (url: string) => {
+      if (url.endsWith("/photos/hidden"))
+        return unavailable
+          ? Response.json({ detail: "Status unavailable" }, { status: 503 })
+          : Response.json(openHidden);
+    },
   });
   render(App);
   await screen.findByRole("button", { name: "Open Photo 1.jpg" });
@@ -4071,38 +3477,21 @@ it("keeps a Hidden viewer's return point while a status failure refuses to close
 it.each(["while open", "after a status failure"])(
   "closes a Hidden viewer with a staged draft when Hidden locks %s",
   async (scenario) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-    storage();
+    visit("/photos", { height: 400 });
     vi.stubGlobal("navigation", undefined);
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-    Element.prototype.scrollIntoView = vi.fn();
     let locked = false,
       unavailable = false;
-    stubPhotoFetch(async (url) => {
-      if (url.endsWith("/photos/hidden/lock")) {
-        locked = true;
-        return Response.json({ configured: true });
-      }
-      if (url.endsWith("/photos/hidden") && unavailable)
-        return Response.json({ detail: "Status unavailable" }, { status: 503 });
-      if (url.endsWith("/photos/hidden"))
-        return Response.json(
-          locked
-            ? { configured: true }
-            : { configured: true, expires_at: "2099-01-01T00:00:00Z", expires_in: 300 },
-        );
-      if (url.endsWith("/photos/assets/query"))
-        return Response.json({ items: [photo(1)], total: 1 });
-      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+    serveLibrary({
+      route: async (url: string) => {
+        if (url.endsWith("/photos/hidden/lock")) {
+          locked = true;
+          return Response.json({ configured: true });
+        }
+        if (url.endsWith("/photos/hidden") && unavailable)
+          return Response.json({ detail: "Status unavailable" }, { status: 503 });
+        if (url.endsWith("/photos/hidden"))
+          return Response.json(locked ? { configured: true } : openHidden);
+      },
     });
     render(App);
     await screen.findByRole("button", { name: "Open Photo 1.jpg" });
@@ -4131,38 +3520,16 @@ it.each(["while open", "after a status failure"])(
 );
 
 it("resume requests Map authored revalidation", async () => {
-  history.replaceState(null, "", "/photos/map#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
+  visit("/photos/map", { height: 400 });
+  offerMapTiles();
+  const fetcher = serveLibrary({
+    hidden: { configured: true, change_id: "same" },
+    route: async (url: string) => {
+      if (url.endsWith("/photos/assets/query")) {
+        return Response.json({ items: [], map_items: [mapPhoto(1)], total: 1, facets: [] });
+      }
     },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
-  Element.prototype.scrollIntoView = vi.fn();
-  const meta = document.createElement("meta");
-  meta.name = "docbank-map-tiles";
-  meta.content = JSON.stringify({
-    tile_url: "/api/daemon/web-map-tiles/{z}/{x}/{y}",
-    host: "tiles.example.org",
-    attribution: "Example",
-    max_zoom: 19,
-    provider: "custom",
   });
-  document.head.append(meta);
-  const fetcher = vi.fn(async (url: string) => {
-    if (url.endsWith("/photos/hidden"))
-      return Response.json({ configured: true, change_id: "same" });
-    if (url.endsWith("/photos/assets/query")) {
-      return Response.json({ items: [], map_items: [mapPhoto(1)], total: 1, facets: [] });
-    }
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
-  stubPhotoFetch(fetcher);
   render(App);
   await waitFor(() => expect(map.props?.items).toHaveLength(1));
   await act(() => map.props!.onvisible(map.props!.items));
@@ -4178,22 +3545,7 @@ it("resume requests Map authored revalidation", async () => {
 it.each([false, true])(
   "keeps a finished photo job through Documents export and prepares the current selection, hidden=%s",
   async (hidden) => {
-    history.replaceState(
-      null,
-      "",
-      `${hidden ? "/photos/hidden" : "/photos"}#web_session=synthetic&web_upload_secret=proof`,
-    );
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
-    storage();
+    visit(`${hidden ? "/photos/hidden" : "/photos"}`);
     const hash = "a".repeat(64),
       future = "2099-01-01T00:00:00Z";
     const root = {
@@ -4362,22 +3714,7 @@ it.each([
 ])(
   "opens a person in its photo scope after clearing pending edits, hidden=$hidden draft=$draft",
   async ({ hidden, draft }) => {
-    history.replaceState(
-      null,
-      "",
-      `${hidden ? "/photos/hidden" : "/photos"}#web_session=synthetic&web_upload_secret=proof`,
-    );
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    visit(`${hidden ? "/photos/hidden" : "/photos"}`);
     const item = photo(1),
       personID = "00000000-0000-4000-8000-000000000001";
     vi.spyOn(api, "listPhotoFaces").mockResolvedValue({
@@ -4389,33 +3726,26 @@ it.each([
     });
     const other = photo(2);
     const locks = vi.fn();
-    stubPhotoFetch(async (url, init) => {
-      if (url.endsWith("/photos/hidden/lock")) {
-        locks();
-        return Response.json({ configured: true });
-      }
-      if (url.endsWith("/photos/hidden")) {
-        return Response.json({
-          configured: true,
-          expires_at: "2099-01-01T00:00:00Z",
-          expires_in: 300,
-        });
-      }
-      if (url.endsWith("/photos/assets/query")) {
-        const request = JSON.parse(String(init?.body));
-        const items =
-          request.hidden !== hidden
-            ? []
-            : request.query.filters?.person_ids?.includes(personID)
-              ? [item]
-              : [item, other];
-        return Response.json({ items, total: items.length, facets: [] });
-      }
-      if (url.endsWith("/photos/albums")) return Response.json([]);
-      return (
-        photoMetadataResponse(url, init) ??
-        Response.json({ items: [], nodes: [], tags: [], profiles: [] })
-      );
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
+        if (url.endsWith("/photos/hidden/lock")) {
+          locks();
+          return Response.json({ configured: true });
+        }
+        if (url.endsWith("/photos/hidden")) {
+          return Response.json(openHidden);
+        }
+        if (url.endsWith("/photos/assets/query")) {
+          const request = JSON.parse(String(init?.body));
+          const items =
+            request.hidden !== hidden
+              ? []
+              : request.query.filters?.person_ids?.includes(personID)
+                ? [item]
+                : [item, other];
+          return Response.json({ items, total: items.length, facets: [] });
+        }
+      },
     });
     render(App);
     if (!hidden) {
@@ -4475,18 +3805,7 @@ it.each([
 );
 
 it("explains a refused person link while Hide is pending in the selected photo inspector", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos");
   const item = photo(1),
     other = photo(2);
   const personID = "00000000-0000-4000-8000-000000000001";
@@ -4498,18 +3817,20 @@ it("explains a refused person link while Hide is pending in the selected photo i
     people: [{ person_id: personID, display_name: "Ada", state: "curated" }],
   });
   let finish!: (response: Response) => void;
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith(`/photos/assets/${item.asset_id}/hide`))
-      return new Promise<Response>((resolve) => (finish = resolve));
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: true });
-    if (url.endsWith("/photos/assets/timeline")) return Response.json(photoTimelineCounts());
-    if (url.endsWith("/photos/assets/query")) {
-      const request = JSON.parse(String(init.body));
-      const items = request.query.filters?.person_ids?.includes(personID) ? [item] : [item, other];
-      return Response.json({ items, total: items.length, facets: [] });
-    }
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    hidden: { configured: true },
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith(`/photos/assets/${item.asset_id}/hide`))
+        return new Promise<Response>((resolve) => (finish = resolve));
+      if (url.endsWith("/photos/assets/timeline")) return Response.json(photoTimelineCounts());
+      if (url.endsWith("/photos/assets/query")) {
+        const request = JSON.parse(String(init.body));
+        const items = request.query.filters?.person_ids?.includes(personID)
+          ? [item]
+          : [item, other];
+        return Response.json({ items, total: items.length, facets: [] });
+      }
+    },
   });
   render(App);
   await fireEvent.click(await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }));
@@ -4545,18 +3866,7 @@ async function startHideSetup({
   firstHideSucceeds = false,
   selection = [1, 2],
 } = {}) {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
+  visit("/photos", { height: 400 });
   let configured = false;
   const hidden = new Set<string>();
   let save = async () => Response.json({ configured: true });
@@ -4838,16 +4148,7 @@ const personLibraryViews = [
 ];
 
 it.each(personLibraryViews)("refreshes the %s photo filter after People edits", async (filter) => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  visit("/photos/people");
   const ada = person("00000000-0000-4000-8000-000000000001", {
     display_name: "Ada",
     revision: 1,
@@ -4877,26 +4178,22 @@ it.each(personLibraryViews)("refreshes the %s photo filter after People edits", 
   });
   const item = photo(1);
   let survivorReads = 0;
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([photoAlbum()]);
-    if (url.endsWith("/photos/assets/query")) {
-      if (
-        JSON.parse(String(init.body)).query.filters?.person_ids?.includes(grace.person_id) ||
-        JSON.parse(String(init.body)).query.text === "person:Grace"
-      )
-        survivorReads++;
-      return Response.json({ items: [item], total: 1, facets: [] });
-    }
-    return (
-      photoMetadataResponse(url, init) ??
-      Response.json({ items: [], nodes: [], tags: [], profiles: [] })
-    );
+  serveLibrary({
+    albums: [photoAlbum()],
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/assets/query")) {
+        if (
+          JSON.parse(String(init.body)).query.filters?.person_ids?.includes(grace.person_id) ||
+          JSON.parse(String(init.body)).query.text === "person:Grace"
+        )
+          survivorReads++;
+        return Response.json({ items: [item], total: 1, facets: [] });
+      }
+    },
   });
   const query = vi.spyOn(Photos.prototype, "setQuery");
   const peopleLoad = vi.spyOn(People.prototype, "load");
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "Ada 1 Library photo" }));
   await screen.findByText("Person: Ada");
@@ -4975,16 +4272,7 @@ it.each(personLibraryViews)("refreshes the %s photo filter after People edits", 
 it.each(["rename", "merge"])(
   "refreshes the inspector's face reads after a People %s",
   async (edit) => {
-    history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    visit("/photos/people");
     const ada = person("00000000-0000-4000-8000-000000000001", {
       display_name: "Ada",
       revision: 1,
@@ -5033,19 +4321,9 @@ it.each(["rename", "merge"])(
         },
       ],
     }));
-    stubPhotoFetch(async (url, init) => {
-      if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-      if (url.endsWith("/photos/albums")) return Response.json([photoAlbum()]);
-      if (url.endsWith("/photos/assets/query"))
-        return Response.json({ items: [item], total: 1, facets: [] });
-      return (
-        photoMetadataResponse(url, init) ??
-        Response.json({ items: [], nodes: [], tags: [], profiles: [] })
-      );
-    });
+    serveLibrary({ rows: [item], albums: [photoAlbum()] });
     const peopleLoad = vi.spyOn(People.prototype, "load");
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+    sizeViewport();
     render(App);
     await screen.findByRole("button", { name: "Ada 1 Library photo" });
     const people = peopleLoad.mock.contexts.at(-1) as People;
@@ -5081,42 +4359,23 @@ it.each(["rename", "merge"])(
 );
 
 it("opens 1 Hidden photo in filtered Hidden photos", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos/people");
   const ada = person("00000000-0000-4000-8000-000000000001", {
     display_name: "Ada",
     photo_summary: { library_count: 0, hidden_count: 1 },
   });
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
   const item = photo(1);
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/hidden"))
-      return Response.json({
-        configured: true,
-        expires_at: "2099-01-01T00:00:00Z",
-        expires_in: 300,
-      });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) {
-      const body = JSON.parse(String(init?.body));
-      const items =
-        body.hidden && body.query.filters?.person_ids?.includes(ada.person_id) ? [item] : [];
-      return Response.json({ items, total: items.length, facets: [] });
-    }
-    return (
-      photoMetadataResponse(url, init) ??
-      Response.json({ items: [], nodes: [], tags: [], profiles: [] })
-    );
+  serveLibrary({
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/hidden")) return Response.json(openHidden);
+      if (url.endsWith("/photos/assets/query")) {
+        const body = JSON.parse(String(init?.body));
+        const items =
+          body.hidden && body.query.filters?.person_ids?.includes(ada.person_id) ? [item] : [];
+        return Response.json({ items, total: items.length, facets: [] });
+      }
+    },
   });
   render(App);
   await fireEvent.click(await screen.findByRole("button", { name: "1 Hidden photo" }));
@@ -5126,30 +4385,13 @@ it("opens 1 Hidden photo in filtered Hidden photos", async () => {
 });
 
 it("stays in People when Library refuses the person filter", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  visit("/photos/people");
   const ada = person("00000000-0000-4000-8000-000000000001", {
     display_name: "Ada",
     photo_summary: { library_count: 1 },
   });
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [], total: 0, facets: [] });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
+  serveLibrary({ rows: [] });
   // Library refuses a query change while it must keep its current view.
   const query = vi.spyOn(Photos.prototype, "setQuery").mockReturnValue(undefined);
   render(App);
@@ -5160,7 +4402,7 @@ it("stays in People when Library refuses the person filter", async () => {
 });
 
 it("refreshes open People cards after another client changes people", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos/people");
   livePhotoStubs();
   const ada = person("00000000-0000-4000-8000-000000000001", {
     display_name: "Ada",
@@ -5172,13 +4414,7 @@ it("refreshes open People cards after another client changes people", async () =
   });
   let rows = [ada, grace];
   vi.spyOn(api, "listPeople").mockImplementation(async () => ({ items: rows }));
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query"))
-      return Response.json({ items: [], total: 0, facets: [] });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
+  serveLibrary({ rows: [] });
   render(App);
   await screen.findByRole("button", { name: "Ada 1 Library photo" });
   await waitFor(() => expect(screen.queryByText("Loading suggestions…")).toBeNull());
@@ -5190,7 +4426,7 @@ it("refreshes open People cards after another client changes people", async () =
 });
 
 it("finishes a slow suggestions read while photo events arrive and then catches up", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos/people");
   livePhotoStubs();
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
   const pages: ((page: Awaited<ReturnType<typeof api.listFaceCandidates>>) => void)[] = [];
@@ -5208,11 +4444,7 @@ it("finishes a slow suggestions read while photo events arrive and then catches 
         });
       }),
   );
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [], total: 0 });
-  });
+  serveLibrary({ rows: [] });
   const loaded = vi.spyOn(People.prototype, "load");
   render(App);
   await screen.findByRole("button", { name: "Ada 3 Library photos" });
@@ -5261,7 +4493,7 @@ it("finishes a slow suggestions read while photo events arrive and then catches 
 });
 
 it("rejects a photo event pass when suggestions fail", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos/people");
   livePhotoStubs();
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
   const read = vi
@@ -5269,11 +4501,7 @@ it("rejects a photo event pass when suggestions fail", async () => {
     .mockResolvedValueOnce({ items: [isAda], total: 1 })
     .mockRejectedValueOnce(new APIError("Temporary read failure", 503, "unavailable"))
     .mockResolvedValue({ items: [unnamed], total: 1 });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [], total: 0 });
-  });
+  serveLibrary({ rows: [] });
   render(App);
   await screen.findByRole("button", { name: "Ada 3 Library photos" });
   await screen.findByRole("button", { name: /Is this Ada/ });
@@ -5284,7 +4512,7 @@ it("rejects a photo event pass when suggestions fail", async () => {
 });
 
 it("settles a delayed multi-page suggestion refresh without further events", async () => {
-  history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos/people");
   livePhotoStubs();
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [ada] });
   const rows = Array.from({ length: 48 }, (_, index) => ({
@@ -5299,11 +4527,7 @@ it("settles a delayed multi-page suggestion refresh without further events", asy
       total: rows.length,
     };
   });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [], total: 0 });
-  });
+  serveLibrary({ rows: [] });
   const loaded = vi.spyOn(People.prototype, "load");
   render(App);
   await screen.findByRole("button", { name: "Ada 3 Library photos" });
@@ -5341,16 +4565,7 @@ function photoEventPass() {
   return pass;
 }
 const livePhotoStubs = () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+  sizeViewport();
   stubPhotoTimeline();
   storage();
 };
@@ -5363,15 +4578,14 @@ it("routes a live pass to the open viewer after initial paging fails", async () 
   );
   livePhotoStubs();
   const changed = vi.spyOn(Photos.prototype, "changed");
-  stubPhotoFetch(async (url, init) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) {
-      if (JSON.parse(String(init.body)).query.filters?.asset_ids)
-        return Response.json({ items: [photo(1)], total: 1 });
-      return Response.json({ detail: "Paging down" }, { status: 503 });
-    }
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+  serveLibrary({
+    route: async (url: string, init: RequestInit) => {
+      if (url.endsWith("/photos/assets/query")) {
+        if (JSON.parse(String(init.body)).query.filters?.asset_ids)
+          return Response.json({ items: [photo(1)], total: 1 });
+        return Response.json({ detail: "Paging down" }, { status: 503 });
+      }
+    },
   });
   render(App);
   const viewer = await screen.findByRole("dialog", { name: "Photo viewer" });
@@ -5383,16 +4597,11 @@ it("routes a live pass to the open viewer after initial paging fails", async () 
 });
 
 it("keeps one event stream while moving between Photos views", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos");
   livePhotoStubs();
   const stop = vi.fn();
   vi.mocked(photoEvents.watchPhotoEvents).mockReturnValue({ stop });
-  stubPhotoFetch(async (url) => {
-    if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-    if (url.endsWith("/photos/albums")) return Response.json([]);
-    if (url.endsWith("/photos/assets/query")) return Response.json({ items: [photo(1)], total: 1 });
-    return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-  });
+  serveLibrary();
   render(App);
   await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
   const started = vi.mocked(photoEvents.watchPhotoEvents).mock.calls.length;
@@ -5426,7 +4635,7 @@ const photoFetchUrls =
 it.each(["a first page still loading", "a write in flight"] as const)(
   "defers a live pass behind %s without aborting it, then runs the pass",
   async (guard) => {
-    history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+    visit("/photos");
     livePhotoStubs();
     const lists = { count: 0 };
     const ordinary = photoFetchUrls(lists);
@@ -5479,7 +4688,7 @@ it.each(["a first page still loading", "a write in flight"] as const)(
 );
 
 it("rereads the albums on a live pass", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos");
   livePhotoStubs();
   const albums = { count: 0 };
   stubPhotoFetch(photoFetchUrls({ count: 0 }, albums));
@@ -5491,7 +4700,7 @@ it("rereads the albums on a live pass", async () => {
 });
 
 it("tells the list refresh whether a live pass may resume its staged pages", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos");
   livePhotoStubs();
   stubPhotoFetch(photoFetchUrls({ count: 0 }));
   const seen: boolean[] = [];
@@ -5508,16 +4717,9 @@ it("tells the list refresh whether a live pass may resume its staged pages", asy
 });
 
 it("clears the live update alert once the event stream opens again", async () => {
-  history.replaceState(null, "", "/photos#web_session=synthetic&web_upload_secret=proof");
+  visit("/photos");
   livePhotoStubs();
-  stubPhotoFetch(
-    vi.fn(async (url: string) => {
-      if (url.endsWith("/photos/hidden")) return Response.json({ configured: false });
-      if (url.endsWith("/photos/assets/query"))
-        return Response.json({ items: [photo(1)], total: 1 });
-      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
-    }),
-  );
+  serveLibrary();
   render(App);
   await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" });
   const [, , failed, opened] = vi.mocked(photoEvents.watchPhotoEvents).mock.calls.at(-1)!;
@@ -5533,15 +4735,8 @@ it("clears the live update alert once the event stream opens again", async () =>
 });
 
 it("shows Map navigation when tiles are unavailable", async () => {
-  history.replaceState(null, "", "/photos/albums#web_session=synthetic&web_upload_secret=proof");
-  storage();
-  stubPhotoFetch(
-    vi.fn(async (url: string) => {
-      if (url.endsWith("/photos/albums")) return albumResponse([]);
-      if (url.endsWith("/photos/hidden")) return albumResponse({ configured: true });
-      return albumResponse({ items: [], nodes: [], tags: [], profiles: [], total: 0 });
-    }),
-  );
+  visit("/photos/albums");
+  serveLibrary({ rows: [], hidden: { configured: true } });
   render(App);
   await screen.findByText("No albums yet");
   const nav = screen.getByRole("navigation", { name: "Docbank navigation" });
@@ -5555,16 +4750,7 @@ it.each(["Hidden lock", "Hidden navigate", "Library lock"])(
   async (scenario) => {
     const library = scenario.startsWith("Library");
     const action = scenario.split(" ")[1];
-    history.replaceState(null, "", "/photos/people#web_session=synthetic&web_upload_secret=proof");
-    storage();
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    visit("/photos/people");
     const ada = person("00000000-0000-4000-8000-000000000001", {
       display_name: "Ada",
       photo_summary: library ? { library_count: 1 } : { library_count: 0, hidden_count: 1 },
@@ -5576,18 +4762,18 @@ it.each(["Hidden lock", "Hidden navigate", "Library lock"])(
     let locked = false;
     let finishAccess!: (response: Response) => void;
     const hiddenQueries: Query[] = [];
-    stubPhotoFetch(async (url, init) => {
-      if (url.endsWith("/photos/hidden")) {
-        if (navigating) return new Promise<Response>((resolve) => (finishAccess = resolve));
-        return Response.json(locked ? { configured: true } : open);
-      }
-      if (url.endsWith("/photos/albums")) return Response.json([]);
-      if (url.endsWith("/photos/assets/query")) {
-        const body = JSON.parse(String(init.body));
-        if (body.hidden) hiddenQueries.push(body.query);
-        return Response.json({ items: [], total: 0, facets: [] });
-      }
-      return Response.json({ items: [], nodes: [], tags: [], profiles: [] });
+    serveLibrary({
+      route: async (url: string, init: RequestInit) => {
+        if (url.endsWith("/photos/hidden")) {
+          if (navigating) return new Promise<Response>((resolve) => (finishAccess = resolve));
+          return Response.json(locked ? { configured: true } : openHidden);
+        }
+        if (url.endsWith("/photos/assets/query")) {
+          const body = JSON.parse(String(init.body));
+          if (body.hidden) hiddenQueries.push(body.query);
+          return Response.json({ items: [], total: 0, facets: [] });
+        }
+      },
     });
     const query = vi.spyOn(Photos.prototype, "setQuery");
     render(App);

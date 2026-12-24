@@ -57,8 +57,9 @@ Start with [Importing documents](usage/importing.md) and
   `to:`, `author:`), or tag ID.
 - Sort search results by **Document date** in either direction, with undated
   documents last.
-- Search verified extracted text across UTF-8 text, Markdown, JSON, related
-  text formats, and the text layer of PDFs.
+- Search verified text from plain text, Markdown, JSON, related text formats,
+  and the text layer of PDFs. Text can be
+  [UTF-8, marked UTF-16, or Windows-1252](usage/searching.md#text-extraction).
 - List documents using filters alone, without entering a text query.
 - Save complete queries and reusable highlight sets in the web app or through
   the HTTP API.
@@ -74,8 +75,9 @@ Start with [Importing documents](usage/importing.md) and
   [People](usage/people.md#read-a-documents-people).
 - Open text search results in the web app directly into verified text in
   **Preview** with the first literal match centered and highlighted.
-- Read archived email with decoded or raw headers, and follow any attachment to
-  the exact version that arrived with the message.
+- Read archived email with decoded or raw headers, search imported email by its
+  outer `From`, `Subject`, and body, and follow any attachment to the exact
+  version that arrived with the message.
 - Read imported or generated transcripts with speaker labels and timing,
   transcribe WAV, MP3, M4A (`v2`), opt-in MP4 sound tracks (`v3`), and opt-in
   QuickTime movies (`v4`) through Docling ASR, and match search evidence to the
@@ -83,9 +85,11 @@ Start with [Importing documents](usage/importing.md) and
 - [Search transcripts for selected recordings](agents/integration.md#search-transcripts-for-exact-recordings)
   by keywords or meaning over HTTP while keeping each recording's identity even
   when multiple recordings share the same audio.
-- Search photos in the web app and narrow results with filter counts. You can
-  group by month or capture session, adjust grid density, and keep your
-  selection and place when switching workspaces.
+- Search photos in the web app by metadata, local visual meaning (when search
+  by meaning is enabled), or a configured image service, and narrow results
+  with filter counts. You can group by month or capture session, jump straight
+  to any timeline month, adjust grid density, and keep your selection and place
+  when switching workspaces.
 - Browse photo assets over HTTP and filter by camera, lens, ISO, capture date,
   GPS, asset type, album, or quality scores. Pass `unevaluated` to include
   photos whose quality signals are pending or unavailable. A RAW/JPEG pair
@@ -288,22 +292,28 @@ fit together.
 
 The daemon extracts plain text, EPUB, and PDF text layers locally, and indexes
 new PDFs for ordinary search as they are added. With configuration, it can also
-transcribe audio and opt-in MP4 or QuickTime sound tracks and convert documents
+transcribe audio and opt-in MP4 or QuickTime sound tracks, convert documents
 through Docling (directly or through a separate
-[durable conversion worker](usage/conversion-worker.md)), run Mistral OCR,
-enter locked PDF passwords in the browser processing dialog, opt into automatic
-MP4 video embedding, and use
+[durable conversion worker](usage/conversion-worker.md)), run Mistral OCR, read
+scanned pages (among each PDF's first 20 pages) through an available image
+reader in **Settings → Photo descriptions**, accept an app-managed image reader
+via `[image_reader]`, resolve existing Markdown without re-converting
+(`POST /api/v1/renditions/resolve`, MCP `resolve_rendition`, or
+`Vault.ResolveRenditions`), reuse retained embeddings across matching versions
+in the same vault, enter locked PDF passwords in the browser processing dialog,
+opt into automatic MP4 video embedding, and use
 [embedding runtimes](configuration.md#embedding-workers-and-credentials)
 (including built-in Granite 30M, opt-in Nemotron 3.5 Embed 8B on a shared
 Kennembed server, or a shared embedding server that lists Docbank). You can
 configure backups, date-search time zone, photo defaults and maps, watched
-folders, and Search by meaning from **Settings** in the web app (or turn on
-Search by meaning from the search hint), inspect or verify **Protected
-folders** there (enrolling a scope stays a CLI or API action), and inspect
-search-by-meaning readiness with `docbank daemon status --json`. Installing a
-provider package does not register it with the daemon or prepare imports for
-semantic search. Other processing runs on new imports only after you turn it
-on, for example with local text search, face suggestions, or a watch that
+folders, Photo descriptions / Scanned PDFs, and Search by meaning from
+**Settings** in the web app (or turn on Search by meaning from the search
+hint), inspect or verify **Protected folders** there (enrolling a scope stays a
+CLI or API action), and inspect search-by-meaning and local photo-search
+readiness with `docbank daemon status --json`. Installing a provider package
+does not register it with the daemon or prepare imports for semantic search.
+Other processing runs on new imports only after you turn it on, for example
+with local text search, face suggestions, scanned PDF reading, or a watch that
 routes files to a profile.
 
 ## What Docbank does not do

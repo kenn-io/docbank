@@ -96,15 +96,17 @@ func renditionHasSearchableTextSQL(buildID string, postgres bool) string {
 // processingVersionCoverageCTE classifies exact versions supplied by the caller
 // in coverage_versions, under the profile/generation in coverage_selection.
 func processingVersionCoverageCTE(d metadataJSONDialect) string {
+	// SQLite keeps CROSS JOIN order, so waiters are looked up per supplied version
+	// instead of scanned across the vault.
 	return `coverage_attempts AS (
  SELECT w.content_version_id, w.waiter_id, w.job_id, w.state waiter_state,
   j.state job_state, w.updated_at waiter_updated_at, j.updated_at job_updated_at,
   ROW_NUMBER() OVER (PARTITION BY w.content_version_id ORDER BY
    ` + d.maximum() + `(w.updated_at,j.updated_at) DESC, w.updated_at DESC, j.updated_at DESC,
    w.waiter_id DESC, j.job_id DESC) attempt_rank
- FROM rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
- JOIN coverage_versions v ON v.version_id=w.content_version_id
- CROSS JOIN coverage_selection p WHERE w.profile_fingerprint=p.profile AND ` + d.originalFileWaiter() + `
+ FROM coverage_versions v CROSS JOIN rendition_job_waiters w JOIN rendition_jobs j ON j.job_id=w.job_id
+ CROSS JOIN coverage_selection p WHERE w.content_version_id=v.version_id
+  AND w.profile_fingerprint=p.profile AND ` + d.originalFileWaiter() + `
 ),
 coverage_head_builds AS (
  SELECT DISTINCT b.build_id,b.completeness,b.partial_success,b.truncated,

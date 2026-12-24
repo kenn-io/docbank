@@ -6,7 +6,6 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 function jobsResponse(
@@ -21,10 +20,7 @@ function jobsResponse(
       can_set_concurrency: item.can_set_concurrency ?? false,
     })),
 ): Response {
-  return new Response(JSON.stringify({ items, lanes }), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
+  return Response.json({ items, lanes });
 }
 
 describe("background jobs drawer", () => {
@@ -227,9 +223,8 @@ describe("background jobs drawer", () => {
       try {
         vi.spyOn(globalThis, "fetch")
           .mockResolvedValueOnce(
-            new Response(JSON.stringify(body), {
+            Response.json(body, {
               status,
-              headers: { "Content-Type": "application/json" },
             }),
           )
           .mockReturnValueOnce(new Promise<Response>(() => {}))
@@ -284,13 +279,10 @@ describe("background jobs drawer", () => {
               },
             ],
           )
-        : new Response(
-            JSON.stringify({
-              items: [item],
-              lane_controls_error: "Lane controls are unavailable",
-            }),
-            { headers: { "Content-Type": "application/json" } },
-          ),
+        : Response.json({
+            items: [item],
+            lane_controls_error: "Lane controls are unavailable",
+          }),
     );
     render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
     expect((await screen.findByRole("alert")).textContent).toBe("Lane controls are unavailable");
@@ -370,9 +362,9 @@ describe("background jobs drawer", () => {
       const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
         if (options?.method !== "PUT") return jobsResponse([], [control, repair()]);
         if (String(url).endsWith("/lanes/place"))
-          return new Response(JSON.stringify({ detail: "stale" }), { status: 412, headers });
+          return Response.json({ detail: "stale" }, { status: 412, headers });
         repairPaused = JSON.parse(String(options.body)).paused;
-        return new Response(JSON.stringify(repair()), { headers });
+        return Response.json(repair(), { headers });
       });
       render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
       await vi.advanceTimersByTimeAsync(0);
@@ -400,18 +392,6 @@ describe("background jobs drawer", () => {
   });
 
   it("sets preview concurrency and disables controls while the write is pending", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value: vi.fn(),
-    });
     const worker = {
       name: "derive:visual-previews",
       lane: "derive:visual-previews",
@@ -620,10 +600,12 @@ describe("background jobs drawer", () => {
         .spyOn(globalThis, "fetch")
         .mockResolvedValueOnce(jobsResponse([active]))
         .mockResolvedValueOnce(
-          new Response(JSON.stringify({ message: "busy" }), {
-            status: 503,
-            headers: { "Content-Type": "application/json" },
-          }),
+          Response.json(
+            { message: "busy" },
+            {
+              status: 503,
+            },
+          ),
         )
         .mockResolvedValueOnce(
           jobsResponse([

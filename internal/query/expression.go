@@ -557,6 +557,13 @@ func (parser *expressionParser) parseField(name expressionToken, depth int) (*Ex
 	if err != nil {
 		return nil, err
 	}
+	if name.value == "id" {
+		id, err := strconv.ParseUint(child.Value, 10, 63)
+		validNode := err == nil && id > 0 && child.Value[0] != '0'
+		if child.Prefix || (!validNode && !validUUIDv4(child.Value)) {
+			return nil, expressionError(child.Start, child.End, "id requires a positive node ID without leading zeros or a lowercase version UUIDv4")
+		}
+	}
 	return parser.node(&Expression{
 		Kind: ExpressionField, Start: name.start, End: child.End, Field: name.value,
 		Children: []*Expression{child},
@@ -642,7 +649,7 @@ func IsRoleOperand(field string) bool {
 var expressionFields = withPDFFields(withQualityFields(map[string]struct{}{
 	"xmp": {}, "date": {}, "date_kind": {}, "date_precision": {},
 	"name": {}, "path": {}, "tag": {}, "collection": {}, "saved": {}, "person": {},
-	"between": {}, "mentions": {},
+	"id": {}, "between": {}, "mentions": {},
 	"mime": {}, "extension": {}, "media_family": {},
 	"rating": {}, "rating_min": {}, "rating_max": {}, "flag": {}, "label": {},
 	"modified_after": {}, "modified_before": {}, "size_min": {}, "size_max": {},

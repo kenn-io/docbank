@@ -1413,6 +1413,11 @@ type PDFInfoMetadata struct {
 	Title, Author, Subject, Keywords, CreationDate, ModDate string
 }
 
+// HasPDFHeader accepts a leading PDF marker or a structurally valid prefixed PDF.
+func HasPDFHeader(data []byte) bool {
+	return formatdetect.HasPDFHeader(data)
+}
+
 // ReadPDFMetadata resolves PDF metadata from the validated object graph.
 func ReadPDFMetadata(ctx context.Context, data []byte) (PDFMetadata, error) {
 	metadata, err := formatdetect.ReadPDFMetadata(ctx, data)

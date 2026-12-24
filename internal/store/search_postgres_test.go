@@ -28,8 +28,7 @@ func checkLexicalSearchIndexesPostgres(t *testing.T) {
 		if i == 2047 {
 			name, text = "mércury-invoice.pdf", "mercury invoice"
 		}
-		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
 		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
 	}
 	_, err := setup.ExecContext(ctx, `ANALYZE documents.nodes; ANALYZE documents.extracted_text`)
@@ -81,8 +80,7 @@ func BenchmarkPostgresContentSearch(b *testing.B) {
 	text := strings.Repeat("ordinary background prose ", 2048) + "needle retained evidence"
 	for i := range 1000 {
 		name := fmt.Sprintf("document-%04d.txt", i)
-		node, err := s.CreateFile(b.Context(), s.RootID(), name, testSHA256([]byte(name)), int64(len(text)), "text/plain")
-		require.NoError(b, err)
+		node := mustFile(b, s, s.RootID(), name, testSHA256([]byte(name)), int64(len(text)), "text/plain")
 		require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
 	}
 	b.ReportAllocs()
@@ -102,8 +100,7 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	ctx := t.Context()
 	var alpha Node
 	for _, name := range []string{"beta.txt", "alpha.txt"} {
-		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 3, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 3, "text/plain")
 		text := "needle beta evidence"
 		if name == "alpha.txt" {
 			alpha = node

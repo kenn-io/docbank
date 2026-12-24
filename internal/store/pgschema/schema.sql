@@ -944,6 +944,7 @@ CREATE TABLE {{schema}}.watch_sources (
     node_id    BIGINT NOT NULL UNIQUE,
     blob_hash  TEXT COLLATE "C" NOT NULL,
     size       BIGINT NOT NULL,
+    pending_version_id TEXT COLLATE "C",
     PRIMARY KEY (watch_name, source_ref)
 );
 

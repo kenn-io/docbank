@@ -9,6 +9,16 @@ import { sessionEmpty } from '../api-transport';
 import { sessionResponse } from '../api-transport';
 import { sessionPhotoPreview } from '../api-transport';
 import { mediaFormData } from '../media-form-data';
+export interface ArchiveEntry {
+  ambiguous: boolean;
+  directory: boolean;
+  encrypted: boolean;
+  modified: string;
+  path: string;
+  size: number;
+  unsupported: boolean;
+}
+
 export interface AssignTagPathRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -3780,6 +3790,7 @@ export interface LocalTextProfilePlan {
 }
 
 export interface LocalTextTarget {
+  embedding_api_key_file?: string;
   embedding_dimensions: number;
   embedding_model: string;
   embedding_server: string;
@@ -4080,6 +4091,8 @@ export interface LocalTextApplyRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
   consent: boolean;
+  /** @minLength 1 */
+  embedding_api_key_file?: string;
   embedding_dimensions?: number;
   embedding_model?: string;
   embedding_server?: string;
@@ -4120,6 +4133,8 @@ export const LocalTextPlanRequestServer = {
 export interface LocalTextPlanRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** @minLength 1 */
+  embedding_api_key_file?: string;
   embedding_dimensions?: number;
   embedding_model?: string;
   embedding_server?: string;
@@ -5197,6 +5212,16 @@ export interface PackageBrowseVolume {
   volume_name: string;
 }
 
+export interface PackageCommittedReceipt {
+  content_version_id: string;
+  load_file: string;
+  package_id: string;
+  /** @pattern ^[0-9a-f]{64}$ */
+  row_id: string;
+  /** @minimum 1 */
+  row_ordinal: number;
+}
+
 export interface PackageContainer {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -5510,6 +5535,22 @@ export interface PackagePreflightRequest {
   source_kind: PackagePreflightRequestSourceKind;
   /** @minLength 1 */
   source_ref: string;
+}
+
+export interface PackageReceiptPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  /** @maxLength 64 */
+  after_row_id?: string;
+  /** @maxItems 250 */
+  items: PackageCommittedReceipt[];
+  /**
+     * @minimum 1
+     * @maximum 250
+     */
+  limit: number;
+  /** @maxLength 64 */
+  next_after_row_id?: string;
 }
 
 export interface PackageRecord {
@@ -9473,6 +9514,7 @@ export interface Summary {
   csv_sha256?: string;
   expires_at: string;
   id: string;
+  imports_only?: boolean;
   observed_at: string;
   parent_id?: string;
   row_coverage?: Coverage[];
@@ -10173,6 +10215,15 @@ export interface WorkspaceQueryPageRequest {
   cursor: string;
 }
 
+export interface ZIPEntryPage {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  items: ArchiveEntry[];
+  limit: number;
+  offset: number;
+  total: number;
+}
+
 export type ChallengeDaemonParams = {
 nonce: string;
 };
@@ -10261,6 +10312,7 @@ export type PrepareWebDownloadBody = {
   size: number;
   vault_id?: string;
   version_id: string;
+  zip_entry?: string;
 };
 
 export type PrepareWebDownload200 = {
@@ -10865,6 +10917,18 @@ after_ordinal?: number;
 limit?: number;
 };
 
+export type ListPackageImportReceiptsParams = {
+/**
+ * @maxLength 64
+ */
+after_row_id?: string;
+/**
+ * @minimum 1
+ * @maximum 250
+ */
+limit?: number;
+};
+
 export type ListPackageTimelineInputsParams = {
 /**
  * @maxLength 64
@@ -10888,7 +10952,7 @@ export type UploadPackageChunkHeaders = {
 export type ListPackageLabelCandidatesParams = {
 /**
  * @minLength 1
- * @maxLength 256
+ * @maxLength 266
  */
 label: string;
 /**
@@ -11537,6 +11601,25 @@ export const GetVersionPeopleDisclosure = {
   safe: 'safe',
   full: 'full',
 } as const;
+
+export type ListZIPEntriesParams = {
+/**
+ * @minimum 1
+ * @maximum 1000
+ */
+limit?: number;
+/**
+ * @minimum 0
+ */
+offset?: number;
+};
+
+export type GetZIPEntryContentParams = {
+/**
+ * @minLength 1
+ */
+path: string;
+};
 
 export type Health200 = {
   status: string;
@@ -17104,6 +17187,39 @@ export const listPackageMembers = async (packageId: string,
 
 
 
+export const getListPackageImportReceiptsUrl = (packageId: string,
+    params?: ListPackageImportReceiptsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/packages/by-id/${encodeURIComponent(String(packageId))}/receipts?${stringifiedParams}` : `/api/v1/packages/by-id/${encodeURIComponent(String(packageId))}/receipts`
+}
+
+/**
+ * @summary List committed package import receipts
+ */
+export const listPackageImportReceipts = async (packageId: string,
+    params?: ListPackageImportReceiptsParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageReceiptPage> => {
+
+  return sessionJSON<PackageReceiptPage>(getListPackageImportReceiptsUrl(packageId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getGetPackageRecordUrl = (packageId: string,
     rowId: string,) => {
 
@@ -17557,7 +17673,7 @@ export const getListPackageLabelCandidatesUrl = (params: ListPackageLabelCandida
 }
 
 /**
- * @summary Find every package-scoped candidate for an exact label
+ * @summary Find every candidate for an exact label, with or without a package
  */
 export const listPackageLabelCandidates = async (params: ListPackageLabelCandidatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageLabelCandidatePage> => {
 
@@ -18482,7 +18598,7 @@ export const getSyncMsgvaultSenderUrl = () => {
 }
 
 /**
- * @summary Read or replace one source sender on a mirrored upload
+ * @summary Read or replace one source sender on a mirrored file
  */
 export const syncMsgvaultSender = async (msgvaultSenderRequest: MsgvaultSenderRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<MsgvaultSenderReceipt> => {
 
@@ -24571,6 +24687,72 @@ export const getVersionPeople = async (versionId: string,
     params?: GetVersionPeopleParams, options?: Parameters<typeof sessionJSON>[1]): Promise<VersionPeople> => {
 
   return sessionJSON<VersionPeople>(getGetVersionPeopleUrl(versionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getListZIPEntriesUrl = (versionId: string,
+    params?: ListZIPEntriesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries`
+}
+
+/**
+ * @summary List sanitized ZIP entries in central directory order
+ */
+export const listZIPEntries = async (versionId: string,
+    params?: ListZIPEntriesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<ZIPEntryPage> => {
+
+  return sessionJSON<ZIPEntryPage>(getListZIPEntriesUrl(versionId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export const getGetZIPEntryContentUrl = (versionId: string,
+    params: GetZIPEntryContentParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries/content?${stringifiedParams}` : `/api/v1/versions/${encodeURIComponent(String(versionId))}/zip-entries/content`
+}
+
+/**
+ * @summary Stream one ZIP entry by its unique sanitized path
+ */
+export const getZIPEntryContent = (versionId: string,
+    params: GetZIPEntryContentParams, options?: Parameters<typeof sessionResponse>[1]) => {
+
+  return sessionResponse<Blob>(getGetZIPEntryContentUrl(versionId,params),
   {
     ...options,
     method: 'GET'

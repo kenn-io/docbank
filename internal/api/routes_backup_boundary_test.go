@@ -54,9 +54,7 @@ func TestBackupRestoreRejectsNetworkPeers(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 		map[string]any{"tag": "remote-restore", "jobs": 1})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+	snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 
 	for _, endpoint := range []string{
 		"/api/v1/backup/restore",
@@ -146,14 +144,10 @@ func TestBackupConfiguredRepositoryRemainsAvailableToNetworkPeers(t *testing.T) 
 	response := remote(http.MethodPost, "/api/v1/backup/init", map[string]any{})
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	response = remote(http.MethodPost, "/api/v1/backup/snapshots", map[string]any{"tag": "remote", "jobs": 1})
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &snapshot))
+	snapshot := decodeRecorded[api.BackupSnapshot](t, http.StatusOK, response)
 
 	response = remote(http.MethodGet, "/api/v1/backup/snapshots", nil)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var list api.BackupSnapshotList
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &list))
+	list := decodeRecorded[api.BackupSnapshotList](t, http.StatusOK, response)
 	require.Len(t, list.Items, 1)
 	assert.Equal(t, snapshot.ID, list.Items[0].ID)
 }

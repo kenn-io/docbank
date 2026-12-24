@@ -1,21 +1,16 @@
 package main
 
 import (
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/docbank/internal/version"
-	kitdaemon "go.kenn.io/kit/daemon"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -85,43 +80,25 @@ func TestPhotoFaceCreateErrorRetryAdvice(t *testing.T) {
 }
 
 func TestPhotoFaceDecisionCLIRequest(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("DOCBANK_HOME", dir)
 	const (
 		versionID   = "11111111-1111-4111-8111-111111111111"
 		faceID      = "22222222-2222-4222-8222-222222222222"
 		personID    = "33333333-3333-4333-8333-333333333333"
 		operationID = "44444444-4444-4444-8444-444444444444"
-		token       = "synthetic-proof-token"
 	)
-	var record kitdaemon.RuntimeRecord
 	var requests atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case kitdaemon.DefaultPingPath:
-			assert.NoError(t, json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: daemonconn.Service, Version: version.Version, PID: record.PID}))
-		case config.DaemonChallengePath:
-			nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-			assert.NoError(t, err)
-			assert.NoError(t, json.MarshalWrite(w, map[string]string{"proof": config.DaemonAuthProof(token, nonce)}))
-		case "/api/v1/photos/versions/" + versionID + "/face-decisions":
-			requests.Add(1)
-			var request api.PhotoFaceDecisionRequest
-			assert.NoError(t, json.UnmarshalRead(r.Body, &request))
-			assert.Equal(t, faceID, request.FaceID)
-			assert.Equal(t, personID, request.PersonID)
-			assert.Equal(t, int64(7), request.Revision)
-			assert.Equal(t, operationID, request.OperationID)
-			assert.NoError(t, json.MarshalWrite(w, api.PhotoFaceDecisionResult{ReceiptID: operationID}))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	t.Cleanup(server.Close)
-	record = daemonconn.NewRecord(strings.TrimPrefix(server.URL, "http://"), "synthetic-api-key", token, "")
-	_, err := daemonconn.RuntimeStore(dir).Write(record)
-	require.NoError(t, err)
+		assert.Equal(t, "/api/v1/photos/versions/"+versionID+"/face-decisions", r.URL.Path)
+		requests.Add(1)
+		var request api.PhotoFaceDecisionRequest
+		assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+		assert.Equal(t, faceID, request.FaceID)
+		assert.Equal(t, personID, request.PersonID)
+		assert.Equal(t, int64(7), request.Revision)
+		assert.Equal(t, operationID, request.OperationID)
+		assert.NoError(t, json.MarshalWrite(w, api.PhotoFaceDecisionResult{ReceiptID: operationID}))
+	})
 	output, err := runCLI(t, "photos", "faces", "name", versionID, "--face", faceID, "--person", personID, "--revision", "7", "--operation-id", operationID)
 	require.NoError(t, err)
 	var named api.PhotoFaceDecisionResult

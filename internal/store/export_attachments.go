@@ -13,7 +13,7 @@ import (
 
 const exportInventoryComplete = "complete"
 
-func resolveExportDocumentRows(ctx context.Context, q metadataQuerier, member bundle.Member, policies []bundle.RolePolicy, selected string, write func(bundle.Document) error) error {
+func resolveExportDocumentRows(ctx context.Context, q metadataQuerier, member bundle.Member, policies []bundle.RolePolicy, selected string, paths map[int64]string, write func(bundle.Document) error) error {
 	var attachments []bundle.RolePolicy
 	for _, p := range policies {
 		if p.Role == "attachment_original" || p.Role == "attachment_pdf" {
@@ -54,7 +54,7 @@ func resolveExportDocumentRows(ctx context.Context, q metadataQuerier, member bu
 		return bundle.ErrConflict
 	}
 	// The selected attachment inventory also binds the parent's body PDF.
-	parent, err := resolveExportDocument(ctx, q, member, policies, publication.Request.GenerationID)
+	parent, err := resolveExportDocument(ctx, q, member, policies, publication.Request.GenerationID, paths)
 	if err != nil {
 		return err
 	}

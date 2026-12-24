@@ -25,6 +25,25 @@ function oversizedPhotoFiles(): File[] {
   });
 }
 
+const channelFor = (socket: unknown, onfail?: () => void) =>
+  new VerifiedUploadChannel(
+    { token: testToken, uploadSecret: testUploadSecret },
+    () => socket as WebSocket,
+    onfail,
+  );
+
+async function connected(socket: unknown, onfail?: () => void) {
+  const channel = channelFor(socket, onfail);
+  await channel.connect();
+  return channel;
+}
+
+// Resolves when the daemon receives the upload's opening frame.
+const beginOf = (socket: DaemonSocket) =>
+  new Promise<void>((resolve) => {
+    socket.onbegin = () => resolve();
+  });
+
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -33,11 +52,7 @@ describe("verified browser upload", () => {
   it("waits for a slow stored-content check while bytes advance", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
-    await channel.connect();
+    const channel = await connected(socket);
     vi.useFakeTimers();
     const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     const upload = channel.uploadFile(
@@ -71,16 +86,8 @@ describe("verified browser upload", () => {
   it("ends a stored-content check after progress stops", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
-    let sawBegin: (() => void) | undefined;
-    const began = new Promise<void>((resolve) => {
-      sawBegin = resolve;
-    });
-    socket.onbegin = () => sawBegin?.();
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
-    await channel.connect();
+    const began = beginOf(socket);
+    const channel = await connected(socket);
     vi.useFakeTimers();
     const upload = channel.uploadFile(
       2,
@@ -103,16 +110,8 @@ describe("verified browser upload", () => {
   it("rejects repeated verification progress", async () => {
     const socket = new DaemonSocket();
     socket.ready = false;
-    let sawBegin: (() => void) | undefined;
-    const began = new Promise<void>((resolve) => {
-      sawBegin = resolve;
-    });
-    socket.onbegin = () => sawBegin?.();
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
-    await channel.connect();
+    const began = beginOf(socket);
+    const channel = await connected(socket);
     const upload = channel.uploadFile(
       2,
       new File(["abc"], "report.txt"),
@@ -172,11 +171,7 @@ describe("verified browser upload", () => {
             },
           },
         });
-      const channel = new VerifiedUploadChannel(
-        { token: testToken, uploadSecret: testUploadSecret },
-        () => socket as unknown as WebSocket,
-      );
-      await channel.connect();
+      const channel = await connected(socket);
       await channel.uploadFile(2, entry.file, hash, new AbortController().signal, () => {}, true);
       const begin = JSON.parse(socket.frames[1] as string) as { mime_type?: string };
       expect(begin.mime_type, entry.file.name).toBe(entry.want);
@@ -198,11 +193,7 @@ describe("verified browser upload", () => {
           node: { parent_id: 2, name: "renamed.txt", blob_hash: hash, size: 3 },
         },
       });
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
-    await channel.connect();
+    const channel = await connected(socket);
     const receipt = await channel.uploadFile(
       2,
       new File(["abc"], "report.txt"),
@@ -218,11 +209,7 @@ describe("verified browser upload", () => {
 
   it("streams package bytes through the daemon-owned socket", async () => {
     const socket = new DaemonSocket();
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
-    await channel.connect();
+    const channel = await connected(socket);
 
     await channel.uploadPackageContainer(
       "package-1",
@@ -351,12 +338,7 @@ describe("verified browser upload", () => {
     const socket = new DaemonSocket();
     socket.onend = () => endUpload?.();
     let failed = 0;
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-      () => failed++,
-    );
-    await channel.connect();
+    const channel = await connected(socket, () => failed++);
     const controller = new AbortController();
     const upload = channel.uploadFile(
       2,
@@ -377,10 +359,7 @@ describe("verified browser upload", () => {
     vi.useFakeTimers();
     const socket = new DaemonSocket();
     socket.authenticate = false;
-    const channel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => socket as unknown as WebSocket,
-    );
+    const channel = channelFor(socket);
 
     const connecting = channel.connect();
     const rejected = expect(connecting).rejects.toThrow(/channel ended/);
@@ -393,16 +372,8 @@ describe("verified browser upload", () => {
   it("aborts while waiting for readiness and backpressure", async () => {
     const readySocket = new DaemonSocket();
     readySocket.ready = false;
-    const readyChannel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => readySocket as unknown as WebSocket,
-    );
-    await readyChannel.connect();
-    let sawBegin: (() => void) | undefined;
-    const began = new Promise<void>((resolve) => {
-      sawBegin = resolve;
-    });
-    readySocket.onbegin = () => sawBegin?.();
+    const readyChannel = await connected(readySocket);
+    const began = beginOf(readySocket);
     const readyController = new AbortController();
     const waitingReady = readyChannel.uploadFile(
       2,
@@ -418,11 +389,7 @@ describe("verified browser upload", () => {
 
     const pressureSocket = new DaemonSocket();
     pressureSocket.bufferedAmount = 3 * 1024 * 1024;
-    const pressureChannel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => pressureSocket as unknown as WebSocket,
-    );
-    await pressureChannel.connect();
+    const pressureChannel = await connected(pressureSocket);
     const pressureController = new AbortController();
     let becameReady: (() => void) | undefined;
     const readyProgress = new Promise<void>((resolve) => {
@@ -447,11 +414,7 @@ describe("verified browser upload", () => {
     vi.useFakeTimers();
     const cancelSocket = new DaemonSocket();
     cancelSocket.cancelAcknowledgment = false;
-    const cancelChannel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => cancelSocket as unknown as WebSocket,
-    );
-    await cancelChannel.connect();
+    const cancelChannel = await connected(cancelSocket);
     const cancelController = new AbortController();
     let sawCancel: (() => void) | undefined;
     const canceled = new Promise<void>((resolve) => {
@@ -478,16 +441,8 @@ describe("verified browser upload", () => {
     vi.useRealTimers();
     const closeSocket = new DaemonSocket();
     closeSocket.ready = false;
-    const closeChannel = new VerifiedUploadChannel(
-      { token: testToken, uploadSecret: testUploadSecret },
-      () => closeSocket as unknown as WebSocket,
-    );
-    await closeChannel.connect();
-    let closeBegin: (() => void) | undefined;
-    const closeBegan = new Promise<void>((resolve) => {
-      closeBegin = resolve;
-    });
-    closeSocket.onbegin = () => closeBegin?.();
+    const closeChannel = await connected(closeSocket);
+    const closeBegan = beginOf(closeSocket);
     const waitingClose = closeChannel.uploadFile(
       2,
       new File(["abc"], "report.txt"),
@@ -503,11 +458,7 @@ describe("verified browser upload", () => {
 
 it("plans on the server and streams each photo member between ready and end", async () => {
   const socket = new DaemonSocket();
-  const channel = new VerifiedUploadChannel(
-    { token: testToken, uploadSecret: testUploadSecret },
-    () => socket as unknown as WebSocket,
-  );
-  await channel.connect();
+  const channel = await connected(socket);
   const files = photoSelectionFiles();
   for (const file of files)
     Object.defineProperty(file, "webkitRelativePath", { value: `Trip/${file.name}` });
@@ -586,11 +537,7 @@ it("plans on the server and streams each photo member between ready and end", as
 
 it("rejects a photo plan that doesn't account for every selected file", async () => {
   const socket = new DaemonSocket();
-  const channel = new VerifiedUploadChannel(
-    { token: testToken, uploadSecret: testUploadSecret },
-    () => socket as unknown as WebSocket,
-  );
-  await channel.connect();
+  const channel = await connected(socket);
   const file = new File(["raw"], "capture.ARW");
   await expect(
     channel.planPhotoImport(
@@ -786,11 +733,7 @@ it("keeps the channel usable when hashing for the plan is cancelled", async () =
 
 it("rejects an oversized folder plan before sending and keeps the channel usable", async () => {
   const socket = new DaemonSocket();
-  const channel = new VerifiedUploadChannel(
-    { token: testToken, uploadSecret: testUploadSecret },
-    () => socket as unknown as WebSocket,
-  );
-  await channel.connect();
+  const channel = await connected(socket);
   const files = oversizedPhotoFiles();
   await expect(
     channel.planPhotoImport(
@@ -816,11 +759,7 @@ it("rejects an oversized folder plan before sending and keeps the channel usable
 
 it("reports terminal submission when an empty photo loses its receipt", async () => {
   const socket = new DaemonSocket();
-  const channel = new VerifiedUploadChannel(
-    { token: testToken, uploadSecret: testUploadSecret },
-    () => socket as unknown as WebSocket,
-  );
-  await channel.connect();
+  const channel = await connected(socket);
   socket.onend = () => queueMicrotask(() => socket.close());
   const progress = vi.fn();
   const empty = new File([], "empty.JPG");
@@ -839,11 +778,7 @@ it("reports terminal submission when an empty photo loses its receipt", async ()
 
 async function photoChannel(): Promise<{ socket: DaemonSocket; channel: VerifiedUploadChannel }> {
   const socket = new DaemonSocket();
-  const channel = new VerifiedUploadChannel(
-    { token: testToken, uploadSecret: testUploadSecret },
-    () => socket as unknown as WebSocket,
-  );
-  await channel.connect();
+  const channel = await connected(socket);
   return { socket, channel };
 }
 

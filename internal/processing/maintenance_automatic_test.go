@@ -20,7 +20,6 @@ import (
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 
-	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -522,19 +521,16 @@ func TestTryPackReturnsBusyWithoutWaitingForStorageLease(t *testing.T) {
 	pack.EncodeFrame(make([]byte, 1024), pack.DefaultZstdLevel)
 	synctest.Test(t, func(t *testing.T) {
 		root := t.TempDir()
-		metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-		require.NoError(t, err)
+		metadata := mustOpenStore(t, filepath.Join(root, "docbank.db"))
 		t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 		blobsDir := filepath.Join(root, "blobs")
 		require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
-		blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
-		require.NoError(t, err)
+		blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobsDir)
 		t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 
 		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("try-pack content"))
 		require.NoError(t, err)
-		_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "try-pack.txt", hash, size, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, metadata, metadata.RootID(), "try-pack.txt", hash, size, "text/plain")
 
 		entered := make(chan struct{})
 		release := make(chan struct{})

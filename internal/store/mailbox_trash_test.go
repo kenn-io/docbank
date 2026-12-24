@@ -19,15 +19,12 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 			s := newTestStore(t)
 			ctx := t.Context()
 			fixture := newEmailFixture(t, s, "seed.eml")
-			source, err := s.ContentVersionByID(ctx, fixture.publication.ContentVersionID)
-			require.NoError(t, err)
-			folder, err := s.Mkdir(ctx, s.RootID(), "mail")
-			require.NoError(t, err)
+			source := mustVersion(t, s, fixture.publication.ContentVersionID)
+			folder := mustDir(t, s, s.RootID(), "mail")
 			require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{
 				ID: "synthetic-mailbox", Owner: "operator", Description: "Synthetic mailbox",
 			}))
-			ingest, err := s.BeginIngest(ctx, "mailbox", "Synthetic mailbox transfer")
-			require.NoError(t, err)
+			ingest := mustIngestRun(t, s, "mailbox", "Synthetic mailbox transfer")
 			publication := MailboxTransferPublication{Owner: "operator", Run: ingest, Email: fixture.publication,
 				Request: MailboxTransferRequest{ArchiveID: "synthetic-mailbox", Reference: "message-1",
 					SHA256: source.BlobHash, Size: source.Size, Settings: "settings-v1",
@@ -49,13 +46,10 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 				retained = []int64{folder.ID}
 			}
 			for _, id := range retained {
-				_, _, err = s.Trash(ctx, id, UnconditionalRev)
-				require.NoError(t, err)
+				mustTrash(t, s, id, UnconditionalRev)
 			}
-			unrelated, err := s.CreateFile(ctx, s.RootID(), "unrelated.txt", fakeHash("aa"), 1, "text/plain")
-			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, unrelated.ID, UnconditionalRev)
-			require.NoError(t, err)
+			unrelated := mustFile(t, s, s.RootID(), "unrelated.txt", fakeHash("aa"), 1, "text/plain")
+			mustTrash(t, s, unrelated.ID, UnconditionalRev)
 			preview, err := s.TrashEmpty(ctx, 0, false)
 			require.NoError(t, err)
 			assert.Equal(t, int64(1), preview.Candidates)
@@ -68,8 +62,7 @@ func TestTrashEmptyRetainsMailboxReceiptsAndDeletesUnrelatedRoots(t *testing.T) 
 			_, err = s.NodeByID(ctx, unrelated.ID)
 			require.ErrorIs(t, err, ErrNotFound)
 			for _, id := range []int64{receipt.Target.NodeID, child.NodeID} {
-				node, err := s.NodeByID(ctx, id)
-				require.NoError(t, err)
+				node := mustNode(t, s, id)
 				require.NotNil(t, node.TrashedAt)
 			}
 			_, err = s.PurgeDerivatives(ctx, PurgeRequest{All: true})
@@ -103,11 +96,9 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			f := newEmailFixture(t, s, "seed.eml")
-			dir, err := s.Mkdir(ctx, s.RootID(), "imported")
-			require.NoError(t, err)
+			dir := mustDir(t, s, s.RootID(), "imported")
 			require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{ID: "synthetic-trash", Owner: "owner", Description: "Synthetic transfer"}))
-			run, err := s.BeginIngest(ctx, "mailbox", "Synthetic transfer")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "mailbox", "Synthetic transfer")
 			source, err := emailVersion(ctx, s.db, f.publication.ContentVersionID)
 			require.NoError(t, err)
 			publication := MailboxTransferPublication{Owner: "owner", Run: run, Request: MailboxTransferRequest{ArchiveID: "synthetic-trash", Reference: "message-1", SHA256: source.BlobHash, Size: source.Size, Settings: "settings-v1", DestinationID: dir.ID, Name: "message.eml"}, Email: f.publication}
@@ -124,14 +115,11 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 			case "directory":
 				retainedID = dir.ID
 			}
-			_, _, err = s.Trash(ctx, retainedID, UnconditionalRev)
-			require.NoError(t, err)
+			mustTrash(t, s, retainedID, UnconditionalRev)
 			var disposable []int64
 			for _, name := range []string{"discard-one", "discard-two"} {
-				node, err := s.CreateFile(ctx, s.RootID(), name, fakeHash("ab"), 1, "text/plain")
-				require.NoError(t, err)
-				_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
-				require.NoError(t, err)
+				node := mustFile(t, s, s.RootID(), name, fakeHash("ab"), 1, "text/plain")
+				mustTrash(t, s, node.ID, UnconditionalRev)
 				disposable = append(disposable, node.ID)
 			}
 			dry, err := s.TrashEmptyBounded(ctx, 0, 1, false)
@@ -155,8 +143,7 @@ func TestMailboxRetainedTrashAllowsBoundedProgress(t *testing.T) {
 			require.Zero(t, result.Deleted)
 			require.EqualValues(t, 1, result.Retained)
 			require.False(t, result.More)
-			_, err = s.NodeByID(ctx, retainedID)
-			require.NoError(t, err)
+			mustNode(t, s, retainedID)
 			again, err := s.PublishMailboxTransfer(ctx, publication)
 			require.NoError(t, err)
 			if target != "child" {

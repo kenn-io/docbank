@@ -499,7 +499,17 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 
 	persistent := os.Getenv(daemonconn.EnvPersistentDaemon) == "true"
 	var idleTimeout time.Duration
-	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(cfg.Watches) == 0 && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
+	var reasons []string
+	if len(cfg.Watches) > 0 {
+		reasons = append(reasons, "folder watches")
+	}
+	if cfg.Storage.PackInterval.Std() != 0 {
+		reasons = append(reasons, "scheduled packing")
+	}
+	if drainMCP != nil {
+		reasons = append(reasons, "MCP over HTTP")
+	}
+	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(reasons) == 0 {
 		idleTimeout = cfg.Server.IdleTimeout.Std()
 	}
 	rtStore := daemonconn.RuntimeStore(layout.Root)
@@ -510,6 +520,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
 	if background {
 		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
+		if !persistent && len(reasons) > 0 {
+			record.Metadata[daemonconn.MetaIdleReason] = strings.Join(reasons, ", ")
+		}
 	}
 	record.Metadata[daemonconn.MetaExplicitStart] = strconv.FormatBool(persistent)
 	if localListener != nil {
@@ -1356,6 +1369,21 @@ func localTextIdle(ctx context.Context, tracker *api.ActivityTracker, timeout ti
 		return false
 	}
 	return tracker.IdleFor() >= timeout
+}
+
+func watchImportQueue(watch config.WatchConfig, consent func(context.Context, string) (string, error), logger *slog.Logger) func(context.Context, string, string) bool {
+	return func(ctx context.Context, mimeType, name string) bool {
+		profile := watch.ProcessingProfileFor(mimeType, name)
+		if profile == "" {
+			return false
+		}
+		state, err := consent(ctx, profile)
+		if err != nil {
+			logger.Warn("checking watched inbox processing consent", "watch", watch.Name, "error", err)
+			return true // Admission checks consent again before queueing.
+		}
+		return state == "active"
+	}
 }
 
 func watchImportAdmission(watch config.WatchConfig, admit func(context.Context, store.Node, string) error) func(context.Context, store.Node) error {

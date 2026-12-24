@@ -56,7 +56,12 @@ const testWebURL = "http://docbank-0123456789abcdef0123456789abcdef.localhost:43
 // or wrong-key path set X-Api-Key explicitly (even to "") to opt out.
 func newTestServer(tb testing.TB, mutate func(*api.Deps)) (*httptest.Server, *testStore) {
 	tb.Helper()
-	s, key := newTestAPIServer(tb, mutate)
+	return newTestServerAt(tb, tb.TempDir(), mutate)
+}
+
+func newTestServerAt(tb testing.TB, dir string, mutate func(*api.Deps)) (*httptest.Server, *testStore) {
+	tb.Helper()
+	s, key := newTestAPIServerAt(tb, dir, mutate)
 	ts := httptest.NewServer(s.Server.Handler())
 	tb.Cleanup(ts.Close)
 	ts.Client().Transport = &apiKeyTransport{key: key, next: ts.Client().Transport}
@@ -93,7 +98,12 @@ func newBubbleTestServer(t *testing.T, mutate func(*api.Deps)) (*httptest.Server
 // advances once the handlers block; send requests with serveLoopback.
 func newTestAPIServer(tb testing.TB, mutate func(*api.Deps)) (*testStore, string) {
 	tb.Helper()
-	dir, err := filepath.EvalSymlinks(tb.TempDir())
+	return newTestAPIServerAt(tb, tb.TempDir(), mutate)
+}
+
+func newTestAPIServerAt(tb testing.TB, dir string, mutate func(*api.Deps)) (*testStore, string) {
+	tb.Helper()
+	dir, err := filepath.EvalSymlinks(dir)
 	require.NoError(tb, err)
 	dbPath := filepath.Join(dir, "docbank.db")
 	s, err := store.Open(tb.Context(), dbPath)
@@ -168,6 +178,16 @@ func testHash(seed string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// createStoredFile writes content to the blob store and adds it as a file.
+func createStoredFile(tb testing.TB, s *testStore, parentID int64, name, content, mimeType string) store.Node {
+	tb.Helper()
+	hash, size, err := s.Blobs.WriteContext(tb.Context(), strings.NewReader(content))
+	require.NoError(tb, err)
+	node, err := s.CreateFile(tb.Context(), parentID, name, hash, size, mimeType)
+	require.NoError(tb, err)
+	return node
+}
+
 // createFileWithContent writes content through the server's blob store and
 // links it into the tree at the given root-level path, returning the
 // resulting node. ts is accepted (rather than just s) so every fixture that
@@ -202,16 +222,16 @@ func get(t *testing.T, ts *httptest.Server, path string, hdr map[string]string) 
 
 // do issues a request with an optional JSON body, marshaling non-nil bodies
 // and setting Content-Type accordingly. Mutation route tests share this.
-func do(t *testing.T, ts *httptest.Server, method, path string, hdr map[string]string, body any) (*http.Response, string) {
-	t.Helper()
+func do(tb testing.TB, ts *httptest.Server, method, path string, hdr map[string]string, body any) (*http.Response, string) {
+	tb.Helper()
 	var reader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
-		require.NoError(t, err)
+		require.NoError(tb, err)
 		reader = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, reader)
-	require.NoError(t, err)
+	req, err := http.NewRequestWithContext(tb.Context(), method, ts.URL+path, reader)
+	require.NoError(tb, err)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -219,11 +239,43 @@ func do(t *testing.T, ts *httptest.Server, method, path string, hdr map[string]s
 		req.Header.Set(k, v)
 	}
 	resp, err := ts.Client().Do(req)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	respBody, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
+	require.NoError(tb, err)
 	_ = resp.Body.Close()
 	return resp, string(respBody)
+}
+
+// decodeReply requires the status of a do or get reply and returns its JSON body.
+func decodeReply[T any](tb testing.TB, status int, resp *http.Response, body string) T {
+	tb.Helper()
+	require.Equal(tb, status, resp.StatusCode, body)
+	var result T
+	require.NoError(tb, json.Unmarshal([]byte(body), &result))
+	return result
+}
+
+// doJSON sends a request as do does, requires status, and returns the JSON reply.
+// Use do when the test also checks the response headers or the raw body.
+func doJSON[T any](tb testing.TB, ts *httptest.Server, method, path string, hdr map[string]string, body any, status int) T {
+	tb.Helper()
+	resp, reply := do(tb, ts, method, path, hdr, body)
+	return decodeReply[T](tb, status, resp, reply)
+}
+
+// getJSON returns the JSON body of a successful GET.
+func getJSON[T any](tb testing.TB, ts *httptest.Server, path string) T {
+	tb.Helper()
+	return doJSON[T](tb, ts, http.MethodGet, path, nil, nil, http.StatusOK)
+}
+
+// decodeRecorded is decodeReply for a handler called with a response recorder.
+func decodeRecorded[T any](tb testing.TB, status int, response *httptest.ResponseRecorder) T {
+	tb.Helper()
+	require.Equal(tb, status, response.Code, response.Body.String())
+	var result T
+	require.NoError(tb, json.Unmarshal(response.Body.Bytes(), &result))
+	return result
 }
 
 // try is do's goroutine-safe sibling: transport errors come back as the
@@ -271,9 +323,7 @@ func try(t *testing.T, ts *httptest.Server, method, path string, hdr map[string]
 func etagOf(t *testing.T, ts *httptest.Server, id int64) (api.Node, string) {
 	t.Helper()
 	resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d", id), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode)
-	var n api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &n))
+	n := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	return n, resp.Header.Get("ETag")
 }
 
@@ -639,9 +689,7 @@ func TestWebSessionIsScopedRevocableAndDaemonLocal(t *testing.T) {
 	assert.NotContains(t, browserSnapshots.Items[0], "coverage")
 
 	resp, body = get(t, ts, "/api/v1/backup/snapshots", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var masterSnapshots api.BackupSnapshotList
-	require.NoError(t, json.Unmarshal([]byte(body), &masterSnapshots))
+	masterSnapshots := decodeReply[api.BackupSnapshotList](t, http.StatusOK, resp, body)
 	require.Len(t, masterSnapshots.Items, 1)
 	require.NotNil(t, masterSnapshots.Items[0].Coverage)
 	assert.Equal(t, 1, masterSnapshots.Items[0].Coverage.Version)

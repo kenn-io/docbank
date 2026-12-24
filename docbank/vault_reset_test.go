@@ -355,9 +355,7 @@ func TestNewAllowsCaseDistinctVaultRoots(t *testing.T) {
 		t.Skip("filesystem does not provide case-distinct directory identities")
 	}
 
-	upper, err := New(t.Context(), Config{Root: upperRoot, SQLite: modernc.Driver{}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, upper.Close()) })
+	OpenTestVault(t, Config{Root: upperRoot, SQLite: modernc.Driver{}})
 	lower, err := New(t.Context(), Config{Root: lowerRoot, SQLite: modernc.Driver{}})
 	require.NoError(t, err,
 		"case-distinct vaults on a case-sensitive filesystem must not share ownership")
@@ -369,9 +367,7 @@ func TestResetVaultLockConflictLeavesActiveSourceUnmoved(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "vault")
 	diagnostic := filepath.Join(base, "vault.reset")
-	current, err := New(t.Context(), Config{Root: root, SQLite: modernc.Driver{}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, current.Close()) })
+	OpenTestVault(t, Config{Root: root, SQLite: modernc.Driver{}})
 
 	fresh, err := ResetVault(t.Context(), Config{Root: root, SQLite: modernc.Driver{}},
 		ResetOptions{DiagnosticRoot: diagnostic})

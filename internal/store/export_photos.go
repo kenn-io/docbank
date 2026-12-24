@@ -27,6 +27,7 @@ type PhotoExportInput struct {
 	MediaType     string        `json:"media_type"`
 	Authored      PhotoAuthored `json:"authored"`
 	Keywords      []string      `json:"keywords"`
+	parent        sql.NullInt64
 }
 
 type PreparedPhotoExport struct {
@@ -166,7 +167,7 @@ func (s *Store) exportPhotoInput(ctx context.Context, q metadataQuerier, m bundl
 	var display sql.NullBool
 	var name string
 	var current bundle.Member
-	err = q.QueryRowContext(ctx, `SELECT f.file_id,a.revision,n.revision,v.mime_type,a.hidden_at,n.name,a.display_file_id=f.file_id,v.version_id,v.blob_hash,v.size FROM photo_files f JOIN photo_assets a ON a.asset_id=f.asset_id JOIN nodes n ON n.id=f.node_id JOIN content_versions v ON v.version_id=n.current_version_id WHERE n.id=$1 AND a.excluded_at IS NULL AND n.trashed_at IS NULL`, m.NodeID).Scan(&i.FileID, &i.AssetRevision, &i.NodeRevision, &i.MediaType, &hidden, &name, &display, &current.VersionID, &current.SHA256, &current.Size)
+	err = q.QueryRowContext(ctx, `SELECT n.parent_id,f.file_id,a.revision,n.revision,v.mime_type,a.hidden_at,n.name,a.display_file_id=f.file_id,v.version_id,v.blob_hash,v.size FROM photo_files f JOIN photo_assets a ON a.asset_id=f.asset_id JOIN nodes n ON n.id=f.node_id JOIN content_versions v ON v.version_id=n.current_version_id WHERE n.id=$1 AND a.excluded_at IS NULL AND n.trashed_at IS NULL`, m.NodeID).Scan(&i.parent, &i.FileID, &i.AssetRevision, &i.NodeRevision, &i.MediaType, &hidden, &name, &display, &current.VersionID, &current.SHA256, &current.Size)
 	if err != nil {
 		return i, err
 	}

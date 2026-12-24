@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,8 +31,7 @@ func TestResolverRejectsSizeChangesAndBoundsOpenReads(t *testing.T) {
 				require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
 				path := filepath.Join(root, "VOL001", "source.txt")
 				require.NoError(t, os.WriteFile(path, []byte("data"), 0o600))
-				resolver, err := NewResolver(t.Context(), root, nil)
-				require.NoError(t, err)
+				resolver := mustResolver(t, root)
 				defer func() { require.NoError(t, resolver.Close()) }()
 				if beforeOpen {
 					require.NoError(t, os.Truncate(path, size))
@@ -73,8 +73,7 @@ func TestResolverRejectsCaseFoldCollision(t *testing.T) {
 	if os.SameFile(lowerInfo, upperInfo) {
 		t.Skip("filesystem cannot represent a case-fold collision")
 	}
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	volume := Volume{Name: "VOL001", DeclaredRoot: "VOL001"}
 	_, err = resolver.Open(volume, "a.pdf")
@@ -87,12 +86,11 @@ func TestResolverRejectsDirectorySwapAfterInventory(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "VOL001"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "a.pdf"), []byte("original"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	require.NoError(t, os.Rename(filepath.Join(root, "VOL001"), filepath.Join(root, "moved")))
 	require.NoError(t, os.Symlink("moved", filepath.Join(root, "VOL001")))
-	_, err = resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "a.pdf")
+	_, err := resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "a.pdf")
 	require.ErrorIs(t, err, ErrUnsafeReference)
 }
 
@@ -100,11 +98,10 @@ func TestResolverEnforcesConfiguredInventoryBounds(t *testing.T) {
 	root := t.TempDir()
 	require.NoError(t, os.MkdirAll(filepath.Join(root, "VOL001"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "a.pdf"), []byte("1234"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	resolver.MaxBytes = 3
-	_, err = resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "a.pdf")
+	_, err := resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "a.pdf")
 	require.ErrorIs(t, err, ErrLoadfileLimit)
 }
 
@@ -116,8 +113,7 @@ func TestResolverRejectsIndividualObjectAboveIngestLimitBeforeOpeningIt(t *testi
 	require.NoError(t, err)
 	require.NoError(t, file.Truncate(1<<32+1))
 	require.NoError(t, file.Close())
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	require.ErrorIs(t, resolver.EnforceMaxFileBytes(1<<32), ErrLoadfileLimit)
 	require.NoError(t, resolver.EnforceMaxFileBytes(1<<32+1))
@@ -131,8 +127,7 @@ func TestResolverDiscoversLoadFilesAndEnforcesVolumeBound(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, name, "source.txt"), []byte("x"), 0o600))
 	}
 	require.NoError(t, os.WriteFile(filepath.Join(root, "DISC000", "package.dat"), []byte("data"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	dat, opt, volumes, err := resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "dat-concordance-v1"), nil)
 	require.ErrorIs(t, err, ErrLoadfileLimit)
@@ -144,8 +139,7 @@ func TestResolverDiscoversLoadFilesAndEnforcesVolumeBound(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(boundedRoot, "DISC001"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(boundedRoot, "DISC001", "package.dat"), []byte("data"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(boundedRoot, "DISC001", "pages.opt"), []byte("pages"), 0o600))
-	bounded, err := NewResolver(t.Context(), boundedRoot, nil)
-	require.NoError(t, err)
+	bounded := mustResolver(t, boundedRoot)
 	t.Cleanup(func() { require.NoError(t, bounded.Close()) })
 	dat, opt, volumes, err = bounded.DiscoverPackageFiles(t.Context(), mustProfile(t, "dat-concordance-v1"), nil)
 	require.NoError(t, err)
@@ -164,8 +158,7 @@ func TestResolverCancelsInventory(t *testing.T) {
 func TestDiscoveryExplainsRootLoadFilesAndRejectsCompetingPageMaps(t *testing.T) {
 	root := syntheticRoot(t)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "package.dat"), []byte("synthetic"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	dat, pageMap, volumes, err := resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "dat-concordance-v1"), nil)
 	assert.Empty(t, dat)
 	assert.Empty(t, pageMap)
@@ -174,8 +167,7 @@ func TestDiscoveryExplainsRootLoadFilesAndRejectsCompetingPageMaps(t *testing.T)
 	require.NoError(t, resolver.Close())
 	require.NoError(t, os.Remove(filepath.Join(root, "package.dat")))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "DATA", "pages.lfp"), []byte("## synthetic"), 0o600))
-	resolver, err = NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver = mustResolver(t, root)
 	defer func() { require.NoError(t, resolver.Close()) }()
 	dat, pageMap, volumes, err = resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "dat-concordance-v1"), nil)
 	assert.Empty(t, dat)
@@ -189,8 +181,7 @@ func TestResolverSelectsLoadFileForDeclaredDialect(t *testing.T) {
 	require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "package.dat"), []byte("DOCID\nDOC-A\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "metadata.csv"), []byte("DOCID\nDOC-A\n"), 0o600))
-	resolver, err := NewResolver(t.Context(), root, nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	dat, _, _, err := resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "dat-concordance-v1"), nil)
 	require.NoError(t, err)
@@ -220,16 +211,14 @@ func TestDiscoveryDistinguishesNativeCSVFromCompetingMetadata(t *testing.T) {
 				require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
 				require.NoError(t, os.WriteFile(file, []byte(data), 0o600))
 			}
-			resolver, err := NewResolver(t.Context(), root, nil)
-			require.NoError(t, err)
+			resolver := mustResolver(t, root)
 			metadataPath, _, _, err := resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "csv-rfc4180-v1"), mapping)
 			require.NoError(t, resolver.Close())
 			require.NoError(t, err)
 			require.Equal(t, base+"/review/metadata.csv", metadataPath)
 
 			require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(base), "competing.csv"), []byte(metadata), 0o600))
-			resolver, err = NewResolver(t.Context(), root, nil)
-			require.NoError(t, err)
+			resolver = mustResolver(t, root)
 			_, _, _, err = resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "csv-rfc4180-v1"), mapping)
 			require.NoError(t, resolver.Close())
 			require.ErrorIs(t, err, ErrMalformedInput)
@@ -240,8 +229,7 @@ func TestDiscoveryDistinguishesNativeCSVFromCompetingMetadata(t *testing.T) {
 				native = "Identifier,Original\nNATIVE-ROW,D/competing.csv\n"
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, filepath.FromSlash(base), "NATIVE", "source.csv"), []byte(native), 0o600))
-			resolver, err = NewResolver(t.Context(), root, nil)
-			require.NoError(t, err)
+			resolver = mustResolver(t, root)
 			_, _, _, err = resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "csv-rfc4180-v1"), mapping)
 			require.NoError(t, resolver.Close())
 			require.ErrorIs(t, err, ErrMalformedInput)
@@ -255,11 +243,25 @@ func TestDiscoveryCSVMetadataInDATWithNativeCSV(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "metadata.dat"), []byte("DOCID,NATIVE\nDOC-A,native.csv\n"), 0o600))
 	for _, content := range []string{"category,value\nsynthetic,42\n", "", "DOCID\n"} {
 		require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "native.csv"), []byte(content), 0o600))
-		resolver, err := NewResolver(t.Context(), root, nil)
-		require.NoError(t, err)
+		resolver := mustResolver(t, root)
 		metadata, _, _, err := resolver.DiscoverPackageFiles(t.Context(), mustProfile(t, "csv-rfc4180-v1"), nil)
 		require.NoError(t, resolver.Close())
 		require.NoError(t, err)
 		require.Equal(t, "VOL001/metadata.dat", metadata)
+	}
+}
+
+func TestResolverInterruptedLookup(t *testing.T) {
+	for _, result := range []error{nil, os.ErrNotExist} {
+		calls := 0
+		_, err := retryInterrupted(func() (os.FileInfo, error) {
+			calls++
+			if calls == 1 {
+				return nil, &os.PathError{Op: "statat", Path: "DOC-A.pdf", Err: syscall.EINTR}
+			}
+			return nil, result
+		})
+		require.ErrorIs(t, err, result)
+		require.Equal(t, 2, calls)
 	}
 }

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,16 +11,10 @@ import (
 
 func TestBatesNamespacesCLIListsAndCreatesViaDaemon(t *testing.T) {
 	_ = setupVaultHome(t)
-	created, err := runCLI(t, "bates", "namespaces", "--create", "--prefix", "OUR", "--padding", "6", "--json")
-	require.NoError(t, err)
-	var namespace api.BatesNamespace
-	require.NoError(t, json.Unmarshal([]byte(created), &namespace))
+	namespace := cliJSON[api.BatesNamespace](t, "bates", "namespaces", "--create", "--prefix", "OUR", "--padding", "6", "--json")
 	require.Equal(t, "OUR", namespace.Prefix)
 	require.Equal(t, 6, namespace.Padding)
-	listed, err := runCLI(t, "bates", "namespaces", "--json")
-	require.NoError(t, err)
-	var page api.BatesNamespacePage
-	require.NoError(t, json.Unmarshal([]byte(listed), &page))
+	page := cliJSON[api.BatesNamespacePage](t, "bates", "namespaces", "--json")
 	require.Len(t, page.Items, 1)
 	require.Equal(t, namespace.NamespaceID, page.Items[0].NamespaceID)
 }

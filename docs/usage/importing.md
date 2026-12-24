@@ -1,7 +1,7 @@
 ---
 title: Importing documents
 description: Import folders, preview large sources, retry partial imports, and keep changing files up to date.
-last_edited: 2026-10-31
+last_edited: 2026-12-16
 ---
 
 # Importing documents
@@ -25,6 +25,8 @@ docbank email mailbox import ./All-mail.mbox --dest /mail --id mail-export
 docbank email mailbox watch mail-export
 docbank email mailbox receipts mail-export --after 0 --limit 100
 ```
+
+The import creates missing `--dest` folders; `--preview` does not.
 
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
@@ -108,6 +110,22 @@ locally:
    [numbered package import procedure](document-processing.md#package-completed-numbered-pdfs-for-a-recipient)
    to import its PDFs, supplied text, and received labels while preserving the
    sender's numbering.
+
+## Check which package rows survived a stopped import
+
+If a package import fails or you cancel it, copy the `package_id` from
+`docbank package import status <operation-id> --json`. If the import stopped
+before sealing a snapshot, `package members` is empty. List the committed
+receipts and use a `row_id` to read the sender's row.
+
+```text
+docbank package receipts <package-id> --json
+docbank package record <package-id> <row-id> --json
+```
+
+Each receipt identifies the retained version in `content_version_id`.
+The [package commands](../cli-reference.md#docbank-package) explain how to
+continue through the pages.
 
 ## Import from a URL
 
@@ -637,10 +655,25 @@ files, pruning versions, running GC, or rewriting existing packs. Portable
 provenance, every retained version, and its verified bytes.
 
 The watcher uses the exact destination name and does not add a collision
-suffix. If unrelated content already occupies that path or the previously
-mapped node is in trash, it stops with an error. Check `docbank jobs` for the
-named `watch:<name>` job and any terminal error, correct the problem, and
-restart the daemon. Successful additions, updates, and unchanged observations
-appear in the daemon log. See
+suffix.
+
+If you save a watched file while its document is in trash, the watcher skips
+that file and logs a warning with the document's `id:N`. After a daemon
+restart, it also warns about unchanged files whose documents are in trash.
+Other files keep syncing. To resume, run
+[`docbank document restore <id:N>`](../cli-reference.md#docbank-document-restore).
+If the document was trashed along with its folder, restore the folder instead,
+using the folder's `id:N` from `docbank trash list`.
+The watcher then imports the file's current content as a new version if it
+changed.
+If the watcher has already recreated the folder for new files, the restored
+folder is named `name (2)`, and its old files keep syncing there.
+If you empty the trash instead, the watcher can import a file that's still in
+the watched folder again as a new document.
+
+If unrelated content already occupies the destination, the watcher stops with
+an error. Check `docbank jobs` for the named `watch:<name>` job and any
+terminal error, correct the problem, and restart the daemon. Successful
+additions, updates, and unchanged observations appear in the daemon log. See
 [Configuration](../configuration.md#watched-inboxes) for the complete field
 contract.

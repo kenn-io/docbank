@@ -13,42 +13,59 @@ import (
 // BenchmarkDocumentCatalogPage includes page contents and both continuation
 // checks. Fixture creation is excluded from timing.
 func BenchmarkDocumentCatalogPage(b *testing.B) {
-	for _, files := range []int{100, 10000} {
-		b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+	for _, corpus := range []struct{ files, folders int }{{100, 0}, {10000, 0}, {10000, 40}} {
+		files := corpus.files
+		b.Run(fmt.Sprintf("files=%d/folders=%d", files, corpus.folders), func(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
+			parents := []int64{s.RootID()}
+			prefix := func(i int) string { return "" }
+			if corpus.folders > 0 {
+				parents = nil
+				prefix = func(i int) string { return fmt.Sprintf("/a/b/c/%02d", i*corpus.folders/files) }
+				for i := range corpus.folders {
+					dir, err := s.MkdirAll(ctx, prefix(i*files/corpus.folders))
+					require.NoError(b, err)
+					parents = append(parents, dir.ID)
+				}
+			}
 			var middle DocumentCatalogPosition
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range files {
 					name := fmt.Sprintf("file-%05d.bin", i)
-					node, _, err := s.createFileTx(ctx, tx, s.RootID(), name,
+					node, _, err := s.createFileTx(ctx, tx, parents[i*len(parents)/files], name,
 						fmt.Sprintf("%064x", i+1), int64(i+1), "application/octet-stream")
 					if err != nil {
 						return err
 					}
 					if i == files/2-1 {
-						middle = DocumentCatalogPosition{Path: "/" + name, Value: "/" + name, NodeID: node.ID}
+						middle = DocumentCatalogPosition{Path: prefix(i) + "/" + name, Value: prefix(i) + "/" + name, NodeID: node.ID}
 					}
 				}
 				return nil
 			}))
 			for _, tc := range []struct {
-				name     string
-				boundary *DocumentCatalogPosition
-				start    int
+				name      string
+				boundary  *DocumentCatalogPosition
+				start     int
+				traversal DocumentCatalogTraversal
 			}{
-				{"first", nil, 0},
-				{"middle", &middle, files / 2},
+				{"first", nil, 0, DocumentCatalogTraversalNext},
+				{"middle", &middle, files / 2, DocumentCatalogTraversalNext},
+				{"previous", &middle, files/2 - 51, DocumentCatalogTraversalPrevious},
 			} {
+				if tc.start < 0 {
+					continue
+				}
 				b.Run(tc.name, func(b *testing.B) {
 					query := DocumentCatalogQuery{PageSize: 50}
-					firstPath := fmt.Sprintf("/file-%05d.bin", tc.start)
-					lastPath := fmt.Sprintf("/file-%05d.bin", tc.start+49)
+					firstPath := prefix(tc.start) + fmt.Sprintf("/file-%05d.bin", tc.start)
+					lastPath := prefix(tc.start+49) + fmt.Sprintf("/file-%05d.bin", tc.start+49)
 					b.ReportAllocs()
 					for b.Loop() {
-						page, err := s.ListDocuments(ctx, query, tc.boundary, DocumentCatalogTraversalNext)
+						page, err := s.ListDocuments(ctx, query, tc.boundary, tc.traversal)
 						require.NoError(b, err)
 						require.Len(b, page.Items, 50)
 						require.Equal(b, firstPath, page.Items[0].Path)
@@ -139,8 +156,7 @@ func BenchmarkDocumentCatalogProcessingHistory(b *testing.B) {
 					continue
 				}
 				request.ContentVersionID = identity.ContentVersionID
-				_, _, err := s.EnqueueRenditionJob(ctx, request)
-				require.NoError(b, err)
+				mustEnqueueRendition(b, s, request)
 			}
 			for _, operation := range []string{"page", "resolve"} {
 				b.Run(operation, func(b *testing.B) {

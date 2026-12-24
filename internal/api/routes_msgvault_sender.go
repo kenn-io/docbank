@@ -37,7 +37,7 @@ func registerMsgvaultSenderRoute(api huma.API, d Deps, g *gate) {
 	type output struct{ Body MsgvaultSenderReceipt }
 	huma.Register(api, huma.Operation{
 		OperationID: "syncMsgvaultSender", Method: http.MethodPost, Path: "/api/v1/people/msgvault-sender",
-		Summary: "Read or replace one source sender on a mirrored upload", MaxBodyBytes: 4 << 10,
+		Summary: "Read or replace one source sender on a mirrored file", MaxBodyBytes: 4 << 10,
 	}, func(ctx context.Context, in *struct{ Body MsgvaultSenderRequest }) (*output, error) {
 		if ctx.Value(authenticationContextKey{}) != "master" {
 			return nil, NewError(http.StatusForbidden, "forbidden", "source sender sync requires a vault API key")

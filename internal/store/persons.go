@@ -450,11 +450,21 @@ func (s *Store) peopleByDisplayNameTx(ctx context.Context, tx *sql.Tx, candidate
 	return people, rows.Err()
 }
 
+// personLatestPhotoSQL selects when personID's newest visible photo evidence
+// was recorded, or NULL when there is none.
+func (s *Store) personLatestPhotoSQL(personID string, includeHidden bool) string {
+	joins, where := s.personPhotoSource(includeHidden)
+	return `(SELECT assertion.recorded_at FROM person_document_assertions assertion
+ ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
+ AND assertion.person_id=` + personID + ` AND assertion.role='depicted' AND assertion.action='assert'
+ ORDER BY assertion.recorded_at DESC LIMIT 1)`
+}
+
 // peopleRecentTx probes each matching person's newest eligible evidence for
-// typed prefixes. Empty queries walk assertions and finish timestamp ties.
+// typed prefixes. Empty queries probe people with depicted assertions and
+// finish timestamp ties.
 func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates string, args []any, afterName, afterID, afterRecent string, limit int, visibleOnly, hideLocked, photosOnly bool, prefix string) ([]PersonSearchResult, error) {
 	d := metadataJSONDialect{postgres: s.postgresSchema != ""}
-	joins, where := s.personPhotoSource(!hideLocked)
 	walkCandidates, walkArgs := s.peopleCandidatesSQL(prefix, false, !hideLocked)
 	if visibleOnly && !photosOnly {
 		walkCandidates += "(persons.person_id=person.person_id OR " + personVisibleSQL("persons.person_id", len(walkArgs)+1) + ") AND "
@@ -463,29 +473,24 @@ func (s *Store) peopleRecentTx(ctx context.Context, tx *sql.Tx, candidates strin
 	if photosOnly {
 		walkCandidates += s.personHasPhotoSQL(!hideLocked, "person") + " AND "
 	}
-	// Empty queries read all assertions. A sequential table scan avoids
-	// fetching each evidence row through the person index.
-	indexHint := ""
-	if s.postgresSchema == "" {
-		indexHint = " NOT INDEXED"
-	}
-	query := `SELECT persons.person_id,persons.display_name_folded,assertion.recorded_at
- FROM person_document_assertions assertion` + indexHint + `
- ` + s.peopleJoin() + ` persons person ON person.person_id=assertion.person_id
+	query := `WITH depicted AS MATERIALIZED (
+ SELECT DISTINCT person_id FROM person_document_assertions WHERE role='depicted' AND action='assert'
+ ), latest AS MATERIALIZED (
+ SELECT depicted.person_id, ` + s.personLatestPhotoSQL("depicted.person_id", !hideLocked) + ` recorded_at FROM depicted
+ )
+ SELECT persons.person_id,persons.display_name_folded,latest.recorded_at
+ FROM latest
+ ` + s.peopleJoin() + ` persons person ON person.person_id=latest.person_id
  ` + s.peopleJoin() + ` persons ON persons.display_name_folded=person.display_name_folded
- ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
- AND assertion.role='depicted' AND assertion.action='assert' AND person.state<>'retired'
+ WHERE latest.recorded_at IS NOT NULL AND person.state<>'retired'
  AND ` + walkCandidates + ` persons.state<>'retired'
- ORDER BY assertion.recorded_at DESC`
+ ORDER BY latest.recorded_at DESC`
 	var rankedSQL string
 	var rankedArgs []any
 	if prefix != "" {
 		matches, matchArgs := s.peopleCandidatesSQL(prefix, false, !hideLocked)
 		rankedSQL = `WITH own AS MATERIALIZED (
- SELECT persons.*, (SELECT assertion.recorded_at FROM person_document_assertions assertion
- ` + s.peopleJoin() + ` content_versions cv ON cv.version_id=assertion.content_version_id` + joins + where + `
- AND assertion.person_id=persons.person_id AND assertion.role='depicted' AND assertion.action='assert'
- ORDER BY assertion.recorded_at DESC LIMIT 1) own
+ SELECT persons.*, ` + s.personLatestPhotoSQL("persons.person_id", !hideLocked) + ` own
  FROM persons WHERE ` + matches + ` state<>'retired'),
  ranked AS (SELECT own.*,MAX(own) OVER (PARTITION BY display_name_folded) rank FROM own)
  `
@@ -868,7 +873,11 @@ var personWordStartPostgres = func() string {
 }()
 
 func (s *Store) peopleJoin() string {
-	if s.postgresSchema != "" {
+	return orderedSQLiteJoin(s.postgresSchema != "")
+}
+
+func orderedSQLiteJoin(postgres bool) string {
+	if postgres {
 		return "JOIN"
 	}
 	return "CROSS JOIN"

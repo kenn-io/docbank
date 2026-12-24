@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"testing"
 
@@ -50,9 +49,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 				request.Hidden = true
 			}
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/rejects/preflight", headers, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var preview api.PhotoRejectsPreflight
-			require.NoError(t, json.Unmarshal([]byte(body), &preview))
+			preview := decodeReply[api.PhotoRejectsPreflight](t, http.StatusOK, response, body)
 			require.Len(t, preview.Targets, 1)
 			if scope == "album" {
 				require.Equal(t, asset.ID, preview.Targets[0].AssetID)
@@ -60,9 +57,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 			}
 			response, body = do(t, ts, http.MethodPost, "/api/v1/photos/rejects/trash", headers,
 				api.MovePhotoRejectsRequest{Hidden: request.Hidden, Targets: preview.Targets})
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var moved api.PhotoRejectsMoved
-			require.NoError(t, json.Unmarshal([]byte(body), &moved))
+			moved := decodeReply[api.PhotoRejectsMoved](t, http.StatusOK, response, body)
 			require.Equal(t, []string{asset.ID}, moved.Moved)
 		})
 	}
