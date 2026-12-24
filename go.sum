@@ -383,8 +383,8 @@ github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
 go.kenn.io/kata v0.27.0 h1:/NWo7XodV6ouw3M27xfcp6UZyOpjZEttdnqTwg2up/o=
 go.kenn.io/kata v0.27.0/go.mod h1:p7musMP4ZP3Cpl8DTNiXddkDg48hNMC49JCUt0n5pGM=
-go.kenn.io/kit v0.72.1-0.20261224154503-248aa5905f56 h1:qdgzo+roXur/90qnXm87bc+UnswXrymShM7aZFE1q5s=
-go.kenn.io/kit v0.72.1-0.20261224154503-248aa5905f56/go.mod h1:ajPC8Y7fVFgbhvECTtlEYMTtSN3Z5qvhTR9PYpfU/tw=
+go.kenn.io/kit v0.72.1-0.20261224164309-5bee9b77d4c1 h1:K6/KzQEbpdeAHyBlzTKwEuyrsjPTdmxpqW18bkt3UNQ=
+go.kenn.io/kit v0.72.1-0.20261224164309-5bee9b77d4c1/go.mod h1:ajPC8Y7fVFgbhvECTtlEYMTtSN3Z5qvhTR9PYpfU/tw=
 go.mongodb.org/mongo-driver/v2 v2.10.0 h1:BYJLuVSu3/xDvToG+VQyoTPS+jxq9tuQDf+1nAlFKSE=
 go.mongodb.org/mongo-driver/v2 v2.10.0/go.mod h1:PxPyIAlsI1jkYZvUNfTr++ggyBP+RSaxHYctt6TcZc4=
 go.opentelemetry.io/auto/sdk v1.2.2 h1:ErNn7NW2t1F9CFBLb9iyPMyLRbcEd07l5m/StCe9AEE=

@@ -134,6 +134,11 @@ install_release() {
     if [ "$os" = darwin ] && command -v codesign >/dev/null 2>&1; then
         $sudo codesign -s - "$staged" >/dev/null 2>&1 || true
     fi
+    # Run as the caller from the install directory: temporary storage may be noexec.
+    if [ ! -s "$staged" ] || ! "$staged" --help </dev/null >/dev/null; then
+        echo "The downloaded docbank cannot run on this computer, so it was not installed." >&2
+        return 1
+    fi
     $sudo mv -f "$staged" "$dest" || return 1
     staged=
 }

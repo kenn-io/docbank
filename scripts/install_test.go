@@ -61,9 +61,19 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 	const version = "9.9.9"
 	extension := ".tar.gz"
 	binaryName := "docbank"
+	newBinary := []byte("#!/bin/sh\nexit 0\n")
 	if runtime.GOOS == "windows" {
 		extension = ".zip"
 		binaryName += ".exe"
+		// The Go test executable accepts --help.
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		newBinary, err = os.ReadFile(exe)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	archiveName := fmt.Sprintf("docbank_%s_%s_%s%s", version, runtime.GOOS, runtime.GOARCH, extension)
 	installDir := t.TempDir()
@@ -81,7 +91,7 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 		{name: "current license and notice", includeNotices: true},
 	} {
 		t.Run(layout.name, func(t *testing.T) {
-			archive := installerArchive(t, binaryName, []byte("new docbank\n"), layout.includeNotices, false)
+			archive := installerArchive(t, binaryName, newBinary, layout.includeNotices, false)
 			hash := fmt.Sprintf("%x", sha256.Sum256(archive))
 			fixture.set(archive, fmt.Sprintf("%s  %s\n", hash, archiveName))
 			if runtime.GOOS == "windows" && layout.includeNotices {
@@ -123,11 +133,11 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			if runtime.GOOS == "windows" && !strings.Contains(output, "Checksum verified") {
 				t.Fatalf("installer did not report checksum verification:\n%s", output)
 			}
-			assertContent(t, destination, "new docbank\n")
+			assertContent(t, destination, string(newBinary))
 		})
 	}
 
-	goodArchive := installerArchive(t, binaryName, []byte("new docbank\n"), true, false)
+	goodArchive := installerArchive(t, binaryName, newBinary, true, false)
 	goodHash := fmt.Sprintf("%x", sha256.Sum256(goodArchive))
 
 	fixture.set(goodArchive, fmt.Sprintf("%s  %s\n", goodHash, archiveName))
@@ -185,6 +195,11 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 		wantError string
 	}{
 		{
+			name:      "download cannot run",
+			archive:   installerArchive(t, binaryName, []byte("#!/bin/sh\nexit 1\n"), true, false),
+			wantError: "cannot run",
+		},
+		{
 			name:      "checksum mismatch",
 			archive:   goodArchive,
 			checksums: fmt.Sprintf("%064d  %s\n", 0, archiveName),
@@ -198,7 +213,7 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 		},
 		{
 			name:      "unexpected archive entry",
-			archive:   installerArchive(t, binaryName, []byte("new docbank\n"), true, true),
+			archive:   installerArchive(t, binaryName, newBinary, true, true),
 			wantError: "only",
 		},
 	}
@@ -311,7 +326,7 @@ func assertContent(t *testing.T, destination, want string) {
 		t.Fatal(err)
 	}
 	if string(got) != want {
-		t.Fatalf("installed content = %q, want %q", got, want)
+		t.Fatalf("unexpected content in %s", destination)
 	}
 }
 
