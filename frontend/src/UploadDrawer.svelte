@@ -114,9 +114,9 @@
     destroyed = true;
     controller?.abort();
   });
-  const closer = transferCloser({
+  const close = transferCloser({
     words: ["file", "upload", "uploading", "uploaded"],
-    remaining: () => (running ? remaining : 0),
+    remaining: () => remaining,
     confirm: (...question) => confirmation?.confirm(...question),
     stop: async () => {
       controller?.abort();
@@ -129,7 +129,7 @@
     destroyed: () => destroyed,
     onclose: () => onclose(),
   });
-  $effect(() => (running ? holdTransfer(() => void closer.close()) : undefined));
+  $effect(() => (remaining ? holdTransfer(() => void close()) : undefined));
 
   function addFiles(selected: File[]): void {
     items = [
@@ -156,11 +156,11 @@
   }
 
   function launch(): void {
-    if (!running && !closer.closing()) run = start();
+    if (!running) run = start();
   }
 
   async function start(): Promise<void> {
-    if (running || pending === 0 || disabledReason || !channel) return;
+    if (pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
     controller = active;
     running = true;
@@ -339,8 +339,7 @@
     if (added) reportAction(session, "document_added");
     if (failedCause) reportFailure(session, "add", failedCause);
     if (controller === active) {
-      controller = null;
-      running = false;
+      remaining = 0;
       // A question about stopping has nothing left to stop.
       confirmation?.dismiss();
       if (refreshNeeded && !authFailed) {
@@ -353,6 +352,9 @@
               : "Files uploaded, but the folder view could not refresh.";
         }
       }
+      // The queue stays fixed until the folder has refreshed, so a stop reports what it left.
+      controller = null;
+      running = false;
     }
   }
 
@@ -411,7 +413,13 @@
     <UploadChannelNotice state={connectionState} message={disabledReason} size="md" {onreconnect} />
   {/if}
   {#if running}
-    <Button tone="danger" surface="soft" label="Cancel current upload" onclick={cancel}>
+    <Button
+      tone="danger"
+      surface="soft"
+      label="Cancel current upload"
+      disabled={!remaining}
+      onclick={cancel}
+    >
       <XIcon size="14" aria-hidden="true" />
     </Button>
   {:else if items.length}
@@ -431,7 +439,7 @@
   title={`Upload to ${directory.path ?? directory.name}`}
   ariaLabel="Upload documents"
   closeLabel="Close upload documents"
-  onclose={() => void closer.close()}
+  onclose={() => void close()}
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">

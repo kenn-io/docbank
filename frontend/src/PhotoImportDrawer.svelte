@@ -215,9 +215,9 @@
     controller?.abort();
     lifecycle.abort();
   });
-  const closer = transferCloser({
+  const close = transferCloser({
     words: ["group", "import", "importing", "added"],
-    remaining: () => (running ? remaining : 0),
+    remaining: () => remaining,
     confirm: (...question) => confirmation?.confirm(...question),
     note: () => (sessionOnly ? "" : " You can resume this import later."),
     stop: async () => {
@@ -231,7 +231,7 @@
     destroyed: () => destroyed,
     onclose: () => onclose(),
   });
-  $effect(() => (running ? holdTransfer(() => void closer.close()) : undefined));
+  $effect(() => (remaining ? holdTransfer(() => void close()) : undefined));
 
   // A saved checkpoint names its import; otherwise the latest recorded import is offered.
   // Until that lookup answers, a fresh import could take a new ID and add an interrupted import's sidecars again.
@@ -500,7 +500,7 @@
   }
 
   async function start(): Promise<void> {
-    if (running || planning || disabledReason || !checkpointReady || !pending) return;
+    if (planning || disabledReason || !checkpointReady || !pending) return;
     const runChannel = channel;
     if (plannedDestination !== destination || plannedChannel !== runChannel || counts.unconfirmed) {
       await plan(false, plannedDestination === destination && Boolean(sourceID));
@@ -607,8 +607,7 @@
     } finally {
       if (added) reportAction(session, "document_added");
       if (failedCause) reportFailure(session, "add", failedCause);
-      running = false;
-      controller = null;
+      remaining = 0;
       // A question about stopping has nothing left to stop.
       confirmation?.dismiss();
       if (refreshNeeded) {
@@ -618,6 +617,9 @@
           showError(cause);
         }
       }
+      // The selection stays fixed until the library has refreshed, so a stop reports what it left.
+      running = false;
+      controller = null;
     }
   }
 </script>
@@ -627,7 +629,7 @@
 {/snippet}
 
 {#snippet addActions()}
-  {#if running}<Button disabled={stopping} onclick={() => (stopping = true)}
+  {#if running}<Button disabled={stopping || !remaining} onclick={() => (stopping = true)}
       >{stopping ? "Stopping after this group" : "Stop after this group"}</Button
     >{/if}
   {#if pending}<Button
@@ -636,7 +638,7 @@
       surface="solid"
       disabled={!checkpointReady || running || planning || !!disabledReason}
       onclick={() => {
-        if (!running && !closer.closing()) run = start();
+        if (!running) run = start();
       }}>Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}</Button
     >{/if}
 {/snippet}
@@ -680,7 +682,7 @@
 <DrawerShell
   title="Add photos"
   closeLabel="Close add photos"
-  onclose={() => void closer.close()}
+  onclose={() => void close()}
   footer={disabledReason ? channelFooter : undefined}
 >
   <div

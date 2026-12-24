@@ -735,7 +735,7 @@ it("asks before closing stops a running import", async () => {
   );
 });
 
-it("keeps the question current, then starts nothing new while the import closes", async () => {
+it("keeps the question current, and the selection fixed while a stopped import refreshes", async () => {
   vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   let finish!: (receipt: PhotoGroupReceipt) => void;
   const channel: PhotoImportTransport = transport(
@@ -771,11 +771,13 @@ it("keeps the question current, then starts nothing new while the import closes"
   await fireEvent.click(screen.getByRole("button", { name: "Stop import" }));
   await waitFor(() => expect(complete).toHaveBeenCalledOnce());
 
-  await fireEvent.click(screen.getByRole("button", { name: /^Add \d+ groups?$/ }));
-  await tick();
-  expect(channel.uploadPhotoGroup).toHaveBeenCalledTimes(2);
+  for (const name of [/^Add \d+ groups?$/, "Choose files", "Stop after this group"])
+    expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
   refreshed();
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Import stopped. 1 group could not be confirmed.",
+  );
 });
 
 it("shows a library refresh failure", async () => {

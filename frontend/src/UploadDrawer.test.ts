@@ -1,6 +1,5 @@
 import * as actions from "./action-events.js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { tick } from "svelte";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import UploadDrawer from "./UploadDrawer.svelte";
 import { APIError } from "./api-transport.js";
@@ -354,7 +353,7 @@ it("passes folder uploads to uploadParent and retries in place", async () => {
   await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
   await screen.findByText("Failed");
   await waitFor(() => expect(complete).toHaveBeenCalledOnce());
-  await fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Upload 1 file" }));
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
   expect(parents).toEqual([12, 12, 12]);
   expect(uploadParent.mock.calls.map(([file, root]) => [file.name, root.id, root.path])).toEqual([
@@ -467,7 +466,7 @@ it("keeps the question current, and drops it once the upload finishes", async ()
   expect(close).not.toHaveBeenCalled();
 });
 
-it("starts nothing new while a stopped upload is closing", async () => {
+it("keeps the queue fixed while a stopped upload refreshes the folder", async () => {
   vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
   const channel: upload.UploadTransport = {
@@ -502,9 +501,13 @@ it("starts nothing new while a stopped upload is closing", async () => {
   await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
   await waitFor(() => expect(complete).toHaveBeenCalledOnce());
 
-  await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
-  await tick();
-  expect(channel.uploadFile).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("button", { name: /^Upload \d+ files?$/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Remove b.txt from upload" })).toBeNull();
+  for (const name of ["Cancel current upload", "Choose files"])
+    expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
   refreshed();
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Upload stopped. 1 file was not uploaded, and 1 could not be confirmed.",
+  );
 });

@@ -1,3 +1,4 @@
+import { plural } from "./format.js";
 import { showToast } from "./toast.svelte.js";
 
 // The running upload or import, held by the drawer running it, so that anything else
@@ -14,8 +15,6 @@ export function holdTransfer(askToStop: () => void): () => void {
 export const transferRunning = (): boolean => held !== undefined;
 
 export const askToStopTransfer = (): void => held?.();
-
-const count = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? "" : "s"}`;
 
 interface ClosingDrawer {
   // [unit, verb, verb in progress, past participle]
@@ -37,7 +36,7 @@ interface ClosingDrawer {
 }
 
 // Closing a drawer drops its transfer, so a running one asks first. The drawer stays until the
-// transfer has stopped, and `closing` keeps it from starting another meanwhile.
+// transfer has stopped, and `closing` keeps a second close from asking again.
 export function transferCloser(drawer: ClosingDrawer) {
   const [unit, verb, doing, done] = drawer.words;
   const title = (word: string): string => word[0]!.toUpperCase() + word.slice(1);
@@ -46,20 +45,20 @@ export function transferCloser(drawer: ClosingDrawer) {
   function report(): void {
     const { missed, unconfirmed } = drawer.outcome();
     const results = [
-      missed ? `${count(missed, unit)} ${missed === 1 ? "was" : "were"} not ${done}` : "",
+      missed ? `${plural(missed, unit)} ${missed === 1 ? "was" : "were"} not ${done}` : "",
       unconfirmed
-        ? `${missed ? unconfirmed : count(unconfirmed, unit)} could not be confirmed`
+        ? `${missed ? unconfirmed : plural(unconfirmed, unit)} could not be confirmed`
         : "",
     ].filter(Boolean);
     if (results.length) showToast(`${title(verb)} stopped. ${results.join(", and ")}.`);
   }
 
-  async function close(): Promise<void> {
+  return async function close(): Promise<void> {
     if (closing) return;
     if (drawer.remaining()) {
       closing = true;
       const stop = await drawer.confirm(
-        () => `Stop ${doing} ${count(drawer.remaining(), `remaining ${unit}`)}?`,
+        () => `Stop ${doing} ${plural(drawer.remaining(), `remaining ${unit}`)}?`,
         `Stop ${verb}`,
         `${title(unit)}s already ${done} stay in the vault.${drawer.note?.() ?? ""}`,
         `Keep ${doing}`,
@@ -74,7 +73,5 @@ export function transferCloser(drawer: ClosingDrawer) {
       if (stopped) report();
     }
     drawer.onclose();
-  }
-
-  return { close, closing: (): boolean => closing };
+  };
 }
