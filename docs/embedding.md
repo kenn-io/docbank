@@ -1101,6 +1101,8 @@ _, err = io.Copy(dst, part.Reader)
 
 Range-read costs depend on how the object is stored:
 
+- When the vault's primary storage is an object store, Docbank downloads only
+  the requested range.
 - Raw loose content uses filesystem offsets.
 - Compressed loose content is decoded to a temporary file first.
 - Packed content is decoded in full into memory, so reading a small range can

@@ -1636,12 +1636,12 @@ func (v *Vault) OpenVersionContent(ctx context.Context, versionID string) (*Vers
 }
 
 // OpenVersionContentRange opens a bounded decoded logical byte range from one
-// exact immutable content version. Raw loose content uses native offsets;
-// compressed loose content decodes to a temporary file and packed content
-// decodes into memory in full before the range is served. A range outside the
-// version returns ErrInvalidContentRange; a stream that ends early returns
-// io.ErrUnexpectedEOF. A partial range proves catalog authorization and slice
-// bounds, not whole-object integrity.
+// exact immutable content version. An object store sends only the range. Raw
+// loose content uses native offsets; compressed loose content decodes to a
+// temporary file and packed content decodes into memory in full before the
+// range is served. A range outside the version returns ErrInvalidContentRange;
+// a stream that ends early returns io.ErrUnexpectedEOF. A partial range proves
+// catalog authorization and slice bounds, not whole-object integrity.
 func (v *Vault) OpenVersionContentRange(
 	ctx context.Context, versionID string, opts ContentRangeOptions,
 ) (*VersionContentRange, error) {
@@ -1663,29 +1663,13 @@ func (v *Vault) OpenVersionContentRange(
 			ErrInvalidContentRange,
 		)
 	}
-	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	reader, err := v.openContentRange(ctx, version, opts)
 	if err != nil {
 		v.lifecycle.RUnlock()
 		return nil, fmt.Errorf(
 			"opening content version range %q: %w: %w",
 			versionID, ErrContentUnavailable, err,
 		)
-	}
-	if size != version.Size {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"physical size %d does not match version size %d: %w",
-			size, version.Size, ErrContentUnavailable,
-		), closeErr)
-	}
-	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"seeking content version range %q: %w: %w",
-			versionID, ErrContentUnavailable, err,
-		), closeErr)
 	}
 	return &VersionContentRange{
 		Version: fromStoreVersion(version),
@@ -1697,8 +1681,32 @@ func (v *Vault) OpenVersionContentRange(
 	}, nil
 }
 
+// openContentRange returns the version's content starting at opts.Offset. It
+// can continue past opts.Length, so the caller limits it.
+func (v *Vault) openContentRange(
+	ctx context.Context, version store.ContentVersion, opts ContentRangeOptions,
+) (io.ReadCloser, error) {
+	if v.blobs.UsesObjects() {
+		// A seekable reader would download the whole document first.
+		return v.blobs.OpenRangeContext(ctx, version.BlobHash, version.Size, opts.Offset, opts.Length)
+	}
+	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf(
+			"physical size %d does not match version size %d", size, version.Size,
+		), reader.Close())
+	}
+	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
+		return nil, errors.Join(fmt.Errorf("seeking to offset %d: %w", opts.Offset, err), reader.Close())
+	}
+	return reader, nil
+}
+
 type leasedLimitedReader struct {
-	source   io.ReadSeekCloser
+	source   io.ReadCloser
 	limited  *io.LimitedReader
 	release  func()
 	once     sync.Once
@@ -1706,7 +1714,7 @@ type leasedLimitedReader struct {
 }
 
 func newLeasedLimitedReader(
-	source io.ReadSeekCloser, length int64, release func(),
+	source io.ReadCloser, length int64, release func(),
 ) *leasedLimitedReader {
 	return &leasedLimitedReader{
 		source:  source,
