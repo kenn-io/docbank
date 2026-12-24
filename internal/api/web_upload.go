@@ -1093,15 +1093,14 @@ func handleWebPhotoGroup(
 			}
 			var err error
 			if photoImport.run.ID() == "" {
-				run, err := d.Store.BeginIngest(ctx, "photo-import",
+				photoImport.run, err = d.Store.BeginIngest(ctx, "photo-import",
 					photoImport.sourceDescription())
 				if err != nil {
 					return err
 				}
-				if err := d.markPhotoImport(run.ID()); err != nil {
+				if err := d.markPhotoImport(photoImport.run.ID()); err != nil {
 					d.Logger.Warn("mark unfinished photo import", "error", err)
 				}
-				photoImport.run = run
 			}
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
@@ -1122,7 +1121,7 @@ func handleWebPhotoGroup(
 		return reader == nil || reader.ended
 	}
 	photoImport.done[begin.Group] = true
-	if len(photoImport.done) == len(photoImport.groups) && photoImport.run.ID() != "" {
+	if len(photoImport.done) == len(photoImport.groups) {
 		d.clearPhotoImport(photoImport.run.ID())
 	}
 	status := "skipped"
