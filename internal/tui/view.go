@@ -1655,6 +1655,11 @@ func (m Model) renderHelp(background string) string {
 	lines, viewport, maximum := m.helpViewport()
 	contentWidth := min(max(m.width-8, 1), 54)
 	offset := min(m.helpOffset, maximum)
+	// Size the dialog to the whole list so it keeps its width while scrolling.
+	width := 0
+	for _, line := range lines {
+		width = max(width, min(lipgloss.Width(line), contentWidth))
+	}
 	if maximum > 0 {
 		position := fmt.Sprintf("↑/↓ scroll · %d-%d/%d · other keys close",
 			offset+1, offset+viewport, maximum+viewport)
