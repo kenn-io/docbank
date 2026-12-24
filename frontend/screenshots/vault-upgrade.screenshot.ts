@@ -76,8 +76,9 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     server = await serve(port, respond);
     await expect(upgrading).toBeVisible();
 
-    // A reverse proxy answering for a stopped Docbank may also send Retry-After.
-    headers = { "Retry-After": "120" };
+    // A reverse proxy answering for a stopped Docbank may also send Retry-After,
+    // and let the browser cache its 503.
+    headers = { "Retry-After": "120", "Cache-Control": "max-age=120" };
     await expect(stopped).toBeVisible();
     headers = upgradingHeaders;
     await expect(upgrading).toBeVisible();
