@@ -157,6 +157,28 @@ func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
 	return node
 }
 
+func TestPhotoImportUnreadableDirectory(t *testing.T) {
+	root := writeTree(t, map[string]string{"DCIM/a.jpg": "first", "other/b.jpg": "second"})
+	blocked := filepath.Join(root, "lost+found")
+	require.NoError(t, os.Mkdir(blocked, 0o000))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("can read directories without permission")
+	}
+
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), report.Receipt.Added)
+	assert.Equal(t, int64(1), report.Receipt.Failed)
+	require.Len(t, report.Errors, 1)
+	assert.Equal(t, blocked, report.Errors[0].Path)
+	assert.ErrorIs(t, report.Errors[0].Err, os.ErrPermission)
+
+	_, err = ing.ImportPhotoDirectory(t.Context(), blocked, "/photos", PhotoImportOptions{})
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
 func TestPhotoImportDiscovery(t *testing.T) {
 	root := t.TempDir()
 	keep := filepath.Join(root, "capture.JPG")
@@ -173,7 +195,8 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(linkTarget, link); err != nil {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
-	candidates, unsupported, err := discoverPhotoCandidatesChecked(root, t.Context().Err)
+	var report PhotoImportReport
+	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
 	require.Len(t, candidates, 3)
 	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
@@ -183,7 +206,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(root, rootLink); err != nil {
 		t.Skipf("root symbolic links unavailable: %v", err)
 	}
-	candidates, _, err = discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
+	candidates, _, err = report.discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
 	require.NoError(t, err)
 	assert.NotEmpty(t, candidates)
 }
