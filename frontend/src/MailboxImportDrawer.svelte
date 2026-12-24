@@ -6,6 +6,7 @@
   import { Button, Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import FileChooser from "./FileChooser.svelte";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
@@ -58,6 +59,7 @@
     total = $state(0),
     containerID = $state("");
   let jobID = "";
+  let confirmation = $state<PhotoCullConfirmation>();
   let container = $state<MailboxContainer | null>(null),
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
@@ -206,12 +208,46 @@
       controller = null;
     }
   }
+  // The completed import that starting this one would copy again, if any.
+  async function completedImport(sha256: string): Promise<MailboxJob | undefined> {
+    for (let after = ""; ;) {
+      const items = await mailboxJSON<MailboxJob[]>(
+        session,
+        `/jobs?limit=20${after}`,
+        undefined,
+        lifecycle.signal,
+      );
+      // Sending the same import ID again retries it rather than copying it.
+      if (items.some((item) => item.id === jobID)) return;
+      const match = items.find(
+        (item) =>
+          item.state === "complete" &&
+          item.container_sha256 === sha256 &&
+          item.settings.dialect === dialect &&
+          item.settings.destination_id === directory.id,
+      );
+      if (match || items.length < 20) return match;
+      after = `&after=${encodeURIComponent(items[items.length - 1]!.id)}`;
+    }
+  }
   async function start(): Promise<void> {
     if (!container || !preview || busy) return;
     busy = true;
     error = "";
-    if (!jobID) jobID = randomUUID();
     try {
+      const earlier = await completedImport(container.sha256);
+      if (earlier) {
+        // Nothing is running while the question is open.
+        busy = false;
+        const again = await confirmation?.confirm(
+          "Import this mailbox again?",
+          "Import again",
+          `This mailbox was already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds a second copy of every message and attachment.`,
+        );
+        if (!again) return;
+        busy = true;
+      }
+      if (!jobID) jobID = randomUUID();
       job = await mailboxJSON<MailboxJob>(
         session,
         "/jobs",
@@ -465,6 +501,8 @@
     {/if}
   </div>
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 <style>
   progress {
