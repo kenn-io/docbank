@@ -301,3 +301,41 @@ it.each([
   await chooseAndUpload(new File(["abc"], "mail.mbox"));
   await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
 });
+it("shows no error when Discard is double-clicked", async () => {
+  let uploads = [unfinished];
+  let deletes = 0;
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (options.method === "DELETE") {
+      uploads = [];
+      if (++deletes > 1) throw new api.APIError("mailbox container not found", 404, "not_found");
+    }
+    return path.endsWith("/containers") ? uploads : [];
+  });
+  render(MailboxImportDrawer, props);
+  const button = await screen.findByRole("button", { name: /^Discard upload/ });
+  button.click();
+  button.click();
+  await vi.waitFor(() => expect(deletes).toBe(2));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(screen.queryByText("Unfinished uploads")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+it("keeps the discard error and the list when the following refresh fails", async () => {
+  let down = false;
+  const request = vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (options.method === "DELETE") {
+      down = true;
+      throw new api.APIError("discard refused", 409, "conflict");
+    }
+    if (!path.endsWith("/containers")) return [];
+    if (down) throw new Error("list unavailable");
+    return [unfinished];
+  });
+  render(MailboxImportDrawer, props);
+  await fireEvent.click(await screen.findByRole("button", { name: /^Discard upload/ }));
+  await vi.waitFor(() => expect(down).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(screen.getByRole("alert").textContent).toBe("discard refused");
+  expect(screen.getByText("Unfinished uploads")).toBeTruthy();
+  expect(request.mock.calls.filter(([path]) => path.endsWith("/containers"))).toHaveLength(3);
+});

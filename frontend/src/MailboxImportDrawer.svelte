@@ -128,12 +128,18 @@
     try {
       const items = await listUnfinishedMailboxContainers({ session, signal: lifecycle.signal });
       if (!lifecycle.signal.aborted) unfinished = items;
-    } catch (cause) {
-      fail(cause);
+    } catch {
+      // Keep the last list, and any error from the user's own action.
     }
   }
   function uploadedBytes(item: UnfinishedUpload): number {
     return item.chunks.reduce((sum, chunk) => sum + chunk.size, 0);
+  }
+  async function deleteUpload(id: string): Promise<void> {
+    await abortMailboxContainer(id, { session }).catch((cause: unknown) => {
+      // Already gone, or a canceled create request never reached the server.
+      if (!(cause instanceof APIError && cause.status === 404)) throw cause;
+    });
   }
   async function discard(row: UnfinishedUpload): Promise<void> {
     error = "";
@@ -146,7 +152,7 @@
             item.id === row.id && item.sha256 === row.sha256 && item.created_at === row.created_at,
         )
       )
-        await abortMailboxContainer(row.id, { session });
+        await deleteUpload(row.id);
     } catch (cause) {
       fail(cause);
     }
@@ -259,10 +265,7 @@
         await refreshJobs();
       } else {
         if (containerID && !container) {
-          await abortMailboxContainer(containerID, { session }).catch((cause: unknown) => {
-            // The canceled create request may never have reached the server.
-            if (!(cause instanceof APIError && cause.status === 404)) throw cause;
-          });
+          await deleteUpload(containerID);
           containerID = "";
           stage = "Upload canceled";
         }
