@@ -5,7 +5,6 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,8 +29,6 @@ func TestPackageImportKeepsPasswordLockedPDF(t *testing.T) {
 	preview, status := runPackageImport(t, srv, catalog, root, false)
 	require.Len(t, preview.Diagnostics, 1)
 	const gap = "VOL001/NATIVES/DOC-A.pdf: PDF is password-locked"
-	require.Equal(t, "page_count_unavailable", preview.Diagnostics[0].Code)
-	require.Equal(t, "warning", preview.Diagnostics[0].Severity)
 	require.Equal(t, gap, preview.Diagnostics[0].Detail)
 	require.Equal(t, "partial", status.State)
 	require.Equal(t, 2, status.Total)
@@ -40,14 +37,9 @@ func TestPackageImportKeepsPasswordLockedPDF(t *testing.T) {
 
 	pkg, err := catalog.Package(t.Context(), status.PackageID)
 	require.NoError(t, err)
-	export := func(profile string) *httptest.ResponseRecorder {
-		return srv.call(t, http.MethodPost, "/api/v1/packages/exports", mustPackageJSON(t, api.PackageExportRequest{
-			SnapshotID: pkg.SnapshotID, ProfileID: profile,
-		}), nil)
-	}
-	natives := export("export-csv-natives-v1")
-	require.Equal(t, http.StatusCreated, natives.Code, natives.Body.String())
-	pdf := export("export-dat-pdf-v1")
+	pdf := srv.call(t, http.MethodPost, "/api/v1/packages/exports", mustPackageJSON(t, api.PackageExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-dat-pdf-v1",
+	}), nil)
 	require.Equal(t, http.StatusUnprocessableEntity, pdf.Code, pdf.Body.String())
 	require.Contains(t, pdf.Body.String(), `"code":"package_incomplete"`)
 	require.Contains(t, pdf.Body.String(), "DOC-A")

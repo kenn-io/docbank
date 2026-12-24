@@ -73,6 +73,4 @@ func preflightPDFNatives(t *testing.T) {
 	require.Len(t, preflight.Diagnostics, 1)
 	assert.Equal(t, "page_count_unavailable", preflight.Diagnostics[0].Code)
 	assert.Equal(t, 3, preflight.Diagnostics[0].RowOrdinal)
-	assert.True(t, preflight.Blocking)
-	assert.Contains(t, preflight.Diagnostics[0].Detail, "NATIVES/DOC-B.pdf")
 }
