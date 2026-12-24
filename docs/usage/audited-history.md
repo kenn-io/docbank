@@ -39,6 +39,13 @@ reachable permanently, so garbage collection cannot remove that content.
     creating a new top-level folder. To keep changing another existing folder,
     enable audit for it too, which protects it permanently.
 
+!!! warning "Photos can no longer take new pictures"
+    After you enable the first scope, Photos can't take new pictures anywhere in
+    the vault, including inside audited folders, and this cannot be undone.
+    `docbank photos import` and **Add photos** fail for every destination. You
+    can still add a picture to an audited folder with `docbank document add`,
+    but it never appears in Photos.
+
 For the evidence format, see
 [Audited history](../architecture/audited-history.md). For verification limits,
 see [Integrity and trust](../architecture/integrity.md).
@@ -284,6 +291,7 @@ a stale rename or deletion cannot overwrite a newer assignment set.
 
 Scopes cannot overlap or nest, and there is no command to disable a scope or
 erase its protected history. Documents outside every scope can't be added,
-changed, moved or removed. The vault-wide execution restrictions on
+changed, moved or removed. Photos can't take new pictures anywhere in the
+vault, including inside a scope. The vault-wide execution restrictions on
 `trash empty` and `versions prune` apply once audit records exist, including
 outside a selected scope.
