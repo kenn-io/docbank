@@ -67,13 +67,16 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					return err
 				}
 				destinationID = dir.ID
+				if jobID == "" {
+					if err := checkMailboxRepeat(cmd.Context(), c, id, hash, dialect, destinationID); err != nil {
+						return err
+					}
+				}
 			}
 			if id == "" {
 				id = rand.Text()
 			}
-			if jobID == "" {
-				jobID = id
-			}
+			jobID := cmp.Or(jobID, id)
 			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, jobID)
 			format := "mbox"
 			if strings.EqualFold(filepath.Ext(args[0]), ".zip") {
@@ -231,4 +234,31 @@ func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source i
 		_, _ = fmt.Fprintf(progress, "Uploaded %d of %d bytes\n", offset+size, container.Size)
 	}
 	return nil
+}
+
+func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash, dialect string, destinationID int64) error {
+	const limit = 20
+	var completed string
+	for after := ""; ; {
+		jobs, err := c.MailboxJobs(ctx, after, limit)
+		if err != nil {
+			return err
+		}
+		for _, job := range jobs {
+			// Reusing an existing job ID is an idempotent retry.
+			if job.ID == id {
+				return nil
+			}
+			if job.State == "complete" && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
+				completed = job.ID
+			}
+		}
+		if len(jobs) < limit || (completed != "" && id == "") {
+			if completed != "" {
+				return fmt.Errorf("mailbox already imported by job %s; use a new --job-id to import it again", completed)
+			}
+			return nil
+		}
+		after = jobs[len(jobs)-1].ID
+	}
 }

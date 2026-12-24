@@ -203,3 +203,24 @@ func TestMailboxDestinationsShareNewParent(t *testing.T) {
 		require.NoError(t, err)
 	}
 }
+
+func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	run := func(args ...string) error {
+		cmd := newMailboxCommand()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs(args)
+		return cmd.ExecuteContext(t.Context())
+	}
+	require.NoError(t, run("import", source, "--id", "first"))
+	require.NoError(t, run("watch", "first"))
+	require.ErrorContains(t, run("import", source), "--job-id")
+	require.ErrorContains(t, run("import", source, "--id", "another"), "--job-id")
+	require.NoError(t, run("import", source, "--id", "first"))
+	require.NoError(t, run("import", source, "--id", "other", "--dest", "/other"))
+	require.NoError(t, run("watch", "other"))
+	require.NoError(t, run("import", source, "--dialect", "mboxo"))
+	require.NoError(t, run("import", source, "--job-id", "second"))
+}
