@@ -36,7 +36,8 @@ descriptor that does not depend on the Go runtime, and changing a
 byte-producing implementation or policy requires a descriptor revision. The
 Canon CR2 preview fix is an exception: once per vault, Docbank retries every
 CR2 preview, clears the affected quality scores and face scans for recomputation,
-and keeps AI descriptions.
+and keeps AI descriptions. A backup records that the retry ran, so restoring it
+keeps the corrected previews.
 
 Upgrading Go alone does not invalidate existing previews. If a standard-library
 decoder or encoder change alters preview output, maintainers must revise the

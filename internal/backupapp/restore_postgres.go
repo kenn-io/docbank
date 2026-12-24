@@ -190,7 +190,7 @@ func validatePostgresRestoreConnections(ctx context.Context, destination Postgre
 func RebuildPostgresRestoreProjections(
 	ctx context.Context, runtime *pgx.ConnConfig, schema pgschema.Config, target string,
 ) (retErr error) {
-	metadata, err := store.OpenPostgres(ctx, runtime, schema, target)
+	metadata, err := openRestoredPostgres(ctx, runtime, schema, target)
 	if err != nil {
 		return err
 	}
@@ -204,4 +204,19 @@ func RebuildPostgresRestoreProjections(
 		return err
 	}
 	return rebuildRestoredProjections(ctx, metadata, physical)
+}
+
+// openRestoredPostgres opens the committed catalog, whose incarnation differs
+// from the staged SQLite one that any CR2 refresh marker names.
+func openRestoredPostgres(
+	ctx context.Context, runtime *pgx.ConnConfig, schema pgschema.Config, target string,
+) (*store.Store, error) {
+	metadata, err := store.OpenPostgres(ctx, runtime, schema, target)
+	if err != nil {
+		return nil, err
+	}
+	if err := metadata.CarryCR2PreviewRefresh(ctx); err != nil {
+		return nil, errors.Join(err, metadata.Close())
+	}
+	return metadata, nil
 }

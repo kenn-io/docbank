@@ -226,8 +226,8 @@ func restoreWithPlacement(
 		if err := primaryHandoff.Prepare(hookCtx); err != nil {
 			return err
 		}
-		if err := recordRestoredLooseContent(
-			hookCtx, staged.DBPath, driver, staged.LooseContent,
+		if err := recordRestoredState(
+			hookCtx, staged, driver, stats,
 		); err != nil {
 			return err
 		}
@@ -273,6 +273,37 @@ func restoreWithPlacement(
 		return result, restoreErr
 	}
 	return result, nil
+}
+
+// recordRestoredState records what only the restore knows before publication:
+// where loose content landed, and whether the vault's CR2 refresh already ran.
+func recordRestoredState(
+	ctx context.Context, staged backup.RestorePublicationTarget,
+	driver docsqlite.Driver, stats Stats,
+) error {
+	if err := recordRestoredLooseContent(ctx, staged.DBPath, driver, staged.LooseContent); err != nil {
+		return err
+	}
+	if !stats.CR2PreviewsRefreshed {
+		return nil
+	}
+	return markRestoredCR2Refresh(ctx, staged, driver)
+}
+
+func markRestoredCR2Refresh(
+	ctx context.Context, staged backup.RestorePublicationTarget, driver docsqlite.Driver,
+) (retErr error) {
+	metadata, err := store.OpenForRestore(ctx, staged.DBPath, driver)
+	if err != nil {
+		return fmt.Errorf("backupapp: opening restored preview catalog: %w", err)
+	}
+	defer func() {
+		retErr = errors.Join(retErr, metadata.Close())
+	}()
+	if err := metadata.MarkCR2PreviewsRefreshed(ctx, staged.TargetDir); err != nil {
+		return fmt.Errorf("backupapp: recording restored CR2 preview refresh: %w", err)
+	}
+	return nil
 }
 
 func recordRestoredLooseContent(
