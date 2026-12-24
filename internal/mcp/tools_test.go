@@ -43,8 +43,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 168_266
-	allWriteToolCatalogBudget = 266_457
+	defaultToolCatalogBudget  = 168_289
+	allWriteToolCatalogBudget = 266_480
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -519,6 +519,7 @@ func TestExpectedDomainErrorsAreBoundedToolResults(t *testing.T) {
 		message   string
 	}{
 		{name: "not found", err: store.ErrNotFound, code: "not_found"},
+		{name: "unknown query reference", err: daemonProblem("unknown_query_reference"), code: "unknown_query_reference", message: "Correct the report request, query, profile, or scope."},
 		{name: "not directory", err: fmt.Errorf("private scope detail: %w", store.ErrNotDir),
 			code: "not_dir", redaction: "private scope detail", message: "The requested node is not a directory."},
 		{name: "daemon not directory", err: daemonProblem("not_dir"), code: "not_dir", message: "The requested node is not a directory."},

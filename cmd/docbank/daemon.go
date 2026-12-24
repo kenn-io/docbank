@@ -499,7 +499,17 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 
 	persistent := os.Getenv(daemonconn.EnvPersistentDaemon) == "true"
 	var idleTimeout time.Duration
-	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(cfg.Watches) == 0 && cfg.Storage.PackInterval.Std() == 0 && drainMCP == nil {
+	var reasons []string
+	if len(cfg.Watches) > 0 {
+		reasons = append(reasons, "folder watches")
+	}
+	if cfg.Storage.PackInterval.Std() != 0 {
+		reasons = append(reasons, "scheduled packing")
+	}
+	if drainMCP != nil {
+		reasons = append(reasons, "MCP over HTTP")
+	}
+	if background && !persistent && cfg.Server.IdleTimeout.Std() > 0 && len(reasons) == 0 {
 		idleTimeout = cfg.Server.IdleTimeout.Std()
 	}
 	rtStore := daemonconn.RuntimeStore(layout.Root)
@@ -510,6 +520,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
 	if background {
 		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
+		if !persistent && len(reasons) > 0 {
+			record.Metadata[daemonconn.MetaIdleReason] = strings.Join(reasons, ", ")
+		}
 	}
 	record.Metadata[daemonconn.MetaExplicitStart] = strconv.FormatBool(persistent)
 	if localListener != nil {

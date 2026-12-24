@@ -542,22 +542,41 @@ func TestRenditionJobWorkRejectsNonOriginalWaiterAuthority(t *testing.T) {
 	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
 }
 
-func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store) {
+func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store, startupRecovery bool) {
 	t.Helper()
 	t.Parallel()
 	for _, test := range []struct {
 		name       string
 		checkpoint bool
 		provider   string
+		restart    bool
 	}{
-		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID}, {"worker", false, document.WorkerProviderID},
+		{name: "missing handle/expired"},
+		{name: "missing handle/restart", restart: true},
+		{name: "durable handle/expired", checkpoint: true},
+		{name: "durable handle/restart", checkpoint: true, restart: true},
+		{name: "local PDF/expired", provider: document.PDFTextProviderID},
+		{name: "worker/expired", provider: document.WorkerProviderID},
+		{name: "Mistral OCR/restart", provider: document.MistralOCRProviderID, restart: true},
+		{name: "Docling/restart", provider: document.DoclingProviderID, restart: true},
+		{name: "PDF pages/restart", provider: document.PDFPagesProviderID, restart: true},
+		{name: "image understanding/restart", provider: document.ImageUnderstandingProviderID, restart: true},
 	} {
+		if test.restart && !startupRecovery {
+			continue
+		}
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
 			versions := seedRenditionCatalogVersions(t, s)
 			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 				if test.provider != "" {
 					profile.Rendition.Descriptor.ID = test.provider
+					switch test.provider {
+					case document.PDFPagesProviderID:
+						profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+					case document.ImageUnderstandingProviderID:
+						profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
+					}
 				}
 			})
 			request := renditionJobTestRequest(versions[0], profile)
@@ -572,22 +591,27 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 					t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
 			}
 
+			retryAt := now.Add(2 * time.Minute)
+			if test.restart {
+				retryAt = now.Add(2 * time.Second)
+				require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), retryAt))
+			}
 			reclaimed, err := s.ClaimRenditionJob(
-				t.Context(), job.ID, "worker-b", now.Add(2*time.Minute), time.Minute)
+				t.Context(), job.ID, "worker-b", retryAt, time.Minute)
 			if test.checkpoint {
 				require.NoError(t, err)
 				assert.Equal(t, "provider-issued-handle", reclaimed.ResumeHandle)
 				assert.Equal(t, int64(2), reclaimed.Epoch)
 				return
 			}
-			if test.provider == document.PDFTextProviderID || test.provider == document.WorkerProviderID {
+			if test.provider != "" {
 				require.NoError(t, err)
 				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)
-				work, err := s.RenditionJobWorkByClaim(t.Context(), reclaimed, now.Add(2*time.Minute))
+				work, err := s.RenditionJobWorkByClaim(t.Context(), reclaimed, retryAt)
 				require.NoError(t, err)
-				require.Nil(t, work.ExecutionSnapshot, "a repeated local call needs fresh authorization")
-				_, err = s.BeginRenditionProvider(t.Context(), reclaimed, waiter.ID, now.Add(2*time.Minute), renditionJobTestSnapshot(request))
+				require.Nil(t, work.ExecutionSnapshot, "a repeated call needs fresh authorization")
+				_, err = s.BeginRenditionProvider(t.Context(), reclaimed, waiter.ID, retryAt, renditionJobTestSnapshot(request))
 				require.NoError(t, err)
 				current, err := s.RenditionJobByID(t.Context(), job.ID)
 				require.NoError(t, err)
@@ -599,6 +623,35 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			require.NoError(t, readErr)
 			assert.Equal(t, RenditionJobOperatorRequired, current.State)
 			assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
+		})
+	}
+}
+
+func TestRenditionJobsRestartAfterThirdOCRAttempt(t *testing.T) {
+	t.Parallel()
+	for _, provider := range []string{document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID} {
+		t.Run(provider, func(t *testing.T) {
+			s, versions := newRenditionCatalogFixture(t)
+			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+				profile.Rendition.Descriptor.ID = provider
+				switch provider {
+				case document.PDFPagesProviderID:
+					profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+				case document.ImageUnderstandingProviderID:
+					profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
+				}
+			})
+			request := renditionJobTestRequest(versions[0], profile)
+			request.ExecutionIdentity.Authorization.ProviderID = provider
+			job, waiter := queueRendition(t, s, request)
+			claim, now := claimRendition(t, s, job.ID, "worker-a")
+			beginRendition(t, s, claim, waiter.ID, request, now)
+			mustExec(t, s.db, `UPDATE rendition_jobs SET provider_attempts=3 WHERE job_id=?`, job.ID)
+
+			restart := now.Add(2 * time.Second)
+			require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
+			_, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", restart, time.Minute)
+			require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
 		})
 	}
 }
@@ -1727,7 +1780,7 @@ func checkRenditionPublicationPreservesLegacyText(t *testing.T, open func(*testi
 	versions := seedRenditionCatalogVersions(t, s)
 	legacyHash := testSHA256([]byte("before PDF"))
 	legacy := mustFile(t, s, s.RootID(), "before.txt", legacyHash, 10, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: legacyHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "beforequartz"}))
+	seedCachedPlainText(t, s, legacyHash, "beforequartz")
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
 	job, waiter := queueRendition(t, s, request)

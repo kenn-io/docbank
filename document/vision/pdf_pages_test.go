@@ -3,8 +3,10 @@ package vision
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -132,6 +134,52 @@ func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response
 	}
 	return nil, context.DeadlineExceeded
 }
+
+func TestPDFPagesRetryUnsentPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dial failed") }}
+		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+		require.NoError(t, err)
+		upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		var failure *document.RenditionProviderError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, document.RenditionErrorCapacity, failure.Code())
+	})
+}
+
+func TestPDFPagesSentPageThenDialFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pages int
+		reply http.HandlerFunc
+	}{
+		{"lost reply", 1, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		{"earlier page read", 2, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Connection", "close")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(mediatest.VisionCompletion(`{"text":"page one"}`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(nil)
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = server.Listener.Close()
+				tc.reply(w, r)
+			})
+			server.Start()
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(mediatest.PDFScanPages(tc.pages), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			var failure *document.RenditionProviderError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, document.RenditionErrorTransient, failure.Code())
+		})
+	}
+}
+
 func TestPDFPagesTimeoutIsRetryable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transport := &pdfTimeoutTransport{}

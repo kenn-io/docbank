@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 var ErrPackageIncomplete = errors.New("package_incomplete: a required export role is missing")
@@ -26,11 +27,11 @@ var namedExportProfiles = []ExportProfile{
 	},
 	{
 		ID: "export-dat-opt-images-v1", DAT: "dat-concordance-v1", PageMap: "opt-standard-v1",
-		RequiredRoles: []string{"page_image"}, OptionalRoles: []string{"rendition_text", "native"},
+		RequiredRoles: []string{"page_image"}, OptionalRoles: []string{"supplied_text", "rendition_text", "native"},
 	},
 	{
 		ID: "export-csv-natives-v1", DAT: "csv-rfc4180-v1",
-		RequiredRoles: []string{"native"}, OptionalRoles: []string{"rendition_text"},
+		RequiredRoles: []string{"native"}, OptionalRoles: []string{"supplied_text", "rendition_text"},
 	},
 	{
 		ID: "export-dat-lfp-images-v1", DAT: "dat-concordance-v1", PageMap: "lfp-ipro-v1",
@@ -45,7 +46,16 @@ func ReadExportProfile(id string) (ExportProfile, error) {
 			return cloneExportProfile(profile), nil
 		}
 	}
-	return ExportProfile{}, fmt.Errorf("%w: unknown export profile %q", ErrInvalidProfile, id)
+	return ExportProfile{}, fmt.Errorf("%w: unknown export profile %q; use one of %s", ErrInvalidProfile, id, ExportProfileIDs())
+}
+
+// ExportProfileIDs lists the accepted export profiles for help and errors.
+func ExportProfileIDs() string {
+	ids := make([]string, len(namedExportProfiles))
+	for index, profile := range namedExportProfiles {
+		ids[index] = profile.ID
+	}
+	return strings.Join(ids, ", ")
 }
 
 // ExportProfiles returns the closed table in its declared order.

@@ -276,7 +276,8 @@ func (s *Store) RecordBlob(ctx context.Context, hash string, size int64, physica
 }
 
 // EnsureBlobTx records a blob row if missing. The blob file must already be
-// durable on disk before the enclosing transaction commits. If a blob row
+// durable on disk before the enclosing transaction commits. Callers that
+// write bytes must pass their physical storage description. If a blob row
 // already exists under hash, its recorded size must match size and it must
 // still have catalog-authorized loose or packed bytes. Missing physical
 // authority requires explicit verified repair; an ordinary write receipt is
@@ -326,7 +327,7 @@ func (s *Store) EnsureBlobTx(ctx context.Context, tx *sql.Tx, hash string, size 
 		}
 		return fmt.Errorf("verifying blob %s: %w", hash, err)
 	}
-	if current.Kind == "packed" ||
+	if len(physical) == 0 || current.Kind == "packed" ||
 		(current.Encoding == storage.Encoding && current.StoredBytes == storage.StoredBytes) {
 		return nil
 	}
@@ -564,8 +565,8 @@ func (s *Store) Move(
 // so a concurrent operation cannot relocate either path between resolution
 // and mutation. A destPath naming an existing live directory means "move
 // into, keep name"; otherwise its parent must exist and its basename becomes
-// the new name. The returned canonical path is captured in the mutation
-// transaction with the returned node.
+// the new name, unless destPath ends with a slash. The returned canonical path
+// is captured in the mutation transaction with the returned node.
 func (s *Store) MovePath(ctx context.Context, srcPath, destPath string) (Node, string, error) {
 	return s.MovePathRevision(ctx, srcPath, destPath, UnconditionalRev)
 }
@@ -666,6 +667,11 @@ func (s *Store) resolveMoveTargetTx(
 		return 0, "", fmt.Errorf("destination %q: %w", destPath, ErrExists)
 	} else if !errors.Is(err, ErrNotFound) {
 		return 0, "", fmt.Errorf("resolving destination %q: %w", destPath, err)
+	}
+	// A trailing slash asks to move into a folder, so the last segment must
+	// never become the node's new name.
+	if strings.HasSuffix(destPath, "/") {
+		return 0, "", fmt.Errorf("destination folder %q: %w", destPath, ErrNotFound)
 	}
 	if len(segs) == 0 {
 		return 0, "", fmt.Errorf("destination %q: %w", destPath, ErrExists)

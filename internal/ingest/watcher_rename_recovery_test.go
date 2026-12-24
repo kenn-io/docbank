@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -144,16 +145,64 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 	}
 }
 
-func TestWatchRenameStoreFailureDoesNotCreateNewNode(t *testing.T) {
-	watcher, root, ing, _, id := promptRenameFixture(t, runTestMutation)
-	original := mustNodeAt(t, ing.Store, "/archive/draft.md")
-	require.Equal(t, id, original.ID)
-	_, _, err := ing.Store.Trash(t.Context(), original.ID, original.Revision)
+func TestWatchRenameTrashedDocumentResumesAfterRestore(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	ctx := t.Context()
+	old := filepath.Join(source, "a.md")
+	requireRenameEvidence(t, old)
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
 	require.NoError(t, err)
-	err = watcher.scan(t.Context(), root)
-	require.ErrorContains(t, err, "trashed")
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
+	renamed := filepath.Join(source, "renamed.md")
+	require.NoError(t, os.Rename(old, renamed))
+	require.NoError(t, watcher.scan(ctx, root))
+
+	require.NoError(t, os.WriteFile(renamed, []byte("second version"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+	_, err = ing.Store.NodeByPath(ctx, "/archive/renamed.md")
 	require.ErrorIs(t, err, store.ErrNotFound)
+
+	restored, _, err := ing.Store.Restore(ctx, original.ID, trashed.Revision)
+	require.NoError(t, err)
+	require.Equal(t, original.CurrentVersionID, restored.CurrentVersionID)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.Equal(t, original.ID, updated.ID)
+	require.NotEqual(t, original.CurrentVersionID, updated.CurrentVersionID)
+}
+
+func TestWatchRenameTrashedAgainAfterRetryWarnsAgain(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	ctx := t.Context()
+	old := filepath.Join(source, "a.md")
+	requireRenameEvidence(t, old)
+	var log bytes.Buffer
+	watcher.logger = slog.New(slog.NewTextHandler(&log, nil))
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(old, []byte("second version"), 0o600))
+	require.NoError(t, watcher.scan(ctx, root))
+	require.Contains(t, log.String(), "level=WARN")
+
+	restored, _, err := ing.Store.Restore(ctx, original.ID, trashed.Revision)
+	require.NoError(t, err)
+	now := time.Now().Add(time.Minute)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.NotEqual(t, restored.CurrentVersionID, updated.CurrentVersionID)
+
+	_, _, err = ing.Store.Trash(ctx, updated.ID, updated.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(old, []byte("third version"), 0o600))
+	require.NoError(t, os.Rename(old, filepath.Join(source, "renamed.md")))
+	log.Reset()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	require.Contains(t, log.String(), "level=WARN")
+	require.Contains(t, log.String(), "source=renamed.md")
 }
 
 func TestWatchDirectoryCollectionFailureRestartsDescendantSettling(t *testing.T) {

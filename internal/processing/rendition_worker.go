@@ -919,7 +919,7 @@ func (worker *RenditionWorker) classifyProviderError(
 	if document.IsRenditionProviderErrorRetryable(err) {
 		if (work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID || work.ExecutionIdentity.Authorization.ProviderID == vision.UnderstandingProviderID ||
 			work.ExecutionIdentity.Authorization.ProviderID == vision.ProviderID || work.ExecutionIdentity.Authorization.ProviderID == document.FaceDetectionProviderID) &&
-			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= 3 {
+			providerError.Code() == document.RenditionErrorTransient && providerAttempt >= store.RenditionProviderAttemptLimit {
 			return worker.endProvider(ctx, claim, work, err, false)
 		}
 		now := worker.clock().UTC()

@@ -315,6 +315,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "144" // Before package receipt routes.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without package receipt routes must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 144 daemons")
+	rec.Metadata[metaProtocolVersion] = "146" // Before moves refused a missing folder.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that rename on a trailing slash must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 146 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
@@ -827,7 +830,7 @@ func TestProvenClientCloseBeforeFirstRequest(t *testing.T) {
 	ts.Start()
 	t.Cleanup(ts.Close)
 	rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-	c, err := newProvenClientFor(t.Context(), rec)
+	c, err := NewProvenClientFor(t.Context(), rec)
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
 	select {
@@ -897,7 +900,7 @@ func TestProvenClientRejectsIncompleteProofHandoff(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-			c, err := newProvenClientFor(ctx, rec)
+			c, err := NewProvenClientFor(ctx, rec)
 			require.Error(t, err)
 			require.Nil(t, c)
 			switch scenario {

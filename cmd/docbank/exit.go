@@ -110,8 +110,10 @@ func commandExitCode(err error, started bool) int {
 		errors.Is(err, backupapp.ErrRepositoryOwnerConflict) || missingBackupRepository(err) {
 		return exitUsage
 	}
-	if code, ok := daemonconn.ProblemCode(err); ok &&
-		(code == "validation" || code == "audit_acknowledgment_required") {
+	switch code, _ := daemonconn.ProblemCode(err); code {
+	case "unknown_query_reference":
+		return exitNotFound
+	case "invalid_query", "invalid_format_query", "validation", "audit_acknowledgment_required":
 		return exitUsage
 	}
 	if !started {
@@ -151,6 +153,8 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	path := canonicalCommandPath(cmd)
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
+	case "unknown_query_reference":
+		return "hint: check names with docbank tag list and paths in the document tree"
 	case "backup_repository":
 		return `hint: check --repo and repository permissions, or set [backup] repo in $DOCBANK_HOME/config.toml; initialize a new repository with "docbank backup init --repo <dir>"`
 	case "export_capacity":

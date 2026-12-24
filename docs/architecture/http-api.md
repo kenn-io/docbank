@@ -103,7 +103,8 @@ browser credentials cannot register external archives or transfer explicitly
 identified EML. No mailbox endpoint accepts an arbitrary daemon-host path.
 
 Conflicting immutable declarations, changed resume settings, and changed
-targets return 409. Invalid input and capacity limits return 422, oversized
+targets return 409. A transfer whose expected revision does not match the
+target returns 412 (`stale_revision`). Invalid input and capacity limits return 422, oversized
 request bodies return 413, and unexpected server failures return 500. Preview
 samples messages, while the background job verifies all ZIP entries before
 publishing and retains their hashes for resume. For retention, capacity, and
@@ -242,7 +243,7 @@ members. If you pass `format` or `extension`, the response also includes
 
 `family` and `format` accept at most 64 bytes, and `extension` accepts at most
 16 bytes. Pass either `format` or `extension`, not both; supplying both returns
-`422 invalid_format_query`. Pending and unknown queries return HTTP 200 with
+`422 invalid_format_query`, as does a `family` that no format row has. Pending and unknown queries return HTTP 200 with
 `lookup.match` set to `pending` or `unknown_format`. For the capability and
 state contract, see [Format coverage](format-coverage.md).
 
@@ -1148,8 +1149,8 @@ authenticated API clients and browser sessions can call this endpoint, though
 browser requests must use POST without query parameters.
 
 The compiler preserves expression scope and separate structured filters.
-Missing references, including negative tag and collection operands, fail with
-`422 invalid_query`, and expression errors include a `position` object with
+Missing references, including excluded paths, tags, and collections, return
+`422 unknown_query_reference`. Expression errors include a `position` object with
 half-open UTF-8 byte `offset` and `end`. Backend failures stay server errors.
 
 Document date terms report their own errors. A malformed date or a date range
@@ -3409,7 +3410,8 @@ include a `position` span:
 | `photo_snapshot_export_unsupported` | 422 | a Photos snapshot cannot use the generic export API because it would omit related RAW and sidecar files; export it from Photos |
 | `photo_node_not_eligible` | 422 | the selected node is not a live eligible file |
 | `photo_node_owned` | 409 | the selected node already belongs to another photo asset |
-| `invalid_query` | 422 | invalid or unsupported expression, missing reference, or query compilation bound exceeded |
+| `invalid_query` | 422 | invalid or unsupported expression, or query compilation bound exceeded |
+| `unknown_query_reference` | 422 | an expression or filter refers to a missing item |
 | `invalid_cursor` | 400 | malformed, tampered, wrong-direction, or otherwise invalid snapshot cursor |
 | `snapshot_gone` | 410 | snapshot is missing, expired, revoked, owned by another session, or lost with its daemon |
 | `snapshot_member_hash` | 400 | `store.ErrSnapshotMemberHash`: supplied member hash doesn't match the snapshot |

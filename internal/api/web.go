@@ -64,6 +64,26 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write(indexHTML)
 	}
+	if tiles.TileURL != "" {
+		tileClient, err := newMapTileClient(tiles)
+		if err != nil {
+			panic("api: map tile client: " + err.Error())
+		}
+		if logger == nil {
+			logger = slog.Default()
+		}
+		mux.HandleFunc("GET "+webMapTilePath+"/{z}/{x}/{y}", mapTileHandler(tiles, tileClient, logger))
+	}
+	mux.Handle("GET /assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setWebHeaders(w, images, origins...)
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		static.ServeHTTP(w, r)
+	}))
+	handleWebPages(mux, index)
+}
+
+// handleWebPages serves index at every address the web application owns.
+func handleWebPages(mux *http.ServeMux, index http.HandlerFunc) {
 	mux.HandleFunc("GET /{$}", index)
 	for _, path := range documentPages {
 		mux.HandleFunc("GET "+path, index)
@@ -94,21 +114,6 @@ func registerWeb(mux *http.ServeMux, enabled bool, webURL, loginOrigin, basePath
 		}
 		index(w, r)
 	})
-	if tiles.TileURL != "" {
-		tileClient, err := newMapTileClient(tiles)
-		if err != nil {
-			panic("api: map tile client: " + err.Error())
-		}
-		if logger == nil {
-			logger = slog.Default()
-		}
-		mux.HandleFunc("GET "+webMapTilePath+"/{z}/{x}/{y}", mapTileHandler(tiles, tileClient, logger))
-	}
-	mux.Handle("GET /assets/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		setWebHeaders(w, images, origins...)
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		static.ServeHTTP(w, r)
-	}))
 }
 
 func configureWebMap(indexHTML []byte, tiles config.MapTilesConfig) []byte {

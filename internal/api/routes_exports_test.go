@@ -482,6 +482,27 @@ func TestExportDerivedRolesFreezeReceiptsAcrossHeadReplacement(t *testing.T) {
 	}
 }
 
+func TestSavedSearchDateErrorKeepsCodeOutOfMessage(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	_, err := s.CreateSavedQuery(t.Context(), "broken", "", store.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2025-07"}`))
+	require.NoError(t, err)
+	_, err = s.CreateSavedQuery(t.Context(), "skipped day", "", store.SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"date:2011-12-30","timezone":"Pacific/Apia"}`))
+	require.NoError(t, err)
+	for _, tc := range []struct{ text, code string }{
+		{"saved:broken", "invalid_date"},
+		{`saved:"skipped day"`, "date_not_in_zone"},
+	} {
+		payload := map[string]any{"query": map[string]any{"syntax": "advanced", "text": tc.text, "timezone": "Pacific/Apia"}}
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey}, payload)
+		problem := decodeProblem(t, body)
+		require.NotContains(t, problem.Detail, tc.code)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, body)
+		require.Equal(t, tc.code, problem.Code)
+		require.Equal(t, &api.ErrorPosition{Offset: len("saved:"), End: len(tc.text)}, problem.Position)
+	}
+}
+
 func TestDocumentDateHTTPErrorMapping(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)

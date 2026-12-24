@@ -2,15 +2,134 @@ package store
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
 )
+
+func checkPackageLabelCandidatesPublishedBates(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	ctx := t.Context()
+	s := newStore(t)
+	// Redaction snapshots have no package. Page three starts the second document.
+	artifact, _ := seedBatesSearchArtifact(t, s)
+	other := artifact.Pages[2]
+	const nulLabel = "sender\x00label"
+	received, snapshot, inputs := importPDFPackage(t, s, other.Label, nulLabel)
+
+	first, cursor, err := s.PackageLabelCandidates(ctx, other.Label, "", "", "", "", 1)
+	require.NoError(t, err)
+	require.NotEmpty(t, cursor)
+	require.Len(t, first, 1)
+	require.Empty(t, first[0].PackageID)
+	require.Equal(t, other.OccurrenceID, first[0].OccurrenceID)
+	require.Equal(t, 1, first[0].PageNumber)
+	last, end, err := s.PackageLabelCandidates(ctx, other.Label, "", "", "", cursor, 1)
+	require.NoError(t, err)
+	require.Empty(t, end)
+	require.Len(t, last, 1)
+	require.Equal(t, received.PackageID, last[0].PackageID)
+	imported, _, err := s.PackageLabelCandidates(ctx, other.Label, received.PackageID, "", "", "", 2)
+	require.NoError(t, err)
+	require.Equal(t, last, imported)
+	nul, _, err := s.PackageLabelCandidates(ctx, nulLabel, "", "", "", "", 2)
+	require.NoError(t, err)
+	require.Len(t, nul, 1)
+	require.Equal(t, nulLabel, nul[0].Label)
+	require.Equal(t, received.PackageID, nul[0].PackageID)
+
+	stamped := publishBatesStamps(t, s, snapshot, inputs, "OUR")
+	allocation, err := s.BatesAllocation(ctx, stamped.AllocationID)
+	require.NoError(t, err)
+	label := stamped.Pages[1].Label
+	items, next, err := s.PackageLabelCandidates(ctx, label, "", "", "", "", 1)
+	require.NoError(t, err)
+	require.Empty(t, next)
+	require.Equal(t, []PackageLabelRow{{
+		PackageID: received.PackageID, Provenance: "assigned", LabelSet: allocation.NamespaceID, Label: label,
+		OccurrenceID: inputs[1].OccurrenceID, ContentVersionID: last[0].ContentVersionID,
+		ArtifactID: stamped.ArtifactID, PageNumber: 2, PageState: "verified", Endpoint: "page",
+	}}, items)
+	scoped, _, err := s.PackageLabelCandidates(ctx, label, received.PackageID, allocation.NamespaceID, "assigned", "", 1)
+	require.NoError(t, err)
+	require.Equal(t, items, scoped)
+	for _, filter := range []struct{ pkg, set, provenance string }{
+		{allocation.NamespaceID, "", ""}, {"", "sender", ""}, {"", "", "received"},
+	} {
+		rows, _, err := s.PackageLabelCandidates(ctx, label, filter.pkg, filter.set, filter.provenance, "", 1)
+		require.NoError(t, err)
+		require.Empty(t, rows)
+	}
+}
+
+// importPDFPackage imports one two-page PDF carrying the given sender labels and
+// returns the package with its sealed snapshot, ready to stamp.
+func importPDFPackage(t *testing.T, s *Store, senderLabels ...string) (Package, CollectionSnapshot, []BatesPageInput) {
+	t.Helper()
+	ctx := t.Context()
+	request, run, _ := prepareReceivedPackage(t, s, "stampable")
+	node, err := s.IngestFileExact(ctx, run, s.RootID(), "imported.pdf", fakeHash("c1"), 123,
+		"application/pdf", "imported.pdf", "")
+	require.NoError(t, err)
+	source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}
+	frames := make([]document.PageFrameV1, 2)
+	for page := range frames {
+		frames[page], err = document.NewPDFPageFrame(source, page+1, [4]float64{0, 0, 72, 72}, [4]float64{0, 0, 72, 72}, 0)
+		require.NoError(t, err)
+	}
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return putPageDocument(ctx, tx, document.PageDocumentV1{Contract: document.PageFrameContractV1,
+			Source: source, PageCount: len(frames), Frames: frames})
+	}))
+	_, err = s.AdmitPackageImport(ctx, run, request, packageImportJobRequest(t, s, request))
+	require.NoError(t, err)
+	job, err := s.ClaimPackageImportJob(ctx, "record-worker", time.Minute)
+	require.NoError(t, err)
+	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
+	require.NoError(t, err)
+	occurrence := PackageOccurrenceID(request.PackageID, key)
+	raw := []byte("{}")
+	hash := sha256.Sum256(raw)
+	labels := make([]PackageLabelRow, len(senderLabels))
+	for index, label := range senderLabels {
+		labels[index] = PackageLabelRow{PackageID: request.PackageID, Provenance: packageDirectionReceived,
+			LabelSet: "sender", Label: label, OccurrenceID: occurrence, ContentVersionID: node.CurrentVersionID,
+			PageState: "unknown", Endpoint: []string{"begin", "end"}[index]}
+	}
+	receiptID, err := newUUIDv4()
+	require.NoError(t, err)
+	_, err = s.CommitPackageRecordWithLease(ctx, job.ID, job.Epoch, job.Token, PackageRecordRow{
+		PackageID: request.PackageID, RowID: key, LoadFile: "VOL001.dat", RowOrdinal: 1,
+		OccurrenceID: occurrence, RawJSON: raw, RawSHA256: hex.EncodeToString(hash[:]),
+	}, labels, PackageImportReceipt{ReceiptID: receiptID, PackageID: request.PackageID, RecordKey: key,
+		OccurrenceID: occurrence, ContentVersionID: node.CurrentVersionID, State: "committed",
+		ReceiptJSON: []byte(`{}`)})
+	require.NoError(t, err)
+	snapshotID, err := newUUIDv4()
+	require.NoError(t, err)
+	_, err = s.FinishPackageImportJob(ctx, job.ID, job.Epoch, job.Token, "complete", "", snapshotID,
+		streamSnapshotMembers(t, CollectionSnapshotMember{Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID,
+			ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: 123, FamilyID: occurrence,
+			FamilyOrder: 1, DocumentKind: "other", FrozenFieldsJSON: "{}", SourcePageCount: len(frames),
+			SelectedPDFSHA256: node.BlobHash}))
+	require.NoError(t, err)
+	pkg, err := s.Package(ctx, request.PackageID)
+	require.NoError(t, err)
+	inputs := make([]BatesPageInput, len(frames))
+	for index := range inputs {
+		inputs[index] = BatesPageInput{OccurrenceID: occurrence, UnstampedSHA256: node.BlobHash,
+			SourcePage: index + 1, VerifiedPageCount: len(frames)}
+	}
+	return pkg, CollectionSnapshot{SnapshotID: snapshotID}, inputs
+}
 
 func checkPackageMembersReadSealedOccurrenceThroughPackageID(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()

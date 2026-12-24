@@ -56,7 +56,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v24"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v25"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -791,9 +791,14 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		if err != nil {
 			return document.SourceMetadataV1{}, err
 		}
-		if !recognized {
-			result.Warnings = append(result.Warnings, sourceWarning("unsupported_format", "container", "signature", "no supported embedded metadata container was recognized"))
+		if recognized {
+			break
 		}
+		if documentmedia.HasPDFHeader(data) {
+			collector.extractPDF(ctx, data)
+			break
+		}
+		result.Warnings = append(result.Warnings, sourceWarning("unsupported_format", "container", "signature", "no supported embedded metadata container was recognized"))
 	}
 	return canonicalSourceMetadataResult(result), nil
 }

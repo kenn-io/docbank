@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import SavedQueriesDrawer from "./SavedQueriesDrawer.svelte";
+import { subscribeSavedQueries } from "./savedQueries.js";
 import { canonicalHighlightSet, parseQuery } from "./query.js";
 import { clearToasts, getToasts } from "./toast.svelte.js";
 
@@ -49,6 +50,22 @@ const mountSavedQueriesDrawer = (
     onauthfailure: vi.fn(),
     ...props,
   });
+
+it("refreshes other definition views when refreshing searches", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    json({ items: [record], total: 1, limit: 100, offset: 0 }),
+  );
+  open();
+  await screen.findByText("Review PDFs");
+  const refresh = vi.fn();
+  const unsubscribe = subscribeSavedQueries(refresh);
+  try {
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh searches" }));
+    expect(refresh).toHaveBeenCalledWith("session");
+  } finally {
+    unsubscribe();
+  }
+});
 
 it("loads a complete definition and saves it without silently executing it", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, request) => {

@@ -46,7 +46,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	}
 	const child = "DOCBANK_TEST_NUMBERED_NATIVE_PDF"
 	if os.Getenv(child) == "" {
-		for _, version := range []string{"v2", "v3"} {
+		for _, version := range []string{"v2", "v4"} {
 			t.Run(version, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 				defer cancel()

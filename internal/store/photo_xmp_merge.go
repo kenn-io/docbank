@@ -1,6 +1,9 @@
 package store
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 type photoXMPComparison struct {
 	equal, samePacket, sameCatalog, absent, sticky bool
@@ -164,11 +167,11 @@ func (s PhotoXMPStep) Path() string {
 // properties keep catalog decisions. The mask it returns is what the step's
 // packet needs written; only the last step's packet is the sidecar's.
 func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuthoredFields, choice string) PhotoAuthoredFields {
-	w, incoming, catalog, keywords := p.Work, s.Packet, p.Values, p.Keywords
+	w, incoming, catalog, keywords := p.Work, s.Packet.withBlankKeywords(p.Keywords), p.Values, p.Keywords
 	base := PhotoXMPSnapshot{Packet: PhotoXMPPacket{Keywords: []string{}}, Keywords: []string{}}
 	known := s.base != nil
 	if known {
-		base = *s.base
+		base = s.base.withBlankKeywords(keywords)
 	}
 	outside := base
 	outside.Packet.Keywords = slices.Clone(base.Packet.Keywords)
@@ -222,7 +225,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 			equal:       slices.Equal(keywords, incoming.Keywords),
 			samePacket:  !first && slices.Equal(incoming.Keywords, base.Packet.Keywords),
 			sameCatalog: slices.Equal(keywords, base.Keywords),
-			absent:      first && len(incoming.Keywords) == 0,
+			absent:      first && len(s.Packet.Keywords) == 0,
 			sticky:      conflicts&PhotoXMPKeywordsBit != 0,
 			choice:      choice,
 		})
@@ -250,6 +253,25 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 		p.Outside = append(slices.DeleteFunc(p.Outside, func(e PhotoXMPSource) bool { return e.Path == h.Path }), PhotoXMPSource{Path: h.Path, PhotoXMPSnapshot: outside})
 	}
 	return write
+}
+
+// withBlankKeywords swaps a packet's blank keywords for the catalog's. Sidecar
+// reads skip blank keywords, so a sidecar can neither add nor remove a blank tag.
+func (p PhotoXMPPacket) withBlankKeywords(catalog []string) PhotoXMPPacket {
+	blank := func(name string) bool { return strings.TrimSpace(name) == "" }
+	names := slices.DeleteFunc(slices.Clone(p.Keywords), blank)
+	for _, name := range catalog {
+		if blank(name) {
+			names = append(names, name)
+		}
+	}
+	p.Keywords = PhotoXMPKeywords(names)
+	return p
+}
+
+func (s PhotoXMPSnapshot) withBlankKeywords(catalog []string) PhotoXMPSnapshot {
+	s.Packet = s.Packet.withBlankKeywords(catalog)
+	return s
 }
 
 // A legacy -1 carries the catalog rating in memory, but restoring that numeric

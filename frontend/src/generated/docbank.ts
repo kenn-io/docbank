@@ -9469,6 +9469,7 @@ export interface Summary {
   csv_sha256?: string;
   expires_at: string;
   id: string;
+  imports_only?: boolean;
   observed_at: string;
   parent_id?: string;
   row_coverage?: Coverage[];
@@ -10905,7 +10906,7 @@ export type UploadPackageChunkHeaders = {
 export type ListPackageLabelCandidatesParams = {
 /**
  * @minLength 1
- * @maxLength 256
+ * @maxLength 266
  */
 label: string;
 /**
@@ -17626,7 +17627,7 @@ export const getListPackageLabelCandidatesUrl = (params: ListPackageLabelCandida
 }
 
 /**
- * @summary Find every package-scoped candidate for an exact label
+ * @summary Find every candidate for an exact label, with or without a package
  */
 export const listPackageLabelCandidates = async (params: ListPackageLabelCandidatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageLabelCandidatePage> => {
 

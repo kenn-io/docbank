@@ -236,7 +236,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	entry := &cacheEntry{owner: owner, frame: shared, scope: artifactScope,
 		readers: make(map[*pinnedReader]struct{}), summary: report.Summary{
 			ID: id, ParentID: parent, ObservedAt: shared.value.ObservedAt, ExpiresAt: expires,
-			Terms: slices.Clone(frame.Request.Terms),
+			Terms: slices.Clone(frame.Request.Terms), ImportsOnly: len(frame.Request.CollectionIDs) > 0,
 		}}
 	entry.choices = slices.Clone(frame.Request.DateChoices)
 	entry.selected = make([]report.DateSelection, len(frame.Members))

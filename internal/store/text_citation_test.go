@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -155,4 +156,51 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 	require.ErrorIs(t, err, document.ErrCitationUnavailable)
 	_, err = s.RetainedTextCitation(t.Context(), otherCitation)
 	require.NoError(t, err, "purge must not deny the unaffected shared attachment")
+}
+
+func TestRetainedTextChecksLegacySegments(t *testing.T) {
+	t.Parallel()
+	build := RenditionBuildRecord{
+		ProviderOperationID: legacyPlainTextProvider,
+		MarkdownChecksum:    testSHA256([]byte("one\ntwo")),
+		LexicalSegments:     []RenditionLexicalSegmentRecord{{Text: "one\n"}, {Text: "two"}},
+	}
+	text, err := build.RetainedText()
+	require.NoError(t, err)
+	require.Equal(t, "one\ntwo", string(text.Inline))
+
+	build.LexicalSegments = build.LexicalSegments[:1]
+	_, err = build.RetainedText()
+	require.ErrorIs(t, err, document.ErrCitationIntegrity)
+}
+
+func TestLegacyCitationSurvivesEditAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	s, err := Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	seedLegacyMigrationRow(t, s, "notes.txt", "91", ExtractionResult{
+		Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: "old notes",
+	})
+	report, err := s.MigrateLegacyPlainText(ctx)
+	require.NoError(t, err)
+	node, err := s.NodeByPath(ctx, "/notes.txt")
+	require.NoError(t, err)
+	view, err := s.ActiveRendition(ctx, node.CurrentVersionID, report.ProfileFingerprint)
+	require.NoError(t, err)
+	citation := citationForAttachment(t, s, view.Attachment.ID)
+	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("92"), 9, "text/plain")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	s, err = Open(ctx, path)
+	require.NoError(t, err)
+
+	_, err = s.ActiveRendition(ctx, node.CurrentVersionID, report.ProfileFingerprint)
+	require.ErrorIs(t, err, ErrNotFound)
+	text, err := s.RetainedTextCitation(ctx, citation)
+	require.NoError(t, err)
+	require.Equal(t, "old", string(text.Inline[citation.Start:citation.End]))
 }

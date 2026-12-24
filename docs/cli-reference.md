@@ -161,10 +161,11 @@ limits, explicit continuation, and the EML transfer retry contract.
 ## docbank package
 
 ```text
-docbank package preflight <local-dir> --profile dat-concordance-v1|csv-rfc4180-v1 --encoding utf-8|windows-1252 [--page-map-profile ID] [--map mapping.json] [--json]
+docbank package preflight <local-dir> --profile dat-concordance-v1|csv-rfc4180-v1 --encoding ENCODING [--page-map-profile ID] [--map mapping.json] [--json]
 docbank package import <preflight-id> --name NAME [--into /] [--party LABEL] [--operation-id UUID] [--accept-partial] [--index-supplied-text] [--json]
 docbank package import status <operation-id> [--json]
 docbank package import cancel <operation-id> [--json]
+docbank package export <snapshot-id> <local-file> --profile PROFILE [--source-package UUID] [--bates-allocation UUID] [--overwrite]
 docbank package list [--direction received|produced] [--after PACKAGE-ID] [--limit 100] [--json]
 docbank package show <package-id> [--json]
 docbank package members <package-id> [--after-ordinal N] [--limit 100] [--json]
@@ -177,6 +178,25 @@ and the referenced original documents, images, and supplied text. It reports
 diagnostics and keeps a short-lived preflight ID. Resolve any blocking
 diagnostics before starting an import.
 
+`--encoding` names the encoding of the DAT or CSV load file: `utf-8`,
+`utf-8-bom`, `utf-16le`, `utf-16be`, `windows-1252`, or `iso-8859-1`. `utf-8`
+accepts a file with or without a byte order mark, and `utf-8-bom` requires one.
+The page map and each supplied text file can use another encoding. A byte order
+mark decides. Without one, Docbank uses the first of these that reads the whole
+file: the `--encoding` value, UTF-8, then Windows-1252. With a UTF-16
+value, a file that starts without NUL bytes is tried as UTF-8 first. With
+`--encoding windows-1252`, a UTF-8 file without a mark is read as Windows-1252.
+
+Paths in the load files can start with `.\` or `./`, or with a single `\` or `/`
+before the volume's name. Docbank refuses other absolute paths, drive
+letters, `..`, and other dot segments.
+
+In a `--map` file, a date column's `date_format` can be `DD/MM/YYYY`,
+`MM/DD/YYYY`, `YYYY-MM-DD`, or `YYYYMMDD`. Days and months in slash dates can
+have one or two digits, and times can use the 24-hour clock or AM and PM.
+Without `date_format`, Docbank refuses a slash date that could be read in
+either day and month order, such as `3/4/2024`.
+
 `import` starts a durable job from that preflight. While the job runs, keep the
 source unchanged. The daemon verifies files against their preflight SHA-256
 hashes and records a receipt for each committed record, and `status` reports
@@ -187,7 +207,10 @@ creating document entries, and rejects the job if a file is missing, the source
 inventory changes, or content does not match. With `--accept-partial`, the job
 retains supported records, reports files that become unavailable as gaps, and
 finishes as `partial` when it commits at least one record and reports gaps. Pass
-`--index-supplied-text` to index the sender's text files for search.
+`--index-supplied-text` to index the sender's text files for search. A text
+file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
+The import then finishes as `partial`, even without `--accept-partial`, and
+`status` names the file and reason as a gap.
 
 `cancel` stops a queued or running job. It keeps records already committed with
 receipts and removes staged document entries that have no receipt, while shared
@@ -197,6 +220,16 @@ If you reuse the same preflight and import options with `--operation-id`, a
 retry returns the original job. Use `list`, `show`, `members`, and `record` to
 browse retained packages and their immutable rows, with page limits of 50, 100,
 or 250.
+
+`export` builds a ZIP from a sealed package snapshot. Choose its layout with
+`--profile`:
+
+| Profile | Load files | Required for each document |
+| --- | --- | --- |
+| `export-dat-pdf-v1` | DAT and OPT | Produced PDF, or stamped PDF with Bates |
+| `export-dat-opt-images-v1` | DAT and OPT | Page images |
+| `export-csv-natives-v1` | CSV | Native file |
+| `export-dat-lfp-images-v1` | DAT and LFP | Page images |
 
 ```text
 docbank package receipts <package-id> [--after-row-id ID] [--limit 50|100|250] [--json]
@@ -224,6 +257,14 @@ Find every scoped occurrence or page that carries one exact Bates label. A
 label is only unique inside its package and label set, so scope the lookup
 with `--package` when senders reuse numbering. Received labels come from the
 sender's load file, while assigned labels come from Docbank's own productions.
+
+For numbers Docbank stamped, the label set is the namespace ID shown by
+`docbank bates namespaces`. Numbers reserved with `docbank redaction reserve`
+belong to no package, so `--package` leaves them out.
+
+In text output, an assigned match with a known page ends with `page N`, its page
+in the document, and the document's version ID. Save that version with
+`docbank document versions cat <version-uuid> > <local-file>`.
 
 ## docbank email pdf
 
@@ -268,8 +309,9 @@ docbank formats [--family <family>] [--format <id> | --extension <extension>] [-
 Report what the running Docbank binary can do for each classified format.
 The human table prints `FORMAT`, `CAPABILITY`, `STATE`, and `REASON`, with one
 row for each of the seven capability keys. Use `--family` to limit returned
-format rows, or use `--format` or `--extension` to attach an exact lookup and
-return only the matching classified row. You cannot combine `--format` and
+format rows (an unknown family is refused with the valid names), or use
+`--format` or `--extension` to attach an exact lookup and return only the
+matching classified row. You cannot combine `--format` and
 `--extension`.
 
 `--json` emits the flat `format-coverage/v1` response with `contract_version`,
@@ -1175,7 +1217,9 @@ Define stable tags and assign them to live nodes independently of virtual
 paths. Every subcommand accepts the exact current tag name, and commands that
 operate on an existing tag also accept its UUID. Tag names are Unicode
 NFC-normalized, case-sensitive, and mutable, and they cannot contain control
-characters. Renaming a tag never changes its ID. Deleting a tag removes all
+characters. New tag names lose surrounding spaces and cannot be blank.
+Photo sidecar sync ignores blank keywords and leaves existing blank tags in place.
+Renaming a tag never changes its ID. Deleting a tag removes all
 assignments without deleting nodes or content, and recreating the same name
 allocates a different ID.
 
@@ -1394,8 +1438,9 @@ exist, the command tells you that the result is truncated. Output columns are
 stable UUID using the same selector rules as `docbank tag show`. The CLI
 resolves names before searching, so the request is bound to stable identity.
 
-`--mime-type` accepts one valid parameter-free media type and matches the
-current version's base type case-insensitively. Stored parameters do not affect
+`--mime-type` accepts one parameter-free `type/subtype` media type, such as
+`application/pdf`, and matches the current version's base type
+case-insensitively. Stored parameters do not affect
 the match, so `text/plain` includes `text/plain; charset=utf-8`. MIME filtering
 excludes directories and retained non-current versions.
 
@@ -1901,7 +1946,8 @@ docbank agent setup [--agent claude|codex] [--check] [--json] [--print] [--repla
 Register the selected vault with installed Claude Code and Codex clients. Pass
 `--check` to report readiness without installing, or `--print` to print manual
 commands. Setup enables Codex's MCP feature, which causes an under-development
-feature notice each session.
+feature notice each session. `--agent` also accepts `claude-code` for `claude`,
+and refuses an unknown name with the list of valid ones.
 
 Setup leaves an existing `docbank` MCP entry it identifies as foreign unchanged.
 The report, including with `--check`, shows `foreign` and names the manager if
@@ -1982,7 +2028,7 @@ seconds, while `--json` preserves full-precision timestamps.
 default. Pass `--run` to permanently delete them, making their blobs `gc`
 candidates unless referenced elsewhere. `--older-than` accepts Go durations
 such as `12h` or `30m` plus a day suffix such as `30d`, and rejects negative
-ages. Without `--older-than`, every trash root is eligible.
+and empty ages. Without `--older-than`, every trash root is eligible.
 
 `list --json` emits `{"items": [...]}`. `empty --json` emits the same typed
 dry-run or execution report as the HTTP API: `candidate_roots`,
@@ -2243,10 +2289,18 @@ docbank daemon stop
 
 `status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
 
+`daemon status` and `daemon start` on an existing automatic daemon print
+`Exits after 30m idle` or list what keeps it running, such as
+`Stays running for scheduled packing, scheduled backups`. If the backup
+schedule can't be read and no other reason is known, they print
+`Idle exit unknown`.
+
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
 launch intent is recorded, and `idle_timeout` as the effective duration string
-when recorded, while older records omit unavailable fields. Foreground daemons
+when recorded, while older records omit unavailable fields. An active backup
+schedule also sets `idle_timeout` to `"0s"`. If the CLI can’t determine idle exit
+because the backup schedule is unavailable, it omits `idle_timeout`. Foreground daemons
 report `explicit_start: false` without `idle_timeout`. Depending on the prior
 state, `restart` prints `restarted: ...` or `started (was not running): ...`.
 For a running daemon, `search_by_meaning` reports `state` as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`; an `on` state includes its provider, an `off` state may include `reason: "consent_withdrawn"`, `restart_required` is included when a restart is needed, and `photo_setup` reports `models_starting`, `models_downloading`, or `provider_unavailable` while local photo search is setting up (human-readable `daemon status` prints a matching status line). If a damaged runtime record leaves daemon ownership uncertain, the command returns an error rather than reporting that the daemon is stopped.

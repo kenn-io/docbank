@@ -758,6 +758,9 @@ func TestCheckoutStartupMissingStoreWaitsUntilSeparated(t *testing.T) {
 }
 
 func TestDaemonWakesPDFReadersAndRenditionWorker(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	name, profile, err := processing.NewPDFTextProfile()
 	require.NoError(t, err)
 	for _, reader := range []string{name, "scanned-pdf"} {

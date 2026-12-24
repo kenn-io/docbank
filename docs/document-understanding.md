@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-10
+last_edited: 2026-12-23
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -159,9 +159,10 @@ binds both limits to its policy identity.
 
 To use the provider with an embedded vault, pass it through
 `ProcessingProfileConfig.RenditionProvider` along with its processing profile.
-In the daemon, select it with the `docbank-epub-rendition/v1` adapter and set
-`max_document_bytes` and `max_units` to match the limits you used to construct
-the descriptor. Use the public planning and consent flow before processing.
+In the daemon, select it with the `docbank-epub-rendition/v1` adapter; to set
+the limits and find the descriptor fingerprint, see
+[configuration](usage/configuration.md#local-epub-rendition). Use the public
+planning and consent flow before processing.
 Filename disclosure follows the profile's `disclose_filename` setting, and
 extraction works with the filename disclosed or withheld.
 

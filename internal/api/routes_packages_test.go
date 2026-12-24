@@ -473,8 +473,13 @@ func checkPackageReceipts(t *testing.T, srv *testServer, catalog *testStore, pac
 func TestPackageImportPreservesRepeatedImageKeysAcrossPages(t *testing.T) {
 	t.Parallel()
 	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	opt := filepath.Join(root, "VOL001", "DATA", "ab-package.opt")
+	raw, err := os.ReadFile(opt)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\IMAGES", 1)), 0o600))
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: syntheticPackageRoot(t),
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
 	}))
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	var preview api.PackagePreflight
@@ -703,6 +708,11 @@ func TestPreflightReportsBlockingDiagnosticsWithoutRefusingTheRequest(t *testing
 	assert.True(t, out.Blocking)
 	assert.NotEmpty(t, out.Diagnostics)
 	assert.Equal(t, len(out.Diagnostics), out.DiagnosticCount)
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, api.PackageImportRequest{
+		PreflightID: out.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.NewString(), AcceptPartial: true,
+	}), nil)
+	require.Equal(t, http.StatusConflict, admitted.Code, admitted.Body.String())
+	assert.Contains(t, admitted.Body.String(), "blocking problems")
 }
 
 func TestPreflightManifestBindsSameSizeSourceByteChanges(t *testing.T) {
@@ -830,7 +840,7 @@ func TestPreflightUsesSingleDeclaredVolumeWithoutNameHeuristics(t *testing.T) {
 	optPath := filepath.Join(root, "DISC001", "DATA", "ab-package.opt")
 	rawOPT, err := os.ReadFile(optPath)
 	require.NoError(t, err)
-	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001", "DISC001")), 0o600))
+	require.NoError(t, os.WriteFile(optPath, []byte(strings.ReplaceAll(string(rawOPT), "VOL001,IMAGES", `DISC001,DISC001\IMAGES`)), 0o600))
 	rawBody, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
 	require.NoError(t, err)
 	response := srv.post(t, string(rawBody))
@@ -839,6 +849,25 @@ func TestPreflightUsesSingleDeclaredVolumeWithoutNameHeuristics(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
 	assert.False(t, out.Blocking)
 	require.Equal(t, []api.PackageVolume{{Ordinal: 1, VolumeName: "DISC001", DeclaredRoot: "DISC001"}}, out.Volumes)
+}
+
+func TestPreflightRejectsTraversalBehindVolumePrefix(t *testing.T) {
+	t.Parallel()
+	srv, _ := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	opt := filepath.Join(root, "VOL001", "DATA", "ab-package.opt")
+	raw, err := os.ReadFile(opt)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(opt, []byte(strings.Replace(string(raw), "IMAGES", "VOL001\\..\\VOL001\\IMAGES", 1)), 0o600))
+	body, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})
+	require.NoError(t, err)
+	response := srv.post(t, string(body))
+	require.Equal(t, 200, response.Code, response.Body.String())
+	var out api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &out))
+	require.True(t, out.Blocking)
+	require.Len(t, out.Diagnostics, 1)
+	assert.Equal(t, "image_missing", out.Diagnostics[0].Code)
 }
 
 func TestPreflightReportsCorrectableInputErrors(t *testing.T) {
@@ -902,7 +931,7 @@ func TestPreflightReadsLFPPageMap(t *testing.T) {
 	srv, _ := newPackageTestServer(t)
 	root := syntheticPackageRoot(t)
 	require.NoError(t, os.Remove(filepath.Join(root, "VOL001", "DATA", "ab-package.opt")))
-	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
+	lfp := "## synthetic page map\nIM,DOC-A,D,0,@VOL001;VOL001\\IMAGES\\001;DOC-A-1.tif;2,0\nIM,DOC-A,,0,@VOL001;IMAGES\\001;DOC-A-2.tif;2,0\nIM,DOC-B,D,0,@VOL001;IMAGES\\001;DOC-B-1.tif;2,90\n"
 	path := filepath.Join(root, "VOL001", "DATA", "ab-package.lfp")
 	require.NoError(t, os.WriteFile(path, []byte(lfp), 0o600))
 	body, err := json.Marshal(api.PackagePreflightRequest{Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root})

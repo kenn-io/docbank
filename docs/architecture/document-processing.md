@@ -172,9 +172,9 @@ instead of arbitrary access to the vault, and the outbound transport checks the
 declared origin and allowed network ranges when it establishes the actual
 connection.
 
-PDF format detection requires a versioned `%PDF-` header at byte zero and a
-`startxref` within the final 64 KiB whose offset points backward to a
-recognized cross-reference table or stream. Each cross-reference read is capped
+PDF format detection requires a versioned header with the entire `%PDF-` marker within the
+first 1,024 bytes and a `startxref` within the final 64 KiB whose offset points
+backward to a recognized cross-reference table or stream. Each cross-reference read is capped
 at 4 KiB. A cross-reference table uses its own trailer when that trailer fits
 in the read, and the final trailer otherwise; either way, a complete trailer
 must immediately precede the last `startxref`. This rule accepts linearized
@@ -236,10 +236,29 @@ for a given content-version and processing-profile pair.
 Workers store attempts, leases, and provider-operation state separately from
 completed builds. A resumable provider can keep polling a recorded operation
 without reopening source bytes. If a submission outcome is ambiguous, the
-worker resumes a known operation or requires operator action instead of
-automatically uploading the source again. A late or stale worker cannot publish
+worker resumes a known operation, such as a saved Docling task. Without one,
+photo descriptions, PDF text extraction, and conversion-worker jobs run again
+when their claim expires. Docling, Mistral OCR, and scanned-page or image
+reading retry at startup only if the daemon stopped during the call and the
+job has made fewer than three provider attempts. After three attempts or if
+the claim expires while the daemon stays up, an operator must act before
+another upload. At startup, the daemon expires
+leftover leases except for audio and video so these checks run at once. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
+
+An upload, or a request that returns its result in the same reply, is not
+ambiguous when Docbank tried to connect and never obtained a connection. Name
+lookup errors, refused connections, and failed TLS handshakes, including a
+certificate pin mismatch, all qualify because the provider received nothing.
+The worker schedules a retry.
+
+A 503 reply or a failure after connecting still leaves these submissions
+ambiguous, and so does any failed Reducto parse request, even when its
+connection was refused. Scanned PDF pages are the exception: Docbank retries a
+lost reply or a 503. If such an error ends the job's third or a later attempt,
+the job ends as `failed` with no operator step. Earlier attempts that never
+connected count toward that limit.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 
