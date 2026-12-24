@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -652,51 +651,17 @@ func dateChoicesByDocument(choices []report.DateChoice) map[report.Identity]*rep
 // Each candidate keeps the identity of the file that holds it.
 func dateReviewRow(entry *cacheEntry, files []int, choices map[report.Identity]*report.DateChoice) report.DateReviewMember {
 	members := entry.frame.value.Members
-	item := report.DateReviewMember{Document: members[files[0]].Identity, Selection: entry.selected[files[0]]}
-	for _, file := range files {
+	item := report.DateReviewMember{Document: members[files[0]].Identity, Selection: entry.selected[files[0]],
+		Candidates: slices.Clip(members[files[0]].Candidates)}
+	for i, file := range files {
 		if choice := choices[members[file].Identity]; choice != nil {
 			item.Choice = choice
 		}
-		item.Candidates = append(item.Candidates, members[file].Candidates...)
-	}
-	item.Candidates = distinctDateCandidates(item.Candidates, item.Selection.CandidateID, members[files[0]].RecordID)
-	return item
-}
-
-// The review screen shows these characters without their Markdown escapes.
-var markdownDateEscapes = strings.NewReplacer(`\-`, "-", `\/`, "/", `\,`, ",")
-
-type dateCandidateKey struct{ role, source, rejection, shown, value, precision, timezone string }
-
-// reviewKey matches dates that look alike to a reviewer and give the same
-// result. A record was imported once, though each of its files has its own time.
-func reviewKey(c report.DateCandidate) dateCandidateKey {
-	if c.SourceClass == "vault_addition" {
-		return dateCandidateKey{role: c.Role, source: c.SourceClass}
-	}
-	shown := c.Raw
-	if c.SourceClass == "content" && c.Locator.RenditionID != "" {
-		shown = markdownDateEscapes.Replace(shown)
-	}
-	return dateCandidateKey{c.Role, c.SourceClass, c.Rejection, shown, c.Value, c.Precision, c.Timezone}
-}
-
-// distinctDateCandidates lists each date choice once, keeping the selected one,
-// and otherwise the main file's import time.
-func distinctDateCandidates(candidates []report.DateCandidate, selected, main string) []report.DateCandidate {
-	listed := make(map[dateCandidateKey]int, len(candidates))
-	result := make([]report.DateCandidate, 0, len(candidates))
-	for _, c := range candidates {
-		key := reviewKey(c)
-		mainImport := c.SourceClass == "vault_addition" && c.Document.VersionID == main
-		if at, found := listed[key]; !found {
-			listed[key] = len(result)
-			result = append(result, c)
-		} else if c.ID == selected || mainImport && result[at].ID != selected {
-			result[at] = c
+		if i > 0 {
+			item.Candidates = append(item.Candidates, members[file].Candidates...)
 		}
 	}
-	return result
+	return item
 }
 
 type pinnedReader struct {

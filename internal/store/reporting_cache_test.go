@@ -6,11 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -384,71 +382,4 @@ func TestCacheRecordDateChoices(t *testing.T) {
 		require.Equal(t, members[i].Identity, row.Document)
 		require.Len(t, row.Candidates, 2-i)
 	}
-}
-
-func TestCacheRecordListsEachDateChoiceOnce(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	budget := report.NewBudget(16 << 20)
-	defer func() { _ = budget.Close() }()
-	cache := NewReportCache(func() time.Time { return now }, budget)
-	defer cache.InvalidateAll()
-	members := []report.Member{testMember(), testMember()}
-	members[0].Identity.VersionID = "20000000-0000-4000-8000-000000000001"
-	members[1].Identity.NodeID = 2
-	members[1].Identity.VersionID = "20000000-0000-4000-8000-000000000002"
-	for i := range members {
-		// The main file sorts after the other, and each file has its own import time.
-		members[i].RecordID = members[1].Identity.VersionID
-		members[i].FamilyID = members[0].Identity.VersionID
-		add := func(id, role, class, raw, value, rendition string) {
-			members[i].Candidates = append(members[i].Candidates, report.DateCandidate{
-				ID: fmt.Sprintf("%s-%d", id, i), Document: members[i].Identity, Role: role, SourceClass: class,
-				Raw: raw, Value: value, Precision: "date",
-				Locator: report.Locator{RenditionID: rendition, EvidenceSHA256: strings.Repeat("b", 64)},
-			})
-		}
-		add("first", "document_date", "content", "2024-03-05", "2024-03-05", "")
-		// Extracted Markdown escapes punctuation that the review screen removes.
-		add("second", "document_date", "content", []string{"2024-03-08", `2024\-03\-08`}[i], "2024-03-08", "r"+strconv.Itoa(i))
-		add("imported", "imported", "vault_addition", fmt.Sprintf("2026-01-01T00:00:0%dZ", i), "2026-01-01", "")
-	}
-	// A second record stays unresolved, so revising builds no evidence packet.
-	other := testMember()
-	other.Identity.NodeID = 3
-	for i, value := range []string{"2024-04-01", "2024-04-02"} {
-		other.Candidates = append(other.Candidates, report.DateCandidate{ID: "other-" + strconv.Itoa(i), Document: other.Identity,
-			Role: "document_date", SourceClass: "content", Value: value, Precision: "date"})
-	}
-	members = append(members, other)
-	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, selection report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
-		return report.Frame{VaultID: "synthetic-vault", GenerationKind: "native", ObservedAt: now, Request: request, CoverageSelection: selection, Members: members}, nil
-	})}
-	listed := func(id string) (ids []string) {
-		page, err := cache.Dates(t.Context(), "owner", id, report.DatePageRequest{Limit: 10})
-		require.NoError(t, err)
-		require.Len(t, page.Members, 2)
-		for _, candidate := range page.Members[0].Candidates {
-			ids = append(ids, candidate.ID)
-		}
-		return ids
-	}
-	first, err := cache.Create(t.Context(), "owner", svc, testRequest())
-	require.NoError(t, err)
-	require.Equal(t, []string{"first-0", "second-0", "imported-1"}, listed(first.ID))
-
-	// A reviewed duplicate stays listed, so the choice still names a listed date.
-	chosen := members[1].Candidates[1]
-	revised, err := cache.Revise(t.Context(), "owner", first.ID, svc, []report.DateChoice{{
-		Document: chosen.Document, CandidateID: chosen.ID, EvidenceSHA256: chosen.Locator.EvidenceSHA256,
-		Reason: "Reviewed source", Action: "select"}})
-	require.NoError(t, err)
-	require.Equal(t, []string{"first-0", "second-1", "imported-1"}, listed(revised.ID))
-
-	chosen = members[0].Candidates[2]
-	revised, err = cache.Revise(t.Context(), "owner", first.ID, svc, []report.DateChoice{{
-		Document: chosen.Document, CandidateID: chosen.ID, EvidenceSHA256: chosen.Locator.EvidenceSHA256,
-		Reason: "Reviewed source", Action: "select"}})
-	require.NoError(t, err)
-	require.Equal(t, []string{"first-0", "second-0", "imported-0"}, listed(revised.ID))
 }
