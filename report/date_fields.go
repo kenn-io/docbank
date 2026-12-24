@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"go.kenn.io/docbank/internal/loadfile"
 )
 
 const (
@@ -77,7 +80,28 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 	return result, nil
 }
 
+const dateRoleCreated = "created"
+
+var loadFileDateRoles = func() map[string]string {
+	roles := make(map[string]string)
+	for _, entry := range loadfile.FieldCatalog() {
+		switch entry.DateKind {
+		case "document_date", "sent", "received", dateRoleCreated:
+			roles[entry.Canonical] = entry.DateKind
+		}
+	}
+	return roles
+}()
+
+// LoadFileDateRole returns the report role for a supported load file date column.
+func LoadFileDateRole(key string) string { return loadFileDateRoles[key] }
+
 func classifyRawDateField(field RawDateField) (role, sourceClass string) {
+	if field.Namespace == "loadfile" {
+		if role := LoadFileDateRole(field.Key); role != "" {
+			return role, "source_metadata"
+		}
+	}
 	switch field.Namespace + "/" + field.SourceField {
 	case "email/Date":
 		if field.Key == "email.sent" {
@@ -85,7 +109,7 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 		}
 	case "pdf.info/CreationDate", "xmp/CreateDate", "office.core/created", "office.core/dcterms:created":
 		if field.Key == "created" {
-			return "created", "native"
+			return dateRoleCreated, "native"
 		}
 	case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.id3/TYER", "media.container/mvhd.CreationTime":
 		if field.Key == "created" {
@@ -93,7 +117,7 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 		}
 	case "filesystem/birth_time":
 		if field.ClaimBasis == "original_source" {
-			return "created", "source_metadata"
+			return dateRoleCreated, "source_metadata"
 		}
 	case "docbank/added_at":
 		return "imported", "vault_addition"
@@ -104,10 +128,7 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 }
 
 func rawFieldRejection(candidate DateCandidate) string {
-	value := candidate.Value
-	if value == "" {
-		value = candidate.Raw
-	}
+	value := cmp.Or(candidate.Value, candidate.Raw)
 	if value == "" {
 		return "missing_date_value"
 	}
@@ -125,7 +146,12 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if len(value) > 10 && strings.Contains(value, "T") && !strings.HasSuffix(value, "Z") &&
 		!strings.ContainsAny(value[10:], "+-") {
-		return "timezone_omitted"
+		if candidate.Timezone == "" || (candidate.SourceNamespace != "loadfile" && candidate.Timezone == "omitted") {
+			return "timezone_omitted"
+		}
+		if validateTimezone(candidate.Timezone) == nil {
+			return ""
+		}
 	}
 	return "invalid_calendar_date"
 }

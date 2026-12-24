@@ -28,9 +28,12 @@ var (
 )
 
 type sharedFrame struct {
-	value report.Frame
-	scope report.Budget
-	refs  int
+	rowsOnce sync.Once
+	rows     [][]int
+	rowsErr  error
+	value    report.Frame
+	scope    report.Budget
+	refs     int
 	// issued is when the frame was built. A report's lifetime counts from it;
 	// screenshot builds show a fixed ObservedAt that may lie far in the past.
 	issued time.Time
@@ -181,15 +184,41 @@ func (c *ReportCache) Revise(ctx context.Context, owner, id string, service *Rep
 		return report.Summary{}, errors.Join(ErrReportInvalidRevision, err)
 	}
 	frame := shared.value
+	reps, err := report.RecordIndexes(frame.Members)
+	if err != nil {
+		c.releaseFrame(shared)
+		return report.Summary{}, err
+	}
+	records := make(map[report.Identity]report.Identity)
+	for i, m := range frame.Members {
+		if frame.Request.SelectedDocuments == nil && reps[i] != i {
+			records[m.Identity] = frame.Members[reps[i]].Identity
+		}
+	}
+	key := func(id report.Identity) report.Identity {
+		if rep, ok := records[id]; ok {
+			return rep
+		}
+		return id
+	}
+	seen := make(map[report.Identity]bool)
+	for _, choice := range choices {
+		id := key(choice.Document)
+		if seen[id] {
+			c.releaseFrame(shared)
+			return report.Summary{}, errors.Join(ErrReportInvalidRevision, report.ErrInvalidChoice)
+		}
+		seen[id] = true
+	}
 	choiceIndex := make(map[report.Identity]int, len(mergedChoices))
 	for index, choice := range mergedChoices {
-		choiceIndex[choice.Document] = index
+		choiceIndex[key(choice.Document)] = index
 	}
 	for _, choice := range choices {
-		if index, exists := choiceIndex[choice.Document]; exists {
+		if index, exists := choiceIndex[key(choice.Document)]; exists {
 			mergedChoices[index] = choice
 		} else {
-			choiceIndex[choice.Document] = len(mergedChoices)
+			choiceIndex[key(choice.Document)] = len(mergedChoices)
 			mergedChoices = append(mergedChoices, choice)
 		}
 	}
@@ -244,18 +273,12 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		_ = artifactScope.Close()
 		entry.scope = nil
 		entry.summary.State = "needs_review"
-		choiceByDocument := make(map[report.Identity]*report.DateChoice, len(entry.choices))
-		for i := range entry.choices {
-			choiceByDocument[entry.choices[i].Document] = &entry.choices[i]
+		selected, unresolved, dateErr := report.SelectMemberDates(ctx, frame.Members, frame.Request)
+		if !errors.Is(dateErr, report.ErrAmbiguousDate) {
+			return nil, dateErr
 		}
-		for i, member := range frame.Members {
-			selection, err := report.SelectDate(member.Kind, member.Candidates,
-				choiceByDocument[member.Identity], frame.Request)
-			entry.selected[i] = selection
-			if err != nil {
-				entry.summary.UnresolvedDates++
-			}
-		}
+		entry.selected = selected
+		entry.summary.UnresolvedDates = unresolved
 		if err := checkSummaryLimit(entry.summary); err != nil {
 			return nil, err
 		}
@@ -512,30 +535,29 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 	request report.DatePageRequest, entry *cacheEntry,
 ) (report.DatePage, error) {
 	maxBytes, _ := request.ByteLimit()
-	members := entry.frame.value.Members
 	result := report.DatePage{Members: make([]report.DateReviewMember, 0, request.Limit)}
-	choices := make(map[report.Identity]*report.DateChoice, len(entry.choices))
-	for i := range entry.choices {
-		choices[entry.choices[i].Document] = &entry.choices[i]
+	rows, err := entry.frame.dateReviewRows()
+	if err != nil {
+		return report.DatePage{}, err
 	}
+	choices := dateChoicesByDocument(entry.choices)
 	candidates := 0
-	for cursor.Member < len(members) && len(result.Members) < request.Limit && candidates < 1000 {
+	for cursor.Member < len(rows) && len(result.Members) < request.Limit && candidates < 1000 {
 		if err := ctx.Err(); err != nil {
 			return report.DatePage{}, err
 		}
-		member := members[cursor.Member]
-		if cursor.Candidate > len(member.Candidates) {
+		item := dateReviewRow(entry, rows[cursor.Member], choices)
+		all := item.Candidates
+		if cursor.Candidate > len(all) {
 			return report.DatePage{}, ErrReportUnavailable
 		}
-		remaining := min(len(member.Candidates)-cursor.Candidate, 1000-candidates)
-		item := report.DateReviewMember{Document: member.Identity,
-			Selection: entry.selected[cursor.Member], Choice: choices[member.Identity]}
+		remaining := min(len(all)-cursor.Candidate, 1000-candidates)
 		previous := result.NextCursor
 		result.Members = append(result.Members, item)
 		// Measure the complete response, including the cursor to the next item.
 		fits := func(count int) (bool, error) {
-			item.Candidates = member.Candidates[cursor.Candidate : cursor.Candidate+count]
-			item.CandidatesComplete = cursor.Candidate+count == len(member.Candidates)
+			item.Candidates = all[cursor.Candidate : cursor.Candidate+count]
+			item.CandidatesComplete = cursor.Candidate+count == len(all)
 			result.Members[len(result.Members)-1] = item
 			next := cursor
 			next.Candidate += count
@@ -544,7 +566,7 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 				next.Candidate = 0
 			}
 			result.NextCursor = ""
-			if next.Member < len(members) {
+			if next.Member < len(rows) {
 				result.NextCursor = c.encodeReportDateCursor(next)
 			}
 			_, exceeded, err := canonical.BoundedSize(result, int64(maxBytes))
@@ -601,6 +623,53 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 		}
 	}
 	return result, nil
+}
+
+func (f *sharedFrame) dateReviewRows() ([][]int, error) {
+	f.rowsOnce.Do(func() { f.rows, f.rowsErr = dateReviewRows(f.value) })
+	return f.rows, f.rowsErr
+}
+
+// dateReviewRows lists the member indexes behind each review row. Selected
+// documents review each file alone.
+func dateReviewRows(frame report.Frame) ([][]int, error) {
+	reps, err := report.RecordIndexes(frame.Members)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([][]int, len(frame.Members))
+	for i, rep := range reps {
+		if frame.Request.SelectedDocuments != nil {
+			rep = i
+		}
+		rows[rep] = append(rows[rep], i)
+	}
+	return slices.DeleteFunc(rows, func(files []int) bool { return len(files) == 0 }), nil
+}
+
+func dateChoicesByDocument(choices []report.DateChoice) map[report.Identity]*report.DateChoice {
+	result := make(map[report.Identity]*report.DateChoice, len(choices))
+	for i := range choices {
+		result[choices[i].Document] = &choices[i]
+	}
+	return result
+}
+
+// dateReviewRow pools the dates and any reviewed choice from a row's files.
+// Each candidate keeps the identity of the file that holds it.
+func dateReviewRow(entry *cacheEntry, files []int, choices map[report.Identity]*report.DateChoice) report.DateReviewMember {
+	members := entry.frame.value.Members
+	item := report.DateReviewMember{Document: members[files[0]].Identity, Selection: entry.selected[files[0]],
+		Candidates: slices.Clip(members[files[0]].Candidates)}
+	for i, file := range files {
+		if choice := choices[members[file].Identity]; choice != nil {
+			item.Choice = choice
+		}
+		if i > 0 {
+			item.Candidates = append(item.Candidates, members[file].Candidates...)
+		}
+	}
+	return item
 }
 
 type pinnedReader struct {

@@ -186,39 +186,19 @@ func (s *ReportService) Finalize(ctx context.Context, prepared report.Frame, cho
 		return report.Result{}, err
 	}
 	frame.Request = request
-	choiceByDocument := make(map[report.Identity]*report.DateChoice, len(request.DateChoices))
-	for i := range request.DateChoices {
-		choice := &request.DateChoices[i]
-		choiceByDocument[choice.Document] = choice
-	}
-	var reviewRequired bool
-	var dateUnknown bool
-	for i := range frame.Members {
-		if err := ctx.Err(); err != nil {
-			return report.Result{}, err
-		}
-		member := &frame.Members[i]
-		choice := choiceByDocument[member.Identity]
-		delete(choiceByDocument, member.Identity)
-		member.Selection, err = report.SelectDate(member.Kind, member.Candidates, choice, request)
-		switch {
-		case err == nil:
-		case errors.Is(err, report.ErrAmbiguousDate):
-			reviewRequired = true
-		case errors.Is(err, report.ErrUnusableDate):
-			dateUnknown = true
-		default:
-			return report.Result{}, err
-		}
-	}
-	if len(choiceByDocument) != 0 {
-		return report.Result{}, fmt.Errorf("%w: choice targets an absent document", report.ErrStaleChoice)
-	}
-	if reviewRequired {
+	selections, _, err := report.SelectMemberDates(ctx, frame.Members, request)
+	switch {
+	case errors.Is(err, report.ErrAmbiguousDate):
 		return report.Result{}, ErrReportReviewRequired
+	case errors.Is(err, report.ErrUnusableDate):
+		if request.CoverageMode == "strict" {
+			return report.Result{}, ErrReportIncompleteDateCoverage
+		}
+	case err != nil:
+		return report.Result{}, err
 	}
-	if dateUnknown && request.CoverageMode == "strict" {
-		return report.Result{}, ErrReportIncompleteDateCoverage
+	for i := range frame.Members {
+		frame.Members[i].Selection = selections[i]
 	}
 	result, err := report.Calculate(ctx, s.Budget, frame)
 	if err != nil {

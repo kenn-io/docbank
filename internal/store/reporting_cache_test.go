@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/report"
 )
 
@@ -316,5 +317,69 @@ func TestCacheWarnsAboutFallbackLeftOut(t *testing.T) {
 	}
 	if !slices.Contains(manifest.Coverage.Warnings, warning) {
 		t.Fatalf("manifest warnings=%v", manifest.Coverage.Warnings)
+	}
+}
+
+func TestCacheRecordDateChoices(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	budget := report.NewBudget(16 << 20)
+	defer func() { _ = budget.Close() }()
+	cache := NewReportCache(func() time.Time { return now }, budget)
+	defer cache.InvalidateAll()
+	members := []report.Member{testMember(), testMember()}
+	members[0].Identity.VersionID = "20000000-0000-4000-8000-000000000001"
+	members[1].Identity.NodeID = 2
+	members[1].Identity.VersionID = "20000000-0000-4000-8000-000000000002"
+	for i := range members {
+		members[i].RecordID = members[0].Identity.VersionID
+		members[i].FamilyID = members[0].Identity.VersionID
+	}
+	fields := []report.RawDateField{}
+	for i, value := range []string{"2024-05-06", "2024-06-07", "2024-07-08"} {
+		fields = append(fields, report.RawDateField{Document: members[i/2].Identity, Namespace: "loadfile", Key: "loadfile.date.sent", SourceField: string(rune('A' + i)), Raw: value, Normalized: value, Precision: "date", GenerationID: "row", GenerationSHA256: strings.Repeat("b", 64)})
+	}
+	svc := &ReportService{Source: frameSourceFunc(func(_ context.Context, request report.Request, selection report.CoverageSelection, _, _ report.Budget) (report.Frame, error) {
+		return report.Frame{VaultID: "synthetic-vault", GenerationKind: "native", ObservedAt: now, Request: request, CoverageSelection: selection, Members: members, RawDateFields: fields}, nil
+	})}
+	first, err := cache.Create(t.Context(), "owner", svc, testRequest())
+	if err != nil || first.UnresolvedDates != 1 {
+		t.Fatalf("first=%+v err=%v", first, err)
+	}
+	candidates, err := report.AdaptDateFields(t.Context(), budget, fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var choices []report.DateChoice
+	for _, i := range []int{0, 2} {
+		c := candidates[i]
+		choices = append(choices, report.DateChoice{Document: c.Document, CandidateID: c.ID, EvidenceSHA256: c.Locator.EvidenceSHA256, Reason: "Reviewed source", Action: "select"})
+	}
+	if _, err := cache.Revise(t.Context(), "owner", first.ID, svc, choices); !errors.Is(err, report.ErrInvalidChoice) {
+		t.Fatalf("two choices: %v", err)
+	}
+	for i, c := range choices {
+		first, err = cache.Revise(t.Context(), "owner", first.ID, svc, []report.DateChoice{c})
+		if err != nil || first.State != "complete" {
+			t.Fatalf("revision=%+v err=%v", first, err)
+		}
+		page, err := cache.Dates(t.Context(), "owner", first.ID, report.DatePageRequest{Limit: 10})
+		if err != nil || len(page.Members) != 1 || page.Members[0].Document != members[0].Identity || len(page.Members[0].Candidates) != 3 ||
+			page.Members[0].Choice == nil || page.Members[0].Choice.CandidateID != c.CandidateID || page.Members[0].Selection.CandidateID != candidates[2*i].ID {
+			t.Fatalf("page=%+v err=%v", page, err)
+		}
+	}
+
+	req := testRequest()
+	req.AllDocuments = false
+	req.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{members[0].Identity, members[1].Identity}}
+	selected, err := cache.Create(t.Context(), "owner", svc, req)
+	require.NoError(t, err)
+	page, err := cache.Dates(t.Context(), "owner", selected.ID, report.DatePageRequest{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Members, 2)
+	for i, row := range page.Members {
+		require.Equal(t, members[i].Identity, row.Document)
+		require.Len(t, row.Candidates, 2-i)
 	}
 }

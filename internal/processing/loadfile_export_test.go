@@ -129,7 +129,7 @@ func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
 
 func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
 	t.Parallel()
-	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil)
+	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil, nil)
 	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
 	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
 	require.NoError(t, err)

@@ -533,7 +533,7 @@
       [key]: {
         action: canInterpret(candidate) ? "interpret" : "select",
         candidate_id: candidate.id,
-        document: member.document,
+        document: candidate.document,
         evidence_sha256: candidate.locator.evidence_sha256 ?? "",
         reason: "",
       },
