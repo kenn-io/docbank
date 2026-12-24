@@ -151,26 +151,50 @@ func TestWatcherFolderAccessRefusal(t *testing.T) {
 	}
 }
 
-func TestWatcherUnreadableFileAccessSummary(t *testing.T) {
+func TestWatcherRetriesUnreadableFile(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 files")
 	}
 	synctest.Test(t, func(t *testing.T) {
-		source := writeTree(t, map[string]string{"unreadable.txt": "unreadable"})
+		source := writeTree(t, map[string]string{"unreadable.txt": "unreadable", "z.txt": "readable"})
 		blocked := filepath.Join(source, "unreadable.txt")
 		require.NoError(t, os.Chmod(blocked, 0))
 		t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
-		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
+		ing := newTestIngester(t)
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 			Name: "access", Source: source, Destination: "/archive", ScanInterval: config.Duration(time.Second),
 		}, runTestMutation, slog.New(slog.DiscardHandler))
 		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		require.NoError(t, s.Start("watch:access", watcher.Run))
 		synctest.Wait()
 		job := s.Snapshot()[0]
-		require.Equal(t, jobs.StatusFailed, job.Status)
-		require.Equal(t, watchAccessHint, job.ErrorSummary)
+		require.Equal(t, jobs.StatusRunning, job.Status)
+		require.Contains(t, job.Error, "unreadable.txt")
+		require.Contains(t, job.ErrorSummary, "read access")
+		mustNodeAt(t, ing.Store, "/archive/z.txt")
+		require.NoError(t, os.Chmod(blocked, 0o600))
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Empty(t, s.Snapshot()[0].Error)
+		mustNodeAt(t, ing.Store, "/archive/unreadable.txt")
 		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
 	})
+}
+
+func TestWatcherInvalidFileName(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	file := filepath.Join(source, "bad\xff.md")
+	if err := os.WriteFile(file, []byte("held"), 0o600); err != nil {
+		t.Skipf("filesystem rejects invalid UTF-8: %v", err)
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(source, "later.md"), []byte("later"), 0o600))
+	err := watcher.scan(t.Context(), root)
+	require.ErrorIs(t, err, errWatchBlocked)
+	require.ErrorContains(t, err, `bad\xff.md`)
+	mustNodeAt(t, ing.Store, "/archive/later.md")
+	require.NoError(t, os.Rename(file, filepath.Join(source, "fixed.md")))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	mustNodeAt(t, ing.Store, "/archive/fixed.md")
 }
 
 func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
@@ -194,8 +218,9 @@ func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
 		job := s.Snapshot()[0]
-		require.Equal(t, jobs.StatusFailed, job.Status)
-		require.Equal(t, watchAccessHint, job.ErrorSummary)
+		require.Equal(t, jobs.StatusRunning, job.Status)
+		require.Contains(t, job.Error, "second.txt")
+		require.Contains(t, job.ErrorSummary, "read access")
 		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
 	})
 }

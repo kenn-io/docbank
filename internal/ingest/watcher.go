@@ -208,6 +208,8 @@ func (source watchSource) open() (*os.File, error) {
 	return f, nil
 }
 
+var errWatchFileDenied = errors.New("cannot read watched file")
+
 func openWatchFile(root *os.Root, ref string) (*os.File, error) {
 	parts := strings.Split(ref, "/")
 	dir := root
@@ -236,6 +238,9 @@ func openWatchFile(root *os.Root, ref string) (*os.File, error) {
 		return nil, ErrSourceChanged
 	}
 	f, err := openWatchLeaf(dir, name)
+	if errors.Is(err, fs.ErrPermission) && !errors.Is(err, ErrSourceChanged) {
+		return nil, fmt.Errorf("%w: %w", errWatchFileDenied, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1404,6 +1409,12 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 
 var errWatchBlocked = errors.New("watched source blocks reconciliation")
 
+func (inventory *watchInventory) blockFile(rel, hint string) {
+	inventory.complete = false
+	err := fmt.Errorf("%w: %q. %s", errWatchBlocked, rel, hint)
+	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, hint))
+}
+
 // blockWatchPath skips a known path whose structure changed and defers
 // reconciliation until it is restored. Time spent hidden behind the change
 // must not count toward settling anything below rel.
@@ -1669,6 +1680,10 @@ func (w *Watcher) scanDirectory(
 			}
 		}
 		if err := validateSourcePath(rel); err != nil {
+			if inventory != nil {
+				inventory.blockFile(rel, "Rename the file using UTF-8. Docbank will retry automatically.")
+				continue
+			}
 			if w.reject != nil {
 				if err := w.rejectEntry(ctx, rel, err, seen); err != nil {
 					return err
@@ -1694,6 +1709,10 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
+		if inventory != nil && errors.Is(err, errWatchFileDenied) {
+			inventory.blockFile(rel, "Grant read access to the file. Docbank will retry automatically.")
+			continue
+		}
 		if err != nil {
 			err = w.sourceDenied(err)
 			if inventory != nil {
