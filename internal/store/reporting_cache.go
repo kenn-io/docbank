@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -651,17 +652,40 @@ func dateChoicesByDocument(choices []report.DateChoice) map[report.Identity]*rep
 // Each candidate keeps the identity of the file that holds it.
 func dateReviewRow(entry *cacheEntry, files []int, choices map[report.Identity]*report.DateChoice) report.DateReviewMember {
 	members := entry.frame.value.Members
-	item := report.DateReviewMember{Document: members[files[0]].Identity, Selection: entry.selected[files[0]],
-		Candidates: slices.Clip(members[files[0]].Candidates)}
-	for i, file := range files {
+	item := report.DateReviewMember{Document: members[files[0]].Identity, Selection: entry.selected[files[0]]}
+	for _, file := range files {
 		if choice := choices[members[file].Identity]; choice != nil {
 			item.Choice = choice
 		}
-		if i > 0 {
-			item.Candidates = append(item.Candidates, members[file].Candidates...)
+		item.Candidates = append(item.Candidates, members[file].Candidates...)
+	}
+	item.Candidates = distinctDateCandidates(item.Candidates, item.Selection.CandidateID)
+	return item
+}
+
+// The review screen shows these characters without their Markdown escapes.
+var markdownDateEscapes = strings.NewReplacer(`\-`, "-", `\/`, "/", `\,`, ",")
+
+// distinctDateCandidates lists once the dates that look alike to a reviewer and
+// give the same result, keeping the selected one.
+func distinctDateCandidates(candidates []report.DateCandidate, selected string) []report.DateCandidate {
+	type choice struct{ role, source, rejection, shown, value, precision, timezone string }
+	listed := make(map[choice]int, len(candidates))
+	result := make([]report.DateCandidate, 0, len(candidates))
+	for _, c := range candidates {
+		shown := c.Raw
+		if c.SourceClass == "content" && c.Locator.RenditionID != "" {
+			shown = markdownDateEscapes.Replace(shown)
+		}
+		key := choice{c.Role, c.SourceClass, c.Rejection, shown, c.Value, c.Precision, c.Timezone}
+		if at, found := listed[key]; !found {
+			listed[key] = len(result)
+			result = append(result, c)
+		} else if c.ID == selected {
+			result[at] = c
 		}
 	}
-	return item
+	return result
 }
 
 type pinnedReader struct {

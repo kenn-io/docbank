@@ -30,7 +30,7 @@ func TestCacheDatesDefaultBudgetContinues(t *testing.T) {
 		for j := range count {
 			candidate := report.DateCandidate{ID: fmt.Sprintf("%064x", i*256+j),
 				Document: members[i].Identity, Role: "created", SourceClass: "native",
-				Raw: "source date", Value: fmt.Sprintf("2024-05-%02d", j%2+1), Precision: "date",
+				Raw: fmt.Sprintf("source date %d", j), Value: fmt.Sprintf("2024-05-%02d", j%2+1), Precision: "date",
 				Locator: report.Locator{EvidenceSHA256: strings.Repeat("b", 64), Quote: "x"}}
 			members[i].Candidates = append(members[i].Candidates, candidate)
 		}
@@ -104,7 +104,7 @@ func TestCacheDatesByteBudget(t *testing.T) {
 	member := testMember()
 	for j := range 256 {
 		member.Candidates = append(member.Candidates, report.DateCandidate{ID: fmt.Sprintf("%064x", j),
-			Document: member.Identity, Role: "created", SourceClass: "native", Raw: "2024-05-01",
+			Document: member.Identity, Role: "created", SourceClass: "native", Raw: fmt.Sprintf("2024-05-01 %d", j),
 			Value: fmt.Sprintf("2024-05-%02d", j%2+1), Precision: "date",
 			Locator: report.Locator{Quote: strings.Repeat("\"\n\t", 340), EvidenceSHA256: strings.Repeat("b", 64)}})
 	}
