@@ -216,11 +216,11 @@ Installation failed. See https://github.com/kenn-io/docbank/releases for availab
 INSTALL_FAILURE
         exit 1
     fi
+    dest="$install_dir/$binary"
+    [ -f "$dest" ] && [ -x "$dest" ] || fail "Missing or not executable: $dest"
     printf 'Installed docbank in %s\n' "$install_dir"
     configure_path
-    cat <<'INSTALL_NEXT'
-Get started: docbank document add ~/Documents --dest /archive
-INSTALL_NEXT
+    printf '%s\n' 'Get started: docbank document add ~/Documents --dest /archive'
 }
 
 main "$@"
