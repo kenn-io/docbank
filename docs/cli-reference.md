@@ -217,7 +217,6 @@ file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
 file as sent, finishes as `partial`, even without `--accept-partial`, and
 `status` lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`.
 Under any other file name, the PDF is imported without a warning or gap.
-A password-locked produced PDF still blocks the import.
 `export-dat-pdf-v1` needs a page count for every PDF, so it refuses a document
 whose only PDF is locked with `package_incomplete` and names the document. Bates
 numbering a package that includes such a document fails with

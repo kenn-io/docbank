@@ -734,8 +734,7 @@ referenced files become unavailable after preflight, though blocking preflight
 diagnostics must still be resolved. Without this option, the worker verifies
 every declared file before creating document entries. **Index package-supplied
 text** makes the sender's text files searchable. A text file that can't be
-indexed is kept and reported as a gap, and so is an
-[original PDF that needs a password](../cli-reference.md#docbank-package).
+indexed is kept and reported as a gap.
 
 Browser source metadata omits fields marked sensitive by the retained mapping,
 and compact Map-projection rows include latitude and longitude when map tiles
