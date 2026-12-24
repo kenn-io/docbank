@@ -125,8 +125,10 @@ type FolderScanner struct {
 	// Excluded observes paths skipped by policy, symlinks or filesystem boundaries.
 	// Returning an error aborts the pass.
 	Excluded func(context.Context, string) error
-	watcher  *Watcher
-	scans    uint64
+	// SkipDir names one directory to leave out, wherever a link or mount shows it.
+	SkipDir fs.FileInfo
+	watcher *Watcher
+	scans   uint64
 }
 
 // NewFolderScanner creates a read-only client-side scanner. ScanOnce admits
@@ -258,6 +260,7 @@ func (s *FolderScanner) openRoot() (*watchRoot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("identifying push filesystem: %w", err)
 	}
+	s.watcher.skipDir = s.SkipDir
 	success = true
 	return pinned, nil
 }

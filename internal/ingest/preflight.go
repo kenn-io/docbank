@@ -199,6 +199,10 @@ func PreflightWithSelection(ctx context.Context, sources []string, selection Sel
 			report.addFinding(source, "excluded", "matched an exclusion rule")
 			continue
 		}
+		if err := selection.checkSource(source); err != nil {
+			report.addFinding(source, "error", err.Error())
+			continue
+		}
 		walkRoot := source
 		if info.Mode()&fs.ModeSymlink != 0 {
 			walkRoot, err = filepath.EvalSymlinks(source)
@@ -293,6 +297,10 @@ func preflightTree(
 				return fs.SkipDir
 			}
 			return nil
+		}
+		if entry.IsDir() && selection.isVault(path) {
+			report.addFinding(sourcePath, "excluded", "vault storage")
+			return fs.SkipDir
 		}
 		switch {
 		case entry.IsDir():

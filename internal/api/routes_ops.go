@@ -125,9 +125,9 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			return nil, err
 		}
 		opts := ingest.Options{Include: in.Body.Include, Exclude: in.Body.Exclude}
-		selection, err := ingest.CompileSelection(opts)
+		selection, err := ingestSelection(d, opts)
 		if err != nil {
-			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+			return nil, err
 		}
 		report, err := ingest.PreflightWithSelection(ctx, in.Body.Paths, selection)
 		if err != nil {
@@ -142,7 +142,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body IngestRequest
 	}) (*ingestOutput, error) {
-		dest, opts, selection, err := ingestParams(in.Body)
+		dest, opts, selection, err := ingestParams(d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +168,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}, func(_ context.Context, in *struct {
 		Body IngestRequest
 	}) (*huma.StreamResponse, error) {
-		dest, opts, selection, err := ingestParams(in.Body)
+		dest, opts, selection, err := ingestParams(d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -337,7 +337,20 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func ingestParams(body IngestRequest) (string, ingest.Options, ingest.Selection, error) {
+// ingestSelection compiles the request's rules and leaves out the vault itself.
+func ingestSelection(d Deps, opts ingest.Options) (ingest.Selection, error) {
+	selection, err := ingest.CompileSelection(opts)
+	if err != nil {
+		return selection, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+	}
+	selection, err = selection.KeepOut(d.VaultRoot)
+	if err != nil {
+		return selection, FromStoreError(err)
+	}
+	return selection, nil
+}
+
+func ingestParams(d Deps, body IngestRequest) (string, ingest.Options, ingest.Selection, error) {
 	if err := validateIngestPaths(body.Paths); err != nil {
 		return "", ingest.Options{}, ingest.Selection{}, err
 	}
@@ -345,9 +358,9 @@ func ingestParams(body IngestRequest) (string, ingest.Options, ingest.Selection,
 		Include: body.Include, Exclude: body.Exclude, Replace: body.Replace,
 		CollectionLabel: body.CollectionLabel,
 	}
-	selection, err := ingest.CompileSelection(opts)
+	selection, err := ingestSelection(d, opts)
 	if err != nil {
-		return "", ingest.Options{}, ingest.Selection{}, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+		return "", ingest.Options{}, ingest.Selection{}, err
 	}
 	// The schema default covers an absent dest, not an explicit ""
 	// (which MkdirAll would treat as the vault root).

@@ -580,6 +580,14 @@ func (ing *Ingester) AddPathsWithSelection(
 			progress.report(rep, false)
 			continue
 		}
+		if err := selection.checkSource(src); err != nil {
+			if err := files.flush(ctx, &rep, progress); err != nil {
+				return rep, err
+			}
+			rep.Failed = append(rep.Failed, FileError{Path: src, Err: err})
+			progress.report(rep, false)
+			continue
+		}
 		switch {
 		case info.Mode().IsRegular():
 			if !selection.included(src, src) {
@@ -742,7 +750,7 @@ func (files *filesystemIngest) addTree(
 			}
 			return nil
 		}
-		if selection.excluded(sourceRoot, sourcePath) {
+		if selection.excluded(sourceRoot, sourcePath) || (d.IsDir() && selection.isVault(p)) {
 			rep.Excluded++
 			progress.report(*rep, false)
 			if d.IsDir() {

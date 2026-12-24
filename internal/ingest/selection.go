@@ -1,7 +1,10 @@
 package ingest
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -13,6 +16,7 @@ import (
 type sourceSelection struct {
 	include []sourceRule
 	exclude []sourceRule
+	vault   fs.FileInfo
 }
 
 // Selection is the request-scoped compiled include and exclude matcher.
@@ -22,6 +26,44 @@ type Selection = sourceSelection
 func CompileSelection(opts Options) (Selection, error) {
 	return compileSourceSelection(opts)
 }
+
+// KeepOut returns the selection with one vault left out. A vault holds its own
+// API key, so importing it would let every reader of the documents take over.
+func (s sourceSelection) KeepOut(vaultRoot string) (Selection, error) {
+	info, err := os.Stat(vaultRoot)
+	if err != nil {
+		return s, fmt.Errorf("checking the vault folder: %w", err)
+	}
+	s.vault = info
+	return s, nil
+}
+
+// isVault compares file identity, so a link or another spelling is caught too.
+func (s sourceSelection) isVault(folder string) bool {
+	if s.vault == nil {
+		return false
+	}
+	info, err := os.Stat(folder)
+	return err == nil && os.SameFile(info, s.vault)
+}
+
+// checkSource refuses a source that is the vault or lies inside it.
+func (s sourceSelection) checkSource(source string) error {
+	resolved, err := filepath.EvalSymlinks(source)
+	if err != nil || s.vault == nil {
+		return nil //nolint:nilerr // The import reports an unreadable source itself.
+	}
+	for folder := resolved; ; folder = filepath.Dir(folder) {
+		if s.isVault(folder) {
+			return errVaultSource
+		}
+		if folder == filepath.Dir(folder) {
+			return nil
+		}
+	}
+}
+
+var errVaultSource = errors.New("this is the vault's own storage; it can't be imported")
 
 type sourceRule struct {
 	pattern  string
