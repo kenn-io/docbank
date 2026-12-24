@@ -600,14 +600,16 @@ const requeueRenditionSQL = `
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		now := at.UTC().Format(timestampLayout)
+		// Docling also handles audio transcription. Leave those claims held.
+		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` IN ('pdf','image')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
-			WHERE state='running' AND provider_started=1 AND provider_resume_handle IS NULL
+			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
 			  AND phase NOT IN ('build_staged','generation_staged')
 			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($2,$3,$4,$5)`,
 			now, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
 		return err
 	})
 }
