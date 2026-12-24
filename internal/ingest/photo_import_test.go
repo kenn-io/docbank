@@ -179,7 +179,7 @@ func TestPhotoImportUnreadableDirectory(t *testing.T) {
 	assert.Equal(t, int64(1), report.Receipt.Failed)
 	require.Len(t, report.Errors, 1)
 	assert.Equal(t, blocked, report.Errors[0].Path)
-	assert.ErrorIs(t, report.Errors[0].Err, os.ErrPermission)
+	require.ErrorIs(t, report.Errors[0].Err, os.ErrPermission)
 
 	_, err = ing.ImportPhotoDirectory(t.Context(), blocked, "/photos", PhotoImportOptions{})
 	require.ErrorIs(t, err, os.ErrPermission)
