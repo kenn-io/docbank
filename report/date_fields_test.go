@@ -76,9 +76,11 @@ func TestDateFieldsNamedTimezone(t *testing.T) {
 	if err != nil || len(got) != 1 || got[0].Rejection != "" {
 		t.Fatalf("candidates=%+v err=%v", got, err)
 	}
-	field.Timezone = "America/New_Yrok"
-	got, err = AdaptDateFields(t.Context(), root, []RawDateField{field})
-	if err != nil || len(got) != 1 || got[0].Rejection != "invalid_calendar_date" {
-		t.Fatalf("invalid zone candidates=%+v err=%v", got, err)
+	for zone, want := range map[string]string{"America/New_Yrok": "invalid_calendar_date", "omitted": "invalid_calendar_date", "": "timezone_omitted"} {
+		field.Timezone = zone
+		got, err = AdaptDateFields(t.Context(), root, []RawDateField{field})
+		if err != nil || len(got) != 1 || got[0].Rejection != want {
+			t.Fatalf("zone=%q candidates=%+v err=%v", zone, got, err)
+		}
 	}
 }

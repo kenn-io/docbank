@@ -143,7 +143,7 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if len(value) > 10 && strings.Contains(value, "T") && !strings.HasSuffix(value, "Z") &&
 		!strings.ContainsAny(value[10:], "+-") {
-		if candidate.Timezone == "" || candidate.Timezone == "omitted" {
+		if candidate.Timezone == "" || (candidate.SourceNamespace != "loadfile" && candidate.Timezone == "omitted") {
 			return "timezone_omitted"
 		}
 		if validateTimezone(candidate.Timezone) == nil {
