@@ -1039,7 +1039,7 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
 	// Only share a document after verifying this copy's own bytes.
-	pdf := packageImportDocumentKind(*f.ref) == "pdf"
+	pdf := f.mediaType == "application/pdf"
 	if pdf {
 		if receipt, ok := s.pdfs[f.written.Hash]; ok {
 			f.receipt = receipt
