@@ -59,7 +59,7 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 	identities := make(map[int64]Identity, len(frame.Members))
 	memberIndex := make(map[Identity]int, len(frame.Members))
 	selections, _, err := SelectMemberDates(ctx, frame.Members, request)
-	if err != nil && !(errors.Is(err, ErrUnusableDate) && request.CoverageMode == "available_only") {
+	if err != nil && (!errors.Is(err, ErrUnusableDate) || request.CoverageMode != "available_only") {
 		return fmt.Errorf("%w: date decision: %w", ErrInvalidPacket, err)
 	}
 	for i, member := range frame.Members {
