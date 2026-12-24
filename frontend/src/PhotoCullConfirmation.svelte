@@ -38,3 +38,10 @@
     {/snippet}
   </Modal>
 {/if}
+
+<style>
+  /* The dialog body already pads its content. */
+  p {
+    margin: 0;
+  }
+</style>
