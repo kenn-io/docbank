@@ -1208,7 +1208,7 @@ func TestPushWatchCountsInterruptedFile(t *testing.T) {
 	}
 }
 
-func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
+func TestPushWatchCountsUnansweredRetryAfterRestoreAsWaiting(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		f := newFixture(t)
@@ -1225,6 +1225,10 @@ func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		opts.Failure = func(string, error) error {
+			trashed, err := f.store.NodeByID(t.Context(), node.ID)
+			require.NoError(t, err)
+			_, _, err = f.store.Restore(t.Context(), node.ID, trashed.Revision)
+			require.NoError(t, err)
 			stall := func(int64) {
 				f.stallListings.Store(1)
 				cancel()
@@ -1234,7 +1238,7 @@ func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
 		}
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, errPushFilesFailed)
-		assert.Equal(t, pushReport{Failed: 1}, report)
+		assert.Equal(t, pushReport{Waiting: 1}, report)
 	})
 }
 

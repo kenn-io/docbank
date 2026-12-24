@@ -122,10 +122,17 @@ type pusher struct {
 	uploads    daemonconn.PushUploads
 }
 
-func (p *pusher) waitingCount() int {
-	count := 0
+func (p *pusher) clearTrashFailure(ref string) {
+	if _, reported := p.trashed[ref]; reported {
+		delete(p.trashed, ref)
+		p.report.Failed--
+	}
+}
+
+func (p *pusher) waitingCount() (count int) {
 	for ref := range p.waiting {
-		if _, failed := p.trashed[ref]; !failed && ingest.FolderHolds(p.opts.Folder.Source, ref) {
+		if ingest.FolderHolds(p.opts.Folder.Source, ref) {
+			p.clearTrashFailure(ref)
 			count++
 		}
 	}
@@ -246,10 +253,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.waiting, file.Ref)
-	if _, reported := p.trashed[file.Ref]; reported {
-		delete(p.trashed, file.Ref)
-		p.report.Failed--
-	}
+	p.clearTrashFailure(file.Ref)
 	switch outcome {
 	case "added":
 		p.report.Added++

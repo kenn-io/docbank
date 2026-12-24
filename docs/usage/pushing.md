@@ -294,7 +294,7 @@ and files you have since deleted or renamed, unless a file with the old name is
 there again. If you restart `--watch` while the daemon is down, the count can
 include files already in the vault.
 
-When the daemon rejects a file, push reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.
+When the daemon rejects a file, push reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. After you restore the document, a successful upload clears the failure. If you stop watch mode before the daemon answers a retry, push counts the file as waiting instead of failed.
 If the daemon is unreachable, returns a server error, or loses the connection
 partway through an upload receipt, push tries the file again on a later scan,
 after a fresh settle window in settled mode, so a restarted tunnel or daemon
