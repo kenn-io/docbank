@@ -48,12 +48,12 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 		}
 		destination, err := watchSourceTx(ctx, tx, watchName, newRef, s.postgresSchema != "")
 		switch {
-		case err == nil && (!retry || destination.nodeID != expectedNodeID):
-			return fmt.Errorf("watched destination %q/%q is occupied", watchName, newRef)
 		case err != nil && !errors.Is(err, ErrNotFound):
 			return err
-		case retry && errors.Is(err, ErrNotFound):
+		case retry && (err != nil || destination.nodeID != expectedNodeID):
 			return fmt.Errorf("watched source %q/%q: %w", watchName, oldRef, ErrNotFound)
+		case err == nil && !retry:
+			return fmt.Errorf("watched destination %q/%q is occupied", watchName, newRef)
 		}
 		node, err = nodeByIDTx(ctx, tx, expectedNodeID)
 		if err != nil {
