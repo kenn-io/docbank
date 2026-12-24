@@ -61,6 +61,11 @@ func TestVerifyBundleReadsCalendarDatesAsTheReportDid(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The ID that Docbank wrote before it dated calendar files.
+		const undated = "e11de0fbf420294a62cb7761bd107853e66bc7ae4ff2229749e231efa9acd0d4"
+		if (candidates[0].ID == undated) == dateCalendars || (candidates[0].Value == "") == dateCalendars {
+			t.Fatalf("calendars=%t: candidate=%+v", dateCalendars, candidates[0])
+		}
 		frame.Members[0].Candidates = append(frame.Members[0].Candidates, candidates...)
 		result, err := Calculate(t.Context(), budget, frame)
 		if err != nil {
