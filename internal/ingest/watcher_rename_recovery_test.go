@@ -145,6 +145,26 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 	}
 }
 
+func TestWatchRenameAfterEmptyTrash(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	ctx := t.Context()
+	old := filepath.Join(source, "a.md")
+	requireRenameEvidence(t, old)
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	_, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
+	require.NoError(t, err)
+	_, err = ing.Store.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Rename(old, filepath.Join(source, "renamed.md")))
+	require.NoError(t, watcher.scan(ctx, root))
+	mustNodeAt(t, ing.Store, "/archive/renamed.md")
+
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	require.NoError(t, watcher.scan(ctx, root))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+}
+
 func TestWatchRenameTrashedDocumentResumesAfterRestore(t *testing.T) {
 	watcher, root, ing, source, _ := watcherFinalPair(t)
 	ctx := t.Context()
