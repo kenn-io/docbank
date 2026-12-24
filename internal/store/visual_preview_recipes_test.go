@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -380,5 +381,75 @@ func checkFaceMemberGridPreviews(t *testing.T, open func(*testing.T) *Store) {
 	mustReplace(t, s, raw.ID, raw.Revision, fakeHash("d4"), 12, "image/x-adobe-dng")
 	require.ErrorIs(t, s.FacePhotoPreviewSource(ctx, asset.ID, raw.CurrentVersionID, faceID), ErrNotFound)
 	_, err = s.PhotoVisualPreviewByGeneration(ctx, asset.ID, generation.GenerationID, "", faceID)
+	require.ErrorIs(t, err, ErrNotFound)
+}
+
+func seedPreviewSize(t *testing.T, s *Store, node Node, size string, width, height int) VisualPreviewGeneration {
+	t.Helper()
+	recipe, err := document.BuiltInVisualPreviewRecipe(size)
+	require.NoError(t, err)
+	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
+		ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash,
+		Recipe: recipe, State: document.VisualPreviewReady,
+		Output: &document.VisualPreviewOutputV1{BlobSHA256: browseHash(node.Name + size), Size: 9,
+			MediaType: "image/jpeg", Width: width, Height: height},
+	})
+	require.NoError(t, err)
+	generation, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	require.NoError(t, err)
+	return generation
+}
+
+func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	old := browsePhotoNode(t, s, "old.cr2", browseHash("old"), "image/x-canon-cr2")
+	full := browsePhotoNode(t, s, "full.cr2", browseHash("full"), "image/x-canon-cr2")
+	jpeg := browsePhotoNode(t, s, "small.jpg", browseHash("small"), "image/jpeg")
+	grid := seedPreviewSize(t, s, old, "grid", 160, 120)
+	large := seedPreviewSize(t, s, old, "large", 160, 120)
+	keep := []VisualPreviewGeneration{
+		seedPreviewSize(t, s, full, "grid", 512, 342),
+		seedPreviewSize(t, s, jpeg, "grid", 160, 120),
+	}
+	for _, node := range []Node{old, full, jpeg} {
+		require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(node), document.PhotoQualitySignals{Focus: .7, FaceReports: []document.PhotoFaceReport{}}, ""))
+	}
+	require.NoError(t, s.RefreshCR2Previews(ctx))
+	for _, g := range []VisualPreviewGeneration{grid, large} {
+		_, err := s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, g.RecipeFingerprint)
+		require.ErrorIs(t, err, ErrNotFound)
+	}
+	for _, g := range keep {
+		got, err := s.VisualPreviewGenerationByRecipe(ctx, g.ContentVersionID, g.RecipeFingerprint)
+		require.NoError(t, err)
+		require.Equal(t, g.GenerationID, got.GenerationID)
+	}
+	scores, err := s.photoQualityForVersions(ctx, s.db, []string{old.CurrentVersionID, full.CurrentVersionID, jpeg.CurrentVersionID})
+	require.NoError(t, err)
+	require.NotContains(t, scores.signals, old.CurrentVersionID)
+	require.Contains(t, scores.signals, full.CurrentVersionID)
+	require.Contains(t, scores.signals, jpeg.CurrentVersionID)
+	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(ctx, grid.RecipeFingerprint, "", 100)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, old.CurrentVersionID, targets[0].VersionID)
+}
+
+func TestRefreshCR2PreviewsOnDeferredOpen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	s, err := Open(ctx, path)
+	require.NoError(t, err)
+	node := browsePhotoNode(t, s, "portrait.cr2", browseHash("portrait"), "image/x-canon-cr2")
+	grid := seedPreviewSize(t, s, node, "grid", 120, 160)
+	require.NoError(t, s.Close())
+	reopened, err := OpenWithOptions(ctx, path, OpenOptions{DeferBackgroundMaintenance: true})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
+	_, err = reopened.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, grid.RecipeFingerprint)
 	require.ErrorIs(t, err, ErrNotFound)
 }

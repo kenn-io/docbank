@@ -16,6 +16,7 @@ const (
 	visualPreviewRAWMaxIFDs            = 64
 	visualPreviewRAWMaxIFDEntries      = 1024
 	visualPreviewRAWCompressionTag     = 0x0103
+	visualPreviewRAWOldJPEGCompression = 6
 	visualPreviewRAWJPEGCompression    = 7
 	visualPreviewRAWStripOffsetsTag    = 0x0111
 	visualPreviewRAWStripByteCountsTag = 0x0117
@@ -94,7 +95,7 @@ func inspectVisualPreviewRAF(
 }
 
 func inspectVisualPreviewTIFFRAW(
-	reader io.ReaderAt, sourceSize int64,
+	reader io.ReaderAt, sourceSize int64, cr2 bool,
 ) ([]visualPreviewRAWLocation, bool, error) {
 	header, err := readSourceMetadataRange(reader, 0, min(sourceSize, int64(8)))
 	if err != nil {
@@ -160,9 +161,11 @@ func inspectVisualPreviewTIFFRAW(
 		}
 		stripOffset, hasStripOffset := entries[visualPreviewRAWStripOffsetsTag]
 		stripLength, hasStripLength := entries[visualPreviewRAWStripByteCountsTag]
+		compression := entries[visualPreviewRAWCompressionTag]
+		// CR2 uses compression 6 for the root preview and later for lossless sensor data.
 		if hasStripOffset != hasStripLength {
 			malformed = true
-		} else if hasStripOffset && entries[visualPreviewRAWCompressionTag] == visualPreviewRAWJPEGCompression {
+		} else if hasStripOffset && (compression == visualPreviewRAWJPEGCompression || (cr2 && offset == rootOffset && compression == visualPreviewRAWOldJPEGCompression)) {
 			candidate := visualPreviewRAWLocation{
 				offset: int64(stripOffset), length: int64(stripLength), orientation: candidateOrientation, previewICC: offset != rootOffset && hasICC,
 			}
@@ -312,14 +315,15 @@ func visualPreviewRAWLocations(reader io.ReaderAt, mediaType string, size int64)
 	var locations []visualPreviewRAWLocation
 	var malformed bool
 	var err error
-	if visualPreviewSourceMediaType(mediaType) == "image/x-fuji-raf" {
+	mediaType = visualPreviewSourceMediaType(mediaType)
+	if mediaType == "image/x-fuji-raf" {
 		location, found, invalid, e := inspectVisualPreviewRAF(reader, size)
 		malformed, err = invalid, e
 		if found {
 			locations = append(locations, location)
 		}
 	} else {
-		locations, malformed, err = inspectVisualPreviewTIFFRAW(reader, size)
+		locations, malformed, err = inspectVisualPreviewTIFFRAW(reader, size, mediaType == "image/x-canon-cr2")
 	}
 	slices.SortFunc(locations, func(a, b visualPreviewRAWLocation) int {
 		if n := cmp.Compare(b.length, a.length); n != 0 {

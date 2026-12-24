@@ -326,11 +326,42 @@ func TestProduceVisualPreviewAcceptsTIFFCameraRAW(t *testing.T) {
 	}
 }
 
+func TestProduceVisualPreviewCR2PrefersJPEGStripOverThumbnail(t *testing.T) {
+	t.Parallel()
+	preview := mediatest.JPEG(320, 240, color.White)
+	sensor := make([]byte, len(preview)+1)
+	copy(sensor, []byte{0xff, 0xd8, 0xff, 0xc3})
+	source := mediatest.TIFFWithEmbeddedJPEG(1,
+		mediatest.TIFFJPEGPreview{Data: preview, Root: true, StripCompression: 6},
+		mediatest.TIFFJPEGPreview{Data: mediatest.JPEG(160, 120, color.Black)},
+		mediatest.TIFFJPEGPreview{Data: sensor, StripCompression: 6},
+	)
+	product := previewOf(t, source, "image/x-canon-cr2")
+	require.NotNil(t, product.Preview.Output)
+	assert.Equal(t, 320, product.Preview.Output.Width)
+	assert.Equal(t, 240, product.Preview.Output.Height)
+	dng := previewOf(t, source, "image/x-adobe-dng")
+	require.NotNil(t, dng.Preview.Output)
+	assert.Equal(t, 160, dng.Preview.Output.Width)
+	assert.Equal(t, 120, dng.Preview.Output.Height)
+}
+
+func TestProduceVisualPreviewCR2SensorOnly(t *testing.T) {
+	t.Parallel()
+	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
+		Data: []byte{0xff, 0xd8, 0xff, 0xc3}, StripCompression: 6,
+	})
+	product := previewOf(t, source, "image/x-canon-cr2")
+	assert.Equal(t, document.VisualPreviewUnsupported, product.Preview.State)
+	require.NotNil(t, product.Preview.Failure)
+	assert.Equal(t, "embedded_preview_unavailable", product.Preview.Failure.Code)
+}
+
 func TestProduceVisualPreviewAcceptsSingleStripDNGPreview(t *testing.T) {
 	t.Parallel()
 	preview := mediatest.JPEG(3, 2, color.White)
 	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
-		Data: preview, SingleStrip: true,
+		Data: preview, StripCompression: 7,
 	})
 	product := previewOf(t, source, "image/x-adobe-dng")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)

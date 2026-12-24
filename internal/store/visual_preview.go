@@ -563,3 +563,24 @@ func photoPreviewGenerations(ctx context.Context, q metadataQuerier, versions []
 	}
 	return result, rows.Err()
 }
+
+// RefreshCR2Previews drops results from the old picker, which found only
+// the camera's 160x120 thumbnail. Rotation can swap the two dimensions.
+func (s *Store) RefreshCR2Previews(ctx context.Context) error {
+	postgres := s.postgresSchema != ""
+	stale := `state='ready' AND output_width<=160 AND output_height<=160
+		AND content_version_id IN (SELECT v.version_id FROM content_versions v WHERE ` + mimeBaseSQL(postgres, "v.mime_type") + `='image/x-canon-cr2')`
+	versions := `SELECT content_version_id FROM visual_preview_generations WHERE ` + stale
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := invalidateVectorMembershipTx(ctx, tx, postgres, `SELECT vector_space_id FROM embedding_heads WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM photo_quality_signals WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail quality scores: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM visual_preview_generations WHERE `+stale); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail previews: %w", err)
+		}
+		return nil
+	})
+}

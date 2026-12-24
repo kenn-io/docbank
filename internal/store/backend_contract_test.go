@@ -2037,6 +2037,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVisualPreviewLifecycleFollowsExactContentVersion(t, newPostgresQueryStore)
 		}},
+		{"RefreshCR2Previews", func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newPostgresQueryStore) }},
 		{"VisualPreviewGenerationByRecipe", func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newPostgresQueryStore) }},
 		{"VisualPreviewNonActiveRecipesKeepLargeHead", func(t *testing.T) { t.Helper(); checkVisualPreviewNonActiveRecipesKeepLargeHead(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
