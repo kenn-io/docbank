@@ -78,14 +78,14 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, source.Close())
 	require.NoError(t, x.f.blobs.Remove(hash))
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	groups, _, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.Empty(t, groups)
 	// An unrelated write must not read vectors while the queue is full.
 	_, err = x.f.catalog.CreateFile(ctx, x.f.catalog.RootID(), "unrelated.txt", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 1, "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	_, err = x.f.blobs.WriteDetailedContext(ctx, bytes.NewReader(payload))
 	require.NoError(t, err)
 	before, err := x.f.catalog.FaceMatchingInputs(ctx)
@@ -95,7 +95,7 @@ func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	after, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	require.Equal(t, before.Signature, after.Signature)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	groups, _, err = x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, groups, 1, "freeing a document-candidate slot must admit the waiting face group")
@@ -137,7 +137,7 @@ func checkHealthyFacesSurviveUnavailableVectorPayload(t *testing.T, open faceEmb
 			require.NoError(t, x.f.blobs.Remove(item.Set.VectorSet.PayloadBlobHash))
 		}
 	}
-	require.ErrorIs(t, x.service.rebuildFaceSuggestions(ctx), store.ErrVectorSetUnavailable)
+	require.ErrorIs(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch), store.ErrVectorSetUnavailable)
 	groups, _, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, groups, 1)
@@ -188,6 +188,8 @@ func TestFaceSuggestionsResumeAfterRestart(t *testing.T) {
 	})
 }
 
+const testFaceSuggestionBudget = 16
+
 func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFactory) (*faceEmbeddingFixture, store.PhotoFace) {
 	t.Helper()
 	x := open(t, false)
@@ -199,12 +201,8 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 	}
 	ctx := t.Context()
 	var omitted store.PhotoFace
-	// 360 distinct vectors need 64,620 comparisons before the four matching groups.
-	x.worker.maxRows = 1000
-	x.worker.maxVectorBlobBytes = 8 << 20
-	x.worker.attemptLifetime = 3 * time.Minute
 	versions := []string{x.f.node.CurrentVersionID, x.f.addPhoto(t, "second.jpg", 720), x.f.addPhoto(t, "third.jpg", 721)}
-	for i := range 360 {
+	for i := range 6 {
 		_, _, err := x.f.catalog.CreatePhotoFace(ctx, versions[i%3], uuid.New().String(), document.FaceBox{X: float64(i+110) / 500, Width: .001, Height: .1}, "")
 		require.NoError(t, err)
 	}
@@ -223,7 +221,7 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 	require.NoError(t, err)
 	require.Len(t, snapshot.Sets, 3, "the batch scenario requires published face vectors")
 	for _, set := range snapshot.Sets {
-		require.GreaterOrEqual(t, set.Set.VectorSet.RowCount, 124)
+		require.GreaterOrEqual(t, set.Set.VectorSet.RowCount, 6)
 	}
 	return x, omitted
 }
@@ -243,8 +241,13 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 			service, err := NewService(ctx, ServiceConfig{Catalog: x.f.catalog, Blobs: x.f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: ctx})
 			require.NoError(t, err)
 			t.Cleanup(service.Stop)
-			require.NoError(t, service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 			require.NotNil(t, service.faceSuggestionsPending)
+			pending := service.faceSuggestionsPending
+			firstFace := pending.face
+			require.NoError(t, service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
+			require.Same(t, pending, service.faceSuggestionsPending)
+			require.Greater(t, pending.face, firstFace)
 			page, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 			require.NoError(t, err)
 			require.Empty(t, page, "partial groups must stay unpublished")
@@ -259,7 +262,7 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 			_, err = x.f.catalog.DecidePhotoFace(ctx, omitted.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: omitted.FaceID, Revision: omitted.Revision, Action: action, PersonID: personID})
 			require.NoError(t, err)
 			for attempt := 0; attempt < 32 && service.faceSuggestionsSignature == ""; attempt++ {
-				require.NoError(t, service.rebuildFaceSuggestions(ctx))
+				require.NoError(t, service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 			}
 			require.NotEmpty(t, service.faceSuggestionsSignature)
 			_, total, err = x.f.catalog.FaceCandidates(ctx, nil, 1, 0)
@@ -346,14 +349,14 @@ func checkFaceSuggestionLaneCatchesUpAfterMidPassWrite(t *testing.T, open faceEm
 	_, err = x.f.catalog.DecidePhotoFace(ctx, face.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: "name", PersonID: person.PersonID})
 	require.NoError(t, err)
 	for attempts := 0; x.service.faceSuggestionsSignature == "" && attempts < 32; attempts++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 	}
 	require.NotEmpty(t, x.service.faceSuggestionsSignature)
 	for i, name := range []string{"Beth", "Cora"} {
 		person, err = x.f.catalog.UpdatePerson(ctx, person.PersonID, person.Revision, name)
 		require.NoError(t, err)
 		if i == 0 {
-			require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 			require.NotNil(t, x.service.faceSuggestionsPending, "the next rename must happen during an unfinished pass")
 		}
 	}
@@ -383,7 +386,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	x, _ := faceSuggestionBatchFixtureWith(t, open)
 	ctx := t.Context()
 	require.Nil(t, x.service.faceSuggestionsPending)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 	require.NotNil(t, x.service.faceSuggestionsPending)
 	version := x.f.addPhoto(t, "import.jpg", 700)
 	for _, left := range []float64{.2, .201} {
@@ -395,7 +398,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	require.NoError(t, err)
 	require.Positive(t, n)
 	for attempt := 0; attempt < 32 && x.service.faceSuggestionsPending != nil; attempt++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 	}
 	require.Nil(t, x.service.faceSuggestionsPending)
 	_, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
@@ -404,7 +407,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	current, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	for attempt := 0; attempt < 32 && x.service.faceSuggestionsSignature != current.Signature; attempt++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestions(ctx, testFaceSuggestionBudget))
 	}
 	require.Equal(t, current.Signature, x.service.faceSuggestionsSignature)
 	seen := map[string]bool{}
@@ -440,7 +443,7 @@ func checkExactGroupRejectionAllowsLargerNamedGroup(t *testing.T, open faceEmbed
 		_, err = x.worker.ScanOnce(ctx)
 		require.NoError(t, err)
 	}
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	groups, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
@@ -455,7 +458,7 @@ func checkExactGroupRejectionAllowsLargerNamedGroup(t *testing.T, open faceEmbed
 	x.worker.reconcileAt = time.Time{}
 	_, err = x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	groups, total, err = x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)

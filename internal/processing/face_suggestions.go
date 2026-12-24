@@ -166,7 +166,7 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 // rebuildFaceSuggestions publishes groups from every available vector. Its
 // signature omits payload availability and queue capacity, so a pass that left
 // either short is not cached.
-func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
+func (service *Service) rebuildFaceSuggestions(ctx context.Context, budget int) error {
 	pass := service.faceSuggestionsPending
 	if pass == nil {
 		if _, full, err := service.catalog.OpenPersonCandidateCount(ctx); err != nil || full {
@@ -187,7 +187,7 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
 	}
-	done, err := pass.advance(ctx, faceSuggestionComparisonBatch)
+	done, err := pass.advance(ctx, budget)
 	if err != nil || !done {
 		return err
 	}
@@ -225,7 +225,7 @@ func (service *Service) FaceSuggestionBackfill(ctx context.Context, logger *slog
 			if service.faceSuggestionsPending == nil {
 				revision = service.catalog.WriteRevision()
 			}
-			err := service.rebuildFaceSuggestions(ctx)
+			err := service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch)
 			if err == nil && service.faceSuggestionsPending == nil {
 				settled = revision
 			}

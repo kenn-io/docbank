@@ -581,7 +581,7 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 					require.NoError(t, err)
 				}
 			}
-			require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 			token, _, err := x.f.catalog.UnlockPhotoHidden(ctx, "synthetic-passcode")
 			require.NoError(t, err)
 			unlocked := store.WithPhotoHiddenToken(ctx, token)
@@ -612,7 +612,7 @@ func checkVisibleFaceSuggestionUsesVisibleNamedEvidence(t *testing.T, open faceE
 				require.NoError(t, err)
 				_, err = x.f.catalog.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, change == "references_become_hidden")
 				require.NoError(t, err)
-				require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+				require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 			}
 			locked, total, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 			require.NoError(t, err)
@@ -711,7 +711,7 @@ func checkVisibleUnnamedGroupSurvivesHiddenMatch(t *testing.T, open faceEmbeddin
 	require.NoError(t, x.f.catalog.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	_, err = x.f.catalog.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	page, total, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
@@ -936,7 +936,7 @@ func TestFaceMatchingReadersRejectFutureContracts(t *testing.T) {
 			}
 			_, _, err = reopened.PeopleByDisplayName(ctx, "", "", "", 24, false, store.PeopleSearchOptions{FaceID: x.inputs[0].FaceID, FaceReader: x.f.blobs, RecentFirst: true})
 			require.ErrorContains(t, err, contractError)
-			require.ErrorContains(t, x.service.rebuildFaceSuggestions(ctx), contractError)
+			require.ErrorContains(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch), contractError)
 			_, _, err = reopened.FaceCandidates(ctx, x.f.blobs, 24, 0)
 			require.ErrorContains(t, err, contractError)
 			_, err = reopened.DecidePersonCandidate(ctx, x.f.blobs, store.CandidateDecision{CandidateID: retained[0].CandidateID, ExpectedRevision: retained[0].Revision, Action: "reject", FaceOnly: true})
@@ -1036,7 +1036,7 @@ func checkFaceSuggestionSurvivesOtherPersonRejectionWithHiddenLocked(t *testing.
 	x.enable(t)
 	_, err = x.worker.ScanOnce(ctx)
 	require.NoError(t, err)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestions(ctx, faceSuggestionComparisonBatch))
 	before, _, err := x.f.catalog.FaceCandidates(ctx, x.f.blobs, 24, 0)
 	require.NoError(t, err)
 	require.Len(t, before, 1)
