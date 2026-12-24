@@ -2574,7 +2574,7 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 				edge, _, _ := strings.Cut(rest, "╮")
 				return edge
 			}
-			assert.Contains(t, top, "↑/↓ scroll · 1-")
+			assert.Contains(t, top, "↑/↓ 1-")
 			assert.NotContains(t, top, "Open this help")
 
 			seen := top
@@ -2619,15 +2619,21 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 }
 
 func TestHelpDialogFitsTinyTerminals(t *testing.T) {
-	for _, height := range []int{6, 7, 8} {
-		t.Run(fmt.Sprintf("80x%d", height), func(t *testing.T) {
-			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: height})
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 80, Height: 5}, {Width: 80, Height: 6}, {Width: 80, Height: 7},
+		{Width: 80, Height: 8}, {Width: 40, Height: 8},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
 			model, _ = updateModel(t, model, runeKey('?'))
 			screen := ansi.Strip(model.View().Content)
-			assert.Len(t, strings.Split(screen, "\n"), height)
+			assert.Len(t, strings.Split(screen, "\n"), size.Height)
 			assert.Contains(t, screen, "╭")
-			assert.Contains(t, screen, "↑/↓ scroll · 1-")
 			assert.Contains(t, screen, "╰")
+			assert.Contains(t, screen, model.helpLines()[2][:12], "first shortcut row")
+			// Five rows leave one line in the dialog, which goes to the shortcut.
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "↑/↓ 1-1/"))
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "other keys close"))
 		})
 	}
 }

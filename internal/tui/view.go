@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1654,26 +1655,27 @@ func (m Model) spinnerIndicator() string {
 func (m Model) renderHelp(background string) string {
 	lines, viewport, maximum := m.helpViewport()
 	contentWidth := min(max(m.width-8, 1), 54)
-	offset := min(m.helpOffset, maximum)
 	// Size the dialog to the whole list so it keeps its width while scrolling.
 	width := 0
 	for _, line := range lines {
 		width = max(width, min(lipgloss.Width(line), contentWidth))
 	}
+	lines[0] = m.styles.modalTitle.Render(lines[0])
 	if maximum > 0 {
-		position := fmt.Sprintf("↑/↓ scroll · %d-%d/%d · other keys close",
-			offset+1, offset+viewport, maximum+viewport)
+		position := fmt.Sprintf("↑/↓ %d-%d/%d · other keys close",
+			m.helpOffset+1, m.helpOffset+viewport, maximum+viewport)
 		// The title and the blank under it stay put while the rest scrolls.
-		rows := lines[2+offset : 2+offset+viewport]
+		rows := lines[2+m.helpOffset : 2+m.helpOffset+viewport]
 		lines = append(append(lines[:2:2], rows...), "", position)
+		// Very short terminals give up the blanks, then the title, then the
+		// position, so the position never shows without its row.
+		for _, at := range []int{3, 1, 0, 1}[:max(len(lines)-max(m.height-4, 1), 0)] {
+			lines = slices.Delete(lines, at, at+1)
+		}
 	}
-	// Very short terminals keep the last line and drop rows above it.
-	maxLines := max(m.height-4, 1)
-	lines = append(lines[:min(len(lines), maxLines)-1], lines[len(lines)-1])
 	for index := range lines {
 		lines[index] = pad(lines[index], width)
 	}
-	lines[0] = m.styles.modalTitle.Render(lines[0])
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))
 	return m.overlayModal(background, modal)
 }
@@ -1690,11 +1692,6 @@ func (m Model) helpViewport() (lines []string, viewport, maximum int) {
 	}
 	viewport = max(maxLines-4, 1)
 	return lines, viewport, len(lines) - 4 - viewport
-}
-
-func (m *Model) clampHelpOffset() {
-	_, _, maximum := m.helpViewport()
-	m.helpOffset = min(max(m.helpOffset, 0), maximum)
 }
 
 func (m Model) renderConfirmation(background string) string {

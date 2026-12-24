@@ -564,6 +564,9 @@ func (m Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if !ok {
 		return model, cmd
 	}
+	// A key, a resize, or a view loading under the help can each leave the offset past the end.
+	_, _, maximum := next.helpViewport()
+	next.helpOffset = min(max(next.helpOffset, 0), maximum)
 	now := time.Now()
 	screen, day := next.visibleScreen(), now.UTC().Format(time.DateOnly)
 	_, input := message.(tea.KeyPressMsg)
@@ -594,7 +597,6 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampTrashSelection()
 		m.clampHistorySelection()
 		m.clampHistoryDetailOffset()
-		m.clampHelpOffset()
 		return m, nil
 	case tea.BackgroundColorMsg:
 		m.styles = newStyles(msg.IsDark())
@@ -1004,34 +1006,25 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 // closes it, as does any key when the whole list shows.
 func (m Model) updateHelpKeys(msg tea.KeyPressMsg) Model {
 	_, viewport, maximum := m.helpViewport()
-	if maximum > 0 {
-		switch msg.String() {
-		case "up", "k":
-			m.helpOffset--
-			m.clampHelpOffset()
-			return m
-		case keyDown, "j":
-			m.helpOffset++
-			m.clampHelpOffset()
-			return m
-		case keyPageUp:
-			m.helpOffset -= viewport
-			m.clampHelpOffset()
-			return m
-		case keyPageDown:
-			m.helpOffset += viewport
-			m.clampHelpOffset()
-			return m
-		case keyHome, "g":
-			m.helpOffset = 0
-			return m
-		case keyEnd, "G":
-			m.helpOffset = maximum
-			return m
-		}
+	switch msg.String() {
+	case "up", "k":
+		m.helpOffset--
+	case keyDown, "j":
+		m.helpOffset++
+	case keyPageUp:
+		m.helpOffset -= viewport
+	case keyPageDown:
+		m.helpOffset += viewport
+	case keyHome, "g":
+		m.helpOffset = 0
+	case keyEnd, "G":
+		m.helpOffset = maximum
+	default:
+		m.helpOpen = false
 	}
-	m.helpOpen = false
-	m.helpOffset = 0
+	if maximum == 0 || !m.helpOpen {
+		m.helpOpen, m.helpOffset = false, 0
+	}
 	return m
 }
 
