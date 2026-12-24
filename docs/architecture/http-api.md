@@ -2594,8 +2594,11 @@ the requested bytes, a window's cost grows in proportion to its offset.
 `GET /versions/{version_id}/zip-entries` returns `items`, `total`, `limit`
 (default 100, maximum 1000), and `offset` (default 0) in directory order.
 Each item has a sanitized `path`, uncompressed `size` in bytes, `modified` date,
-and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. Use the
-returned path exactly. Docbank normalizes separators and traversal segments,
+and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags.
+When `modified_is_local` is `true`, `modified` is the time as written in the
+ZIP, with no time zone. Its trailing `Z` isn't a real zone, so show the clock
+value without converting it: `09:00:00Z` means 09:00. The field is omitted
+otherwise. Use the returned path exactly. Docbank normalizes separators and traversal segments,
 escapes invalid UTF-8 bytes and percent signs, and replaces controls and
 bidirectional formatting characters.
 Paths that become identical are ambiguous across the entire archive.
