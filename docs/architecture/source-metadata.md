@@ -69,6 +69,12 @@ For ID3v2.3 recordings, Docbank reads the year from `TYER`, the day and month
 from `TDAT`, and the hour and minute from `TIME`. A year alone keeps year
 precision. A readable `TDRC` takes precedence.
 
+Docbank keeps up to 512 metadata fields per document. If a calendar has more
+dates than fit, `docbank document dates` prints a diagnostic. With `--json`, the
+diagnostic's code is `calendar_dates_omitted`. Timeline coverage counts the file
+in [`invalid_dates`](document-timeline.md#coverage-and-rebuild-apis). Date
+searches can miss the events left out, and search results don't flag it.
+
 ## PDF evidence
 
 The v26 extractor fingerprint queues retained originals of every format,

@@ -2149,3 +2149,46 @@ func TestExtractID3RecordingDate(t *testing.T) {
 		})
 	}
 }
+
+func TestCalendarDatesOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		count, malformed int
+	}{
+		{"fits", 2, 0},
+		{"overflow", 400, 0},
+		{"full warnings", 400, document.MaxSourceMetadataWarnings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var payload strings.Builder
+			payload.WriteString("BEGIN:VCALENDAR\r\n")
+			for range tc.malformed {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:bad\r\nEND:VEVENT\r\n")
+			}
+			for range tc.count {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nDTEND:20260309T110000Z\r\nEND:VEVENT\r\n")
+			}
+			payload.WriteString("END:VCALENDAR\r\n")
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload.String()))
+			require.NoError(t, err)
+			input := documentEventInput("text/calendar", metadata.Fields)
+			input.Metadata = metadata
+			record, _, err := DeriveDocumentEvents(input)
+			require.NoError(t, err)
+			if tc.count == 400 {
+				require.Len(t, record.Diagnostics, 1)
+				assert.Equal(t, "calendar_dates_omitted", record.Diagnostics[0].Code)
+			} else {
+				assert.Empty(t, record.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestCalendarLegacyFieldLimit(t *testing.T) {
+	input := documentEventInput("text/calendar", nil)
+	input.Metadata.Warnings = []document.SourceMetadataWarningV1{sourceWarning("field_limit", "calendar", "DTSTART", "additional embedded fields were omitted")}
+	record, _, err := DeriveDocumentEvents(input)
+	require.NoError(t, err)
+	assert.Empty(t, record.Diagnostics)
+}

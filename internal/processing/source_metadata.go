@@ -1586,6 +1586,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 		name    string
 		ordinal int
 	}
+	datesOmitted := false
 	var stack []calendarComponent
 	component := 0
 	for _, line := range lines {
@@ -1651,12 +1652,22 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 				key += "end"
 			}
 			if hasNamedTimezone {
-				c.string(key+".raw", "calendar", name, value, false)
+				key += ".raw"
+				c.string(key, "calendar", name, value, false)
 				c.warn("unsupported_timezone", "calendar", name, "named calendar timezone prevented timestamp normalization")
 			} else {
 				c.timestamp(key, "calendar", name, value)
 			}
+			if !c.seen[key] && len(c.record.Fields) >= document.MaxSourceMetadataFields {
+				datesOmitted = true
+			}
 		}
+	}
+	if datesOmitted {
+		if len(c.record.Warnings) >= document.MaxSourceMetadataWarnings {
+			c.record.Warnings = c.record.Warnings[:document.MaxSourceMetadataWarnings-1]
+		}
+		c.warn("calendar_dates_omitted", "calendar", "VEVENT", "additional calendar dates exceeded the metadata field limit")
 	}
 }
 
