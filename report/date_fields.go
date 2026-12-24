@@ -145,6 +145,9 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if len(value) > 10 && strings.Contains(value, "T") && !strings.HasSuffix(value, "Z") &&
 		!strings.ContainsAny(value[10:], "+-") {
+		if candidate.Timezone != "" && candidate.Timezone != "omitted" {
+			return ""
+		}
 		return "timezone_omitted"
 	}
 	return "invalid_calendar_date"

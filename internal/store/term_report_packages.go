@@ -15,7 +15,7 @@ type termPackageRecord struct {
 	representative      report.Identity
 	representativeIndex int
 	hasNative           bool
-	hasNonPage          bool
+	hasCompleteNonPage  bool
 	captured            []int
 }
 
@@ -98,11 +98,13 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 		if id.NodeID == 0 {
 			continue
 		}
-		record.hasNonPage = record.hasNonPage || role != "page_image"
 		if record.representative.NodeID == 0 {
 			record.representative = id
 		}
 		if i, ok := indexes[id.VersionID]; ok {
+			if role != "page_image" && frame.Members[i].Coverage.SearchState == report.StateComplete {
+				record.hasCompleteNonPage = true
+			}
 			main := id.VersionID == record.member.ContentVersionID
 			if len(record.captured) == 0 || role == "native" && (main || !record.hasNative) || main && !record.hasNative {
 				record.representative = id
@@ -127,7 +129,7 @@ func (record termPackageRecord) bindMembers(frame *report.Frame) {
 	for _, i := range record.captured {
 		member := &frame.Members[i]
 		member.RecordID = record.representative.VersionID
-		member.RequiredText = member.RequiredText || !record.hasNonPage
+		member.RequiredText = member.RequiredText || !record.hasCompleteNonPage
 	}
 }
 

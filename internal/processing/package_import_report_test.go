@@ -269,3 +269,17 @@ func TestPackageTermReportFirstNative(t *testing.T) {
 	}
 	t.Fatal("main native missing from report")
 }
+
+func TestPackageTermReportRequiresPagesWithUnreadNative(t *testing.T) {
+	t.Parallel()
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, false, 2, false, "", nil, nil)
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	frame := packageReport(t, env, packageReportRequest("synthetic")).Frame
+	require.Len(t, frame.Members, 3)
+	for _, member := range frame.Members {
+		require.True(t, member.RequiredText)
+	}
+}

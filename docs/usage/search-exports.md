@@ -347,7 +347,9 @@ evidence. With a named profile, such a document stops the report.
 Docbank uses an email's sent date or a photo's capture date first. For imported
 records, it then tries the load file's document, sent, received, and created
 dates, in that order. Docbank ignores sensitive columns and separate time columns.
-A date with a time but no zone needs a source timezone. These dates take priority over file creation dates, dates in the text,
+If a load file date includes a time but no zone and you haven’t set a source
+timezone, Docbank skips it and uses the next usable date. Load file dates
+take priority over file creation dates, dates in the text,
 and import or vault dates. If two equally preferred dates conflict, they
 require review. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
