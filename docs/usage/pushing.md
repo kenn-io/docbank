@@ -257,7 +257,8 @@ digest checks described above, with the same change-time limits.
 
 Repeat `--exclude` to add literal rules, which are not glob patterns. A basename
 matches anywhere, while a relative path excludes that entry and its descendants
-from the source root. The scanner skips symlink entries, nonregular files, and
+from the source root. A rule matches an accented name in either Unicode form.
+The scanner skips symlink entries, nonregular files, and
 other filesystem mounts. It pins the root and stops if that root is replaced. If
 the initial folder itself is a symlink, push resolves it once before pinning.
 

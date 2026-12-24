@@ -125,8 +125,9 @@ type FolderScanner struct {
 	// Excluded observes paths skipped by policy, symlinks or filesystem boundaries.
 	// Returning an error aborts the pass.
 	Excluded func(context.Context, string) error
-	// SkipDir names one directory to leave out, wherever a link or mount shows it.
-	SkipDir fs.FileInfo
+	// SkipDir is the path of one directory to leave out, wherever a link or mount
+	// shows it. It may not exist yet: every directory is compared as it is read.
+	SkipDir string
 	watcher *Watcher
 	scans   uint64
 }

@@ -1,10 +1,8 @@
 package main
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
-	"os"
+	"path/filepath"
 
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
@@ -17,12 +15,10 @@ func leaveOutLocalVault(scanner *ingest.FolderScanner, source string) error {
 	if err != nil {
 		return fmt.Errorf("finding the local vault: %w", err)
 	}
-	info, err := os.Stat(layout.Root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+	// The check walks up through the parents, so a relative source needs its full path.
+	source, err = filepath.Abs(source)
 	if err != nil {
-		return fmt.Errorf("checking the local vault: %w", err)
+		return fmt.Errorf("checking push folder: %w", err)
 	}
 	inside, err := layout.ContainsDirectory(source)
 	if err != nil {
@@ -31,6 +27,7 @@ func leaveOutLocalVault(scanner *ingest.FolderScanner, source string) error {
 	if inside {
 		return fmt.Errorf("push folder %s is inside the local vault %s", source, layout.Root)
 	}
-	scanner.SkipDir = info
+	// A vault set up later, while --watch runs, must stay out too.
+	scanner.SkipDir = layout.Root
 	return nil
 }

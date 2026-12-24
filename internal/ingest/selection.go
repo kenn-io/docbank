@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // sourceSelection is the request-scoped source matcher. Its patterns use
@@ -65,6 +67,15 @@ func (s sourceSelection) checkSource(source string) error {
 
 var errVaultSource = errors.New("this is the vault's own storage; it can't be imported")
 
+// isDirectory reports whether info describes the directory now at path.
+func isDirectory(info fs.FileInfo, path string) bool {
+	if path == "" {
+		return false
+	}
+	current, err := os.Stat(path)
+	return err == nil && os.SameFile(info, current)
+}
+
 type sourceRule struct {
 	pattern  string
 	basename bool
@@ -91,7 +102,7 @@ func compileSourceRules(kind string, values []string) ([]sourceRule, error) {
 		if strings.ContainsRune(raw, '\\') {
 			return nil, fmt.Errorf("%s rule %q must use '/' separators", kind, raw)
 		}
-		normalized := filepath.ToSlash(raw)
+		normalized := norm.NFC.String(filepath.ToSlash(raw))
 		if !filepath.IsLocal(filepath.FromSlash(normalized)) {
 			return nil, fmt.Errorf("%s rule %q must be relative", kind, raw)
 		}
@@ -137,7 +148,9 @@ func (s sourceSelection) matches(sourceRoot, sourcePath string, rules []sourceRu
 	return matchesRelative(rel, filepath.Base(sourcePath), rules)
 }
 
+// matchesRelative ignores which of its two Unicode forms an accented name uses.
 func matchesRelative(rel, name string, rules []sourceRule) bool {
+	rel, name = norm.NFC.String(rel), norm.NFC.String(name)
 	for _, rule := range rules {
 		subject := rel
 		if rule.basename {

@@ -342,7 +342,8 @@ func TestPushLeavesOutTheLocalVault(t *testing.T) {
 	assert.Equal(t, 1, report.Added)
 	_, err = f.store.NodeByPath(t.Context(), "/archive/vault")
 	require.ErrorIs(t, err, store.ErrNotFound)
-	_, err = executePush(t.Context(), f.connection, options(filepath.Join(vault, "logs")))
+	t.Chdir(filepath.Join(vault, "logs"))
+	_, err = executePush(t.Context(), f.connection, options("."))
 	require.ErrorContains(t, err, "inside the local vault")
 }
 

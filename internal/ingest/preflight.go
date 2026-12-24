@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"golang.org/x/text/unicode/norm"
+
 	"go.kenn.io/docbank/internal/blob"
 )
 
@@ -110,7 +112,7 @@ func compileExclusions(values, patterns []string) (exclusions, error) {
 		if raw == "" {
 			return exclusions{}, errors.New("exclude rule must not be empty")
 		}
-		converted := filepath.FromSlash(raw)
+		converted := norm.NFC.String(filepath.FromSlash(raw))
 		if !filepath.IsLocal(converted) {
 			return exclusions{}, fmt.Errorf("exclude rule %q must be relative", raw)
 		}
@@ -147,6 +149,7 @@ func (e exclusions) matchRelative(rel string) bool {
 }
 
 func (e exclusions) matchNameAndRelative(name, rel string) bool {
+	name, rel = norm.NFC.String(name), norm.NFC.String(rel)
 	for _, rule := range e.rules {
 		if rule.name != "" && name == rule.name {
 			return true
