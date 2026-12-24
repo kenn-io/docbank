@@ -551,7 +551,7 @@ func watchTargetTx(ctx context.Context, q rowQuerier, watchName, sourceRef strin
 		return watchSourceState{}, Node{}, err
 	}
 	if n.TrashedAt != nil {
-		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to trashed node %d", watchName, sourceRef, n.ID)
+		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to node %d: %w", watchName, sourceRef, n.ID, ErrWatchSourceTrashed)
 	}
 	return cursor, n, validateContentReplacementTarget(n, UnconditionalRev)
 }

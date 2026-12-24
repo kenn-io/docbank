@@ -655,8 +655,11 @@ files, pruning versions, running GC, or rewriting existing packs. Portable
 provenance, every retained version, and its verified bytes.
 
 The watcher uses the exact destination name and does not add a collision
-suffix. If unrelated content already occupies that path or the previously
-mapped node is in trash, it stops with an error. Check `docbank jobs` for the
+suffix. If you trash a watched document, the watcher logs a warning and skips
+that file until you restore the document. Other files keep syncing.
+
+If unrelated content already occupies the destination, the watcher stops
+with an error. Check `docbank jobs` for the
 named `watch:<name>` job and any terminal error, correct the problem, and
 restart the daemon. Successful additions, updates, and unchanged observations
 appear in the daemon log. See

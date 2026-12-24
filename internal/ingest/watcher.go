@@ -1413,24 +1413,26 @@ func (w *Watcher) blockWatchPath(inventory *watchInventory, rel, reason string) 
 	inventory.blocked = append(inventory.blocked, fmt.Errorf("watched source %q %s: %w", rel, reason, errWatchBlocked))
 }
 
-// onlyUnavailableTags reports whether every failure in err is an unavailable
-// configured tag. Such a file waits for the tag, but a tag failure joined with
-// a rollback or cleanup failure must still fail the scan.
-func onlyUnavailableTags(err error) bool {
+// Only hold files for missing tags or trashed documents. A joined rollback
+// or cleanup failure must still fail the scan.
+func onlyHeldWatchErrors(err error) bool {
+	if err == store.ErrWatchSourceTrashed { //nolint:errorlint // Inspect each joined cause separately.
+		return true
+	}
 	if _, ok := err.(*store.TagResolutionError); ok { //nolint:errorlint // errors.As would also match a tag failure joined with others.
 		return true
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		causes := joined.Unwrap()
 		for _, cause := range causes {
-			if cause != nil && !onlyUnavailableTags(cause) {
+			if cause != nil && !onlyHeldWatchErrors(cause) {
 				return false
 			}
 		}
 		return len(causes) != 0
 	}
 	if cause := errors.Unwrap(err); cause != nil {
-		return onlyUnavailableTags(cause)
+		return onlyHeldWatchErrors(cause)
 	}
 	return false
 }
@@ -1874,8 +1876,15 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		if pending[i].err == nil {
 			finishCtx = admission
 		}
-		err := w.finishObservation(finishCtx, f.source.ref, f.state, f.observation, seen, f.result, pending[i].err)
-		if err != nil && firstErr == nil && !onlyUnavailableTags(err) {
+		fileErr := pending[i].err
+		if errors.Is(fileErr, store.ErrWatchSourceTrashed) && onlyHeldWatchErrors(fileErr) {
+			if f.observation.retryAt.IsZero() {
+				w.logger.Warn("skipping watched file", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
+			}
+			fileErr = &RetryAfterError{After: max(w.config.SettleTime.Std(), time.Second), Err: fileErr}
+		}
+		err := w.finishObservation(finishCtx, f.source.ref, f.state, f.observation, seen, f.result, fileErr)
+		if err != nil && firstErr == nil && !onlyHeldWatchErrors(err) {
 			firstErr = err
 		}
 		if pending[i].err != nil || f.result.Outcome == WatchSkipped || w.AfterImport == nil {
