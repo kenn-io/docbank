@@ -146,8 +146,8 @@ HTTP 200, the command fails before import.
 
 Some servers compress a file for transfer and mark the response with a
 `Content-Encoding` header. Docbank decompresses gzip responses, so a
-`data.csv` sent this way is saved as readable CSV. `--max-bytes` counts the
-saved bytes, after any decompression.
+`data.csv` sent this way is saved as readable CSV. `--max-bytes` caps
+both the compressed download and the saved file.
 
 If the filename shows that the file itself is compressed, Docbank saves it as
 sent:

@@ -737,7 +737,7 @@ Commands that need the local vault, including `docbank web`, `docbank document l
 | `--json` | false | Emit only the terminal preflight or ingest report as JSON; suppress progress |
 | `--progress` | `auto` | Human ingest progress: `auto`, `bar`, or durable `plain` lines |
 | `--allow-http` | false | Permit HTTP for a URL download and its redirects |
-| `--max-bytes` | `100000000` | URL download byte cap; positive and at most the ingest limit |
+| `--max-bytes` | `100000000` | Byte cap for both the URL download, as sent, and the saved file; positive and at most the ingest limit |
 
 URL imports accept one HTTP(S) URL and require HTTPS unless you pass
 `--allow-http`. The same rule applies to every redirect, up to a ten-redirect
