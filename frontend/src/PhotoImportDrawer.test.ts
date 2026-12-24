@@ -671,6 +671,44 @@ it.each([false, true])(
   },
 );
 
+it("offers the groups again when a rejected destination is changed back", async () => {
+  const channel: PhotoImportTransport = transport({ import_id: "import-1" });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test"));
+  const destination = screen.getByLabelText("Destination");
+  await fireEvent.input(destination, { target: { value: "/photos" } });
+  await enabled();
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  vi.mocked(channel.planPhotoImport).mockRejectedValueOnce(
+    new APIError("Invalid destination", 422, "invalid_name"),
+  );
+  await fireEvent.input(destination, { target: { value: "/bad/." } });
+  await fireEvent.change(destination);
+  await screen.findByText("Invalid destination");
+  await fireEvent.input(destination, { target: { value: "/photos" } });
+  await fireEvent.change(destination);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  expect(screen.queryByText("Invalid destination")).toBeNull();
+});
+
+it("keeps importing when that answers a close after Stop after this group", async () => {
+  let finish!: (receipt: PhotoGroupReceipt) => void;
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1", groups: [[0], [2]] },
+    vi.fn().mockImplementation(() => new Promise((resolve) => (finish = resolve))),
+  );
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test"));
+  await enabled();
+  await chooseFiles(files());
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
+  await fireEvent.click(screen.getByRole("button", { name: "Stop after this group" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Keep importing" }));
+  finish({ status: "added", asset_id: "photo-1" });
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledTimes(2));
+});
+
 it("cancels a group when the drawer closes before sending bytes", async () => {
   const complete = vi.fn();
   const channel: PhotoImportTransport = transport(

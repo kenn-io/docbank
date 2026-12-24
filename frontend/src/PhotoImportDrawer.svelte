@@ -218,7 +218,12 @@
   const close = transferCloser({
     words: ["group", "import", "importing", "added"],
     remaining: () => remaining,
-    confirm: (...question) => confirmation?.confirm(...question),
+    confirm: (...question) =>
+      confirmation?.confirm(...question).then((stop) => {
+        // "Keep importing" also takes back an earlier "Stop after this group".
+        stopping &&= stop;
+        return stop;
+      }),
     note: () => (sessionOnly ? "" : " You can resume this import later."),
     stop: async () => {
       controller?.abort();
@@ -280,13 +285,18 @@
     picker.choose(recovery.pickerKind);
   }
 
-  function clearSelection(): void {
+  // Forgets the planned groups, so the destination they were planned for is planned again.
+  function clearPlan(): void {
     items = [];
     for (const state of Object.keys(counts) as Item["state"][]) counts[state] = 0;
     unsupported = [];
+    plannedDestination = "";
+  }
+
+  function clearSelection(): void {
+    clearPlan();
     selectedFiles = [];
     sourceID = "";
-    plannedDestination = "";
   }
 
   async function settle(): Promise<void> {
@@ -362,11 +372,7 @@
     const active = new AbortController();
     controller = active;
     planning = true;
-    if (!reconnect) {
-      items = [];
-      for (const state of Object.keys(counts) as Item["state"][]) counts[state] = 0;
-      unsupported = [];
-    }
+    if (!reconnect) clearPlan();
     error = "";
     try {
       const { digest } = photoImportManifest(files);
