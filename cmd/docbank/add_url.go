@@ -81,6 +81,9 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}
+		if _, ok := errors.AsType[*http.MaxBytesError](retErr); ok {
+			retErr = fmt.Errorf("download exceeds %d bytes", maxBytes)
+		}
 	}()
 	_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 	var name string

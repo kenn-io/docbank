@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -275,7 +276,8 @@ func TestFetchURLContentEncoding(t *testing.T) {
 		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
 		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "could not be decompressed"},
 		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
-		{"compressed size", "data.csv", []string{"gzip"}, bytes.Repeat(emptyMember, 2), int64(len(emptyMember)), nil, "request body too large"},
+		{"compressed size", "data.csv", []string{"gzip"}, bytes.Repeat(emptyMember, 2), int64(len(emptyMember)), nil, fmt.Sprintf("download exceeds %d bytes", len(emptyMember))},
+		{"compressed header size", "data.csv", []string{"gzip"}, compressed, 5, nil, "download exceeds 5 bytes"},
 		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
 		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},
 		{"bad header", "data.csv", []string{"gzip"}, plain, limit, nil, "downloading:"},
