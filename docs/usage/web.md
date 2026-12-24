@@ -1208,6 +1208,8 @@ effect immediately.
   zone.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
+  When Docbank can't preview that RAW type, **Automatic** and **RAW** show an
+  image it can preview, if the photo has one.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
   **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**

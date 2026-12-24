@@ -12,7 +12,7 @@ When you add new image files or files with a concrete `video/*` MIME type, Docba
 
 If you replace or revert a file's content, the file stays in its asset with the same role, even if the new media type would not qualify on its own. Likewise, replacing an ordinary file with content that qualifies does not enroll it. Asset membership changes only through explicit asset operations or permanent node deletion.
 
-Each asset can hold up to 256 files across four roles: `raw`, `image`, `video`, and `sidecar`. By default, Docbank displays RAW first, then image, then video. You can change the vault preference to prefer image over RAW, and you can override that preference on individual assets. Sidecars never display and must point to a RAW or image member in the same asset. If you remove the selected display member, Docbank atomically picks another displayable member, or stores a null display when none remain.
+Each asset can hold up to 256 files across four roles: `raw`, `image`, `video`, and `sidecar`. By default, Docbank displays RAW first, then image, then video. It can't preview `.CR3`, `.ORF`, or `.RW2`, so a photo with one of those shows another RAW or image it can preview, if the photo has one. You can change the vault preference to prefer image over RAW, and you can override that preference on individual assets. Sidecars never display and must point to a RAW or image member in the same asset. If you remove the selected display member, Docbank atomically picks another displayable member, or stores a null display when none remain.
 
 ## Live refresh
 
