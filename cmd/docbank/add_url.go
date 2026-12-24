@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -89,8 +90,31 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			break
 		}
 	}
+	var encodings []string
+	for _, line := range resp.Header.Values("Content-Encoding") {
+		for value := range strings.SplitSeq(line, ",") {
+			if coding := strings.ToLower(strings.TrimSpace(value)); coding != "" && coding != "identity" {
+				encodings = append(encodings, coding)
+			}
+		}
+	}
+	var body io.Reader = resp.Body
+	switch encoding := strings.Join(encodings, ", "); encoding {
+	case "":
+	case "gzip", "x-gzip":
+		if ext := strings.ToLower(path.Ext(name)); ext != ".gz" && ext != ".tgz" {
+			reader, err := gzip.NewReader(resp.Body)
+			if err != nil {
+				return nil, fmt.Errorf("downloading: %w", err)
+			}
+			defer func() { _ = reader.Close() }()
+			body = reader
+		}
+	default:
+		return nil, fmt.Errorf("server sent unsupported Content-Encoding %q; download the file another way and add it locally", encoding)
+	}
 	hash := sha256.New()
-	size, prefix, err := hashPutSource(name, io.LimitReader(resp.Body, maxBytes+1), io.MultiWriter(file, hash))
+	size, prefix, err := hashPutSource(name, io.LimitReader(body, maxBytes+1), io.MultiWriter(file, hash))
 	if err != nil {
 		return nil, fmt.Errorf("downloading: %w", err)
 	}
