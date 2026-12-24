@@ -93,10 +93,12 @@ const currentRenditionChunkAuthoritySQL = `EXISTS (
 func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
 	opts SearchOptions, contentFirst bool,
 ) ([]ExplainedLexicalCandidate, bool, error) {
-	return s.searchExplainedLexicalCandidates(ctx, query, limit, opts, contentFirst, false)
+	fq, _, _ := prepareSearch(query)
+	textTerms := prepareContentTerms(query, fq)
+	return s.searchExplainedLexicalCandidates(ctx, query, fq, textTerms, limit, opts, contentFirst, false)
 }
 
-func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
+func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query, fq string, textTerms contentTerms, limit int,
 	opts SearchOptions, contentFirst, includeDirectories bool,
 ) ([]ExplainedLexicalCandidate, bool, error) {
 	if limit <= 0 {
@@ -129,7 +131,6 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		}
 		return hits, page.Total > int64(limit), nil
 	}
-	fq, _, _ := prepareSearch(query)
 	if fq == "" {
 		return nil, false, nil
 	}
@@ -196,18 +197,23 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		if len(opts.SelectedBuilds) != 0 && generationID == "" {
 			return errors.New("selected media builds have no lexical generation")
 		}
-		args := []any{fq}
+		table := "content_fts"
+		if generationID != "" {
+			table = "rendition_lexical_fts"
+		}
+		condition, excerpt := textTerms.sqliteCondition(table), textTerms.sqliteExcerpt(table)
+		args := slices.Concat(selectedArgs, excerpt.Args, condition.Args)
 		contentQuery := `SELECT ` + nodeCols + `,'' AS build_id,'' AS segment_id,
-			 snippet(content_fts,2,char(1),char(2),' … ',24) AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id
+			 ` + excerpt.SQL + ` AS excerpt,'' AS locator_json,'' AS headings_json,'' AS provider_id
 			FROM content_fts CROSS JOIN content_versions matched_cv ON matched_cv.blob_hash=content_fts.blob_hash
 			CROSS JOIN nodes n ON n.id=matched_cv.node_id AND n.current_version_id=matched_cv.version_id
 			CROSS JOIN content_versions cv ON cv.version_id=matched_cv.version_id
 			CROSS JOIN text_searchable_versions tsv ON tsv.version_id=matched_cv.version_id
-			WHERE content_fts MATCH ? AND n.trashed_at IS NULL ` + filterSQL + `
-			ORDER BY content_fts.rank,n.name,n.id,content_fts.rowid`
+			WHERE ` + condition.SQL + ` AND n.trashed_at IS NULL ` + filterSQL + `
+			ORDER BY ` + textTerms.rank(table) + `,n.name,n.id,content_fts.rowid`
 		if generationID != "" {
 			contentQuery = selectedCTE + `SELECT ` + nodeCols + `,rendition_lexical_fts.build_id,
-				 rendition_lexical_fts.segment_id,snippet(rendition_lexical_fts,2,char(1),char(2),' … ',24),
+				 rendition_lexical_fts.segment_id,` + excerpt.SQL + `,
 				 ru.locator_json,ru.heading_path_json,coalesce(json_extract(rb.provider_receipt_json,'$.provider_id'),'')
 				FROM rendition_lexical_fts ` + selectedJoin + `
 				CROSS JOIN rendition_lexical_generation_builds gb
@@ -222,15 +228,15 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 				 AND rh.profile_fingerprint=a.profile_fingerprint AND rh.attachment_id=a.attachment_id
 				JOIN content_versions cv ON cv.version_id=a.content_version_id
 				JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
-				WHERE rendition_lexical_fts MATCH ? AND gb.generation_id=?
+				WHERE ` + condition.SQL + ` AND gb.generation_id=?
 				 AND n.trashed_at IS NULL ` + renditionFilterSQL + `
-				ORDER BY rendition_lexical_fts.rank,n.name,n.id,
+				ORDER BY ` + textTerms.rank(table) + `,n.name,n.id,
 				 rendition_lexical_fts.build_id,rendition_lexical_fts.segment_id`
-			args = slices.Concat(selectedArgs, []any{fq, generationID})
+			args = append(args, generationID)
 		}
 		args = append(args, filterArgs...)
 		if s.postgresSchema != "" {
-			native, err := postgresContentSearch(query, generationID, opts)
+			native, err := postgresContentSearch(textTerms, generationID, opts)
 			if err != nil {
 				return err
 			}
@@ -288,7 +294,7 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query stri
 		}
 		if s.postgresSchema != "" {
 			// The extra candidate detects truncation; it is never returned.
-			excerpts, err := postgresContentExcerpts(ctx, queryer, query, generationID, indexRowIDs[:min(len(indexRowIDs), remaining)])
+			excerpts, err := postgresContentExcerpts(ctx, queryer, textTerms, generationID, indexRowIDs[:min(len(indexRowIDs), remaining)])
 			if err != nil {
 				return err
 			}
@@ -379,7 +385,7 @@ func scanExplainedLexicalRow(row interface{ Scan(dest ...any) error }, candidate
 		}
 		candidate.excerptPrefix = document.FormatRenditionHeadingContext(headings, "")
 	}
-	candidate.setExcerpt(candidate.Excerpt)
+	candidate.setExcerpt(strings.ToValidUTF8(candidate.Excerpt, ""))
 	return node, nil
 }
 
@@ -3227,6 +3233,7 @@ func (s *Store) SearchPageWithOptions(
 		return nil, false, err
 	}
 	fq, _, _ := prepareSearch(query)
+	textTerms := prepareContentTerms(query, fq)
 	if SearchNeedsQuery(query, opts) {
 		return nil, false, ErrSearchQueryRequired
 	}
@@ -3234,7 +3241,7 @@ func (s *Store) SearchPageWithOptions(
 		return s.searchFilterPage(ctx, limit, opts)
 	}
 	if s.postgresSchema != "" {
-		candidates, truncated, err := s.searchExplainedLexicalCandidates(ctx, query, limit, opts, false, true)
+		candidates, truncated, err := s.searchExplainedLexicalCandidates(ctx, query, fq, textTerms, limit, opts, false, true)
 		if err != nil {
 			return nil, false, err
 		}
@@ -3276,11 +3283,11 @@ func (s *Store) SearchPageWithOptions(
 	var contentHits []SearchHit
 	queryContent := func(queryer metadataQuerier, generationID string) error {
 		if filterSQL == "" {
-			contentHits, err = leadingContentHits(ctx, queryer, query, fq, generationID, seen, remaining+1)
+			contentHits, err = leadingContentHits(ctx, queryer, query, textTerms, generationID, seen, remaining+1)
 			return err
 		}
 		// Over-fetch by the name set so overlap cannot conceal truncation.
-		cte, from, rank, contentArgs := contentSearchMatches(fq, generationID, nil)
+		cte, from, rank, contentArgs := contentSearchMatches(textTerms, generationID, nil)
 		contentQuery := `WITH ` + cte + ` SELECT ` + nodeCols + ` FROM ` + from + ` WHERE n.trashed_at IS NULL ` + filterSQL + ` ORDER BY ` + rank + `,n.name,n.id LIMIT ?`
 		contentArgs = append(contentArgs, filterArgs...)
 		contentArgs = append(contentArgs, remaining+len(nameHits)+1)
@@ -3771,15 +3778,17 @@ func (s *Store) addSearchPaths(ctx context.Context, hits []SearchHit) error {
 }
 
 // contentSearchSource shares FTS eligibility between grouped and streaming reads.
-func contentSearchSource(match, generation string, profile *string, join string) (from, where string, args []any) {
+func contentSearchSource(terms contentTerms, generation string, profile *string, join string) (from, where string, args []any) {
 	if generation == "" {
-		return `content_fts`, `content_fts MATCH ?`, []any{match}
+		predicate := terms.sqliteCondition("content_fts")
+		return `content_fts`, predicate.SQL, predicate.Args
 	}
 	from = `rendition_lexical_fts
   ` + join + ` rendition_attachments a ON a.build_id=rendition_lexical_fts.build_id
   ` + join + ` rendition_heads rh ON rh.content_version_id=a.content_version_id AND rh.profile_fingerprint=a.profile_fingerprint AND rh.attachment_id=a.attachment_id`
-	where = `rendition_lexical_fts MATCH ? AND EXISTS (SELECT 1 FROM rendition_lexical_generation_builds gb WHERE gb.generation_id=? AND gb.build_id=rendition_lexical_fts.build_id)`
-	args = []any{match, generation}
+	predicate := terms.sqliteCondition("rendition_lexical_fts")
+	where = predicate.SQL + ` AND EXISTS (SELECT 1 FROM rendition_lexical_generation_builds gb WHERE gb.generation_id=? AND gb.build_id=rendition_lexical_fts.build_id)`
+	args = append(predicate.Args, generation)
 	if profile != nil {
 		where += ` AND a.profile_fingerprint=?`
 		args = append(args, *profile)
@@ -3788,13 +3797,13 @@ func contentSearchSource(match, generation string, profile *string, join string)
 }
 
 // contentSearchMatches shares retained-text ranking and publication bindings with Photos.
-func contentSearchMatches(match, generation string, profile *string) (cte, from, rank string, args []any) {
-	source, where, args := contentSearchSource(match, generation, profile, "JOIN")
+func contentSearchMatches(terms contentTerms, generation string, profile *string) (cte, from, rank string, args []any) {
+	source, where, args := contentSearchSource(terms, generation, profile, "JOIN")
 	if generation == "" {
-		return `matched_blobs AS (SELECT blob_hash,MIN(rank) best_rank FROM ` + source + ` WHERE ` + where + ` GROUP BY blob_hash)`,
+		return `matched_blobs AS (SELECT blob_hash,MIN(` + terms.rank("content_fts") + `) best_rank FROM ` + source + ` WHERE ` + where + ` GROUP BY blob_hash)`,
 			`matched_blobs mb CROSS JOIN content_versions cv ON cv.blob_hash=mb.blob_hash CROSS JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id JOIN text_searchable_versions tsv ON tsv.version_id=cv.version_id`, `mb.best_rank`, args
 	}
-	return `matched_versions AS (SELECT a.content_version_id version_id,MIN(rendition_lexical_fts.rank) best_rank FROM ` + source + `
+	return `matched_versions AS (SELECT a.content_version_id version_id,MIN(` + terms.rank("rendition_lexical_fts") + `) best_rank FROM ` + source + `
   WHERE ` + where + ` GROUP BY a.content_version_id)`,
 		`matched_versions mv CROSS JOIN content_versions cv ON cv.version_id=mv.version_id CROSS JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id`, `mv.best_rank`, args
 }
@@ -3835,11 +3844,11 @@ func (h *contentHitHeap) Pop() any {
 	return x
 }
 
-func leadingContentHits(ctx context.Context, queryer metadataQuerier, query, match, generation string, seen map[int64]struct{}, n int) ([]SearchHit, error) {
-	from, where, args := contentSearchSource(match, generation, nil, "CROSS JOIN")
-	rank, version := `rendition_lexical_fts.rank`, `a.content_version_id`
+func leadingContentHits(ctx context.Context, queryer metadataQuerier, query string, terms contentTerms, generation string, seen map[int64]struct{}, n int) ([]SearchHit, error) {
+	from, where, args := contentSearchSource(terms, generation, nil, "CROSS JOIN")
+	rank, version := terms.rank("rendition_lexical_fts"), `a.content_version_id`
 	if generation == "" {
-		rank, version = `content_fts.rank`, `cv.version_id`
+		rank, version = terms.rank("content_fts"), `cv.version_id`
 		from += ` CROSS JOIN content_versions cv ON cv.blob_hash=content_fts.blob_hash`
 	} else {
 		from += ` CROSS JOIN content_versions cv ON cv.version_id=a.content_version_id`
@@ -3935,7 +3944,7 @@ func photoSearchCandidates(namesMatch, textMatch, generation string, profile *st
   JOIN source_metadata_heads h ON h.generation_id=matched.generation_id
   JOIN content_versions cv ON cv.blob_hash=h.source_sha256 JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id`
 	result.Args = append(result.Args, "text : ("+textMatch+")")
-	cte, from, rank, args := contentSearchMatches(textMatch, generation, profile)
+	cte, from, rank, args := contentSearchMatches(contentTerms{match: textMatch}, generation, profile)
 	result.SQL += ` UNION ALL SELECT node_id,1 tier,score FROM (WITH ` + cte + ` SELECT n.id node_id,-` + rank + ` score FROM ` + from + `)`
 	result.Args = append(result.Args, args...)
 	return result

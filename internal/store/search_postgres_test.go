@@ -54,7 +54,7 @@ func checkLexicalSearchIndexesPostgres(t *testing.T) {
 	require.Equal(t, "/mércury-invoice.pdf", hits[0].Path)
 	// Raw extraction also uses the installed expression index; no source text is
 	// reconstructed from a token vector or changed by normalization.
-	query, err = postgresContentSearch(`"mercury"`, "", SearchOptions{})
+	query, err = postgresContentSearch(contentTerms{query: `"mercury"`}, "", SearchOptions{})
 	require.NoError(t, err)
 	rows, err = s.db.QueryContext(ctx, "EXPLAIN "+query.SQL, query.Args...)
 	require.NoError(t, err)

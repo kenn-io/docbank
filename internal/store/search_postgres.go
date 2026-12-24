@@ -96,8 +96,11 @@ func postgresNameSearch(query string, opts SearchOptions, limit int, filesOnly b
 	return sqlquery.Query{SQL: statement, Args: append(names.Args, limit+1)}, nil
 }
 
-func postgresContentSearch(query, generation string, opts SearchOptions) (sqlquery.Query, error) {
-	expression := postgresSearchExpression(query, anonymousSearchParameters)
+func postgresContentSearch(terms contentTerms, generation string, opts SearchOptions) (sqlquery.Query, error) {
+	var expression sqlquery.Predicate
+	if terms.query != "" {
+		expression = postgresSearchExpression(terms.query, anonymousSearchParameters)
+	}
 	table, key := "extracted_text", "id"
 	relation := `content_versions cv
  JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
@@ -115,13 +118,21 @@ func postgresContentSearch(query, generation string, opts SearchOptions) (sqlque
 		binding, column = "gb.build_id", "build_id"
 		condition = "TRUE"
 	}
-	hits, err := pgsearch.BuildLexical(pgsearch.LexicalRequest{
-		Mapping: pgsearch.LexicalMapping{SourceTable: table, SourceKey: key, Vector: `d.search_vector`},
-		TSQuery: expression.SQL, TSQueryArgs: expression.Args,
-		SourcePredicate: sqlquery.Predicate{SQL: condition}, CandidateLimit: math.MaxInt,
-	})
-	if err != nil {
-		return sqlquery.Query{}, fmt.Errorf("build PostgreSQL content search: %w", err)
+	predicate := postgresContentCondition(sqlquery.Predicate{SQL: condition}, "d", terms.words)
+	var hits sqlquery.Query
+	if expression.SQL == "" {
+		where, _ := pgsearch.RebasePlaceholders(predicate.SQL, 0)
+		hits = sqlquery.Query{SQL: "SELECT d." + key + " AS doc_key,0.0 AS score FROM " + table + " d WHERE " + where, Args: predicate.Args}
+	} else {
+		var err error
+		hits, err = pgsearch.BuildLexical(pgsearch.LexicalRequest{
+			Mapping: pgsearch.LexicalMapping{SourceTable: table, SourceKey: key, Vector: `d.search_vector`},
+			TSQuery: expression.SQL, TSQueryArgs: expression.Args,
+			SourcePredicate: predicate, CandidateLimit: math.MaxInt,
+		})
+		if err != nil {
+			return sqlquery.Query{}, fmt.Errorf("build PostgreSQL content search: %w", err)
+		}
 	}
 	// Resolve every output membership before bounding: one immutable build can serve several files.
 	outputJoin := `JOIN (` + relation + `) ON ` + binding + `=text_index.` + column
@@ -162,7 +173,7 @@ func postgresContentSearch(query, generation string, opts SearchOptions) (sqlque
 }
 
 // Excerpts use exactly the chosen index rows, on the candidate read's snapshot.
-func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, generation string, rowIDs []int64) (_ []string, retErr error) {
+func postgresContentExcerpts(ctx context.Context, q metadataQuerier, terms contentTerms, generation string, rowIDs []int64) (_ []string, retErr error) {
 	if len(rowIDs) == 0 {
 		return nil, nil
 	}
@@ -170,15 +181,24 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 	if err != nil {
 		return nil, err
 	}
-	expression := postgresSearchExpression(query, 0)
 	table, key := "extracted_text", "id"
 	if generation != "" {
 		table, key = "rendition_lexical_index", "row_id"
 	}
-	args := slices.Concat(expression.Args, []any{string(encoded)})
-	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq)
- SELECT ts_headline('pg_catalog.simple',i.search_text,(SELECT tsq FROM requested_query),
- 'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))
+	var excerpt string
+	var args []any
+	if len(terms.words) > 0 {
+		excerpt = `(SELECT substr(txt,greatest(1,pos-128),least(128,pos-1))||chr(1)||substr(txt,pos,384)
+ FROM (SELECT txt,strpos(txt,normalize($1::text,NFC)) AS pos FROM (SELECT normalize(i.search_text,NFC) AS txt) normalized) located)`
+		args = []any{terms.words[0]}
+	} else {
+		expression := postgresSearchExpression(terms.query, 0)
+		excerpt = `ts_headline('pg_catalog.simple',i.search_text,(` + expression.SQL + `),
+ 'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))`
+		args = expression.Args
+	}
+	args = append(args, string(encoded))
+	rows, err := q.QueryContext(ctx, `SELECT `+excerpt+`
  FROM json_array_elements_text($`+strconv.Itoa(len(args))+`::json) WITH ORDINALITY picked(id,position)
  JOIN `+table+` i ON i.`+key+`=picked.id::bigint ORDER BY picked.position`, args...)
 	if err != nil {

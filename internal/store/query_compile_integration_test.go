@@ -1,8 +1,11 @@
 package store
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
 )
@@ -209,4 +212,116 @@ func TestCompiledQuerySQLiteRequiresPopulationRelations(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.ElementsMatch(t, []int64{first.ID, second.ID}, got)
+}
+
+func checkUnspacedContentSearch(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	const sentence = "去年在北京拍的照片"
+	text := strings.Repeat("before ", 100) + "\x00" + strings.Repeat("日", 70) + "a" + sentence + "a" + strings.Repeat("日", 70) + " photographs 李小龙 東京都庁 大阪 report Éclair店 小か\u3099っこう " + strings.Repeat("far ", 200) + "travel"
+
+	for _, source := range []string{"legacy", "rendition"} {
+		t.Run(source, func(t *testing.T) {
+			s := open(t)
+			ctx := t.Context()
+			var node Node
+			var err error
+			if source == "legacy" {
+				node, err = s.CreateFile(ctx, s.RootID(), "album.txt", fakeHash("a1"), 10, "text/plain")
+				require.NoError(t, err)
+				seedCachedPlainText(t, s, node.BlobHash, text)
+			} else {
+				versions := seedRenditionCatalogVersions(t, s)
+				node, err = s.NodeByPath(ctx, "/synthetic-source-a.pdf")
+				require.NoError(t, err)
+				profile := catalogProcessingProfile(t, false)
+				build := lexicalSearchBuild(s, profile, catalogBuildID, text)
+				second := build.LexicalSegments[0]
+				second.ID, second.Order = "lexical_segment_"+fakeHash("42"), 1
+				second.Text = "separate passage 上海"
+				second.CharStart, second.CharEnd = second.CharEnd, second.CharEnd+len([]rune(second.Text))
+				second.Checksum = testSHA256([]byte(second.Text))
+				build.LexicalSegments = append(build.LexicalSegments, second)
+				require.NoError(t, s.StageRenditionBuild(ctx, build))
+				attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+					ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+				require.NoError(t, publishAttachmentForTest(t, s, attachment))
+			}
+			check := func(term string, want ...int64) {
+				t.Helper()
+				hits, _, err := s.SearchPageWithOptions(ctx, term, 10, SearchOptions{})
+				require.NoError(t, err)
+				var ids []int64
+				for _, hit := range hits {
+					ids = append(ids, hit.Node.ID)
+				}
+				assert.ElementsMatch(t, want, ids, "search %q", term)
+				value, err := query.Parse([]byte(`{"syntax":"simple"}`))
+				require.NoError(t, err)
+				value.Text = term
+				compiled, err := compileQuery(ctx, value, queryResolver{q: s.db, postgres: s.postgresSchema != ""})
+				require.NoError(t, err)
+				require.NoError(t, s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+					assert.ElementsMatch(t, want, compiledFixtureIDs(t, q, compiled, generation.ID), "simple %q", term)
+					return nil
+				}))
+			}
+			for _, term := range []string{sentence, "北京", "北京 photo", "photo 北京", "小龙", "龙", "東京", "京都", "「京都」", "京都、大阪", "éclair店", "the 京都", `小龙 "report"`, "北京 travel"} {
+				check(term, node.ID)
+			}
+			for _, term := range []string{"北京 separate", "上海 photo", "北京 absent", `"北京"`, `北京"`, "京都、上海"} {
+				check(term)
+			}
+			if s.postgresSchema != "" {
+				check("がっこう", node.ID)
+				check("か")
+			}
+			for _, term := range []string{"北京", "北京 photo", "北京 travel"} {
+				hits, _, err := s.SearchExplainedLexicalCandidates(ctx, term, 10, SearchOptions{}, false)
+				require.NoError(t, err)
+				require.Len(t, hits, 1)
+				assert.True(t, utf8.ValidString(hits[0].Excerpt))
+				assert.NotContains(t, hits[0].Excerpt, "\x01")
+				assert.NotContains(t, hits[0].Excerpt, "\x02")
+				assert.Contains(t, hits[0].Excerpt, sentence)
+				if source == "rendition" {
+					assert.Equal(t, catalogBuildID, hits[0].BuildID)
+					assert.Equal(t, "lexical_segment_"+fakeHash("41"), hits[0].SegmentID)
+				}
+			}
+			advanced := compileFixtureQuery(t, s, "北京", query.Filters{})
+			require.NoError(t, s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
+				require.Empty(t, compiledFixtureIDs(t, q, advanced, generation.ID))
+				return nil
+			}))
+			for _, mime := range []string{"image/png", "text/plain", "application/pdf"} {
+				hits, _, err := s.SearchPageWithOptions(ctx, "北京", 10, SearchOptions{MIMEType: mime})
+				require.NoError(t, err)
+				assert.Equal(t, mime == node.MimeType, len(hits) == 1, mime)
+			}
+			if source == "rendition" {
+				opts := SearchOptions{SelectedBuilds: []SearchSelectedBuild{{ContentVersionID: node.CurrentVersionID, BuildID: catalogBuildID}}}
+				hits, _, err := s.SearchExplainedLexicalCandidates(ctx, "北京", 10, opts, false)
+				require.NoError(t, err)
+				require.Len(t, hits, 1)
+				opts.SelectedBuilds[0].BuildID = fakeHash("d8")
+				hits, _, err = s.SearchExplainedLexicalCandidates(ctx, "北京", 10, opts, false)
+				require.NoError(t, err)
+				require.Empty(t, hits)
+			}
+			name, err := s.CreateFile(ctx, s.RootID(), "北京.txt", fakeHash("e7"), 1, "text/plain")
+			require.NoError(t, err)
+			_, err = s.CreateFile(ctx, s.RootID(), "去年在北京.txt", fakeHash("e8"), 1, "text/plain")
+			require.NoError(t, err)
+			check("北京", name.ID, node.ID)
+			check("北京 photo", node.ID)
+			hits, more, err := s.SearchPage(ctx, "北京", 1)
+			require.NoError(t, err)
+			require.Len(t, hits, 1)
+			assert.Equal(t, SearchMatchName, hits[0].Match)
+			assert.True(t, more)
+			_, _, err = s.Trash(ctx, node.ID, UnconditionalRev)
+			require.NoError(t, err)
+			check("北京", name.ID)
+		})
+	}
 }

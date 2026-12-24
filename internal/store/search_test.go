@@ -31,7 +31,7 @@ func TestSearchContentHydrationCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	queryer := &searchHydrationCancelQuerier{metadataQuerier: s.db, cancel: cancel}
-	hits, err := leadingContentHits(ctx, queryer, "mercury", ftsQuery("mercury"), "", nil, 2)
+	hits, err := leadingContentHits(ctx, queryer, "mercury", contentTerms{match: ftsQuery("mercury")}, "", nil, 2)
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorContains(t, err, "loading content hits")
 	require.Nil(t, hits)
@@ -2314,7 +2314,7 @@ func checkLexicalGenerationReadSnapshotCannotMixPublicationEpochs(t *testing.T, 
 		}}, s.LeasedLexicalGenerationRoots(), "the selected old generation remains externally rooted")
 
 		if s.postgresSchema != "" {
-			statement, err := postgresContentSearch("epoch", generation.ID, SearchOptions{})
+			statement, err := postgresContentSearch(contentTerms{query: "epoch"}, generation.ID, SearchOptions{})
 			if err != nil {
 				return err
 			}
@@ -3795,7 +3795,7 @@ func TestSearchPageLeadingContentMatchesGrouped(t *testing.T) {
 			require.Len(t, grouped, 1)
 			require.Equal(t, "mercury.txt", grouped[0].Node.Name)
 			require.NoError(t, s.withLexicalGenerationRead(ctx, func(queryer metadataQuerier, generation LexicalGeneration) error {
-				cte, from, rank, args := contentSearchMatches(ftsQuery("mercury"), generation.ID, nil)
+				cte, from, rank, args := contentSearchMatches(contentTerms{match: ftsQuery("mercury")}, generation.ID, nil)
 				rows, err := queryer.QueryContext(ctx, `WITH `+cte+` SELECT `+nodeCols+` FROM `+from+` WHERE n.trashed_at IS NULL ORDER BY `+rank+`,n.name,n.id`, args...)
 				if err != nil {
 					return err
