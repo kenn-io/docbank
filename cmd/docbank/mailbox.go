@@ -113,7 +113,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory, created if missing")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
 	upload.Flags().StringVar(&id, "id", "", "stable source upload identity for retries")
-	upload.Flags().StringVar(&jobID, "job-id", "", "stable import identity (defaults to --id; change to import the source again)")
+	upload.Flags().StringVar(&jobID, "job-id", "", "import job ID (defaults to --id); pass a new one to import the same mailbox again")
 	upload.Flags().BoolVar(&preview, "preview", false, "retain the verified container and print a preview without importing messages")
 	upload.Flags().StringToStringVar(&labelTags, "label-tag", nil, "explicit source-label=existing-tag-ID mapping (repeatable)")
 	root.AddCommand(upload)
@@ -255,7 +255,7 @@ func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash,
 		}
 		if len(jobs) < limit || (completed != "" && id == "") {
 			if completed != "" {
-				return fmt.Errorf("mailbox already imported by job %s; use a new --job-id to import it again", completed)
+				return fmt.Errorf("mailbox was already imported into the --dest folder by job %s; pass a new --job-id to import another copy", completed)
 			}
 			return nil
 		}

@@ -242,7 +242,7 @@
         const again = await confirmation?.confirm(
           "Import this mailbox again?",
           "Import again",
-          `This mailbox was already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds a second copy of every message and attachment.`,
+          `This mailbox was already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds another copy of every message and attachment.`,
         );
         if (!again) return;
         busy = true;
