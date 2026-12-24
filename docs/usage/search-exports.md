@@ -351,6 +351,8 @@ and import or vault dates. If two equally preferred dates conflict, they
 require review. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
 or unusable dates into precise ones.
+Date review lists each record once, with the dates from all its files. Selected
+documents are reviewed file by file.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a

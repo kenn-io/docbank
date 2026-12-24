@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/report"
 )
 
@@ -362,8 +363,19 @@ func TestCacheRecordDateChoices(t *testing.T) {
 			t.Fatalf("revision=%+v err=%v", first, err)
 		}
 		page, err := cache.Dates(t.Context(), "owner", first.ID, report.DatePageRequest{Limit: 10})
-		if err != nil || len(page.Members) != 2 || page.Members[i].Choice == nil || page.Members[1-i].Choice != nil || page.Members[1-i].Selection.CandidateID != c.CandidateID {
+		if err != nil || len(page.Members) != 1 || page.Members[0].Document != members[0].Identity || len(page.Members[0].Candidates) != 3 ||
+			page.Members[0].Choice == nil || page.Members[0].Choice.CandidateID != c.CandidateID || page.Members[0].Selection.CandidateID != candidates[2*i].ID {
 			t.Fatalf("page=%+v err=%v", page, err)
 		}
 	}
+}
+
+func TestDateReviewRowsSelectedDocuments(t *testing.T) {
+	t.Parallel()
+	members := []report.Member{testMember(), testMember()}
+	members[1].Identity.VersionID = "v2"
+	members[0].RecordID, members[1].RecordID = "v1", "v1"
+	rows, err := dateReviewRows(report.Frame{Members: members, Request: report.Request{SelectedDocuments: &report.SelectedDocuments{}}})
+	require.NoError(t, err)
+	require.Equal(t, [][]int{{0}, {1}}, rows)
 }
