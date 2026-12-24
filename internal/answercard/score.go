@@ -51,11 +51,11 @@ func negated(s string) bool {
 // namesIn reports whether other has every name in s. A name is a capitalized
 // word after the first, so "I" and the start of the question don't count.
 func namesIn(s, other string) bool {
-	words := strings.Fields(normalize(other))
+	words := " " + normalize(other) + " "
 	first := true
 	for word := range strings.FieldsFuncSeq(norm.NFKC.String(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		initial, _ := utf8.DecodeRuneInString(word)
-		if !first && word != "I" && unicode.IsUpper(initial) && !slices.Contains(words, normalize(word)) {
+		if !first && word != "I" && unicode.IsUpper(initial) && !strings.Contains(words, " "+normalize(word)+" ") {
 			return false
 		}
 		first = false

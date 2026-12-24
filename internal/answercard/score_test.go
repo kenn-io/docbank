@@ -39,6 +39,8 @@ func TestScore(t *testing.T) {
 		{"When does the Oslo office lease agreement end?", "When does the Bergen office lease agreement end?", 0},
 		{"when does the oslo office lease agreement end", "When does the Bergen office lease agreement end?", 0},
 		{"when does the bergen office lease agreement end", "When does the Bergen office lease agreement end?", 1},
+		{"When does the İstanbul lease end?", "When does the İstanbul lease end?", 1},
+		{"When does the İstanbul office lease agreement end?", "When does the İzmir office lease agreement end?", 0},
 		{"May I renew the policy?", "When does the policy renew?", 2.0 / 3},
 	} {
 		if got := Score(tc.q, tc.p); got != tc.want {
