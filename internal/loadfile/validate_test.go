@@ -104,6 +104,12 @@ func TestPreflightRefusesEveryHostileReference(t *testing.T) {
 		_, err = resolver.Open(volume, relPath)
 		require.ErrorIs(t, err, ErrUnsafeReference, name)
 	}
+	for _, declared := range []string{`\\VOL001\a.pdf`, "//VOL001/a.pdf", "/../VOL001/a.pdf", "/VOL001/../a.pdf", "/C:/a.pdf", ".//a.pdf"} {
+		records := []Record{{Files: []FileRef{{RelPath: declared}}}}
+		NormalizeFileReferences(records, []Volume{volume})
+		_, err = resolver.Open(volume, records[0].Files[0].RelPath)
+		require.ErrorIs(t, err, ErrUnsafeReference, declared)
+	}
 	// A page map may start a path with ".\"; no other dot segment gets through.
 	for declared, safe := range map[string]bool{
 		`.\a.pdf`: true, `./.\a.pdf`: true,
@@ -160,6 +166,29 @@ func TestValidateRejectsSourceGrowth(t *testing.T) {
 			require.ErrorIs(t, err, ErrMalformedInput)
 		})
 	}
+}
+
+func TestValidatePackageRootReferences(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
+	records := []Record{{Fields: []Field{
+		{Column: "DOCID", Raw: "DOC-A"},
+		{Column: "NATIVE", Ordinal: 1, Raw: `\VOL001\NATIVES\DOC-A.pdf`},
+		{Column: "NATIVELINK", Ordinal: 2, Raw: "/VOL001/NATIVES/DOC-A.pdf"},
+		{Column: "TEXTLINK", Ordinal: 3, Raw: "/VOL001/TEXT/DOC-A.txt"},
+	}}}
+	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	NormalizeFileReferences(records, volumes)
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
+	require.NoError(t, err)
+	require.Empty(t, diagnostics)
+	require.Len(t, files, 2)
+	assert.Equal(t, `\VOL001\NATIVES\DOC-A.pdf`, files[0].Declared)
+	assert.Equal(t, "NATIVES/DOC-A.pdf", files[0].RelPath)
+	assert.Equal(t, "TEXT/DOC-A.txt", files[1].RelPath)
 }
 
 func TestValidateVendorFileColumns(t *testing.T) {
