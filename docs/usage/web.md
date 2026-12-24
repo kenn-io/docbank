@@ -711,13 +711,15 @@ as separate occurrences, and attachments become child documents. An interrupted
 import resumes after its last saved message.
 
 If an upload stops before it finishes, for example because you reload the page,
-choose the same file again. Docbank sends only the missing 64 MiB pieces. The
-drawer lists unfinished uploads for up to 24 hours; choose **Discard** to drop
-one. You can have two at a time.
+choose the same file again, then **Upload and preview**. Docbank skips the parts
+it already saved.
 
-See
-[mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status and
-receipts.
+You can have two unfinished uploads at a time. The drawer lists them under
+**Unfinished uploads** until they expire, 24 hours after they start. To make room
+sooner, choose **Discard** beside one.
+
+See [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status
+and receipts.
 
 ![A completed Takeout import with three separate message occurrences](https://docbank.ai/assets/generated/web-mailbox-import.png)
 

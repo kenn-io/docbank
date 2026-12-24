@@ -205,7 +205,7 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 			for i, id := range ids {
 				quoted[i] = strconv.Quote(id)
 			}
-			return mailboxQuotaError(fmt.Sprintf("%d unfinished uploads are in the way: %s. Finish or discard one, or wait until 24 hours after it started.", len(ids), strings.Join(quoted, ", ")))
+			return mailboxQuotaError(fmt.Sprintf("you already have %d unfinished uploads: %s; finish or discard one, or wait for one to expire 24 hours after it started", len(ids), strings.Join(quoted, ", ")))
 		}
 		if all >= 8 {
 			return ErrMailboxLimit

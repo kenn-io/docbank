@@ -137,7 +137,6 @@ ranges, retry behavior, and evidence compatibility.
 docbank email mailbox import <mbox-or-zip> [--dest /] [--dialect mboxrd|mboxo] [--id ID] [--job-id ID] [--preview] [--label-tag LABEL=TAG-ID]
 docbank email mailbox status|watch|cancel|resume|continue <job-id>
 docbank email mailbox receipts <job-id> [--after ORDINAL] [--limit 100]
-docbank email mailbox discard <upload-id>
 docbank email mailbox register <archive-id> <description>
 docbank email mailbox transfer <message.eml> --archive ID --reference REF [--dest /] [--settings ID] [--if-rev REV]
 ```
@@ -156,8 +155,16 @@ same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
 
-`discard` drops an unfinished upload and prints nothing. It can't remove a
-sealed source.
+Not in the latest release yet
+
+```text
+docbank email mailbox discard <upload-id>
+```
+
+`discard` deletes an unfinished upload, including its progress, and prints
+nothing. The upload ID is the `--id` you passed, or the `Mailbox source` ID that
+`import` printed to stderr. Once an upload is complete and sealed, `discard`
+refuses it.
 
 See [Mailbox archives](usage/importing.md#mailbox-archives) for retention,
 limits, explicit continuation, and the EML transfer retry contract.

@@ -23,9 +23,9 @@ func newMailboxCommand() *cobra.Command {
 	root := &cobra.Command{
 		Long: `Import MBOX or Takeout ZIP asynchronously. import prints a job ID; follow with
 status or watch (NDJSON until terminal). resume restarts an interrupted job;
-continue advances a partially imported source. discard drops an unfinished
-upload. After --preview, rerun import
-without --preview, reusing its --id. EML uses register and then transfer.
+continue advances a partially imported source. discard deletes an unfinished
+upload. After --preview, rerun import without --preview, reusing its --id.
+EML uses register and then transfer.
 Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		GroupID: groupSources,
 		Use:     "mailbox",
