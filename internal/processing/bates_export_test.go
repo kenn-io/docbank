@@ -365,7 +365,7 @@ func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	catalog, blobs, plan := newBatesSourceFixture(t, "invalid.pdf", []byte("invalid PDF"), 1, []int{1})
 	err := CheckBatesSources(ctx, blobs, catalog, plan)
 	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
-	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy and import the package again under a new package name.`)
+	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name.`)
 }
 
 type stalledBatesCatalog struct{ *store.PackCatalog }

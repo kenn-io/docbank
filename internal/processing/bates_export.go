@@ -216,13 +216,13 @@ func (r *BatesRefusalError) Error() string {
 	}
 	switch reason {
 	case "annotations":
-		return prefix + fmt.Sprintf("page %d has annotations, such as clickable links, comments, or form fields, which can cover the Bates number. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again under a new package name.", r.Source.Page)
+		return prefix + fmt.Sprintf("page %d has annotations, such as clickable links, comments, or form fields. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again under a new package name.", r.Source.Page)
 	case "tagged":
-		return prefix + "it has accessibility tags, which stamping can't preserve. In the package files, replace this PDF with an untagged copy, keep the same filename, and import the package again under a new package name."
+		return prefix + "it has accessibility tags. In the package files, replace this PDF with an untagged copy, keep the same filename, and import the package again under a new package name."
 	case "watermark":
 		return prefix + "it already has a watermark or stamp, such as a Bates number. In the package files, replace this PDF with a copy from before it was marked, keep the same filename, and import the package again under a new package name."
 	default:
-		return prefix + "Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy and import the package again under a new package name."
+		return prefix + "Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy, keep the same filename, and import the package again under a new package name."
 	}
 }
 
