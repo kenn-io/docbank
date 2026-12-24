@@ -163,9 +163,6 @@ func (run *rendering) checkpointTask(id, fingerprint string, duration int64, che
 		return nil
 	}
 	handle := encodeWorkerResume(workerResume{id: id, authorization: fingerprint, started: run.started, accepted: accepted, filenameSHA256: run.expectedFilenameSHA256, durationMS: duration, uploadSHA256: run.uploadSHA256, inputBytes: run.inputBytes})
-	if len(handle) > 512 {
-		return provider.Malformed("Docling checkpoint exceeds bound", nil)
-	}
 	return checkpoint(document.RenditionResumeHandle{Value: handle})
 }
 
