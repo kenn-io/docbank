@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -121,7 +123,7 @@ func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string)
 }
 
 func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now string, wholePhoto bool) error {
-	var assets []string
+	assets := map[string]bool{}
 	var changeIDs []int64
 	removed, trashedNodes := map[string]int64{}, map[int64]Node{}
 	if err := queryRows(ctx, tx, `
@@ -135,8 +137,8 @@ func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now stri
 			UPDATE nodes SET trashed_at = $2, revision = revision + 1, modified_at = $3
 			WHERE id IN (SELECT id FROM subtree)
 			RETURNING id,name,parent_id,
-            (SELECT f.asset_id FROM photo_files f JOIN photo_assets a ON a.asset_id=f.asset_id AND a.display_file_id=f.file_id
-             WHERE f.node_id=nodes.id AND EXISTS (
+            (SELECT f.asset_id FROM photo_files f
+             WHERE f.node_id=nodes.id AND f.role IN ('raw','image') AND EXISTS (
                  SELECT 1 FROM photo_files other WHERE other.asset_id=f.asset_id
                  AND other.file_id<>f.file_id AND other.role IN ('raw','image'))),
             (SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
@@ -148,7 +150,7 @@ func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now stri
 			return err
 		}
 		if assetID.Valid {
-			assets = append(assets, assetID.String)
+			assets[assetID.String] = true
 		}
 		changeIDs = append(changeIDs, node.ID)
 		trashedNodes[node.ID] = node
@@ -169,7 +171,7 @@ func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now stri
 		return fmt.Errorf("recording trash origin of node %d: %w", n.ID, err)
 	}
 	if !wholePhoto {
-		if err := s.refreshPhotoDisplaysTx(ctx, tx, assets, true); err != nil {
+		if err := s.refreshPhotoDisplaysTx(ctx, tx, slices.Sorted(maps.Keys(assets)), true); err != nil {
 			return err
 		}
 	}

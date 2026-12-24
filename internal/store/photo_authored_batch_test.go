@@ -33,9 +33,6 @@ func TestPhotoPreparedSkipsTrashedMembersAndRefusesStaleSelection(t *testing.T) 
 			s := newTestStore(t)
 			ctx := t.Context()
 			asset := authoredPair(t, s)
-			if tc.displayTrashed {
-				asset = mustSetDisplay(t, s, asset.ID, asset.Revision, asset.DisplayFileID)
-			}
 			member := fileByRole(asset.Files, PhotoRoleRAW)
 			if (member.ID == *asset.DisplayFileID) != tc.displayTrashed {
 				member = fileByRole(asset.Files, PhotoRoleImage)

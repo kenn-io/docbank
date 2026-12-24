@@ -296,37 +296,39 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
-	hasLive := false
-	for _, file := range files {
-		if !file.trashed && (file.Role == PhotoRoleRAW || file.Role == PhotoRoleImage) {
-			hasLive = true
-			break
+	best := firstPhotoDisplay(files, roles, false, false)
+	if best == nil {
+		return photoDisplayChoice{Source: PhotoDisplayNone}
+	}
+	if best.Role != PhotoRoleVideo && !best.previewable {
+		hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
+			return !f.trashed && (f.Role == PhotoRoleRAW || f.Role == PhotoRoleImage)
+		})
+		if preview := firstPhotoDisplay(files, roles[:2], true, hasLive); preview != nil {
+			best = preview
 		}
 	}
-	preferPreview := roles[0] == PhotoRoleRAW
-	for {
-		for _, role := range roles {
-			var best *PhotoFile
-			for index := range files {
-				file := &files[index]
-				if file.Role != role || role != PhotoRoleVideo && (hasLive && file.trashed || preferPreview && !file.previewable) {
-					continue
-				}
-				if best == nil || file.ID < best.ID {
-					best = file
-				}
+	id := best.ID
+	return photoDisplayChoice{FileID: &id, Source: source}
+}
+
+func firstPhotoDisplay(files []PhotoFile, roles []string, previewOnly, liveOnly bool) *PhotoFile {
+	for _, role := range roles {
+		var best *PhotoFile
+		for i := range files {
+			f := &files[i]
+			if f.Role != role || previewOnly && !f.previewable || liveOnly && f.trashed {
+				continue
 			}
-			if best != nil {
-				id := best.ID
-				return photoDisplayChoice{FileID: &id, Source: source}
+			if best == nil || f.ID < best.ID {
+				best = f
 			}
 		}
-		if !preferPreview {
-			return photoDisplayChoice{Source: PhotoDisplayNone}
+		if best != nil {
+			return best
 		}
-		// No supported member: keep the original role and file ID ordering.
-		preferPreview = false
 	}
+	return nil
 }
 
 // validatePhotoGraph checks every asset. Import and settings fan-out use it;

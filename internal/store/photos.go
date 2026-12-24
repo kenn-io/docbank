@@ -48,7 +48,7 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 // before promoting a preview from a partially trashed pair.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
-	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''), n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
+	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,'')
   FROM (SELECT asset_id FROM photo_files
         WHERE asset_id IS NOT NULL AND role IN ('raw','image')
         GROUP BY asset_id HAVING COUNT(*) > 1) candidates
@@ -61,16 +61,15 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
   JOIN content_versions ov ON ov.version_id=o.current_version_id
   WHERE a.display_override_file_id IS NULL AND f.role IN ('raw','image')
     AND other.role IN ('raw','image')
-    AND ((n.trashed_at IS NOT NULL AND o.trashed_at IS NULL)
-      OR ((n.trashed_at IS NULL) = (o.trashed_at IS NULL)
-        AND NOT EXISTS (SELECT 1 FROM photo_library_settings WHERE singleton=1 AND preference='image')))
+    AND (o.trashed_at IS NULL OR NOT EXISTS (
+        SELECT 1 FROM photo_files m JOIN nodes mn ON mn.id=m.node_id
+        WHERE m.asset_id=a.asset_id AND m.role IN ('raw','image') AND mn.trashed_at IS NULL))
   ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
 		var id, mime, alternative string
-		var liveAlternative bool
-		if err := rows.Scan(&id, &mime, &alternative, &liveAlternative); err != nil {
+		if err := rows.Scan(&id, &mime, &alternative); err != nil {
 			return err
 		}
-		if (liveAlternative || !photoPreviewable(mime) && photoPreviewable(alternative)) && (len(ids) == 0 || ids[len(ids)-1] != id) {
+		if !photoPreviewable(mime) && photoPreviewable(alternative) && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil

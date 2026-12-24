@@ -38,10 +38,15 @@ func photoTrashFixture(t *testing.T, s *Store) (PhotoAsset, []Node) {
 	for _, name := range []string{"capture.raw", "capture.jpg", "capture.xmp"} {
 		dir, err := s.Mkdir(t.Context(), s.RootID(), name+"-folder")
 		require.NoError(t, err)
-		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, "application/octet-stream")
+		mime := "application/octet-stream"
+		if name == "capture.raw" {
+			mime = "image/x-canon-cr2"
+		}
+		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, mime)
 		require.NoError(t, err)
 		nodes = append(nodes, n)
 	}
+	detachEnrolledImage(t, s, nodes[0])
 	jpegAsset, err := s.PhotoAssetForNode(t.Context(), nodes[1].ID)
 	require.NoError(t, err)
 	_, err = s.DetachPhotoFile(t.Context(), jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
@@ -372,7 +377,6 @@ func TestPhotoTrashPageUsesLatestMemberTime(t *testing.T) {
 	asset, nodes := photoTrashFixture(t, s)
 	_, _, err := s.Trash(t.Context(), nodes[0].ID, UnconditionalRev)
 	require.NoError(t, err)
-	asset = mustAsset(t, s, asset.ID)
 	old := time.Now().UTC().Add(-48 * time.Hour).Format(timestampLayout)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=? WHERE id=?`, old, nodes[0].ID)
 	require.NoError(t, err)

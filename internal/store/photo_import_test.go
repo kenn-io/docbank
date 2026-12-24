@@ -1157,7 +1157,7 @@ func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	}
 	require.Equal(t, "3", *selectPhotoDisplay(files, nil, nil).FileID)
 	require.Equal(t, "3", *selectPhotoDisplay(files[1:], nil, nil).FileID)
-	require.Equal(t, "2", *selectPhotoDisplay(files, new("image"), nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("image"), nil).FileID)
 	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
 	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
 	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)

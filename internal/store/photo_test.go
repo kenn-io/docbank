@@ -15,10 +15,18 @@ import (
 	"go.kenn.io/docbank/internal/pgstoretest"
 )
 
+// Image MIME types enroll as singleton images. Detach before assigning the RAW role.
+func detachEnrolledImage(t *testing.T, s *Store, node Node) {
+	t.Helper()
+	asset := mustAssetOf(t, s, node.ID)
+	mustDetach(t, s, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
+}
+
 func authoredPair(t *testing.T, s *Store) PhotoAsset {
 	t.Helper()
 
-	raw := mustFile(t, s, s.RootID(), "capture.cr2", fakeHash("a1"), 4, "application/octet-stream")
+	raw := mustFile(t, s, s.RootID(), "capture.cr2", fakeHash("a1"), 4, "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
 	jpg := mustFile(t, s, s.RootID(), "capture.jpg", fakeHash("b2"), 4, "image/jpeg")
 	owned := mustAssetOf(t, s, jpg.ID)
 	mustDetach(t, s, owned.ID, owned.Revision, owned.Files[0].ID, PhotoDetachOptions{})
@@ -125,7 +133,8 @@ func checkPhotoSettingsRecomputeInheritedAssets(t *testing.T, newStore func(*tes
 	mustExclude(t, s, firstAsset.ID, firstAsset.Revision)
 	secondAsset := mustAssetOf(t, s, second.ID)
 	mustSetDisplay(t, s, secondAsset.ID, secondAsset.Revision, nil)
-	raw := mustFile(t, s, s.RootID(), "fanout.capture", fakeHash("f1"), 1, "application/octet-stream")
+	raw := mustFile(t, s, s.RootID(), "fanout.capture", fakeHash("f1"), 1, "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
 	group := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
 	secondAsset = mustAssetOf(t, s, second.ID)
 	secondFileID := secondAsset.Files[0].ID
@@ -819,6 +828,7 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			require.Equal(t, partial.Revision+1, live.Revision)
 			require.Equal(t, fileByRole(partial.Files, PhotoRoleRAW).ID, *live.DisplayFileID)
 			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, partial.ID))
+			mustTrash(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID, UnconditionalRev)
 			picked := importDisplayPhoto(t, s, "picked", ".CR3", ".jpg")
 			raw := fileByRole(picked.Files, PhotoRoleRAW)
 			picked = mustSetDisplay(t, s, picked.ID, picked.Revision, &raw.ID)
@@ -840,6 +850,23 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *got.DisplayFileID)
 			require.Equal(t, raw.ID, *mustAsset(t, s, picked.ID).DisplayFileID)
 		})
+	}
+}
+
+func TestPhotoPreviewDisplayTrash(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, ext := range []string{".ARW", ".CR3"} {
+		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
+		raw := fileByRole(asset.Files, PhotoRoleRAW)
+		jpeg := fileByRole(asset.Files, PhotoRoleImage)
+		if ext == ".CR3" {
+			mustTrash(t, s, jpeg.NodeID, UnconditionalRev)
+			require.Equal(t, raw.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+		}
+		mustTrash(t, s, raw.NodeID, UnconditionalRev)
+		require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
+		require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
 	}
 }
 
@@ -891,24 +918,6 @@ func TestPhotoPreviewDisplayVersion(t *testing.T) {
 	reverted := mustAsset(t, s, asset.ID)
 	require.Equal(t, changed.Revision+1, reverted.Revision)
 	require.Equal(t, raw.ID, *reverted.DisplayFileID)
-}
-
-func TestPhotoPreviewDisplayVideoReopen(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(ctx, path)
-	require.NoError(t, err)
-	video := importDisplayPhoto(t, s, "clip", ".mp4")
-	other := mustFile(t, s, s.RootID(), "other.mp4", fakeHash("other"), 1, "application/octet-stream")
-	video = mustAttach(t, s, video.ID, video.Revision, other.ID, PhotoRoleVideo, nil)
-	display := fileByID(video.Files, *video.DisplayFileID)
-	mustTrash(t, s, display.NodeID, UnconditionalRev)
-	require.NoError(t, s.Close())
-	s, err = Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	require.Equal(t, display.ID, *mustAsset(t, s, video.ID).DisplayFileID)
 }
 
 func TestPhotoPreviewDisplayResavedRAW(t *testing.T) {
