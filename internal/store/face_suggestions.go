@@ -192,32 +192,7 @@ func (s *Store) ReplaceFaceSuggestions(ctx context.Context, captured FaceMatchin
 		if signature != captured.Signature {
 			return ErrStaleRevision
 		}
-		ids, err := stringColumnTx(ctx, tx, "open unnamed faces", `SELECT face_id FROM person_candidate_faces WHERE candidate_id IN (
-			SELECT person_match_candidates.candidate_id FROM person_match_candidates
-			JOIN person_candidate_faces e ON e.candidate_id=person_match_candidates.candidate_id
-			JOIN photo_faces f ON f.face_id=e.face_id AND f.content_version_id=e.content_version_id
-			JOIN content_versions v ON v.version_id=f.content_version_id
-			JOIN photo_files pf ON pf.node_id=v.node_id
-			WHERE person_match_candidates.state='open' AND person_match_candidates.reason='face_match' AND person_match_candidates.suggested_person_id IS NULL AND `+personCandidateVisibleSQL+`
-			GROUP BY person_match_candidates.candidate_id HAVING COUNT(DISTINCT pf.asset_id)>=3
-		)`)
-		if err != nil {
-			return err
-		}
-		covered := stringSet(ids)
 		for _, c := range candidates {
-			if c.SuggestedPersonID == "" && len(covered) > 0 {
-				faces, err := decodeStoredCandidateEvidence(c.Evidence)
-				if err != nil {
-					return err
-				}
-				if !slices.ContainsFunc(faces, func(face PersonCandidateOccurrence) bool {
-					_, exists := covered[face.EvidenceID]
-					return !exists
-				}) {
-					continue
-				}
-			}
 			opened, retained, err := s.retainPersonCandidate(ctx, tx, c, false)
 			if errors.Is(err, ErrPersonRetired) || errors.Is(err, ErrNotFound) {
 				continue

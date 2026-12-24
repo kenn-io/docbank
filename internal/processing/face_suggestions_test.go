@@ -94,7 +94,7 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 		faces = append(faces, v.Face)
 	}
 	for _, size := range []int{49, 50, 51} {
-		mid := (size + 1) / 2
+		mid := size / 2
 		first, err := store.NewFaceCandidate(faces[:mid], "", "")
 		require.NoError(t, err)
 		last, err := store.NewFaceCandidate(faces[mid:size], "", "")
@@ -104,14 +104,28 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 		require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
 	}
 
-	for i := 26; i < len(vectors); i++ {
+	for i := 25; i < len(vectors); i++ {
 		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
 	}
-	first, err := store.NewFaceCandidate(faces[:26], "", "")
+	first, err := store.NewFaceCandidate(faces[:25], "", "")
 	require.NoError(t, err)
 	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
 	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
+}
+
+func TestFaceSuggestionBalancedUnnamedBlocks(t *testing.T) {
+	t.Parallel()
+	var vectors []faceVector
+	for i := range 97 {
+		vectors = append(vectors, suggestionVector(i+1, 1, 0))
+	}
+	cards, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Len(t, cards, 3)
+	require.EqualValues(t, 32, cards[0].OccurrenceCount)
+	require.EqualValues(t, 32, cards[1].OccurrenceCount)
+	require.EqualValues(t, 33, cards[2].OccurrenceCount)
 }
 
 func TestFaceSuggestionNamedBlocks(t *testing.T) {

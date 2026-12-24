@@ -533,31 +533,41 @@ func checkHiddenFaceCardCoverage(t *testing.T, newStore func(*testing.T) *Store)
 	require.Len(t, page[0].Faces, 3)
 }
 
-func TestFaceSuggestionsSkipRegroupedOpenFaces(t *testing.T) {
+func TestFaceSuggestionsRegroupAfterExclusions(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 	var faces []FaceSuggestionFace
+	var exclude []int64
 	for i := range 9 {
 		node := browsePhotoNode(t, s, strconv.Itoa(i)+".jpg", fakeHash("a1"), "image/jpeg")
+		if i%3 != 0 {
+			exclude = append(exclude, node.ID)
+		}
 		face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
 		require.NoError(t, err)
 		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
 	}
-	var original, regrouped []PersonMatchCandidate
-	for i := range 3 {
-		card, err := NewFaceCandidate(faces[3*i:3*i+3], "", "")
+	var original []PersonMatchCandidate
+	for group := range slices.Chunk(faces, 3) {
+		card, err := NewFaceCandidate(group, "", "")
 		require.NoError(t, err)
 		original = append(original, card)
-		card, err = NewFaceCandidate([]FaceSuggestionFace{faces[i], faces[i+3], faces[i+6]}, "", "")
-		require.NoError(t, err)
-		regrouped = append(regrouped, card)
 	}
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), original))
-	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), regrouped))
-	_, total, err := s.FaceCandidates(ctx, nil, 24, 0)
+	for _, id := range exclude {
+		asset, err := s.PhotoAssetForNode(ctx, id)
+		require.NoError(t, err)
+		_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
+		require.NoError(t, err)
+	}
+	card, err := NewFaceCandidate([]FaceSuggestionFace{faces[0], faces[3], faces[6]}, "", "")
 	require.NoError(t, err)
-	require.EqualValues(t, 3, total)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{card}))
+	page, _, err := s.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Len(t, page[0].Faces, 3)
 }
 
 func TestOpenUnnamedFaceCandidateKeepsTwoReviewablePhotos(t *testing.T) {
