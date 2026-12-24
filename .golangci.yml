@@ -256,9 +256,9 @@ linters:
         path: _test\.go
         text: "G204|G704|G306|G301|G302|G101|G117|G703|G122|G403|G115"
 
-      # G101: this package holds synthetic processing profiles for tests.
+      # G101: these packages hold synthetic processing profiles for tests.
       - linters: [gosec]
-        path: internal/modelruntimetest/
+        path: internal/(modelruntimetest|daemonservertest)/
         text: "G101"
 
       # gosec's taint rules (G7xx) fire nondeterministically between runs, so

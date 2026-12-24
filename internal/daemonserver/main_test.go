@@ -17,23 +17,30 @@ import (
 // starts the docbank executable.
 func TestMain(m *testing.M) {
 	pdfproduction.ShareCompiledCodeFromEnv()
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
-		case "internal-email-pdf-worker":
-			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-			defer cancel()
-			exitWorker(emailpdf.RunWorker(ctx, os.Args[2], os.Args[3], os.Args[4]))
-		case "internal-pdfstamp-worker":
-			exitWorker(pdfstamp.RunWorker(context.Background(), os.Stdin, os.Stdout))
+	if handled, err := runWorker(os.Args[1:]); handled {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			os.Exit(1)
 		}
+		os.Exit(0)
 	}
 	os.Exit(packagetest.RunShardsWithLockRegistry(m))
 }
 
-func exitWorker(err error) {
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+func runWorker(args []string) (handled bool, err error) {
+	if len(args) == 0 {
+		return false, nil
 	}
-	os.Exit(0)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	switch args[0] {
+	case "internal-email-pdf-worker":
+		if len(args) != 4 {
+			return true, fmt.Errorf("email PDF worker got %d arguments, want 3", len(args)-1)
+		}
+		return true, emailpdf.RunWorker(ctx, args[1], args[2], args[3])
+	case "internal-pdfstamp-worker":
+		return true, pdfstamp.RunWorker(context.WithoutCancel(ctx), os.Stdin, os.Stdout)
+	}
+	return false, nil
 }

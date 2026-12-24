@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
@@ -203,11 +204,10 @@ func WaitFor(t *testing.T, dir string) kitdaemon.RuntimeRecord {
 	require.NoError(t, err)
 	require.Len(t, recs, 1)
 	rec := recs[0]
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+rec.Address+"/health", nil)
+	client, err := runtime.NewAPIClient("http://"+rec.Address,
+		runtime.WithStdHTTPClient(&http.Client{Timeout: packagetest.DaemonStartTimeout}))
 	require.NoError(t, err)
-	resp, err := (&http.Client{Timeout: packagetest.DaemonStartTimeout}).Do(request)
+	_, err = apiclient.NewClient(client).Health(t.Context())
 	require.NoError(t, err)
-	_ = resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
 	return rec
 }
