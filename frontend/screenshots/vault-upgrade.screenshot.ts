@@ -57,6 +57,13 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     response.end("<!doctype html><h1>Sign in</h1>");
   });
+  // The open tab has to notice by itself: nothing here reloads it.
+  const finishUpgrade = async () => {
+    status = 200;
+    headers = {};
+    body = "<!doctype html><h1>Sign in</h1>";
+    await expect(signIn).toBeVisible();
+  };
   let server: Server | undefined;
   try {
     server = await serve(0, respond);
@@ -68,7 +75,9 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await expect(stopped).toBeVisible();
     const advice = page.getByRole("paragraph").filter({ visible: true });
     await expect(advice).toContainText("If the upgrade failed, the daemon logs may say why.");
-    await expect(advice).toContainText("If Docbank isn't running, run docbank web on the computer it runs on");
+    await expect(advice).toContainText(
+      "If Docbank isn't running, run docbank web on the computer it runs on",
+    );
 
     // A restarting container answers as an upgrade before it fails again.
     server = await serve(port, respond);
@@ -78,10 +87,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await expect(upgrading).toBeHidden();
 
     // A later upgrade that finishes still opens the app.
-    status = 200;
-    headers = {};
-    body = "<!doctype html><h1>Sign in</h1>";
-    await expect(signIn).toBeVisible();
+    await finishUpgrade();
     expect(new URL(page.url()).hash).toBe("#view=trash");
 
     const showUpgrading = async () => {
@@ -97,12 +103,14 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await showUpgrading();
     headers = { "Retry-After": "120", "Cache-Control": "max-age=120" };
     await expect(stopped).toBeVisible();
+    await finishUpgrade();
 
     // No response headers: the page has to give up on the request itself.
     await showUpgrading();
     hang = true;
     await expect(stopped).toBeVisible({ timeout: 20_000 });
     hang = false;
+    await finishUpgrade();
 
     // A sign-in proxy that refuses the check instead of redirecting it.
     for (const refusal of [401, 403]) {

@@ -41,6 +41,8 @@ const upgradingPage = `<!doctype html>
       background: #1d4ed8; color: #fafaf8; }
     h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
     p { margin: 0; color: #42454c; }
+    code { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 0.92em; }
     @media (hover: none) and (pointer: coarse) {
       body { font-size: 16px; }
       div { font-size: 17px; }
@@ -69,7 +71,7 @@ const upgradingPage = `<!doctype html>
     </section>
     <section hidden>
       <h1>Connection dropped during the upgrade</h1>
-      <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. Docbank opens here when it's ready.</p>
+      <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. Docbank opens here when it's&nbsp;ready.</p>
     </section>
   </main>
   <script>
