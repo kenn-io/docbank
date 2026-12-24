@@ -307,8 +307,10 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		}
 	}
 	// Message text is read as far as a mail program would read it. Attachments
-	// must decode exactly, so none is saved damaged or cut short.
-	readAsText := (mediaType == "text/plain" || mediaType == "text/html" || mediaType == "") && d.bodyEligible(partIndex)
+	// and parts with no usable type must decode exactly, so none is saved damaged
+	// or cut short.
+	bodyEligible := d.bodyEligible(partIndex)
+	readAsText := bodyEligible && (mediaType == "text/plain" || mediaType == "text/html")
 	encoding := transferEncodingName(transfer)
 	decodedReader, transferErr := transferDecodedReader(body, encoding)
 	if transferErr != nil && readAsText {
@@ -394,7 +396,7 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 	// bytes are not text.
 	if mediaType == "" {
 		mediaType = "application/octet-stream"
-		if readAsText && strings.HasPrefix(detected, "text/") {
+		if bodyEligible && strings.HasPrefix(detected, "text/") {
 			mediaType = "text/plain"
 			declared := mediaType
 			d.parts[partIndex].Media.Declared = &declared

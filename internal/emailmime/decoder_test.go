@@ -147,6 +147,13 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 	}
 }
 
+func TestDecodeKeepsNoDamagedPartWithoutAType(t *testing.T) {
+	result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\n\r\nwords\r\n--m\r\nContent-Type: image\r\nContent-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo!AAAA\r\n--m--\r\n")
+	part := result.Evidence.Inventory.Parts[2]
+	assert.Equal(t, document.EmailDecodeFailed, part.DecodeState)
+	assert.Nil(t, part.Payload)
+}
+
 func TestEnclosedAttachmentOwnsItsMessageBody(t *testing.T) {
 	result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nouter\r\n--m\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=forward.eml\r\n\r\nSubject: Forwarded\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<i>inner</i>\r\n--m--\r\n")
 	require.Len(t, result.Evidence.Inventory.Messages, 2)
