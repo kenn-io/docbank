@@ -216,37 +216,43 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 
 func TestPackageExportPreservesSuppliedText(t *testing.T) {
 	t.Parallel()
-	source, catalog := newPackageTestServer(t)
-	root := syntheticPackageRoot(t)
-	dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
-		"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
-		"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
-	volume := filepath.Join(root, "VOL001")
-	require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte(dat), 0o600))
-	const utf8Text = "café contract"
-	const windows1252Text = "caf\xe9"
-	require.NoError(t, os.WriteFile(filepath.Join(volume, "A.txt"), []byte(utf8Text), 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(windows1252Text), 0o600))
-	pkg, _ := importExportFixture(t, source, catalog, root, "dat-concordance-v1", nil)
-	for _, profile := range []string{"export-csv-natives-v1", "export-dat-opt-images-v1"} {
-		t.Run(profile, func(t *testing.T) {
-			var archive bytes.Buffer
-			_, err := processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
-				processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: profile}, &archive)
-			require.NoError(t, err)
-			extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
-			files, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
-			require.NoError(t, err)
-			require.Len(t, files, 2)
-			var texts []string
-			for _, file := range files {
-				content, err := os.ReadFile(file)
-				require.NoError(t, err)
-				texts = append(texts, string(content))
+	for _, tc := range []struct{ name, text string }{
+		{"utf8", "café contract"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, catalog := newPackageTestServer(t)
+			root := syntheticPackageRoot(t)
+			dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
+				"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
+				"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
+			volume := filepath.Join(root, "VOL001")
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte(dat), 0o600))
+			const windows1252Text = "caf\xe9"
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "A.txt"), []byte(tc.text), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(windows1252Text), 0o600))
+			pkg, _ := importExportFixture(t, source, catalog, root, "dat-concordance-v1", nil)
+			for _, profile := range []string{"export-csv-natives-v1", "export-dat-opt-images-v1"} {
+				t.Run(profile, func(t *testing.T) {
+					var archive bytes.Buffer
+					_, err := processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
+						processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: profile}, &archive)
+					require.NoError(t, err)
+					extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
+					files, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
+					require.NoError(t, err)
+					require.Len(t, files, 2)
+					var texts []string
+					for _, file := range files {
+						content, err := os.ReadFile(file)
+						require.NoError(t, err)
+						texts = append(texts, string(content))
+					}
+					require.ElementsMatch(t, []string{tc.text, windows1252Text}, texts)
+				})
 			}
-			require.ElementsMatch(t, []string{utf8Text, windows1252Text}, texts)
 		})
 	}
 }
