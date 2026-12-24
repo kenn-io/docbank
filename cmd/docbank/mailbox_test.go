@@ -264,7 +264,7 @@ func TestMailboxRepeatRefusesByEarlierJobState(t *testing.T) {
 		{state: "canceled"},
 	} {
 		t.Run(fmt.Sprintf("%s imported=%d", tc.state, tc.imported), func(t *testing.T) {
-			job := store.MailboxJob{MailboxJobRequest: store.MailboxJobRequest{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}}, State: tc.state, Imported: tc.imported}
+			job := store.MailboxJob{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}, State: tc.state, Imported: tc.imported}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if strings.HasSuffix(r.URL.Path, "/earlier") {
