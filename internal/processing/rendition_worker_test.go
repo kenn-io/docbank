@@ -2100,11 +2100,13 @@ func testUnfinishedDoclingTask(t *testing.T, profile docling.Profile, away time.
 			restart, polls = false, 0
 			time.Sleep(away)
 		}
+		started := time.Now()
 		require.True(t, mustRunRendition(t, worker))
 		// The bound counts from acceptance; an overdue task gets one more check.
 		assert.LessOrEqual(t, time.Since(accepted), max(10*time.Minute, away+2*time.Second))
-		if away == time.Hour {
+		if away == time.Hour || (profile.TotalTimeout > 0 && away >= profile.TotalTimeout) {
 			assert.Equal(t, 1, polls)
+			assert.LessOrEqual(t, time.Since(started), 2*time.Second)
 		}
 		assert.Equal(t, store.RenditionJobOperatorRequired, mustRenditionJob(t, fixture.catalog, job.ID).State)
 		assert.Equal(t, 1, uploads)
