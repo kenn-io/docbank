@@ -1978,7 +1978,7 @@ func (m Model) helpLines() []string {
 		"O              Inspect storage and backups",
 		"K              Browse load-file packages",
 		"P              Inspect processing and coverage",
-		"S              Find documents similar to selected file",
+		"S              Find similar documents in listed files",
 		"Esc/←/h        Return to the previous view",
 		"/              Search names and extracted text",
 		"Tab            Cycle the search mode",

@@ -2680,6 +2680,18 @@ func TestHelpRowsFitTheDialog(t *testing.T) {
 	}
 }
 
+func TestHelpSurvivesResizeAfterScrolling(t *testing.T) {
+	model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+	model, _ = updateModel(t, model, runeKey('?'))
+	model, _ = updateModel(t, model, key(tea.KeyEnd))
+	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 40})
+	assert.Zero(t, model.helpOffset)
+	screen := ansi.Strip(model.View().Content)
+	assert.Contains(t, screen, "Move through documents")
+	assert.Contains(t, screen, "Find similar documents in listed files")
+	assert.Contains(t, screen, "Press any key to close")
+}
+
 // newTestModel returns a model that has not loaded anything yet.
 func newTestModel(t *testing.T, backend Backend) Model {
 	t.Helper()
