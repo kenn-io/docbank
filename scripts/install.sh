@@ -183,6 +183,7 @@ configure_path() {
 resolve_install_dir() {
     install_dir="${DOCBANK_INSTALL_DIR:-}"
     if [ -z "$install_dir" ]; then
+        [ -n "$HOME" ] || fail "Set HOME or DOCBANK_INSTALL_DIR to choose an install directory."
         install_dir="$HOME/.local/bin"
     fi
     case "$install_dir" in /*) ;; *) install_dir="$PWD/$install_dir" ;; esac
