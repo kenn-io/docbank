@@ -967,7 +967,7 @@ func testBrowserPhotoRecovery(t *testing.T, allPresent bool) {
 		plan["recovering"], plan["files"] = true, files[:1]
 		require.NoError(t, wsjson.Write(t.Context(), conn, plan))
 		require.Equal(t, []int{0}, readPhotoResponse(t, conn).Present)
-		require.NotContains(t, getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports"), "import")
+		require.Contains(t, getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports"), "import")
 		return
 	}
 

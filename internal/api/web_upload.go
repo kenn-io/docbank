@@ -1024,7 +1024,8 @@ func handleWebPhotoPlan(
 	for _, group := range present {
 		photoImport.done[group] = true
 	}
-	if len(present) > 0 && len(present) == len(groups) {
+	// Without a checkpoint, another selection may include only part of the original import.
+	if begin.Checkpointed && len(present) > 0 && len(present) == len(groups) {
 		photoImport.finish(ctx, d)
 	}
 	err := wsjson.Write(ctx, conn, webUploadMessage{
