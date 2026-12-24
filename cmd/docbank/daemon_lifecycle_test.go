@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
 )
 
@@ -344,10 +345,10 @@ func TestDaemonStatusIdleReasons(t *testing.T) {
 func TestDaemonLifetimeTransitions(t *testing.T) {
 	root, run := daemonLifetimeCLI(t)
 	run("search", "missing")
-	automaticPID := waitForDaemon(t, root).PID
+	automaticPID := daemonservertest.WaitFor(t, root).PID
 	var status map[string]any
 	assert.Contains(t, run("daemon", "start"), "Run docbank daemon restart to keep it running.")
-	assert.Equal(t, automaticPID, waitForDaemon(t, root).PID)
+	assert.Equal(t, automaticPID, daemonservertest.WaitFor(t, root).PID)
 	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, false, status["explicit_start"])
 	assert.Equal(t, "30m0s", status["idle_timeout"])
@@ -363,7 +364,7 @@ func TestDaemonLifetimeTransitions(t *testing.T) {
 	assert.Equal(t, true, status["explicit_start"])
 	assert.Equal(t, "0s", status["idle_timeout"])
 
-	legacy := waitForDaemon(t, root)
+	legacy := daemonservertest.WaitFor(t, root)
 	delete(legacy.Metadata, daemonconn.MetaExplicitStart)
 	delete(legacy.Metadata, daemonconn.MetaIdleTimeout)
 	_, err := daemonconn.RuntimeStore(root).Write(legacy)
@@ -485,6 +486,6 @@ func TestDaemonStatusFolderWatch(t *testing.T) {
 	cfg := fmt.Sprintf("[[watch]]\nname = 'inbox'\nsource = %q\ndestination = '/inbox'\n", t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
 	run("search", "missing")
-	assert.Equal(t, "folder watches", waitForDaemon(t, root).Metadata[daemonconn.MetaIdleReason])
+	assert.Equal(t, "folder watches", daemonservertest.WaitFor(t, root).Metadata[daemonconn.MetaIdleReason])
 	assert.Contains(t, run("daemon", "status"), "Stays running for folder watches")
 }

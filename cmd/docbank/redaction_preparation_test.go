@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
 )
@@ -144,8 +145,8 @@ func downloadRedactionSource(t *testing.T, original []byte) ([]byte, document.Pa
 	t.Helper()
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
-	stop := startServe(t)
-	waitForDaemon(t, vault)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
 	input := filepath.Join(t.TempDir(), "source.pdf")
 	require.NoError(t, os.WriteFile(input, original, 0o600))
 	mustCLI(t, "add", input, "--dest", "/inbox", "--json")

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
 
 const exportVersionOne = "0193a8f0-0000-7000-8000-000000000001"
@@ -33,9 +34,9 @@ func TestMissLogLabelSurvivesRestart(t *testing.T) {
 	}
 
 	configure(true)
-	stop := startServe(t)
+	stop := daemonservertest.Start(t)
 	mustCLI(t, "search", "synthetic absent question", "--mode", "lexical", "--json")
-	record := waitForDaemon(t, home)
+	record := daemonservertest.WaitFor(t, home)
 	connection := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	defer func() { _ = connection.Close() }()
 	_, err := connection.Search(t.Context(), "synthetic bare api question", 20)
@@ -49,7 +50,7 @@ func TestMissLogLabelSurvivesRestart(t *testing.T) {
 
 	// Recording off: the kept receipt and its label remain manageable.
 	configure(false)
-	stop = startServe(t)
+	stop = daemonservertest.Start(t)
 	defer stop()
 	mustCLI(t, "search", "second synthetic absent question", "--mode", "lexical", "--json")
 	reread := list()

@@ -14,6 +14,7 @@ import (
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/mcp"
+	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/report"
 )
 
@@ -47,7 +48,7 @@ func startWorkflowMCPServer(t *testing.T, server *mcp.Server) *familyMCP {
 		select {
 		case err := <-done:
 			require.ErrorIs(t, err, context.Canceled)
-		case <-time.After(daemonShutdownTimeout):
+		case <-time.After(packagetest.DaemonShutdownTimeout):
 			require.Fail(t, "MCP server did not shut down")
 		}
 	})

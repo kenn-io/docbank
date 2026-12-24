@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
@@ -57,8 +58,8 @@ func TestNativePDFRedactionCLI(t *testing.T) {
 	var config bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&config).Encode(map[string]any{"page_runtime": redactiontest.PageProfile(t)}))
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), config.Bytes(), 0600))
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	t.Run("review retained version", qualifyNativeRedactionCLI)
 	t.Run("pages spans and gaps", qualifyNativeRedactionPages)
 	t.Run("ordered gap", qualifyNativeRedactionOrderedGap)

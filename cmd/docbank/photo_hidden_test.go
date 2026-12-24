@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -132,7 +133,7 @@ func TestPhotoHiddenCLIUnhideBySelector(t *testing.T) {
 	_, err := runCLI(t, "photos", "assets", "hide", asset.ID)
 	require.ErrorIs(t, err, store.ErrHiddenNotConfigured)
 	require.EqualError(t, err, "error executing request: configure a hidden photos passcode first")
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	_, _, err = connection.PhotoHidden(t.Context(), "setup", "synthetic-passcode", "")
 	require.NoError(t, err)
 	unhide, _, err := rootCmd.Find([]string{"photos", "assets", "unhide"})
