@@ -70,7 +70,7 @@ const upgradingPage = `<!doctype html>
     </section>
     <section hidden>
       <h1>Docbank couldn't finish starting</h1>
-      <p>Docbank stopped. The daemon logs may say why. To try again, run <code>docbank web</code>.</p>
+      <p>Docbank stopped. The daemon logs may say why. To try again, run <code>docbank web</code> on the computer it runs on, or restart its server or container. If Docbank comes back at this address, it opens here.</p>
     </section>
   </main>
   <script>
