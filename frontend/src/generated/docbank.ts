@@ -10037,11 +10037,12 @@ export interface VersionPersonEdge {
   evidence_id: string;
   evidence_kind: string;
   external: FactExternal[];
+  first_sent_at?: string;
+  last_sent_at?: string;
   linked_contact: boolean;
   person_id: string;
   raw_label: string;
   role: string;
-  sent_at?: string;
 }
 
 export interface VersionUnresolvedName {

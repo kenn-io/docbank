@@ -62,8 +62,8 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 		edge := document.DocumentPersonEdgeV1{
 			PersonID: matches[0].PersonID, Role: claim.Role, ActorKey: claim.ActorKey,
 			EvidenceKind: claim.EvidenceKind, EvidenceID: claim.EvidenceID,
-			Confidence: confidence, Basis: basis, RawLabel: claim.DisplayLabel(), ClaimCount: 1,
-			FirstAxisKey: claim.AxisKey, LastAxisKey: claim.AxisKey,
+			Confidence: confidence, Basis: basis, RawLabel: claim.DisplayLabel(), ClaimCount: max(1, claim.ClaimCount),
+			FirstAxisKey: claim.AxisKey, LastAxisKey: max(claim.AxisKey, claim.LastAxisKey),
 			Sensitive: claim.Sensitive || claim.Role == "blind_copy",
 		}
 		out.Edges = append(out.Edges, edge)

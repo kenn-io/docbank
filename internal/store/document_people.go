@@ -41,6 +41,8 @@ type DocumentPeopleActor struct {
 	Role, ActorKey, DisplayName, Address string
 	EvidenceKind, EvidenceID, AxisKey    string
 	Sensitive                            bool
+	ClaimCount                           int    `json:",omitzero"`
+	LastAxisKey                          string `json:",omitzero"`
 }
 
 // DisplayLabel bounds the derived label while leaving the retained evidence intact.
@@ -324,6 +326,24 @@ func documentEventActorClaimsTx(ctx context.Context, tx *sql.Tx, generationID st
 	return claims, rows.Err()
 }
 
+func peopleBoundToUIDTx(ctx context.Context, tx *sql.Tx, system, archive, uid string) ([]Person, error) {
+	resolution, err := resolvePersonUIDTx(ctx, tx, system, archive, uid)
+	if errors.Is(err, errPersonUIDSuppressed) {
+		return []Person{{State: personStateRetired}}, nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	person, _, err := personByIDTx(ctx, tx, resolution.PersonID)
+	if err != nil {
+		return nil, err
+	}
+	return []Person{person}, nil
+}
+
 func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) ([]Person, error) {
 	if strings.HasPrefix(actorKey, "external_uid:") {
 		type externalTuple struct{ system, archive, uid, personID string }
@@ -355,23 +375,14 @@ func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) (
 		}
 		matches := []Person{}
 		for _, value := range tuples {
-			resolved, err := resolvePersonUIDTx(ctx, tx, value.system, value.archive, value.uid)
-			if errors.Is(err, ErrNotFound) {
-				// A retained unlinked tuple is an explicit suppression. Represent it
-				// as retired to prevent both publication and address fallback.
+			bound, err := peopleBoundToUIDTx(ctx, tx, value.system, value.archive, value.uid)
+			if err != nil {
+				return nil, err
+			}
+			if len(bound) == 0 || bound[0].State == personStateRetired {
 				return []Person{{PersonID: value.personID, State: personStateRetired}}, nil
 			}
-			if err != nil {
-				return nil, err
-			}
-			var person Person
-			err = tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1`, resolved.PersonID).
-				Scan(&person.PersonID, &person.DisplayName, &person.DisplayNameFolded, &person.Origin,
-					&person.State, &person.Revision, &person.CreatedAt, &person.UpdatedAt)
-			if err != nil {
-				return nil, err
-			}
-			matches = append(matches, person)
+			matches = append(matches, bound...)
 			if len(matches) == 2 {
 				break
 			}

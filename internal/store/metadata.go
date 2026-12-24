@@ -1661,14 +1661,19 @@ func validateMetadataTime(field, value string) error {
 }
 
 func validateProvenanceTime(value string) error {
+	_, err := parseProvenanceTime(value)
+	return err
+}
+
+func parseProvenanceTime(value string) (time.Time, error) {
 	parsed, err := time.Parse(time.RFC3339Nano, value)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrInvalidProvenanceTime, err)
+		return time.Time{}, fmt.Errorf("%w: %w", ErrInvalidProvenanceTime, err)
 	}
 	if value != parsed.UTC().Format(time.RFC3339Nano) {
-		return fmt.Errorf("%w: timestamp is not canonical UTC RFC3339Nano", ErrInvalidProvenanceTime)
+		return time.Time{}, fmt.Errorf("%w: timestamp is not canonical UTC RFC3339Nano", ErrInvalidProvenanceTime)
 	}
-	return nil
+	return parsed, nil
 }
 
 // validateMetadataState checks a storage mutation before its transaction commits.

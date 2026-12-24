@@ -453,11 +453,6 @@ func validatePersonMetadataState(ctx context.Context, q metadataQuerier, version
 			return fmt.Errorf("validating person metadata records: %w", err)
 		}
 	}
-	if version >= msgvaultSendersStorageSchemaVersion {
-		if err := validateMsgvaultSenderState(ctx, q); err != nil {
-			return err
-		}
-	}
 	// Receipts and candidate evidence describe past edits. Later merges, retirement,
 	// identity removal, or version deletion do not invalidate retained history.
 	checks := []struct {

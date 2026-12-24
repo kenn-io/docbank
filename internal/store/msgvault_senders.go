@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 )
@@ -51,14 +50,17 @@ var msgvaultSenderMetadata = newMetadataTable(metadataTable[metadataMsgvaultSend
 
 func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	a := DocumentPeopleActor{Role: "sender", EvidenceKind: "msgvault_sender", DisplayName: "Msgvault sender"}
-	// Keep provider identifiers, raw addresses and archive IDs out of evidence IDs.
-	a.EvidenceID = fmt.Sprintf("%x", sha256.Sum256([]byte(r.ArchiveID+":"+r.MessageRef)))
 	if r.SentAt != "" {
-		sent, err := time.Parse(time.RFC3339Nano, r.SentAt)
-		if err != nil || sent.Year() < 1 || sent.UTC().Format(time.RFC3339Nano) != r.SentAt {
+		sent, err := parseProvenanceTime(r.SentAt)
+		if err != nil || sent.Year() < 1 {
 			return a, ErrInvalidPerson
 		}
-		a.AxisKey = sent.UTC().Format("2006-01-02T15:04:05.000000000")
+		key, err := document.EventInstantUTCKey(sent)
+		if err != nil {
+			return a, ErrInvalidPerson
+		}
+		a.AxisKey = strings.TrimSuffix(key, "Z")
+		a.LastAxisKey = a.AxisKey
 	}
 	switch r.Kind {
 	case "vcard_uid":
@@ -85,10 +87,12 @@ func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	default:
 		return a, ErrInvalidPerson
 	}
+	a.EvidenceID = fmt.Sprintf("%x", sha256.Sum256([]byte(r.ArchiveID+":"+a.ActorKey)))
+	a.ClaimCount = 1
 	return a, nil
 }
 
-// MsgvaultSenderRevision checks an exact, live upload receipt. Without a sender
+// MsgvaultSenderRevision checks an live file version and hash. Without a sender
 // this is an authenticated probe; no message identity has to cross the wire
 // before the client knows the server supports this contract and owns the bytes.
 func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence, sender *MsgvaultSender) (int64, error) {
@@ -102,19 +106,17 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		run = s.withReadTx
 	}
 	err := run(ctx, func(tx *sql.Tx) error {
+		if sender == nil {
+			if err := requireLogicalMutationSupported(ctx, tx); err != nil {
+				return err
+			}
+		}
 		node, err := liveFileTx(ctx, tx, o.NodeID)
 		if err != nil {
 			return err
 		}
 		if node.CurrentVersionID != o.VersionID || node.BlobHash != o.BlobHash {
 			return ErrStaleRevision
-		}
-		uploaded, err := uploadVersionBoundTx(ctx, tx, o.NodeID, o.VersionID)
-		if err != nil {
-			return err
-		}
-		if !uploaded {
-			return ErrNotFound
 		}
 		var previous MsgvaultSender
 		err = tx.QueryRowContext(ctx, `SELECT sender_kind,sender_value,sent_at,revision FROM msgvault_senders
@@ -140,15 +142,6 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		}
 		if sender.Revision != rev {
 			return ErrStaleRevision
-		}
-		if rev == 0 {
-			var count int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM msgvault_senders WHERE content_version_id=$1`, o.VersionID).Scan(&count); err != nil {
-				return err
-			}
-			if count >= document.MaxPersonEdgesPerVersion {
-				return ErrInvalidPerson
-			}
 		}
 		result, err := tx.ExecContext(ctx, `INSERT INTO msgvault_senders(content_version_id,archive_id,message_ref,sent_at,sender_kind,sender_value,revision)
    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(content_version_id,archive_id,message_ref)
@@ -193,45 +186,39 @@ func (c msgvaultClaims) bindings(ctx context.Context, tx *sql.Tx, key string) ([
 	if !ok {
 		return peopleBoundToActorKeyTx(ctx, tx, key)
 	}
-	resolution, err := resolvePersonUIDTx(ctx, tx, "msgvault", r.ArchiveID, r.Value)
-	if errors.Is(err, errPersonUIDSuppressed) {
-		return []Person{{State: personStateRetired}}, nil
-	}
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	person, _, err := personByIDTx(ctx, tx, resolution.PersonID)
-	if err != nil {
-		return nil, err
-	}
-	return []Person{person}, nil
+	return peopleBoundToUIDTx(ctx, tx, "msgvault", r.ArchiveID, r.Value)
 }
 
 func msgvaultSenderClaimsTx(ctx context.Context, tx *sql.Tx, versionID string) (msgvaultClaims, error) {
 	claims := msgvaultClaims{uids: make(map[string]metadataMsgvaultSender)}
 
-	rows, err := tx.QueryContext(ctx, `SELECT archive_id,message_ref,sent_at,sender_kind,sender_value FROM msgvault_senders
- WHERE content_version_id=$1 AND sender_kind<>'withdrawn' ORDER BY archive_id,message_ref LIMIT $2`, versionID, document.MaxPersonEdgesPerVersion+1)
+	rows, err := tx.QueryContext(ctx, `SELECT archive_id,sent_at,sender_kind,sender_value FROM msgvault_senders
+ WHERE content_version_id=$1 AND sender_kind<>'withdrawn' ORDER BY archive_id,message_ref`, versionID)
 	if err != nil {
 		return claims, err
 	}
 	defer func() { _ = rows.Close() }()
 
+	byEvidence := make(map[string]int)
 	for rows.Next() {
-		if len(claims.actors) >= document.MaxPersonEdgesPerVersion {
-			return claims, ErrPeopleInputsTooLarge
-		}
 		var r metadataMsgvaultSender
-		if err := rows.Scan(&r.ArchiveID, &r.MessageRef, &r.SentAt, &r.Kind, &r.Value); err != nil {
+		if err := rows.Scan(&r.ArchiveID, &r.SentAt, &r.Kind, &r.Value); err != nil {
 			return claims, err
 		}
 		actor, err := r.actor()
 		if err != nil {
 			return claims, err
 		}
+		if i, ok := byEvidence[actor.EvidenceID]; ok {
+			previous := &claims.actors[i]
+			previous.ClaimCount++
+			if actor.AxisKey != "" && (previous.AxisKey == "" || actor.AxisKey < previous.AxisKey) {
+				previous.AxisKey = actor.AxisKey
+			}
+			previous.LastAxisKey = max(previous.LastAxisKey, actor.AxisKey)
+			continue
+		}
+		byEvidence[actor.EvidenceID] = len(claims.actors)
 		claims.actors = append(claims.actors, actor)
 		if r.Kind == "vcard_uid" {
 			claims.uids[actor.ActorKey] = r
@@ -247,24 +234,6 @@ func requireNoMsgvaultSenders(ctx context.Context, q metadataQuerier) error {
 	}
 	if present {
 		return fmt.Errorf("mirrored sender claims cannot coexist with audit authority: %w", ErrAuditMutationUnsupported)
-	}
-	return nil
-}
-
-// Restores must enforce the same provenance and cardinality as live writes.
-// Keep historical versions valid after the node advances or moves to trash.
-func validateMsgvaultSenderState(ctx context.Context, q metadataQuerier) error {
-	var bad bool
-	err := q.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT 1 FROM msgvault_senders s WHERE NOT EXISTS (
- SELECT 1 FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
- JOIN ingests i ON i.id=p.ingest_id WHERE b.content_version_id=s.content_version_id AND i.source_kind='upload')
- UNION ALL SELECT 1 FROM msgvault_senders GROUP BY content_version_id HAVING count(*)>$1)`, document.MaxPersonEdgesPerVersion).Scan(&bad)
-	if err != nil {
-		return err
-	}
-	if bad {
-		return ErrInvalidPerson
 	}
 	return nil
 }

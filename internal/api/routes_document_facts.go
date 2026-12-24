@@ -79,6 +79,14 @@ func versionDatesAPI(f store.DocumentDateFacts, disclosure string) VersionDates 
 	return out
 }
 
+func senderTime(axis string) string {
+	sent, err := time.Parse(time.RFC3339Nano, axis+"Z")
+	if err != nil {
+		return ""
+	}
+	return sent.Format(time.RFC3339Nano)
+}
+
 func versionPeopleAPI(f store.DocumentPeopleFacts, safe bool) VersionPeople {
 	out := VersionPeople{ContentVersionID: f.Version.ID, State: f.State, Edges: []VersionPersonEdge{}, Assertions: []VersionPersonAssertion{}, Unresolved: []VersionUnresolvedName{}}
 	for _, e := range f.Edges {
@@ -93,9 +101,8 @@ func versionPeopleAPI(f store.DocumentPeopleFacts, safe bool) VersionPeople {
 		}
 		edge := VersionPersonEdge{PersonID: e.PersonID, DisplayName: name, Role: e.Role, Basis: e.Basis, Confidence: e.Confidence, EvidenceKind: e.EvidenceKind, EvidenceID: e.EvidenceID, RawLabel: e.RawLabel, ClaimCount: e.ClaimCount, External: []FactExternal{}}
 		if !safe && e.EvidenceKind == "msgvault_sender" && e.FirstAxisKey != "" {
-			if sent, err := time.Parse("2006-01-02T15:04:05.000000000", e.FirstAxisKey); err == nil {
-				edge.SentAt = sent.UTC().Format(time.RFC3339Nano)
-			}
+			edge.FirstSentAt = senderTime(e.FirstAxisKey)
+			edge.LastSentAt = senderTime(e.LastAxisKey)
 		}
 		if !safe || e.EvidenceKind != "msgvault_sender" {
 			for _, x := range p.External {

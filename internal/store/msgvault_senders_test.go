@@ -42,7 +42,7 @@ func checkMsgvaultSender(t *testing.T, s *Store) {
 	other := o
 	other.NodeID, other.VersionID = ordinary.ID, ordinary.CurrentVersionID
 	_, err = s.MsgvaultSenderRevision(ctx, other, &sender)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.NoError(t, err)
 	sender.Kind, sender.Value = "vcard_uid", "curated-sender"
 	_, err = s.MsgvaultSenderRevision(ctx, o, &sender)
 	require.ErrorIs(t, err, ErrStaleRevision)
@@ -130,6 +130,8 @@ func TestMsgvaultSenderAuditRejected(t *testing.T) {
 	t.Parallel()
 	s, _, node := newAuditedTagStore(t)
 	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
-	_, err := s.MsgvaultSenderRevision(t.Context(), o, &MsgvaultSender{Kind: "email", Value: "sender@example.test"})
+	_, err := s.MsgvaultSenderRevision(t.Context(), o, nil)
+	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
+	_, err = s.MsgvaultSenderRevision(t.Context(), o, &MsgvaultSender{Kind: "email", Value: "sender@example.test"})
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 }

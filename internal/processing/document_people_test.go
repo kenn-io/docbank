@@ -261,3 +261,39 @@ func TestResolveDocumentPeoplePublicationRejectsOversizedInputs(t *testing.T) {
 	})
 	require.ErrorIs(t, err, store.ErrPeopleInputsTooLarge)
 }
+
+func TestRebuildDocumentPeopleCountsMirroredMessages(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	catalog := openDocumentEventTestStore(t)
+	file, err := catalog.CreateFile(ctx, catalog.RootID(), "shared.txt", testDigest("shared"), 8, "text/plain")
+	require.NoError(t, err)
+	sender, err := catalog.CreatePerson(ctx, "Synthetic sender", "operator")
+	require.NoError(t, err)
+	_, err = catalog.AddPersonIdentity(ctx, sender.PersonID, sender.Revision, store.PersonIdentity{Kind: "email", ValueDisplay: "sender@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "synthetic", Confidence: "operator_asserted"})
+	require.NoError(t, err)
+	author, err := catalog.CreatePerson(ctx, "Synthetic author", "operator")
+	require.NoError(t, err)
+	_, err = catalog.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: file.CurrentVersionID, PersonID: author.PersonID, Role: "author", Action: "assert", Revision: 1})
+	require.NoError(t, err)
+	o := store.MsgvaultOccurrence{NodeID: file.ID, VersionID: file.CurrentVersionID, BlobHash: file.BlobHash, ArchiveID: testDigest("archive")}
+	claim := store.MsgvaultSender{Kind: "email", Value: "sender@example.test"}
+	for i := range document.MaxPersonEdgesPerVersion + 1 {
+		o.MessageRef = fmt.Sprintf("%064x", i)
+		_, err = catalog.MsgvaultSenderRevision(ctx, o, &claim)
+		require.NoError(t, err)
+	}
+	require.NoError(t, RebuildDocumentEvents(ctx, catalog))
+	before := catalog.WriteRevision()
+	require.NoError(t, RebuildDocumentPeople(ctx, catalog))
+	require.Equal(t, before+1, catalog.WriteRevision(), "publish the page without a per-file retry")
+	edges, head, err := catalog.DocumentPeopleForVersion(ctx, o.VersionID)
+	require.NoError(t, err)
+	require.Equal(t, "published", head.State)
+	require.Len(t, edges, 2)
+	counts := map[string]int{}
+	for _, edge := range edges {
+		counts[edge.PersonID] = edge.ClaimCount
+	}
+	require.Equal(t, map[string]int{sender.PersonID: document.MaxPersonEdgesPerVersion + 1, author.PersonID: 1}, counts)
+}

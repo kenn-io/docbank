@@ -23990,6 +23990,10 @@ components:
           items:
             $ref: "#/components/schemas/FactExternal"
           type: array
+        first_sent_at:
+          type: string
+        last_sent_at:
+          type: string
         linked_contact:
           type: boolean
         person_id:
@@ -23997,8 +24001,6 @@ components:
         raw_label:
           type: string
         role:
-          type: string
-        sent_at:
           type: string
       required:
         - person_id

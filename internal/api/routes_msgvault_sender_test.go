@@ -16,6 +16,24 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func sendMsgvaultSender(t *testing.T, url string, req api.MsgvaultSenderRequest, headers map[string]string, status int) int64 {
+	t.Helper()
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	response, payload := rawJSONRequest(t, url, http.MethodPost, "/api/v1/people/msgvault-sender", headers, string(body))
+	require.Equal(t, status, response.StatusCode, payload)
+	if status != http.StatusOK {
+		return -1
+	}
+	var receipt api.MsgvaultSenderReceipt
+	require.NoError(t, json.Unmarshal([]byte(payload), &receipt))
+	require.Equal(t, "msgvault-sender/v1", receipt.Protocol)
+	require.Equal(t, req.MessageRef, receipt.MessageRef)
+	require.Equal(t, req.VersionID, receipt.VersionID)
+	require.NotContains(t, payload, req.ArchiveID)
+	return receipt.Revision
+}
+
 func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -36,26 +54,9 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	params := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: version, BlobHash: upload.Node.BlobHash,
 		ArchiveID: archive, MessageRef: strings.Repeat("b", 64)}
 	master := map[string]string{"X-Api-Key": testAPIKey}
-	send := func(req api.MsgvaultSenderRequest, headers map[string]string, status int) int64 {
-		t.Helper()
-		body, err := json.Marshal(req)
-		require.NoError(t, err)
-		response, payload := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", headers, string(body))
-		require.Equal(t, status, response.StatusCode, payload)
-		if status != http.StatusOK {
-			return -1
-		}
-		var receipt api.MsgvaultSenderReceipt
-		require.NoError(t, json.Unmarshal([]byte(payload), &receipt))
-		require.Equal(t, "msgvault-sender/v1", receipt.Protocol)
-		require.Equal(t, req.MessageRef, receipt.MessageRef)
-		require.Equal(t, version, receipt.VersionID)
-		require.NotContains(t, payload, archive)
-		return receipt.Revision
-	}
-	send(params, nil, http.StatusUnauthorized)
-	send(params, map[string]string{api.WebSessionHeader: issueWebSession(t, ts)}, http.StatusForbidden)
-	require.Zero(t, send(params, master, http.StatusOK))
+	sendMsgvaultSender(t, ts.URL, params, nil, http.StatusUnauthorized)
+	sendMsgvaultSender(t, ts.URL, params, map[string]string{api.WebSessionHeader: issueWebSession(t, ts)}, http.StatusForbidden)
+	require.Zero(t, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, store.DocumentEventsDeriverFingerprint))
 	targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
 	require.NoError(t, err)
@@ -71,8 +72,8 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
 	params.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test", SentAt: "2026-01-02T03:04:05Z"}
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	facts := func() api.VersionPeople {
 		t.Helper()
 		require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
@@ -109,7 +110,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	old, err := s.PrepareDocumentPeopleInputs(ctx, version)
 	require.NoError(t, err)
 	params.Sender = &api.MsgvaultSender{Kind: "vcard_uid", Value: "vendor-uid", SentAt: "2026-01-03T03:04:05Z", Revision: 1}
-	require.EqualValues(t, 2, send(params, master, http.StatusOK))
+	require.EqualValues(t, 2, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	require.ErrorIs(t, s.MarkDocumentPeopleFailed(ctx, old, "derivation_failed"), store.ErrPeopleInputsChanged)
 	require.Len(t, facts().Edges, 1)
 	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
@@ -117,11 +118,12 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 
 	params.MessageRef = strings.Repeat("c", 64)
 	params.Sender.Revision = 0
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	params.Sender.SentAt = "2026-01-04T03:04:05.123Z"
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	people = facts()
 	require.Empty(t, people.Unresolved)
-	require.Len(t, people.Edges, 2)
-	require.NotEqual(t, people.Edges[0].EvidenceID, people.Edges[1].EvidenceID)
+	require.Len(t, people.Edges, 1)
+	require.Equal(t, 2, people.Edges[0].ClaimCount)
 	for _, edge := range people.Edges {
 		require.Equal(t, "archive_asserted", edge.Basis)
 		require.Equal(t, "sender", edge.Role)
@@ -129,6 +131,8 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	}
 	_, body = get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
 	require.Contains(t, body, "vendor-uid")
+	require.Contains(t, body, `"first_sent_at":"2026-01-03T03:04:05Z"`)
+	require.Contains(t, body, `"last_sent_at":"2026-01-04T03:04:05.123Z"`)
 	search := func(name string) int {
 		t.Helper()
 		query, err := json.Marshal(map[string]any{"query": map[string]string{"syntax": "advanced", "text": `from:"` + name + `"`}})
@@ -144,12 +148,12 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	// A second message still supports the sender until both are withdrawn.
 	withdraw := params
 	withdraw.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
-	require.EqualValues(t, 2, send(withdraw, master, http.StatusOK))
+	require.EqualValues(t, 2, sendMsgvaultSender(t, ts.URL, withdraw, master, http.StatusOK))
 	require.Len(t, facts().Edges, 1)
 	require.Equal(t, 1, search("Synthetic Vendor"))
 	withdraw.MessageRef = strings.Repeat("b", 64)
 	withdraw.Sender.Revision = 2
-	require.EqualValues(t, 3, send(withdraw, master, http.StatusOK))
+	require.EqualValues(t, 3, sendMsgvaultSender(t, ts.URL, withdraw, master, http.StatusOK))
 	people = facts()
 	require.Empty(t, people.Edges)
 	require.Empty(t, people.Unresolved)
@@ -165,15 +169,15 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	secondOccurrence := params
 	secondOccurrence.MessageRef = strings.Repeat("f", 64)
 	secondOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "second@example.test"}
-	require.EqualValues(t, 1, send(firstOccurrence, master, http.StatusOK))
-	require.EqualValues(t, 1, send(secondOccurrence, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, firstOccurrence, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, secondOccurrence, master, http.StatusOK))
 	photoPeople := facts()
 	require.Len(t, photoPeople.Edges, 2)
 	require.ElementsMatch(t, []string{p.PersonID, second.PersonID}, []string{photoPeople.Edges[0].PersonID, photoPeople.Edges[1].PersonID})
 	require.Equal(t, 1, search("Synthetic Vendor"))
 	require.Equal(t, 1, search("Synthetic Second"))
 	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 1}
-	require.EqualValues(t, 2, send(firstOccurrence, master, http.StatusOK))
+	require.EqualValues(t, 2, sendMsgvaultSender(t, ts.URL, firstOccurrence, master, http.StatusOK))
 	require.Len(t, facts().Edges, 1)
 	require.Zero(t, search("Synthetic Vendor"))
 	require.Equal(t, 1, search("Synthetic Second"))
@@ -181,7 +185,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	_, err = s.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: version, PersonID: p.PersonID, Role: "sender", Action: "suppress", Revision: 1})
 	require.NoError(t, err)
 	params.MessageRef = strings.Repeat("d", 64)
-	require.EqualValues(t, 1, send(params, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	people = facts()
 	require.Len(t, people.Edges, 1)
 	require.Len(t, people.Assertions, 1)
@@ -201,28 +205,16 @@ func TestMsgvaultSenderWithdrawBeforeArrival(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &upload))
 	request := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: upload.Node.CurrentVersionID, BlobHash: upload.Node.BlobHash,
 		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64)}
-	send := func(status int) int64 {
-		t.Helper()
-		payload, err := json.Marshal(request)
-		require.NoError(t, err)
-		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", map[string]string{"X-Api-Key": testAPIKey}, string(payload))
-		require.Equal(t, status, r.StatusCode, b)
-		if status != http.StatusOK {
-			return -1
-		}
-		var receipt api.MsgvaultSenderReceipt
-		require.NoError(t, json.Unmarshal([]byte(b), &receipt))
-		return receipt.Revision
-	}
+	master := map[string]string{"X-Api-Key": testAPIKey}
 	request.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 0}
-	require.EqualValues(t, 1, send(http.StatusOK))
-	require.EqualValues(t, 1, send(http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, master, http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, master, http.StatusOK))
 	request.Sender = nil
-	require.EqualValues(t, 1, send(http.StatusOK))
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, master, http.StatusOK))
 	request.Sender = &api.MsgvaultSender{Kind: "email", Value: "sender@example.test", Revision: 0}
-	send(http.StatusPreconditionFailed)
+	sendMsgvaultSender(t, ts.URL, request, master, http.StatusPreconditionFailed)
 	request.Sender.Revision = 1
-	require.EqualValues(t, 2, send(http.StatusOK))
+	require.EqualValues(t, 2, sendMsgvaultSender(t, ts.URL, request, master, http.StatusOK))
 }
 
 func TestMsgvaultSenderOnSkippedUploadWithoutProvenance(t *testing.T) {
@@ -241,8 +233,5 @@ func TestMsgvaultSenderOnSkippedUploadWithoutProvenance(t *testing.T) {
 	require.Equal(t, node.ID, upload.Node.ID)
 	request := api.MsgvaultSenderRequest{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
 		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64), Sender: &api.MsgvaultSender{Kind: "email", Value: "sender@example.test"}}
-	payload, err := json.Marshal(request)
-	require.NoError(t, err)
-	r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender", map[string]string{"X-Api-Key": testAPIKey}, string(payload))
-	require.Equal(t, http.StatusOK, r.StatusCode, b)
+	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, map[string]string{"X-Api-Key": testAPIKey}, http.StatusOK))
 }

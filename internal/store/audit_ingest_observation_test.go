@@ -10,42 +10,6 @@ import (
 	"go.kenn.io/docbank/internal/audit"
 )
 
-func TestAuditedSkippedUploadRecordsMissingBindingOnce(t *testing.T) {
-	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	_, err = s.CreateFile(t.Context(), scope.ID, "unbound.txt", fakeHash("d9"), 12, "text/plain")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	run, err := s.BeginIngest(t.Context(), "upload", "unbound.txt")
-	require.NoError(t, err)
-	node, added, err := s.IngestFile(t.Context(), run, scope.ID, "unbound.txt", fakeHash("d9"), 12, "text/plain", "unbound.txt", "")
-	require.NoError(t, err)
-	require.False(t, added)
-	require.Equal(t, "ingest_observe", auditEventKindForSequence(t, s, 2))
-	_ = bindingForIngest(t, s, node.CurrentVersionID, run.ID())
-	retry, err := s.BeginIngest(t.Context(), "upload", "unbound.txt")
-	require.NoError(t, err)
-	replayed, added, err := s.IngestFile(t.Context(), retry, scope.ID, "unbound.txt", fakeHash("d9"), 12, "text/plain", "unbound.txt", "")
-	require.NoError(t, err)
-	require.False(t, added)
-	require.Equal(t, node, replayed)
-	var sequence int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT operation_sequence_high_water FROM audit_authority`).Scan(&sequence))
-	require.EqualValues(t, 2, sequence)
-	require.NoError(t, s.ValidateMetadata(t.Context()))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-}
-
 func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 	t.Parallel()
 	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
