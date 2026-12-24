@@ -236,12 +236,13 @@ for a given content-version and processing-profile pair.
 Workers store attempts, leases, and provider-operation state separately from
 completed builds. A resumable provider can keep polling a recorded operation
 without reopening source bytes. If a submission outcome is ambiguous, the
-worker resumes a known operation. Without one, a job is sent again only if the
-daemon stopped during the call and the job uses Docling, Mistral OCR,
-scanned-page or image reading, local text extraction, or a conversion worker.
-Other providers, and replies lost while the daemon stays up, require operator
-action before another upload. At startup, the daemon expires leases left by a
-killed daemon so these checks run at once. A late or stale worker cannot publish
+worker resumes a known operation, such as a saved Docling task. Without one,
+photo descriptions, PDF text extraction, and conversion-worker jobs run again
+when their claim expires. Docling, Mistral OCR, and scanned-page or image
+reading run again only if the daemon was killed, stopped, or restarted during
+the call; if their claim expires while it stays up, an operator must act before
+another upload, as for any other provider. At startup, the daemon expires
+leftover leases so these checks run at once. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 

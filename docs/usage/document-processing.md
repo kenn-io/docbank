@@ -939,10 +939,11 @@ Alternatively, configure a
 `processing plan` and `processing build` with consent. Neither profile runs
 automatically.
 
-If the daemon is killed while Docling, Mistral, Scanned PDFs, or an image reader
-is reading a file, the job starts again when the daemon restarts, without
-another build. Each such restart sends the file or its pages again, so a hosted
-service such as Mistral or hosted Docling may bill you each time.
+If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
+PDFs, or an image reader is reading a file, the job starts again when the daemon
+next starts. Each time, the file or its pages are sent again, so a hosted
+service may bill you again. A Docling job that already saved its task handle
+resumes instead.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
