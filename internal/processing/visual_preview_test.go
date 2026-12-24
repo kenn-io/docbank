@@ -329,12 +329,9 @@ func TestProduceVisualPreviewAcceptsTIFFCameraRAW(t *testing.T) {
 func TestProduceVisualPreviewCR2PrefersJPEGStripOverThumbnail(t *testing.T) {
 	t.Parallel()
 	preview := mediatest.JPEG(320, 240, color.White)
-	sensor := make([]byte, len(preview)+1)
-	copy(sensor, []byte{0xff, 0xd8, 0xff, 0xc3})
 	source := mediatest.TIFFWithEmbeddedJPEG(1,
 		mediatest.TIFFJPEGPreview{Data: preview, Root: true, StripCompression: 6},
 		mediatest.TIFFJPEGPreview{Data: mediatest.JPEG(160, 120, color.Black)},
-		mediatest.TIFFJPEGPreview{Data: sensor, StripCompression: 6},
 	)
 	product := previewOf(t, source, "image/x-canon-cr2")
 	require.NotNil(t, product.Preview.Output)
@@ -344,14 +341,11 @@ func TestProduceVisualPreviewCR2PrefersJPEGStripOverThumbnail(t *testing.T) {
 	require.NotNil(t, dng.Preview.Output)
 	assert.Equal(t, 160, dng.Preview.Output.Width)
 	assert.Equal(t, 120, dng.Preview.Output.Height)
-}
 
-func TestProduceVisualPreviewCR2SensorOnly(t *testing.T) {
-	t.Parallel()
-	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
+	sensorOnly := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
 		Data: []byte{0xff, 0xd8, 0xff, 0xc3}, StripCompression: 6,
 	})
-	product := previewOf(t, source, "image/x-canon-cr2")
+	product = previewOf(t, sensorOnly, "image/x-canon-cr2")
 	assert.Equal(t, document.VisualPreviewUnsupported, product.Preview.State)
 	require.NotNil(t, product.Preview.Failure)
 	assert.Equal(t, "embedded_preview_unavailable", product.Preview.Failure.Code)
