@@ -43,6 +43,11 @@ type Admission struct {
 
 // Scan checks one exact flat ODF byte sequence against its expected profile.
 func Scan(data []byte, expectedKind string, limits Limits) (Admission, error) {
+	return scan(data, expectedKind, limits, false)
+}
+
+func scan(data []byte, expectedKind string, limits Limits, allowExternal bool) (Admission, error) {
+	var needsReview bool
 	if int64(len(data)) <= 0 || int64(len(data)) > limits.MaxNormalizedBytes {
 		return Admission{}, errors.New("normalized ODF exceeds byte limit")
 	}
@@ -65,6 +70,9 @@ func Scan(data []byte, expectedKind string, limits Limits) (Admission, error) {
 		if errors.Is(err, io.EOF) {
 			if !rootSeen || !rootClosed || depth != 0 {
 				return Admission{}, errors.New("normalized ODF document root is invalid")
+			}
+			if needsReview && !allowExternal {
+				return Admission{}, ErrOfficeExternalReference
 			}
 			return Admission{Kind: expectedKind, Bytes: int64(len(data)), Elements: elements, Depth: maxDepth}, nil
 		}
@@ -118,7 +126,9 @@ func Scan(data []byte, expectedKind string, limits Limits) (Admission, error) {
 				if len(attr.Value) > maxXMLTokenBytes {
 					return Admission{}, errors.New("normalized ODF attribute exceeds limit")
 				}
-				if err := inspectAttribute(value, attr); err != nil {
+				if err := inspectAttribute(value, attr); errors.Is(err, ErrOfficeExternalReference) {
+					needsReview = true
+				} else if err != nil {
 					return Admission{}, err
 				}
 			}
@@ -243,19 +253,6 @@ func hasLibreOfficeStandardLibrary(attributes []xml.Attr) bool {
 	return seenName
 }
 
-func passiveOfficeAnchor(element xml.StartElement) bool {
-	if element.Name.Local != "a" || (element.Name.Space != "urn:oasis:names:tc:opendocument:xmlns:text:1.0" &&
-		element.Name.Space != "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0") {
-		return false
-	}
-	for _, attr := range element.Attr {
-		if attr.Name.Space == "http://www.w3.org/1999/xlink" && attr.Name.Local == "actuate" && attr.Value != "onRequest" {
-			return false
-		}
-	}
-	return true
-}
-
 func inspectAttribute(element xml.StartElement, attribute xml.Attr) error {
 	if attribute.Name.Space == "xmlns" || attribute.Name.Local == "xmlns" {
 		return nil
@@ -280,9 +277,13 @@ func inspectAttribute(element xml.StartElement, attribute xml.Attr) error {
 		}
 	}
 	if attribute.Name.Space == "http://www.w3.org/1999/xlink" && local == "href" {
-		if allowedInternalLink(attribute.Value) ||
-			(passiveOfficeAnchor(element) && formatdetect.OfficeHyperlinkTarget(attribute.Value)) {
+		if allowedInternalLink(attribute.Value) {
 			return nil
+		}
+		if passive, reviewable := formatdetect.ODFLink(element, attribute.Value); passive {
+			return nil
+		} else if reviewable {
+			return ErrOfficeExternalReference
 		}
 		return errors.New("normalized ODF contains an external or relative link")
 	}

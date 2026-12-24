@@ -10,6 +10,8 @@ import (
 )
 
 const (
+	wordNamespace             = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	strictWordNamespace       = "http://purl.oclc.org/ooxml/wordprocessingml/main"
 	packageRelationships      = "http://schemas.openxmlformats.org/package/2006/relationships"
 	officeRelationships       = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 	strictOfficeRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships"
@@ -48,9 +50,10 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		links[key] = link
 	}
 	if click {
-		// Excel often repeats the URL as the visible label.
+		// Excel and Word can repeat the URL as a label or tooltip.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
-			return attr.Name.Space == "" && (attr.Name.Local == "display" || attr.Name.Local == "tooltip")
+			return attr.Name.Space == "" && (attr.Name.Local == "display" || attr.Name.Local == "tooltip") ||
+				(element.Name.Space == wordNamespace || element.Name.Space == strictWordNamespace) && attr.Name.Space == element.Name.Space && attr.Name.Local == "tooltip"
 		})
 	}
 	return element.Attr
@@ -58,7 +61,8 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 
 func officeClick(element xml.StartElement) bool {
 	switch element.Name.Space {
-	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
+	case wordNamespace, strictWordNamespace,
+		"http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
 		return element.Name.Local == "hyperlink"
 	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main":
 		if element.Name.Local != "hlinkClick" {
@@ -112,4 +116,19 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	link.external = true
 	links[key] = link
 	return true
+}
+
+// Keep unrelated attributes (including XML Base) in the generic URI scan.
+func (container *zipContainer) inspectODFLinks(part string, element xml.StartElement) []xml.Attr {
+	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
+		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
+			return false
+		}
+		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
+		if reviewable && !referenceInArchive(attr.Value, part, container.archiveNames) {
+			container.odfReview = true
+			return true
+		}
+		return passive
+	})
 }

@@ -276,14 +276,29 @@ func TestDoclingDocumentRuntimeBounds(t *testing.T) {
 }
 
 func TestDaemonDoclingDocumentProcessing(t *testing.T) {
+	word := func(target string) []byte {
+		return doclingTestZIP(t, []doclingTestZIPEntry{
+			{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`},
+			{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:hyperlink r:id="rId1"><w:r><w:t>Report</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
+			{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" TargetMode="External" Target="` + target + `"/></Relationships>`},
+		})
+	}
+	odf := func(kind, body string) []byte {
+		return doclingTestZIP(t, []doclingTestZIPEntry{
+			{"mimetype", "application/vnd.oasis.opendocument." + kind},
+			{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+			{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body>` + body + `</office:body></office:document-content>`},
+		})
+	}
 	for _, test := range []struct {
-		name             string
-		filename         string
-		source           []byte
-		disclose         bool
-		failure          string
-		maxResponseBytes int64
-		maxUnits         int
+		name                 string
+		openDocument, review bool
+		filename             string
+		source               []byte
+		disclose             bool
+		failure              string
+		maxResponseBytes     int64
+		maxUnits             int
 	}{
 		{name: "filename withheld"},
 		{name: "plain text", filename: "report.txt", source: []byte("Synthetic source text\n")},
@@ -296,10 +311,11 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		{name: "PDF pages exceed max units", filename: "report.pdf", source: doclingTestPDFPages(2), disclose: true, maxUnits: 1, failure: "max-units"},
 		{name: "PPTX slides exceed max units", filename: "deck.pptx", source: doclingTestPPTX(t, 2), disclose: true, maxUnits: 1, failure: "max-units"},
 		{name: "XLSX sheets exceed max units", filename: "book.xlsx", source: doclingTestXLSX(t, 2), disclose: true, maxUnits: 1, failure: "max-units"},
-		{name: "DOCX is not inspectable", filename: "report.docx", source: doclingTestZIP(t, []doclingTestZIPEntry{
-			{name: "[Content_Types].xml", body: `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`},
-			{name: "word/document.xml", body: `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`},
-		}), failure: "unbounded"},
+		{name: "DOCX web link", filename: "report.docx", source: word("https://example.invalid/report")},
+		{name: "DOCX file link", filename: "report.docx", source: word("file:///example.docx"), review: true},
+		{name: "ODT needs capable deployment", filename: "report.odt", source: odf("text", `<office:text/>`), failure: "unsupported"},
+		{name: "ODT email", filename: "report.odt", openDocument: true, source: odf("text", `<office:text><text:p><text:a xlink:href="mailto:test@example.invalid">Report</text:a></text:p></office:text>`)},
+		{name: "ODS linked image", filename: "report.ods", openDocument: true, review: true, source: odf("spreadsheet", `<office:spreadsheet><table:table><table:table-row><table:table-cell><draw:frame><draw:image xlink:href="https://example.invalid/picture.png"/></draw:frame></table:table-cell></table:table-row></table:table></office:spreadsheet>`)},
 		{name: "redirect refused", failure: "redirect"},
 		{name: "missing secret", failure: "secret"},
 	} {
@@ -380,6 +396,12 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			t.Cleanup(provider.Close)
 			cfg, _ := doclingDocumentProcessingConfig(t, provider.URL)
 			p := cfg.RenditionProfiles["documents"]
+			if test.openDocument {
+				descriptor, err := docling.OpenDocumentDescriptor(document.RenditionTrustOperatorNetwork)
+				require.NoError(t, err)
+				p.DescriptorFingerprint = descriptor.Fingerprint
+				p.DisclosureFingerprint = docling.DocumentDisclosureFingerprint(descriptor, provider.URL, p.DeploymentFingerprint)
+			}
 			p.DiscloseFilename = test.disclose
 			if test.maxResponseBytes > 0 {
 				p.MaxResponseBytes = test.maxResponseBytes
@@ -416,10 +438,13 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			require.Equal(t, test.disclose, plan.Flow[0].DiscloseFilename)
 			require.Equal(t, p.DeploymentFingerprint, plan.Flow[0].RuntimeDisclosure.Deployment)
 			require.True(t, plan.ConsentRequired)
-			wantIneligible := map[string]string{"max-units": "semantic_units_exceeded", "unbounded": "unbounded_media_family"}[test.failure]
+			wantIneligible := map[string]string{"max-units": "semantic_units_exceeded", "unsupported": "unsupported_media_type"}[test.failure]
+			if test.review {
+				wantIneligible = "office_external_reference"
+			}
 			require.Equal(t, wantIneligible, plan.RenditionIneligibleReason)
 			require.Zero(t, requests.Load(), "ingest and planning must not call Docling")
-			_, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}, plan.ProfileFingerprint)
+			_, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, AllowOfficeExternalReferences: test.review}, plan.ProfileFingerprint)
 			require.Error(t, err)
 			require.Zero(t, requests.Load(), "no consent must prevent egress")
 			// StartProcessing returns after the run's terminal status.
@@ -428,7 +453,10 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 				require.ErrorContains(t, err, "422 rendition_source_ineligible")
 				require.Zero(t, requests.Load(), "local inspection must reject the document before provider egress")
 				require.Zero(t, redirects.Load(), "a rejected source must not follow provider redirects")
-				return
+				if !test.review {
+					return
+				}
+				job, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true, AllowOfficeExternalReferences: true}, plan.ProfileFingerprint)
 			}
 			wantState := "completed"
 			if test.failure != "" {

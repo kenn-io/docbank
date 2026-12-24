@@ -3083,6 +3083,10 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxCharacters := int64(1_000_000_000)
+	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
+		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
+	}
 	contract := profile.portable.Rendition.AdapterContract
 	quickTimeAudioTrack := contract == docling.ASRQuickTimeAdapterContract
 	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType,
@@ -3095,7 +3099,7 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: 1_000_000_000,
+		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,
@@ -3395,7 +3399,9 @@ func extensionForMediaType(value string) string {
 		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
 		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
 		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/epub+zip": ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+		"application/vnd.oasis.opendocument.text":                                 ".odt",
+		"application/epub+zip":                                                    ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
 	}[base]; extension != "" {

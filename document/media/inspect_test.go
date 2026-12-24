@@ -216,6 +216,66 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
 }
 
+func TestInspectWordHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	entries := []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+		{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		{"word/document.xml", `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><w:body><w:p><w:hyperlink r:id="r1" w:tooltip="https://example.invalid/"><w:r><w:t>Café</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
+	}
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "report.docx", mime)
+	record := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, record.Eligible, record.Reason)
+	require.EqualValues(t, 4, record.Measurements.Characters)
+	require.EqualValues(t, 1, record.Measurements.TextLines)
+	entries[2].body = strings.Replace(entries[2].body, "</w:p>", `<w:other r:link="r1"/></w:p>`, 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "report.docx", mime)
+	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	policy.AllowOfficeExternalReferences = true
+	policy.MaxCharacters = 3
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
+func TestInspectOpenDocumentLinks(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"web", `<text:a xlink:href="https://example.invalid/">Link</text:a>`, media.CapabilityReasonEligible},
+		{"shape", `<draw:a xlink:href="mailto:test@example.invalid" xlink:actuate="onRequest"/>`, media.CapabilityReasonEligible},
+		{"embedded", `<draw:image xlink:href="Pictures/local.png"/>`, media.CapabilityReasonEligible},
+		{"linked", `<draw:image xlink:href="logo.png"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"file", `<text:a xlink:href="file:///example.odt"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"automatic", `<text:a xlink:href="https://example.invalid" xlink:actuate="onLoad"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"base", `<text:a xml:base="https://example.invalid/" xlink:href="file:///example.odt"/>`, media.CapabilityReasonExternalReference},
+		{"other markup", `<other xlink:href="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{"repeated spaces", `<text:s text:c="500"/><draw:image xlink:href="logo.png"/>`, media.CapabilityReasonSemanticUnits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>` + tc.body + `</text:p></office:text></office:body></office:document-content>`},
+				{"Pictures/local.png", "synthetic image"},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			policy.MaxCharacters = 100
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			want := tc.reason
+			if want == media.CapabilityReasonOfficeExternalReference {
+				want = media.CapabilityReasonEligible
+			}
+			require.Equal(t, want, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
 func TestInspectRejectsEncryptedZIPEntry(t *testing.T) {
 	t.Parallel()
 	data := zipBytes(t, validPPTXEntries(zipEntry{name: "slides/one.xml", body: "safe"}))
