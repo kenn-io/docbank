@@ -1660,7 +1660,8 @@ func (m Model) renderHelp(background string) string {
 	for _, line := range lines {
 		width = max(width, min(lipgloss.Width(line), contentWidth))
 	}
-	lines[0] = m.styles.modalTitle.Render(lines[0])
+	// Padding added after the title style resets would lose the dialog background.
+	lines[0] = m.styles.modalTitle.Render(pad(lines[0], width))
 	if maximum > 0 {
 		position := fmt.Sprintf("↑/↓ %d-%d/%d · other keys close",
 			m.helpOffset+1, m.helpOffset+viewport, maximum+viewport)

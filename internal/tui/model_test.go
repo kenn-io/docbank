@@ -2569,6 +2569,7 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			model, _ = updateModel(t, model, runeKey('?'))
 			shown := func() string { return ansi.Strip(model.View().Content) }
 			top := shown()
+			assert.Regexp(t, "Keyboard shortcuts +\x1b\\[m", model.View().Content, "title padding keeps the dialog background")
 			border := func(screen string) string {
 				_, rest, _ := strings.Cut(screen, "╭")
 				edge, _, _ := strings.Cut(rest, "╮")
