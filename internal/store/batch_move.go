@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 )
@@ -138,6 +139,12 @@ func (s *Store) planBatchMove(
 		destinationPath, err := canonicalBatchMoveDestination(request.DestinationPath)
 		if err != nil {
 			return batchMovePlan{}, fmt.Errorf("batch move item %d: %w", index, err)
+		}
+		// A trailing slash reads as "into this folder", but a plan names each
+		// final path, so the folder's name would replace the file's own.
+		if !source.IsDir() && strings.HasSuffix(request.DestinationPath, "/") && path.Base(destinationPath) != source.Name {
+			return batchMovePlan{}, fmt.Errorf("batch move item %d: destination %q ends with \"/\"; add the file's name: %w",
+				index, request.DestinationPath, ErrInvalidBatchMove)
 		}
 		sources[source.ID] = source
 		plan.priorPaths[source.ID] = priorPath
@@ -305,11 +312,6 @@ func canonicalBatchMoveDestination(destination string) (string, error) {
 	}
 	if canonical == "/" {
 		return "", fmt.Errorf("destination %q: %w", destination, ErrIsRoot)
-	}
-	// A trailing slash reads as "into this folder", but a plan names each final
-	// path. Without this, the folder name would replace the file's own name.
-	if strings.HasSuffix(destination, "/") {
-		return "", fmt.Errorf("destination %q ends with \"/\"; add the item's new name: %w", destination, ErrInvalidBatchMove)
 	}
 	return canonical, nil
 }
