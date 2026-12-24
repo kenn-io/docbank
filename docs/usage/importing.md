@@ -144,6 +144,25 @@ Downloads default to a 100,000,000-byte limit, which you can adjust by setting
 response exceeds the cap, finishes incomplete, or returns any status other than
 HTTP 200, the command fails before import.
 
+Some servers compress a file for transfer and mark the response with a
+`Content-Encoding` header. Docbank decompresses gzip responses, so a
+`data.csv` sent this way is saved as readable CSV. `--max-bytes` caps
+both the compressed download and the saved file.
+
+If the filename shows that the file itself is compressed, Docbank saves it as
+sent:
+
+| `Content-Encoding` | Saved as sent when the filename ends in |
+|--------------------|-----------------------------------------|
+| `gzip` | `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`, `.emz`, `.wmz`, or `.vgz` |
+| `br` (Brotli) | `.br` |
+| `zstd` | `.zst` |
+
+Any other encoding fails before import, as does more than one layer of
+compression. For example, `data.csv` sent with `br` fails, while `data.csv.br`
+is saved unchanged. If a download fails this way, or because its gzip data is
+empty or damaged, download the file with another tool, then add the local copy.
+
 Docbank chooses the filename from a valid `Content-Disposition` filename first,
 then the final URL's decoded last path component, then the requested URL's, or
 `download`. Query strings stay out of filenames. If you repeat the exact
@@ -655,10 +674,25 @@ files, pruning versions, running GC, or rewriting existing packs. Portable
 provenance, every retained version, and its verified bytes.
 
 The watcher uses the exact destination name and does not add a collision
-suffix. If unrelated content already occupies that path or the previously
-mapped node is in trash, it stops with an error. Check `docbank jobs` for the
-named `watch:<name>` job and any terminal error, correct the problem, and
-restart the daemon. Successful additions, updates, and unchanged observations
-appear in the daemon log. See
+suffix.
+
+If you save a watched file while its document is in trash, the watcher skips
+that file and logs a warning with the document's `id:N`. After a daemon
+restart, it also warns about unchanged files whose documents are in trash.
+Other files keep syncing. To resume, run
+[`docbank document restore <id:N>`](../cli-reference.md#docbank-document-restore).
+If the document was trashed along with its folder, restore the folder instead,
+using the folder's `id:N` from `docbank trash list`.
+The watcher then imports the file's current content as a new version if it
+changed.
+If the watcher has already recreated the folder for new files, the restored
+folder is named `name (2)`, and its old files keep syncing there.
+If you empty the trash instead, the watcher can import a file that's still in
+the watched folder again as a new document.
+
+If unrelated content already occupies the destination, the watcher stops with
+an error. Check `docbank jobs` for the named `watch:<name>` job and any
+terminal error, correct the problem, and restart the daemon. Successful
+additions, updates, and unchanged observations appear in the daemon log. See
 [Configuration](../configuration.md#watched-inboxes) for the complete field
 contract.

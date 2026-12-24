@@ -112,16 +112,15 @@ func checkEmailDocumentsAtomicStaleDestinationAndExplicitReuse(t *testing.T, ope
 	checkRetentionMetadata(t, s)
 }
 
-// Mail programs often label a file application/octet-stream. Its child then
-// takes the detected type, so a viewer can open it; a specific declared type
-// stays as sent.
-func TestEmailDocumentsGenericDeclaredTypeUsesDetectedType(t *testing.T) {
+func TestEmailDocumentsAttachmentMediaTypes(t *testing.T) {
 	t.Parallel()
 	const pdf = "%PDF-1.4\nSynthetic attachment\n%%EOF\n"
 	const raw = "Content-Type: multipart/mixed; boundary=mixed\n\n" +
 		"--mixed\nContent-Type: text/plain\n\nSynthetic body\n" +
 		"--mixed\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename=generic.pdf\n\n" + pdf +
 		"--mixed\nContent-Type: text/csv\nContent-Disposition: attachment; filename=table.csv\n\n" + pdf +
+		"--mixed\nContent-Type: application/vnd.ms-excel\nContent-Disposition: attachment; filename=report.CSV\n\nitem,count\nsynthetic,2\n" +
+		"--mixed\nContent-Type: application/vnd.ms-excel\nContent-Disposition: attachment; filename=book.xls\n\nSynthetic workbook\n" +
 		"--mixed--\n"
 	s := newTestStore(t)
 	f := newEmailSourceFixture(t, s, "generic.eml", strings.ReplaceAll(raw, "\n", "\r\n"))
@@ -135,7 +134,12 @@ func TestEmailDocumentsGenericDeclaredTypeUsesDetectedType(t *testing.T) {
 		child := mustNode(t, s, rel.Child.NodeID)
 		media[rel.Filename] = child.MimeType
 	}
-	require.Equal(t, map[string]string{"generic.pdf": "application/pdf", "table.csv": "text/csv"}, media)
+	require.Equal(t, map[string]string{
+		"generic.pdf": "application/pdf",
+		"table.csv":   "text/csv",
+		"report.CSV":  "text/csv",
+		"book.xls":    "application/vnd.ms-excel",
+	}, media)
 }
 
 func TestEmailDocumentsEncryptedAncestry(t *testing.T) {

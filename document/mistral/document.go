@@ -15,7 +15,7 @@ func DocumentDescriptor(policy Policy, manifest CapabilityManifest) (document.Re
 		return document.RenditionDescriptor{}, err
 	}
 	return document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID: renditionProviderID, ContractVersion: document.RenditionProviderContractVersion,
+		ID: document.MistralOCRProviderID, ContractVersion: document.RenditionProviderContractVersion,
 		PolicyFingerprint: fingerprint, TrustBoundary: document.RenditionTrustHostedProvider,
 		SupportedFormats: []document.RenditionFormatCapability{{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile}},
 		ReturnsMarkdown:  true, ReturnsStructured: true,

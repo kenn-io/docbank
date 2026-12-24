@@ -8,7 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"go.kenn.io/kit/atomicfile"
 
 	"go.kenn.io/docbank/document"
 )
@@ -562,4 +566,48 @@ func photoPreviewGenerations(ctx context.Context, q metadataQuerier, versions []
 		result[generation.ContentVersionID][generation.RecipeFingerprint] = generation
 	}
 	return result, rows.Err()
+}
+
+const cr2RefreshFile = "cr2-preview-refresh"
+
+// RefreshCR2Previews drops all CR2 preview results once per vault because
+// thumbnail dimensions vary by camera. Restoring a vault resets its incarnation.
+func (s *Store) RefreshCR2Previews(ctx context.Context) error {
+	incarnation, err := s.CurrentProcessingIncarnation(ctx)
+	if err != nil {
+		return err
+	}
+	if refreshed, err := s.cr2RefreshMarked(incarnation.ID); err != nil || refreshed {
+		return err
+	}
+	postgres := s.postgresSchema != ""
+	stale := `content_version_id IN (SELECT v.version_id FROM content_versions v WHERE ` + mimeBaseSQL(postgres, "v.mime_type") + `='image/x-canon-cr2')`
+	versions := `SELECT content_version_id FROM visual_preview_generations WHERE ` + stale
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := invalidateVectorMembershipTx(ctx, tx, postgres, `SELECT vector_space_id FROM embedding_heads WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM photo_quality_signals WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail quality scores: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM photo_face_scans WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail face scans: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM visual_preview_generations WHERE `+stale); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail previews: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(filepath.Join(s.vaultDir, cr2RefreshFile), []byte(incarnation.ID))
+}
+
+func (s *Store) cr2RefreshMarked(incarnation string) (bool, error) {
+	marker, err := os.ReadFile(filepath.Join(s.vaultDir, cr2RefreshFile))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("reading CR2 refresh marker: %w", err)
+	}
+	return string(marker) == incarnation, nil
 }

@@ -380,6 +380,15 @@ The output contains the package's selected pages, and the stored page map keeps
 their original source-page numbers. A reserved number is never issued again,
 even if the export was abandoned.
 
+Reserving fails if a PDF in the package has annotations (such as clickable
+links, comments, or form fields), accessibility tags, or an existing watermark
+or stamp that Docbank detects. PDFs saved from Word or a browser often have
+links or tags. The error names the first PDF it finds and says why, and no
+numbers are used. In the package files, replace that PDF with a flattened,
+untagged, or unmarked copy, keep the same filename, and import the package
+again under a new package name. If other PDFs in the package have the same
+problem, replace them too before you import.
+
 ![A completed Bates export with its reserved labels and verified PDF](https://docbank.ai/assets/generated/web-bates-export.png)
 
 ## Find a retained PDF by number
@@ -934,6 +943,9 @@ archive and lists names, sizes and dates one page at a time. Select a file to
 preview eligible text, images or PDFs. Choose **Back to archive** to return
 to the list. Browsing leaves the vault unchanged.
 
+A date stored in the ZIP without a time zone appears as written. A date with a
+time zone appears in your browser's time zone.
+
 Once the preview verifies, copy the archive version ID, entry path and entry
 SHA-256 together to cite the file. The hash covers that file alone. You can
 also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
@@ -1208,6 +1220,9 @@ effect immediately.
   zone.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
+  When Docbank can't preview the preferred file, such as a CR3 or HEIC, the
+  photo shows another RAW or image it can preview, if it has one that isn't in
+  the trash.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
   **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**

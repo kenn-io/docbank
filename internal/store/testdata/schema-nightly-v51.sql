@@ -1537,6 +1537,8 @@ CREATE TABLE IF NOT EXISTS embedding_generation_inputs (
     UNIQUE (generation_id, input_order)
 );
 
+CREATE INDEX IF NOT EXISTS embedding_generation_inputs_checksum ON embedding_generation_inputs(rendered_checksum, input_order, generation_id);
+
 CREATE TABLE IF NOT EXISTS embedding_explicit_requests (
     generation_id TEXT NOT NULL REFERENCES embedding_input_generations(generation_id) ON DELETE CASCADE,
     binding_id    TEXT NOT NULL,

@@ -10,8 +10,8 @@ import (
 func TestExportProfilesAreClosedAndUseDeclaredDialects(t *testing.T) {
 	expected := []ExportProfile{
 		{ID: "export-dat-pdf-v1", DAT: "dat-concordance-v1", PageMap: "opt-standard-v1", RequiredRoles: []string{"produced_pdf"}, OptionalRoles: []string{"supplied_text", "rendition_text", "native"}},
-		{ID: "export-dat-opt-images-v1", DAT: "dat-concordance-v1", PageMap: "opt-standard-v1", RequiredRoles: []string{"page_image"}, OptionalRoles: []string{"rendition_text", "native"}},
-		{ID: "export-csv-natives-v1", DAT: "csv-rfc4180-v1", RequiredRoles: []string{"native"}, OptionalRoles: []string{"rendition_text"}},
+		{ID: "export-dat-opt-images-v1", DAT: "dat-concordance-v1", PageMap: "opt-standard-v1", RequiredRoles: []string{"page_image"}, OptionalRoles: []string{"supplied_text", "rendition_text", "native"}},
+		{ID: "export-csv-natives-v1", DAT: "csv-rfc4180-v1", RequiredRoles: []string{"native"}, OptionalRoles: []string{"supplied_text", "rendition_text"}},
 		{ID: "export-dat-lfp-images-v1", DAT: "dat-concordance-v1", PageMap: "lfp-ipro-v1", RequiredRoles: []string{"page_image"}, OptionalRoles: []string{"supplied_text", "native"}},
 	}
 	assert.Equal(t, expected, ExportProfiles())

@@ -157,6 +157,54 @@ func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
 	return node
 }
 
+func unreadablePhotoDirectory(t *testing.T, root string) string {
+	t.Helper()
+	blocked := filepath.Join(root, "lost+found")
+	require.NoError(t, os.Mkdir(blocked, 0o000))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("can read directories without permission")
+	}
+	return blocked
+}
+
+func TestPhotoImportUnreadableDirectory(t *testing.T) {
+	root := writeTree(t, map[string]string{"DCIM/a.jpg": "first", "other/b.jpg": "second"})
+	blocked := unreadablePhotoDirectory(t, root)
+
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), report.Receipt.Added)
+	assert.Equal(t, int64(1), report.Receipt.Failed)
+	require.Len(t, report.Errors, 1)
+	assert.Equal(t, blocked, report.Errors[0].Path)
+	require.ErrorIs(t, report.Errors[0].Err, os.ErrPermission)
+
+	_, err = ing.ImportPhotoDirectory(t.Context(), blocked, "/photos", PhotoImportOptions{})
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
+	root := t.TempDir()
+	blocked := unreadablePhotoDirectory(t, root)
+	photo := filepath.Join(root, "broken.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("jpeg"), 0o000))
+
+	ing := newTestIngester(t)
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+	require.NoError(t, err)
+	runner := PhotoImportRunner{Ingester: ing}
+	require.NoError(t, runner.Run(t.Context(), operation.ID))
+	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.StorageOperationFailed, finished.State)
+	assert.Contains(t, finished.Error, blocked+": ")
+	assert.Equal(t, 1, strings.Count(finished.Error, blocked), finished.Error)
+	assert.Contains(t, finished.Error, photo+": ")
+}
+
 func TestPhotoImportDiscovery(t *testing.T) {
 	root := t.TempDir()
 	keep := filepath.Join(root, "capture.JPG")
@@ -173,7 +221,8 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(linkTarget, link); err != nil {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
-	candidates, unsupported, err := discoverPhotoCandidatesChecked(root, t.Context().Err)
+	var report PhotoImportReport
+	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
 	require.Len(t, candidates, 3)
 	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
@@ -183,7 +232,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(root, rootLink); err != nil {
 		t.Skipf("root symbolic links unavailable: %v", err)
 	}
-	candidates, _, err = discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
+	candidates, _, err = report.discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
 	require.NoError(t, err)
 	assert.NotEmpty(t, candidates)
 }

@@ -392,6 +392,9 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 }
 
 func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	provider := newReaderServer(t, imageReaderKey, "unused")
 	var heldClock atomic.Int64
 	provider.onDown = func() { heldClock.CompareAndSwap(0, time.Now().UTC().UnixNano()) }
@@ -545,6 +548,9 @@ func advancePDFRetry(t *testing.T, delta time.Duration) {
 }
 
 func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	// Each job attempt makes up to three requests for the first page.
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
 	advancePDFRetry(t, 10*time.Second)
@@ -561,6 +567,9 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 }
 
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
 	advancePDFRetry(t, 10*time.Second)
 	advancePDFRetry(t, 10*time.Second)

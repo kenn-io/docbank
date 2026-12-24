@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/internal/blob"
@@ -79,9 +80,14 @@ func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup 
 	return groups
 }
 
+func (report *PhotoImportReport) addFailure(path string, err error) {
+	report.Receipt.Failed++
+	report.Errors = append(report.Errors, FileError{Path: path, Err: err})
+}
+
 // discoverPhotoCandidatesChecked returns the supported camera files under
 // root and how many other regular files it skipped.
-func discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {
+func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {
 	if root == "" {
 		return nil, 0, errors.New("photo import root is empty")
 	}
@@ -106,7 +112,11 @@ func discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImp
 			return err
 		}
 		if walkErr != nil {
-			return walkErr
+			if path == absRoot {
+				return walkErr
+			}
+			report.addFailure(path, errors.Unwrap(walkErr))
+			return fs.SkipDir
 		}
 		if entry.IsDir() {
 			return nil
@@ -281,7 +291,7 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 	if err := admit(); err != nil {
 		return report, err
 	}
-	candidates, unsupported, err := discoverPhotoCandidatesChecked(root, checkPreparation)
+	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, checkPreparation)
 	if err != nil {
 		return report, err
 	}
@@ -355,7 +365,6 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 			return report, err
 		}
 	}
-	report.Errors = make([]FileError, 0)
 	for index, group := range groups {
 		if err := admit(); err != nil {
 			return report, err
@@ -374,8 +383,7 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 			// A file that changed since the scan waits for the next run.
 			report.Receipt.Changed++
 		case groupErr != nil:
-			report.Receipt.Failed++
-			report.Errors = append(report.Errors, FileError{Path: group.Members[0].Path, Err: groupErr})
+			report.addFailure(group.Members[0].Path, groupErr)
 		case result.Ambiguity != nil:
 			report.Receipt.Ambiguous++
 			report.Receipt.Ambiguities = append(report.Receipt.Ambiguities, *result.Ambiguity)
@@ -576,7 +584,12 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 		state, failure = store.StorageOperationFailed, importErr.Error()
 	case len(report.Errors) > 0:
 		state = store.StorageOperationFailed
-		failure = fmt.Sprintf("%d photo groups failed; first %s: %v", len(report.Errors), report.Errors[0].Path, report.Errors[0].Err)
+		var message strings.Builder
+		fmt.Fprintf(&message, "photo import failures: %d", len(report.Errors))
+		for _, fileErr := range report.Errors {
+			fmt.Fprintf(&message, "; %s: %v", fileErr.Path, fileErr.Err)
+		}
+		failure = message.String()
 	}
 	encoded, err := json.Marshal(report.Receipt)
 	if err != nil {

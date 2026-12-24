@@ -187,8 +187,9 @@ file: the `--encoding` value, UTF-8, then Windows-1252. With a UTF-16
 value, a file that starts without NUL bytes is tried as UTF-8 first. With
 `--encoding windows-1252`, a UTF-8 file without a mark is read as Windows-1252.
 
-Paths in the load files can start with `.\` or `./`. Docbank refuses absolute
-paths, drive letters, `..`, and other dot segments.
+Paths in the load files can start with `.\` or `./`, or with a single `\` or `/`
+before the volume's name. Docbank refuses other absolute paths, drive
+letters, `..`, and other dot segments.
 
 In a `--map` file, a date column's `date_format` can be `DD/MM/YYYY`,
 `MM/DD/YYYY`, `YYYY-MM-DD`, or `YYYYMMDD`. Days and months in slash dates can
@@ -210,6 +211,18 @@ finishes as `partial` when it commits at least one record and reports gaps. Pass
 file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
 The import then finishes as `partial`, even without `--accept-partial`, and
 `status` names the file and reason as a gap.
+
+An original PDF that needs a password to open doesn't block an import. If its
+file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
+file as sent, finishes as `partial`, even without `--accept-partial`, and
+`status` lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`.
+Under any other file name, the PDF is imported without a warning or gap.
+`export-dat-pdf-v1` needs a page count for every PDF, so it refuses a document
+whose only PDF is locked with `package_incomplete` and names the document. Bates
+numbering a package that includes such a document fails with
+`bates_page_count_mismatch`, which doesn't name the document. To extract the
+PDF's text after the import, see
+[Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
 
 `cancel` stops a queued or running job. It keeps records already committed with
 receipts and removes staged document entries that have no receipt, while shared
@@ -736,15 +749,19 @@ Commands that need the local vault, including `docbank web`, `docbank document l
 | `--json` | false | Emit only the terminal preflight or ingest report as JSON; suppress progress |
 | `--progress` | `auto` | Human ingest progress: `auto`, `bar`, or durable `plain` lines |
 | `--allow-http` | false | Permit HTTP for a URL download and its redirects |
-| `--max-bytes` | `100000000` | URL download byte cap; positive and at most the ingest limit |
+| `--max-bytes` | `100000000` | Byte cap for both the URL download, as sent, and the saved file; positive and at most the ingest limit |
 
 URL imports accept one HTTP(S) URL and require HTTPS unless you pass
 `--allow-http`. The same rule applies to every redirect, up to a ten-redirect
 ceiling. Downloads have no total timeout and honor cancellation, and responses
-must return HTTP 200 and fit within the cap before import. Filters,
-`--preflight`, and `--replace` apply only to local imports. See
-[URL imports](usage/importing.md#import-from-a-url) for naming, skips, and
-fetch provenance.
+must return HTTP 200 and fit within the cap before import. Docbank decompresses
+gzip responses, but saves files named `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`,
+`.emz`, `.wmz`, or `.vgz` as sent. It accepts a `Content-Encoding` of `br` only
+for `.br` files and `zstd` only for `.zst` files, also saved as sent, and
+rejects any other encoding. Filters, `--preflight`, and `--replace` apply only
+to local imports. See
+[URL imports](usage/importing.md#import-from-a-url) for compressed responses,
+naming, skips, and fetch provenance.
 
 - A directory argument imports recursively: its basename becomes a directory
   under `--dest` and its relative structure is preserved.

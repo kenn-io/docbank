@@ -737,7 +737,7 @@ it.each([
     await runRejectedSearch(
       query,
       {
-        code: "invalid_query",
+        code: "unknown_query_reference",
         detail: `unknown tag reference: ${position ? "legal" : tagID}`,
         position,
       },

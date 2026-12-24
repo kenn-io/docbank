@@ -52,3 +52,6 @@ internal/mcp/assets/*.png binary
 # Embedded guidance keeps canonical bytes across platforms.
 internal/mcp/agentguide/*.md text eol=lf
 internal/mcp/agentguide/*.txt text eol=lf
+
+# The installer check compares the script byte for byte with generated output.
+scripts/install.sh text eol=lf

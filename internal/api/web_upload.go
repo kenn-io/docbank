@@ -805,6 +805,7 @@ func planWebPhotos(
 }
 
 type webPhotoImport struct {
+	done        map[int]bool
 	id          string
 	files       []webPhotoFile
 	paths       []string
@@ -1001,8 +1002,12 @@ func handleWebPhotoPlan(
 		}
 	}
 	photoImport := &webPhotoImport{
+		done:  make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
+	}
+	for _, group := range present {
+		photoImport.done[group] = true
 	}
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
@@ -1093,6 +1098,9 @@ func handleWebPhotoGroup(
 				if err != nil {
 					return err
 				}
+				if err := d.markPhotoImport(photoImport.run.ID()); err != nil {
+					d.Logger.Warn("mark unfinished photo import", "error", err)
+				}
 			}
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
@@ -1111,6 +1119,10 @@ func handleWebPhotoGroup(
 			return false
 		}
 		return reader == nil || reader.ended
+	}
+	photoImport.done[begin.Group] = true
+	if len(photoImport.done) == len(photoImport.groups) {
+		d.clearPhotoImport(photoImport.run.ID())
 	}
 	status := "skipped"
 	if result.Ambiguity != nil {

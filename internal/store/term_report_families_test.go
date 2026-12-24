@@ -82,7 +82,7 @@ func repeatTermReportPublication(t *testing.T, s *Store, request document.EmailD
 	// Keep every receipt valid while avoiding a durable commit per operation.
 	prefix := request.OperationID
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-		for i := 1; i <= 100000; i++ {
+		for i := 1; i <= 100000; i++ { //nolint:kennlint // benchtest: the relations have to exceed the family limit
 			request.OperationID = fmt.Sprintf("%s-%d", prefix, i)
 			receipt.OperationID = request.OperationID
 			var err error

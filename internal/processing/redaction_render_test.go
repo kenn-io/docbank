@@ -6,8 +6,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"uuid"
 
@@ -189,4 +192,43 @@ func TestRedactionOperationRenderCancellation(t *testing.T) {
 	entries, err := os.ReadDir(f.service.spoolDirectory)
 	require.NoError(t, err)
 	require.Empty(t, entries)
+}
+
+//nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
+func TestNativeRedactionWrappedHyphen(t *testing.T) {
+	runtime := redactiontest.PageRuntime(t)
+	f := newPreparationFixture(t, "Secret name. An exam-\nple well-known 555-1234.")
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
+	t.Run("mask ends after visible hyphen", func(t *testing.T) {
+		span := redaction.Span{Start: int64(len("Secret name. An ")), End: int64(len("Secret name. An exam-"))}
+		masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &span}}}
+		mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
+	})
+	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
+	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
+	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
+	var output bytes.Buffer
+	err := f.service.RenderNativePDF(t.Context(), request, runtime, func(_ context.Context, r io.Reader, _ RedactionArchive) error {
+		_, err := io.Copy(&output, r)
+		return err
+	})
+	require.NoError(t, err)
+	archive, err := zip.NewReader(bytes.NewReader(output.Bytes()), int64(output.Len()))
+	require.NoError(t, err)
+	retained, err := fs.ReadFile(archive, "redacted.txt")
+	require.NoError(t, err)
+	require.Contains(t, string(retained), "exam-\nple")
+	require.NotContains(t, string(retained), "Secret")
+	t.Run("PDF reading order", func(t *testing.T) {
+		if _, err := exec.LookPath("pdftotext"); err != nil {
+			t.Skip("pdftotext unavailable")
+		}
+		pdf, err := fs.ReadFile(archive, "redacted.pdf")
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), "pdftotext", "-layout", "-", "-")
+		cmd.Stdin = bytes.NewReader(pdf)
+		text, err := cmd.Output()
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(strings.Fields(string(text)), " "), "An exam- ple well-known 555-1234.")
+	})
 }

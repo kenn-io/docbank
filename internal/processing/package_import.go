@@ -381,7 +381,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 	}
 	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit, so its committed gaps are text kept but not indexed.
+	// files before commit but keeps locked PDFs and text it cannot index.
 	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
@@ -792,6 +792,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	var gaps []string
 	hasNative := false
+	stager.pdfs = make(map[string]store.ContentWriteReceipt)
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -860,6 +861,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	if len(gaps) > 0 && !acceptPartial {
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
+	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
+		}
 	}
 	state := "committed"
 	var contentVersionID string
@@ -975,6 +981,7 @@ type packageStager struct {
 	destination store.Node
 	pending     []*packageFileInput
 	ready       []stagedPackageFile
+	pdfs        map[string]store.ContentWriteReceipt
 }
 
 func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
@@ -1031,6 +1038,14 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // finds documents for later records. Maintenance can remove uncataloged bytes
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := f.mediaType == "application/pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
 	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
 		return err
@@ -1044,7 +1059,13 @@ func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error
 			return err
 		}
 	}
-	return s.catalog(ctx, f)
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
 }
 
 func (s *packageStager) stage(ctx context.Context) {
@@ -1094,7 +1115,7 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return store.ErrPackageConflict
 	}
 	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes(ref.RelPath))
 	n, readErr := io.ReadFull(source, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)

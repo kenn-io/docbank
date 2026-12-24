@@ -1295,6 +1295,7 @@ var backendSuites = []backendSuite{
 	}},
 	{name: "people-curation", postgres: "native operations", scope: "People, identities, custodians, candidates, face decisions, merge/split and undo; people-browsing covers discovery; document-people covers resolver production.", scenarios: []backendScenario{
 		{"FaceCandidateCurrentScope", func(t *testing.T) { t.Helper(); checkFaceCandidateCurrentScope(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkFaceCandidateCurrentScope(t, newPostgresQueryStore) }},
+		{"HiddenFaceCardCoverage", func(t *testing.T) { t.Helper(); checkHiddenFaceCardCoverage(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkHiddenFaceCardCoverage(t, newPostgresQueryStore) }},
 		{"Snapshots", nil, checkPeopleSnapshotsPostgres},
 		{"Rollback", nil, checkPeopleRollbackPostgres},
 		{"RetainedPackageCustody", nil, checkPeopleRetainedPackageCustodyPostgres},
@@ -2037,6 +2038,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVisualPreviewLifecycleFollowsExactContentVersion(t, newPostgresQueryStore)
 		}},
+		{"RefreshCR2Previews", func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newPostgresQueryStore) }},
 		{"VisualPreviewGenerationByRecipe", func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newPostgresQueryStore) }},
 		{"VisualPreviewNonActiveRecipesKeepLargeHead", func(t *testing.T) { t.Helper(); checkVisualPreviewNonActiveRecipesKeepLargeHead(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2594,10 +2596,10 @@ var backendSuites = []backendSuite{
 		}},
 		{"RenditionJobsRecoverAmbiguousProviderWork", func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore, true)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore, false)
 		}},
 		{"RenditionJobNoHandleRetryKeepsAdmissionAuthority", func(t *testing.T) { t.Helper(); checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -3026,6 +3028,14 @@ var backendSuites = []backendSuite{
 		{"DocumentDatePublished", func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newPostgresQueryStore) }},
 		{"DocumentDatePendingSort", func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newPostgresQueryStore) }},
 		{"DocumentDateAllDay", func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newPostgresQueryStore) }},
+		{"QueryDocumentIDs", func(t *testing.T) { t.Helper(); checkQueryDocumentIDs(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQueryDocumentIDs(t, newPostgresQueryStore(t))
+		}},
+		{"QueryPathReferences", func(t *testing.T) { t.Helper(); checkQueryPathReferences(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQueryPathReferences(t, newPostgresQueryStore(t))
+		}},
 		{"DocumentSnapshotFrozenRowsAndReceipts", func(t *testing.T) { t.Helper(); checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newPostgresQueryStore)

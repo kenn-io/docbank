@@ -194,6 +194,12 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	if err != nil {
 		return nil, err
 	}
+	if err := s.RefreshCR2Previews(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	if err := s.repairPhotoDisplays(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
 	if !opts.DeferBackgroundMaintenance {
 		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
 			return nil, errors.Join(err, s.Close())

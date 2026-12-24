@@ -5,11 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
 	"path"
+	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 	"uuid"
+
+	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
@@ -59,15 +65,16 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if connection == nil {
 		return report, errors.New("push requires a daemon connection")
 	}
-	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}}
+	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}, claims: map[string]string{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
 	if err != nil {
 		return report, err
 	}
-	p.cursors, err = connection.PushCursors(ctx, opts.Folder.Name)
+	cursors, err := connection.PushCursors(ctx, opts.Folder.Name)
 	if err != nil && (!opts.Watch || stopsRun(err) || !retryable(err)) {
 		return report, err
 	}
+	p.setCursors(cursors)
 	if opts.Watch {
 		err = scanner.Run(ctx)
 	} else {
@@ -90,6 +97,8 @@ type pusher struct {
 	opts       pushOptions
 	report     *pushReport
 	cursors    map[string]api.PushSourceCursor
+	forms      map[string][]string // NFC form to the cursor references that spell it.
+	claims     map[string]string   // Cursor reference to the file in another form that uses it.
 	cursorScan uint64
 	cursorErr  error
 	runScan    uint64
@@ -121,9 +130,64 @@ func (p *pusher) refreshCursors(ctx context.Context, scan uint64) error {
 	cursors, err := p.connection.PushCursors(ctx, p.opts.Folder.Name)
 	p.cursorScan, p.cursorErr = scan, err
 	if err == nil {
-		p.cursors = cursors
+		p.setCursors(cursors)
 	}
 	return err
+}
+
+func (p *pusher) setCursors(cursors map[string]api.PushSourceCursor) {
+	p.cursors, p.forms = cursors, map[string][]string{}
+	for ref := range cursors {
+		p.addForm(ref)
+	}
+}
+
+func (p *pusher) addForm(ref string) {
+	form := norm.NFC.String(ref)
+	if !slices.Contains(p.forms[form], ref) {
+		p.forms[form] = append(p.forms[form], ref)
+	}
+}
+
+// sourceRef returns the reference that identifies file on the daemon. Vault
+// names are NFC, so a cursor that differs only in Unicode form is this file,
+// and keeps its stored reference. It is an error if the folder also holds that
+// cursor's file separately: sharing one document would overwrite its content.
+func (p *pusher) sourceRef(file ingest.FolderFile) (string, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ref := file.Ref
+	if _, ok := p.cursors[ref]; !ok {
+		stored := p.forms[norm.NFC.String(ref)]
+		if len(stored) > 1 {
+			return "", errors.New("this name is stored in more than one Unicode form, as separate documents; rename the file to push it as a new one")
+		}
+		if len(stored) == 0 {
+			return ref, nil
+		}
+		ref = stored[0]
+	}
+	for _, other := range []string{ref, p.claims[ref]} {
+		if other == "" || other == file.Ref {
+			continue
+		}
+		// A filesystem that ignores Unicode form finds this same file.
+		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(other)))
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err == nil && !info.Mode().IsRegular(): // Push skips links and folders.
+		case err != nil:
+			return "", &ingest.SourceAccessError{Err: fmt.Errorf("checking for a second copy of this name: %w", err)}
+		case !os.SameFile(info, file.Info):
+			return "", errors.New("this folder has two files whose names differ only in Unicode form; rename one of them")
+		}
+	}
+	if ref == file.Ref {
+		delete(p.claims, ref)
+	} else {
+		p.claims[ref] = file.Ref
+	}
+	return ref, nil
 }
 
 func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
@@ -215,8 +279,12 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 			return "", err
 		}
 	}
+	ref, err := p.sourceRef(file)
+	if err != nil {
+		return "", err
+	}
 	p.mu.Lock()
-	cursor, known := p.cursors[file.Ref]
+	cursor, known := p.cursors[ref]
 	p.mu.Unlock()
 	if known && cursor.Trashed {
 		return "", fmt.Errorf("archived document %d is in trash; restore it to push this file: %w", cursor.NodeID, store.ErrPushSourceTrashed)
@@ -248,7 +316,7 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		previousCursor = cursor.Token
 	}
 	receipt, err := p.connection.PushUpload(ctx, store.PushSource{
-		Name: p.opts.Folder.Name, Ref: file.Ref,
+		Name: p.opts.Folder.Name, Ref: ref,
 		ModifiedAt: file.Info.ModTime().UTC().Format(time.RFC3339Nano),
 	}, store.PushContent{
 		RunID: runID, PreviousCursor: previousCursor,
@@ -272,9 +340,10 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", err
 	}
 	p.mu.Lock()
-	p.cursors[file.Ref] = api.PushSourceCursor{
-		SourceRef: file.Ref, NodeID: receipt.Node.ID, Hash: digest, Size: file.Info.Size(),
+	p.cursors[ref] = api.PushSourceCursor{
+		SourceRef: ref, NodeID: receipt.Node.ID, Hash: digest, Size: file.Info.Size(),
 	}
+	p.addForm(ref)
 	p.mu.Unlock()
 	return receipt.Status, nil
 }
@@ -310,7 +379,7 @@ func detectMIME(file ingest.FolderFile) (string, error) {
 	if _, err := file.File.Seek(0, io.SeekStart); err != nil {
 		return "", &ingest.SourceAccessError{Err: fmt.Errorf("rewinding source: %w", err)}
 	}
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes(file.Ref))
 	n, err := file.File.Read(head)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", &ingest.SourceAccessError{Err: fmt.Errorf("reading file type: %w", err)}

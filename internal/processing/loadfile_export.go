@@ -549,7 +549,7 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 	if err != nil {
 		return loadfile.Record{}, nil, nil, nil, nil, err
 	}
-	if len(textBytes) > 0 {
+	if textSourceRole != "" {
 		relPath := "TEXT/" + crosswalk.DocumentID + ".txt"
 		hash := sha256HexBytes(textBytes)
 		values[10] = loadFileExportVolume + "/" + relPath
@@ -579,6 +579,9 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 			relPath := "PDF/" + crosswalk.DocumentID + ".pdf"
 			pdf := loadFileArchiveEntry{name: loadFileExportVolume + "/" + relPath, hash: rep.BlobSHA256, size: rep.Size}
 			pageCount := rep.VerifiedPageCount
+			if pageCount == 0 {
+				return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: the PDF for %s has no page count; it may be password-locked, or its file name may not end in .pdf", loadfile.ErrPackageIncomplete, member.DisplayName)
+			}
 			if partialPages {
 				data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, pdfstamp.MaxOutputBytes)
 				if err != nil {
@@ -856,13 +859,13 @@ func selectedTextBytes(ctx context.Context, blobs *blob.Store, member store.Coll
 	} else if whole := slices.IndexFunc(values, func(value store.CollectionSnapshotRepresentation) bool { return value.PageNumber == 0 }); whole >= 0 {
 		values = values[whole : whole+1]
 	}
-	var output bytes.Buffer
+	output := bytes.NewBuffer([]byte{})
 	for index, rep := range values {
 		data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, maxLoadFileTextBytes-int64(output.Len()))
 		if err != nil {
 			return nil, "", err
 		}
-		if !utf8.Valid(data) {
+		if role != "supplied_text" && !utf8.Valid(data) {
 			return nil, "", loadfile.ErrUnrepresentable
 		}
 		if index > 0 {

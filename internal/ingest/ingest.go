@@ -1174,7 +1174,7 @@ func (ing *Ingester) prepareLocalFileWith(
 			sourcePath, ErrSourceChanged)
 	}
 
-	head := make([]byte, 512)
+	head := make([]byte, MIMESniffBytes(sourcePath))
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		if hint := placeholderReadHint(err); hint != "" {
