@@ -216,13 +216,13 @@ custom-gcl: $(CUSTOM_GCL)
 # fail once one is deleted.
 lint lint-ci: override GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
-lint: $(CUSTOM_GCL) check-timing-suppressions
+lint: $(CUSTOM_GCL) check-install-scripts check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
 # LINT_GOOS=linux,windows lints for several systems in one run.
 LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 
-lint-ci: $(CUSTOM_GCL) lint-workflow-retries check-timing-suppressions
+lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
@@ -262,6 +262,10 @@ docs-serve:
 
 help:
 	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
+
+.PHONY: install-scripts check-install-scripts
+install-scripts check-install-scripts:
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$$(go list -m -f '{{.Version}}' go.kenn.io/kit) install-scripts $(if $(filter check-install-scripts,$@),-check)
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
