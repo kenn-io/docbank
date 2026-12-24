@@ -121,7 +121,7 @@ func checkPhotoFaceDetectionPublicationFailureKeepsWorkerRunning(t *testing.T, m
 			ctx := t.Context()
 			service := f.newVisionServiceWith(t, map[string]string{"faces": "detector"}, document.FaceDetectionProviderID)
 			if mode == "capacity" {
-				for range document.MaxPhotoRecordsPerVersion {
+				for range document.MaxPhotoRecordsPerVersion { //nolint:kennlint // benchtest: fills a version up to its face limit
 					_, _, err := f.catalog.CreatePhotoFace(ctx, f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .05, Height: .05}, "")
 					require.NoError(t, err)
 				}
