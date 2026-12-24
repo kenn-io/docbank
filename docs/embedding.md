@@ -744,7 +744,9 @@ attached email becomes a child email, whose own attachments can be published
 separately. An explicitly attached single-part root also becomes a child.
 Each child takes its declared media type. A part declared as
 `application/octet-stream`, or with no declared type, takes the type Docbank
-detected from its bytes.
+detected from its bytes. A `.csv` file declared as
+`application/vnd.ms-excel`, as Windows mail programs often label it, becomes
+`text/csv`.
 Parts inside encrypted containers stay encrypted relations without child files.
 The receipt says whether the MIME inventory is `complete` or `partial`. It
 records unavailable, unsupported, failed, or encrypted parts and does not
