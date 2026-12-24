@@ -37,6 +37,9 @@ All data defaults to `~/.docbank/`. To use another location, set the
 export DOCBANK_HOME=/Volumes/Archive/docbank
 ```
 
+On macOS, a vault cannot be on a drive formatted as exFAT. Use a drive formatted
+as APFS, HFS+, ext4, NTFS, or similar.
+
 After you select a vault, run `docbank vault info` to inspect its canonical path
 and vault ID. This is useful when one machine holds several independent Docbank
 archives:

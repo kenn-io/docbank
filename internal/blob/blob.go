@@ -376,7 +376,7 @@ func newWithOptions(
 		if ownershipErr != nil {
 			_ = readBackend.Close()
 			_ = maintainer.Close()
-			return nil, fmt.Errorf("attaching primary filesystem backend: %w", ownershipErr)
+			return nil, fmt.Errorf("attaching primary filesystem backend: %w", ExplainDriveFormat(ownershipErr))
 		}
 		reader, err = packstore.NewMultiStore(
 			orderedResolver{

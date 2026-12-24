@@ -2,8 +2,12 @@
 
 package filepublish
 
-import "os"
+import (
+	"os"
+
+	"golang.org/x/sys/unix"
+)
 
 func renameRootNoReplace(source *os.File, name string, destination *os.File, target string) error {
-	return publishRootNoReplace(source, name, destination, target, renameAtNoReplace)
+	return publishRootNoReplace(source, name, destination, target, renameAtNoReplace, unix.Linkat)
 }

@@ -146,12 +146,18 @@ func (c *RestoreTargetCoordinator) validate(root *os.Root) error {
 			return fmt.Errorf("reading held backup restore target: %w", err)
 		}
 		for _, entry := range entries {
-			if entry.Name() != "vault.lock" {
+			if !IsRestoreLockFile(entry.Name()) {
 				return ErrRestoreTargetNotEmpty
 			}
 		}
 	}
 	return nil
+}
+
+// IsRestoreLockFile reports whether name is the coordinator's own lock in a
+// restore target, or the "._" companion macOS adds to it on exFAT drives.
+func IsRestoreLockFile(name string) bool {
+	return name == "vault.lock" || name == "._vault.lock"
 }
 
 // ValidateDisjointRoots rejects lexical, symlink, case-equivalent, and

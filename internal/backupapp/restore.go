@@ -116,7 +116,8 @@ func RestoreWithPlacement(
 	opts backup.RestoreOptions,
 	placement RestorePlacementOptions,
 ) (*backup.RestoreResult, error) {
-	return restoreWithPlacement(ctx, repo, version, driver, opts, placement, nil)
+	result, err := restoreWithPlacement(ctx, repo, version, driver, opts, placement, nil)
+	return result, blob.ExplainDriveFormat(err)
 }
 
 func restoreWithPlacement(
