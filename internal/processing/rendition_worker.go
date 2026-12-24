@@ -902,8 +902,8 @@ func (worker *RenditionWorker) classifyProviderError(
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
-	if claim.ResumeHandle != "" && work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID &&
-		providerError.Code() == document.RenditionErrorUnknownJob && claim.ProviderAttempts < store.RenditionProviderAttemptLimit {
+	if durableResume && work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID &&
+		providerError.Code() == document.RenditionErrorUnknownJob && providerAttempt < store.RenditionProviderAttemptLimit {
 		return worker.mutate(ctx, func() error {
 			return worker.retryCatalog(ctx, func() error {
 				return worker.catalog.RequeueRenditionJob(ctx, claim, worker.clock().UTC())

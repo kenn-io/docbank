@@ -1963,6 +1963,11 @@ func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
+	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })
+	t.Run("after resume", func(t *testing.T) { testForgottenDoclingTask(t, true) })
+}
+
+func testForgottenDoclingTask(t *testing.T, resume bool) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	provider := &resumableWorkerProvider{workerProvider: newWorkerProvider(t)}
@@ -1977,13 +1982,17 @@ func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
 	forgotten, err := document.NewRenditionProviderError(document.RenditionErrorUnknownJob, 0, errors.New("task gone"))
 	require.NoError(t, err)
 	for attempt := 1; attempt <= store.RenditionProviderAttemptLimit; attempt++ {
-		provider.renderErr = interrupted
-		require.True(t, mustRunRendition(t, worker))
-		require.Equal(t, attempt, provider.sourceUploads)
-		now = now.Add(time.Nanosecond)
+		if resume {
+			provider.renderErr = interrupted
+			require.True(t, mustRunRendition(t, worker))
+			require.Equal(t, attempt, provider.sourceUploads)
+			now = now.Add(time.Nanosecond)
+		}
 		provider.renderErr = forgotten
 		require.True(t, mustRunRendition(t, worker))
-		require.Len(t, provider.resumes, attempt)
+		if resume {
+			require.Len(t, provider.resumes, attempt)
+		}
 		require.Equal(t, attempt, provider.sourceUploads)
 	}
 	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, store.RenditionFailureTerminal)

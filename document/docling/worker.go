@@ -151,6 +151,24 @@ type workerResume struct {
 	inputBytes                        int64
 }
 
+func (run *rendering) checkpointTask(id, fingerprint string, duration int64, checkpoint document.RenditionResumeCheckpoint) error {
+	accepted := recordtime.Now().UTC()
+	if err := run.operation.Check(); err != nil {
+		return err
+	}
+	if run.workerProtocol {
+		run.completed = accepted
+	}
+	if checkpoint == nil {
+		return nil
+	}
+	handle := encodeWorkerResume(workerResume{id: id, authorization: fingerprint, started: run.started, accepted: accepted, filenameSHA256: run.expectedFilenameSHA256, durationMS: duration, uploadSHA256: run.uploadSHA256, inputBytes: run.inputBytes})
+	if len(handle) > 512 {
+		return provider.Malformed("Docling checkpoint exceeds bound", nil)
+	}
+	return checkpoint(document.RenditionResumeHandle{Value: handle})
+}
+
 func encodeWorkerResume(value workerResume) string {
 	handle := strings.Join([]string{"cw1", value.id, value.authorization, strconv.FormatInt(value.started.UnixNano(), 10), strconv.FormatInt(value.accepted.UnixNano(), 10), value.filenameSHA256, strconv.FormatInt(value.durationMS, 10)}, ".")
 	if value.uploadSHA256 != "" {
@@ -163,8 +181,11 @@ func parseTaskResume(value string, worker bool) (workerResume, error) {
 		return workerResume{}, errors.New("worker handle exceeds bound")
 	}
 	parts := strings.Split(value, ".")
-	if (len(parts) != 7 && (worker || len(parts) != 9)) || parts[0] != "cw1" || providerutil.ValidateJobID(parts[1]) != nil || (worker && !workerHex(parts[1], 32)) || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
+	if (len(parts) != 7 && (worker || len(parts) != 9)) || parts[0] != "cw1" || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
 		return workerResume{}, errors.New("worker handle identity is invalid")
+	}
+	if (worker && !workerHex(parts[1], 32)) || (!worker && providerutil.ValidateJobID(parts[1]) != nil) {
+		return workerResume{}, errors.New("worker handle task ID is invalid")
 	}
 	numbers := make([]int64, 3)
 	for i, index := range []int{3, 4, 6} {
@@ -305,26 +326,12 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 				return document.RenditionResult{}, err
 			}
 		}
-		run.completed = recordtime.Now().UTC()
-		if err := run.operation.Check(); err != nil {
+		if err := run.checkpointTask(task.id, fingerprint, duration, checkpoint); err != nil {
 			run.operation.Cancel()
 			clear(run.source)
 			return document.RenditionResult{}, err
 		}
-		handle := encodeWorkerResume(workerResume{id: task.id, authorization: fingerprint, started: run.started, accepted: run.completed, filenameSHA256: run.expectedFilenameSHA256, durationMS: duration})
-		if len(handle) > 512 {
-			run.operation.Cancel()
-			clear(run.source)
-			return document.RenditionResult{}, provider.Malformed("worker checkpoint exceeds bound", nil)
-		}
-		if checkpoint != nil {
-			if err := checkpoint(document.RenditionResumeHandle{Value: handle}); err != nil {
-				run.operation.Cancel()
-				clear(run.source)
-				return document.RenditionResult{}, err
-			}
-			checkpointed = true
-		}
+		checkpointed = checkpoint != nil
 	}
 	defer run.operation.Cancel()
 	defer clear(run.source)

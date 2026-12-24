@@ -369,12 +369,7 @@ func (client *Client) convert(run *rendering, fields [][2]string, checkpoint doc
 		if err != nil {
 			return taskResponse{}, doclingResult{}, err
 		}
-		run.completed = recordtime.Now().UTC()
-		if err := run.operation.Check(); err != nil {
-			return taskResponse{}, doclingResult{}, err
-		}
-		handle := encodeWorkerResume(workerResume{id: task.id, authorization: fingerprint, started: run.started, accepted: run.completed, filenameSHA256: run.expectedFilenameSHA256, uploadSHA256: run.uploadSHA256, inputBytes: run.inputBytes})
-		if err := checkpoint(document.RenditionResumeHandle{Value: handle}); err != nil {
+		if err := run.checkpointTask(task.id, fingerprint, 0, checkpoint); err != nil {
 			return taskResponse{}, doclingResult{}, err
 		}
 	}
