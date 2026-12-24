@@ -407,15 +407,16 @@ func (s *Store) IngestFilePlanned(ctx context.Context, run IngestRun, plan Inges
 	return receipt.Node, added, err
 }
 
-// IngestFileExact creates a new document without adopting an existing node.
-// Only a watch reusing a name it already owns gets a numbered suffix.
+// IngestFileExact creates a new document and never adopts an existing node.
+// A taken name returns ErrExists, unless a document from the same watch holds
+// it. The new document then gets a numbered suffix.
 func (s *Store) IngestFileExact(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
 		originalPath, originalMtime, ingestFileOptions{exact: true}, physical...)
 	return receipt.Node, err
 }
 
-// IngestFileExactTagged uses IngestFileExact naming and assigns existing tags atomically.
+// IngestFileExactTagged works like IngestFileExact and assigns existing tags atomically.
 func (s *Store) IngestFileExactTagged(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, tags []string, queue bool, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
 		originalPath, originalMtime, ingestFileOptions{exact: true, tags: tags, queue: queue}, physical...)

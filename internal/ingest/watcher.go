@@ -1413,8 +1413,8 @@ func (w *Watcher) blockWatchPath(inventory *watchInventory, rel, reason string) 
 	inventory.blocked = append(inventory.blocked, fmt.Errorf("watched source %q %s: %w", rel, reason, errWatchBlocked))
 }
 
-// Only hold files for missing tags or trashed documents. A joined rollback
-// or cleanup failure must still fail the scan.
+// Only hold files for missing tags, trashed documents, or taken names. A joined
+// rollback or cleanup failure must still fail the scan.
 func onlyHeldWatchErrors(err error) bool {
 	if err == store.ErrWatchSourceTrashed || err == store.ErrExists || err == store.ErrNotDir { //nolint:errorlint // Inspect each joined cause separately.
 		return true
@@ -1878,7 +1878,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		}
 		fileErr := pending[i].err
 		if (errors.Is(fileErr, store.ErrExists) || errors.Is(fileErr, store.ErrNotDir)) && onlyHeldWatchErrors(fileErr) {
-			w.logger.Warn("skipping watched file because its destination is taken", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
+			w.logger.Warn("skipping this watched file because its name or a parent folder's name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
 			w.observations[f.source.ref] = f.observation
 			continue
