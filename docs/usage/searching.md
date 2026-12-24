@@ -119,8 +119,7 @@ in document text. For example, `小龙` finds a document containing `李小龙`,
 sentence marks such as `。` separate words, so `「京都」` searches for `京都` and
 `京都、大阪` searches for both cities. Filenames, quoted phrases, and words that
 also contain other punctuation or letters with upper and lower case, such as
-`iphone手机`, follow the rules above, as do Photos searches. Advanced query
-syntax keeps its own matching rules.
+`iphone手机`, follow the rules above, as do Photos searches.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
 Boolean operators. Use balanced quotes to delimit phrases.

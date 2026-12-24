@@ -77,7 +77,7 @@ func splitContentWords(fields []string) (rest, words []string) {
 
 func hasCaseOrPunctuation(part string) bool {
 	for _, r := range part {
-		if unicode.IsUpper(r) || unicode.IsLower(r) || unicode.IsTitle(r) || !(unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)) {
+		if unicode.IsUpper(r) || unicode.IsLower(r) || unicode.IsTitle(r) || (!unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsNumber(r)) {
 			return true
 		}
 	}

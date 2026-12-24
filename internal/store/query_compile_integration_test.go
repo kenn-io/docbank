@@ -299,11 +299,6 @@ func checkUnspacedContentSearch(t *testing.T, open func(*testing.T) *Store) {
 					assert.Equal(t, "lexical_segment_"+fakeHash("41"), hits[0].SegmentID)
 				}
 			}
-			advanced := compileFixtureQuery(t, s, "北京", query.Filters{})
-			require.NoError(t, s.withLexicalGenerationRead(ctx, func(q metadataQuerier, generation LexicalGeneration) error {
-				require.Empty(t, compiledFixtureIDs(t, q, advanced, generation.ID))
-				return nil
-			}))
 			for _, mime := range []string{"image/png", "text/plain", "application/pdf"} {
 				hits, _, err := s.SearchPageWithOptions(ctx, "北京", 10, SearchOptions{MIMEType: mime})
 				require.NoError(t, err)

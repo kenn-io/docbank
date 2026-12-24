@@ -93,12 +93,10 @@ const currentRenditionChunkAuthoritySQL = `EXISTS (
 func (s *Store) SearchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
 	opts SearchOptions, contentFirst bool,
 ) ([]ExplainedLexicalCandidate, bool, error) {
-	fq, _, _ := prepareSearch(query)
-	textTerms := prepareContentTerms(query, fq)
-	return s.searchExplainedLexicalCandidates(ctx, query, fq, textTerms, limit, opts, contentFirst, false)
+	return s.searchExplainedLexicalCandidates(ctx, query, limit, opts, contentFirst, false)
 }
 
-func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query, fq string, textTerms contentTerms, limit int,
+func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query string, limit int,
 	opts SearchOptions, contentFirst, includeDirectories bool,
 ) ([]ExplainedLexicalCandidate, bool, error) {
 	if limit <= 0 {
@@ -131,9 +129,11 @@ func (s *Store) searchExplainedLexicalCandidates(ctx context.Context, query, fq 
 		}
 		return hits, page.Total > int64(limit), nil
 	}
+	fq, _, _ := prepareSearch(query)
 	if fq == "" {
 		return nil, false, nil
 	}
+	textTerms := prepareContentTerms(query, fq)
 	nameFilterSQL, filterSQL, renditionFilterSQL, filterArgs := searchCandidateFiltersSQL(opts)
 	selectedCTE, selectedJoin, attachmentSelection, selectedArgs := "", "", "", []any(nil)
 	if len(opts.SelectedBuilds) != 0 {
@@ -3237,7 +3237,6 @@ func (s *Store) SearchPageWithOptions(
 		return nil, false, err
 	}
 	fq, _, _ := prepareSearch(query)
-	textTerms := prepareContentTerms(query, fq)
 	if SearchNeedsQuery(query, opts) {
 		return nil, false, ErrSearchQueryRequired
 	}
@@ -3245,7 +3244,7 @@ func (s *Store) SearchPageWithOptions(
 		return s.searchFilterPage(ctx, limit, opts)
 	}
 	if s.postgresSchema != "" {
-		candidates, truncated, err := s.searchExplainedLexicalCandidates(ctx, query, fq, textTerms, limit, opts, false, true)
+		candidates, truncated, err := s.searchExplainedLexicalCandidates(ctx, query, limit, opts, false, true)
 		if err != nil {
 			return nil, false, err
 		}
@@ -3255,6 +3254,7 @@ func (s *Store) SearchPageWithOptions(
 		}
 		return hits, truncated, nil
 	}
+	textTerms := prepareContentTerms(query, fq)
 	nameFilterSQL, filterSQL, _, filterArgs := searchCandidateFiltersSQL(opts)
 	names, err := nameSearchCandidates(fq)
 	if err != nil {
@@ -3792,7 +3792,7 @@ func contentSearchSource(terms contentTerms, generation string, profile *string,
   ` + join + ` rendition_heads rh ON rh.content_version_id=a.content_version_id AND rh.profile_fingerprint=a.profile_fingerprint AND rh.attachment_id=a.attachment_id`
 	predicate := terms.sqliteCondition("rendition_lexical_fts")
 	where = predicate.SQL + ` AND EXISTS (SELECT 1 FROM rendition_lexical_generation_builds gb WHERE gb.generation_id=? AND gb.build_id=rendition_lexical_fts.build_id)`
-	args = append(predicate.Args, generation)
+	args = slices.Concat(predicate.Args, []any{generation})
 	if profile != nil {
 		where += ` AND a.profile_fingerprint=?`
 		args = append(args, *profile)
