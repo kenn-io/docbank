@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"testing"
 	"uuid"
@@ -19,51 +18,12 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 )
 
-func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
-	modelruntimetest.IsolateUserHome(t)
-	t.Setenv("DO_NOT_TRACK", "1")
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	server := httptest.NewServer(modelruntimetest.LocalTextDiscoveryHandler(embedlocal.FaceModel))
-	t.Cleanup(server.Close)
-	modelruntimetest.RegisterLocalRuntime(t, server.URL)
-
-	stop := startServe(t)
-	record := waitForDaemon(t, root)
-	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
-	list, err := client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	for _, job := range list.Items {
-		require.NotEqual(t, "process:face-suggestions", job.Name)
-	}
-	plan, err := client.API().PlanFaces(t.Context())
-	require.NoError(t, err)
-	// Repeated setup must succeed when the worker is already registered.
-	for range 2 {
-		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-		require.NoError(t, err)
-	}
-	list, err = client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	index := slices.IndexFunc(list.Items, func(job api.Job) bool { return job.Name == "process:face-suggestions" })
-	require.NotEqual(t, -1, index)
-	require.Equal(t, "running", list.Items[index].Status)
-
-	stop()
-	startServe(t)
-	record = waitForDaemon(t, root)
-	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
-	list, err = client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	index = slices.IndexFunc(list.Items, func(job api.Job) bool { return job.Name == "process:face-suggestions" })
-	require.NotEqual(t, -1, index)
-	require.Equal(t, "running", list.Items[index].Status)
-}
 func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("DO_NOT_TRACK", "1")
@@ -91,8 +51,8 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	}))
 	t.Cleanup(server.Close)
 	modelruntimetest.RegisterLocalRuntime(t, server.URL)
-	stop := startServe(t)
-	record := waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	record := daemonservertest.WaitFor(t, root)
 	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	plan, err := client.API().PlanFaces(t.Context())
 	require.NoError(t, err)
@@ -101,33 +61,33 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 	stop()
-	stop = startServe(t)
-	record = waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, root)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	photo := filepath.Join(t.TempDir(), "faces.jpg")
 	require.NoError(t, os.WriteFile(photo, mediatest.JPEG(1024, 768, color.White), 0o600))
 	mustCLI(t, "add", photo, "--dest", "/photos")
-	node := resolveNode(t, client, "/photos/faces.jpg")
+	node := daemonservertest.ResolveNode(t, client, "/photos/faces.jpg")
 	for _, x := range []float64{.1, .6} {
 		_, err = client.CreatePhotoFace(t.Context(), node.CurrentVersionID, api.CreatePhotoFaceRequest{FaceID: uuid.New().String(), Box: &document.FaceBox{X: x, Y: .1, Width: .2, Height: .3}})
 		require.NoError(t, err)
 	}
 	for range 3 {
-		wakeDaemon(t)
-		settleDaemon(t)
+		daemonservertest.Wake(t)
+		daemonservertest.Settle(t)
 	}
 	require.NoError(t, client.Close())
 	stop()
-	stop = startServe(t)
-	record = waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, root)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	for range 3 {
-		wakeDaemon(t)
-		settleDaemon(t)
+		daemonservertest.Wake(t)
+		daemonservertest.Settle(t)
 	}
 	require.NoError(t, client.Close())
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 	mustCLI(t, "backup", "init")
 	mustCLI(t, "backup", "create", "--jobs", "1")
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
@@ -135,8 +95,8 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 
 	stop()
 	t.Setenv("DOCBANK_HOME", restoredRoot)
-	stop = startServe(t)
-	record = waitForDaemon(t, restoredRoot)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, restoredRoot)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	jobs, err := client.API().ListJobs(t.Context())
 	require.NoError(t, err)

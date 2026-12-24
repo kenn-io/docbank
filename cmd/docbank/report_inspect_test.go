@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -36,11 +37,11 @@ func createCLIReport(t *testing.T) (report.Summary, report.Request) {
 	t.Helper()
 	source := writeSourceFile(t, "synthetic-report.txt", "synthetic alpha")
 	mustCLI(t, "add", source, "--dest", "/")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/synthetic-report.txt", "synthetic text was not searchable")
-	connection := daemonClient(t)
-	node := resolveNode(t, connection, "/synthetic-report.txt")
+	connection := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, connection, "/synthetic-report.txt")
 	request := report.Request{Version: 1, Timezone: "UTC", CoverageMode: "available_only",
 		SelectedDocuments: &report.SelectedDocuments{Documents: []report.Identity{{
 			NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash,
@@ -74,12 +75,12 @@ func TestReportCLIInspection(t *testing.T) {
 func TestReportCLIHistoryAfterRestart(t *testing.T) {
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
-	stop := startServe(t)
-	waitForDaemon(t, vault)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
 	summary, _ := createCLIReport(t)
 	stop()
-	startServe(t)
-	waitForDaemon(t, vault)
+	daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
 	page := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
 	require.Len(t, page.Items, 1)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)

@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
@@ -231,14 +232,14 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 			t.Setenv("DOCBANK_HOME", root)
-			startServe(t)
-			runtime := waitForDaemon(t, root)
+			daemonservertest.Start(t)
+			runtime := daemonservertest.WaitFor(t, root)
 			daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 			t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 			path := filepath.Join(t.TempDir(), filename)
 			require.NoError(t, os.WriteFile(path, source, 0o600))
 			mustCLI(t, "add", path, "--dest", "/documents")
-			node := resolveNode(t, daemon, "/documents/"+filename)
+			node := daemonservertest.ResolveNode(t, daemon, "/documents/"+filename)
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)

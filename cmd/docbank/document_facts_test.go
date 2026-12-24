@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -88,9 +89,9 @@ func TestDocumentFactsCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, catalog.Close())
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
+	stop := daemonservertest.Start(t)
 	t.Cleanup(stop)
-	waitForDaemon(t, f.root)
+	daemonservertest.WaitFor(t, f.root)
 	table, err := runCLI(t, "document", "people", "/notes.txt")
 	require.NoError(t, err)
 	require.Contains(t, table, "Synthetic Author")

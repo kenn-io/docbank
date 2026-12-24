@@ -123,6 +123,7 @@ Debuggers need a source mapping for trimmed binaries:
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
 | `internal/modelruntime` | rendition, embedding, and reranking providers built from the vault configuration, with their credentials and egress rules | CLI output, consent, or publication state |
 | `internal/localmodels` | setup of the text, photo, and face models on this machine, and the saved text model choice | provider construction |
+| `internal/daemonserver` | the running daemon: vault startup, background jobs, HTTP and MCP listeners, idle shutdown | Cobra commands, wire contract |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 

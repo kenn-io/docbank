@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -239,7 +240,7 @@ func (f *familyReportFixture) start(t *testing.T, root string) func() {
 	require.NoError(t, err)
 	require.Equal(t, f.profile, fingerprints.Profile)
 	t.Setenv("DOCBANK_HOME", root)
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	return stop
 }

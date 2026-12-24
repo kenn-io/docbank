@@ -32,6 +32,8 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 	kitdaemon "go.kenn.io/kit/daemon"
 )
@@ -39,7 +41,7 @@ import (
 func TestSearchReportsInitialVaultFailure(t *testing.T) {
 	for _, code := range []string{"vault_upgrade_failed", "vault_startup_failed"} {
 		t.Run(code, func(t *testing.T) {
-			var status daemonStartupStatus
+			var status daemonserver.DaemonStartupStatus
 			status.Fail(code, errors.New("cutover failed"))
 			setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 				_, problemCode, detail := status.State()
@@ -182,7 +184,7 @@ func setupVaultHome(t *testing.T) string {
 // production; no test-only transport exists.
 func startTestDaemon(t *testing.T, dir string) {
 	t.Helper()
-	startServe(t)
+	daemonservertest.Start(t)
 	_, _, ok, err := daemonconn.Find(t.Context(), dir)
 	require.NoError(t, err)
 	require.True(t, ok, "CLI discovery must find the ready test daemon")
@@ -851,7 +853,7 @@ func TestJobsShowsDaemonStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "extract:plain-text")
 
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	got := daemonJobs(t)
 	for _, job := range got.Items {
 		assert.False(t, job.Status == "running" && job.Busy, "job %s is still busy after settling", job.Name)
@@ -889,10 +891,6 @@ func requireJob(t *testing.T, list api.JobList, name string) api.Job {
 	return job
 }
 
-// idleTimeoutJob is the background daemon's idle-shutdown watch. It runs only
-// when nothing configured keeps the daemon alive.
-const idleTimeoutJob = "daemon.idle-timeout"
-
 func TestIdleWatchArmedOnlyForAutomaticBackgroundDaemons(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -914,10 +912,10 @@ func TestIdleWatchArmedOnlyForAutomaticBackgroundDaemons(t *testing.T) {
 			t.Setenv(daemonconn.EnvPersistentDaemon, strconv.FormatBool(tc.persistent))
 			startTestDaemon(t, home)
 			jobs := daemonJobs(t)
-			_, watched := jobNamed(jobs, idleTimeoutJob)
+			_, watched := jobNamed(jobs, daemonservertest.IdleTimeoutJob)
 			assert.Equal(t, tc.background && !tc.persistent, watched, "only automatic background daemons have an idle timeout")
 			if tc.background && !tc.persistent {
-				assert.Equal(t, "running", requireJob(t, jobs, idleTimeoutJob).Status)
+				assert.Equal(t, "running", requireJob(t, jobs, daemonservertest.IdleTimeoutJob).Status)
 			}
 		})
 	}
@@ -933,12 +931,12 @@ func TestConfiguredBackupsCaptureAndKeepDaemonAlive(t *testing.T) {
 	), 0o600))
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
-	_, daemon := startServeReady(t)
-	settleDaemon(t)
+	_, daemon := daemonservertest.StartReady(t)
+	daemonservertest.Settle(t)
 	// No request is in flight, so only the backup schedule can hold the
 	// tracker that feeds the idle-shutdown watch.
-	assert.Zero(t, daemon.tracker.IdleFor(), "a backup schedule keeps the background daemon alive")
-	assert.Equal(t, "running", requireJob(t, daemonJobs(t), idleTimeoutJob).Status)
+	assert.Zero(t, daemon.Tracker.IdleFor(), "a backup schedule keeps the background daemon alive")
+	assert.Equal(t, "running", requireJob(t, daemonJobs(t), daemonservertest.IdleTimeoutJob).Status)
 
 	out, err := runCLI(t, "backup", "list", "--json")
 	require.NoError(t, err)
@@ -956,14 +954,14 @@ func TestConfiguredAutomaticPackingPacksAndKeepsDaemonAlive(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	startTestDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 
 	_, err := runCLI(t, "mkdir", "/agents")
 	require.NoError(t, err)
 	source := writeSourceFile(t, "session.jsonl", "{\"kind\":\"session\"}\n")
 	_, err = runCLI(t, "add", source, "--dest", "/agents")
 	require.NoError(t, err)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out, err := runCLI(t, "storage", "status", "--json")
 	require.NoError(t, err)
 	var status api.StorageStatus
@@ -977,7 +975,7 @@ func TestConfiguredAutomaticPackingPacksAndKeepsDaemonAlive(t *testing.T) {
 	got := daemonJobs(t)
 	assert.Equal(t, "running", requireJob(t, got, "process:vector-indexes").Status)
 	assert.Equal(t, "running", requireJob(t, got, "storage:pack").Status)
-	_, idleWatched := jobNamed(got, idleTimeoutJob)
+	_, idleWatched := jobNamed(got, daemonservertest.IdleTimeoutJob)
 	assert.False(t, idleWatched, "automatic packing keeps the background daemon alive")
 }
 
@@ -996,7 +994,7 @@ func TestConfiguredWatchIngestsFilesAndRemainsObservable(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	startTestDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 
 	out, err := runCLI(t, "cat", "/agents/session.jsonl")
 	require.NoError(t, err)
@@ -1013,7 +1011,7 @@ func TestConfiguredWatchIngestsFilesAndRemainsObservable(t *testing.T) {
 	assert.Equal(t, "running", requireJob(t, got, "process:vector-indexes").Status)
 	assert.Equal(t, "running", requireJob(t, got, "extract:plain-text").Status)
 	assert.Equal(t, "running", requireJob(t, got, "watch:sessions").Status)
-	_, idleWatched := jobNamed(got, idleTimeoutJob)
+	_, idleWatched := jobNamed(got, daemonservertest.IdleTimeoutJob)
 	assert.False(t, idleWatched, "a configured watcher keeps the background daemon alive")
 
 	out, err = runCLI(t, "watch", "list", "--json")
@@ -1763,7 +1761,7 @@ func TestStoragePlacementPreviewRunAndDurableReceipt(t *testing.T) {
 
 func waitForStorageOperation(t *testing.T, id string) error {
 	t.Helper()
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out, err := runCLI(t, "jobs", "show", id, "--json")
 	if err != nil {
 		return err
@@ -1977,9 +1975,9 @@ func TestStoragePackBudgetAndJSON(t *testing.T) {
 // --min-age 1ns without the test relying on the clock moving.
 func measureRepackAgesAhead(t *testing.T) {
 	t.Helper()
-	previous := repackNow
-	repackNow = func() time.Time { return time.Now().Add(time.Second) }
-	t.Cleanup(func() { repackNow = previous })
+	previous := daemonserver.RepackNow
+	daemonserver.RepackNow = func() time.Time { return time.Now().Add(time.Second) }
+	t.Cleanup(func() { daemonserver.RepackNow = previous })
 }
 
 func TestStorageRepackJSON(t *testing.T) {
