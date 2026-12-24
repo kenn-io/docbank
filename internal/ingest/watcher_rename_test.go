@@ -232,7 +232,6 @@ func TestWatchExactOldRefCaseSensitiveHardLinkOccupancy(t *testing.T) {
 }
 
 func TestWatchPossibleRenameTargetsRequireRebindableEvidence(t *testing.T) {
-	watcher, _, _, _, _ := watcherFinalPair(t)
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, []byte("same"), 0o600))
 	info, err := os.Stat(file)
@@ -253,14 +252,14 @@ func TestWatchPossibleRenameTargetsRequireRebindableEvidence(t *testing.T) {
 		{"new path without birth", identity, map[string]watchInventoryEntry{"renamed.md": entry(watchFileIdentity{object: object})}, nil, false},
 		{"reused object, other birth", identity, map[string]watchInventoryEntry{"renamed.md": entry(watchFileIdentity{object: object, birth: validWatchBirth(101, 0)})}, nil, false},
 		{"accepted source without birth", watchFileIdentity{object: object}, map[string]watchInventoryEntry{"renamed.md": entry(watchFileIdentity{object: object})}, nil, false},
-		{"old path occupied", identity, map[string]watchInventoryEntry{"renamed.md": entry(identity)}, []string{"a.md"}, false},
+		{"old path occupied", identity, map[string]watchInventoryEntry{"renamed.md": entry(identity)}, []string{"draft.md"}, false},
 		{"two new names", identity, map[string]watchInventoryEntry{"renamed.md": entry(identity), "alias.md": entry(identity)}, nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// a.md is accepted but not observed as a regular file, as if an
+			// draft.md is accepted but not observed as a regular file, as if an
 			// unrelated subtree kept the inventory incomplete.
-			watcher.observations = map[string]watchObservation{
-				"a.md": {accepted: &watchAcceptedSource{nodeID: 8, identity: tc.accepted, info: info}},
+			accepted := map[string]watchObservation{
+				"draft.md": {accepted: &watchAcceptedSource{nodeID: 8, identity: tc.accepted, info: info}},
 			}
 			inventory := &watchInventory{files: tc.files, present: make(map[string]struct{})}
 			for ref := range tc.files {
@@ -269,9 +268,7 @@ func TestWatchPossibleRenameTargetsRequireRebindableEvidence(t *testing.T) {
 			for _, ref := range tc.present {
 				inventory.present[ref] = struct{}{}
 			}
-			targets, err := watcher.possibleRenameTargets(t.Context(), inventory)
-			require.NoError(t, err)
-			_, deferred := targets["renamed.md"]
+			_, deferred := possibleRenameTargets(accepted, inventory)["renamed.md"]
 			assert.Equal(t, tc.want, deferred, "only paths a complete inventory could rebind wait")
 		})
 	}

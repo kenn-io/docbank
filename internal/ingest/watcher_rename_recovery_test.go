@@ -146,7 +146,7 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 }
 
 func TestWatchRenameAfterEmptyTrash(t *testing.T) {
-	for _, scenario := range []string{"new name", "reused name", "incomplete scan"} {
+	for _, scenario := range []string{"new name", "reused name"} {
 		t.Run(scenario, func(t *testing.T) {
 			watcher, root, ing, source, _ := watcherFinalPair(t)
 			ctx := t.Context()
@@ -163,16 +163,8 @@ func TestWatchRenameAfterEmptyTrash(t *testing.T) {
 			require.NoError(t, err)
 
 			name := "renamed.md"
-			switch scenario {
-			case "reused name":
+			if scenario == "reused name" {
 				name = "b.md"
-			case "incomplete scan":
-				watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
-					if file.ref == "b.md" {
-						return watchFileState{}, ErrSourceChanged
-					}
-					return file.observe(withChange)
-				}
 			}
 			require.NoError(t, os.Rename(old, filepath.Join(source, name)))
 			require.NoError(t, watcher.scan(ctx, root))

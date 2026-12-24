@@ -1288,11 +1288,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 				return false, err
 			}
 		} else {
-			var err error
-			deferred, err = w.possibleRenameTargets(ctx, inventory)
-			if err != nil {
-				return false, err
-			}
+			deferred = possibleRenameTargets(w.observations, inventory)
 		}
 		var pending []pendingWatch
 		for _, rel := range inventory.order {
