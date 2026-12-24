@@ -116,7 +116,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 				return walkErr
 			}
 			report.addFailure(path, errors.Unwrap(walkErr))
-			return nil
+			return fs.SkipDir
 		}
 		if entry.IsDir() {
 			return nil
