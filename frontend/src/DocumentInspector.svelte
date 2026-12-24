@@ -441,20 +441,29 @@
       The preview includes retained versions and vault-wide metadata. Enabling protection can't be
       undone.
     </p>
+    <p>Afterward, anywhere in the vault, including inside protected folders, you can't:</p>
+    <ul class="protect-limits">
+      <li>
+        <strong>Documents:</strong> add, change, move, or remove any outside protected folders
+      </li>
+      <li><strong>Albums:</strong> create or change them</li>
+      <li>
+        <strong>Hidden photos and passcode:</strong> hide or unhide photos, or set, change, remove, or
+        reset the passcode. If you forget it, Hidden can never be opened again.
+      </li>
+      <li><strong>People:</strong> add or change people and face names</li>
+      <li>
+        <strong>Photo files:</strong> add new pictures or files to Photos, exclude photos or add them
+        back, attach or detach a photo's files, choose which one it shows, or make writable copies
+      </li>
+      <li>
+        <strong>Saved searches and Smart sets:</strong> save, change, delete, or freeze them, or run or
+        export them through the API or agents
+      </li>
+    </ul>
     <p>
-      Afterward, anywhere in the vault, even inside protected folders, Photos takes no new pictures
-      and you can't create or change albums, hide or unhide photos, add or change people and face
-      names, add files to Photos, exclude photos or add them back, attach or detach a photo's files,
-      choose which one it shows, or make writable copies. Tags and ratings still work inside
-      protected folders.
-    </p>
-    <p>
-      The Hidden passcode can't be set, changed, removed, or reset. If you forget it, Hidden can
-      never be opened again.
-    </p>
-    <p>
-      Saved searches, including Smart sets, can't be saved, changed, deleted, or frozen, or be run
-      or exported through the API or by agents. Existing ones still open in the web app.
+      Still works: tags and ratings inside protected folders, and opening existing saved searches in
+      the web app.
     </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>
@@ -545,6 +554,14 @@
     font-weight: 500;
   }
   p {
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
+  }
+  .protect-limits {
+    display: grid;
+    gap: var(--space-4);
+    margin: 0;
+    padding-left: var(--space-8);
     font-size: var(--font-size-sm);
     line-height: 1.5;
   }

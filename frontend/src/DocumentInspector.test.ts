@@ -70,15 +70,20 @@ it("opens folder protection from its actions and copies the command", async () =
   expect(menu.querySelectorAll('[role="menuitem"]')[1]?.textContent).toContain("Move to trash");
   await fireEvent.click(screen.getByRole("menuitem", { name: "Protect permanently…" }));
   const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
-  const warning = dialog.textContent?.replace(/\s+/g, " ");
-  expect(warning).toContain(
-    "Afterward, anywhere in the vault, even inside protected folders, Photos takes no new pictures and you can't create or change albums, hide or unhide photos, add or change people and face names, add files to Photos, exclude photos or add them back, attach or detach a photo's files, choose which one it shows, or make writable copies.",
+  const text = (element: Element) => element.textContent?.replace(/\s+/g, " ").trim();
+  expect(text(dialog)).toContain(
+    "Afterward, anywhere in the vault, including inside protected folders, you can't:",
   );
-  expect(warning).toContain(
-    "The Hidden passcode can't be set, changed, removed, or reset. If you forget it, Hidden can never be opened again.",
-  );
-  expect(warning).toContain(
-    "Saved searches, including Smart sets, can't be saved, changed, deleted, or frozen, or be run or exported through the API or by agents. Existing ones still open in the web app.",
+  expect([...dialog.querySelectorAll("li")].map(text)).toEqual([
+    "Documents: add, change, move, or remove any outside protected folders",
+    "Albums: create or change them",
+    "Hidden photos and passcode: hide or unhide photos, or set, change, remove, or reset the passcode. If you forget it, Hidden can never be opened again.",
+    "People: add or change people and face names",
+    "Photo files: add new pictures or files to Photos, exclude photos or add them back, attach or detach a photo's files, choose which one it shows, or make writable copies",
+    "Saved searches and Smart sets: save, change, delete, or freeze them, or run or export them through the API or agents",
+  ]);
+  expect(text(dialog)).toContain(
+    "Still works: tags and ratings inside protected folders, and opening existing saved searches in the web app.",
   );
   await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");
