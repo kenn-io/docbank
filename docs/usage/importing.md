@@ -666,6 +666,10 @@ If the document was trashed along with its folder, restore the folder instead,
 using the folder's `id:N` from `docbank trash list`.
 The watcher then imports the file's current content as a new version if it
 changed.
+If the watcher has already recreated the folder for new files, the restored
+folder is named `name (2)`, and its old files keep syncing there.
+If you empty the trash instead, the watcher can import a file that's still in
+the watched folder again as a new document.
 
 If unrelated content already occupies the destination, the watcher stops with
 an error. Check `docbank jobs` for the named `watch:<name>` job and any
