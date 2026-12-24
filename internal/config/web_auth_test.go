@@ -18,8 +18,7 @@ public_origin = "https://Archive.example.test:443"
 allowed_hosts = ["backend.example.test:7777"]
 session_lifetime = "24h"
 `), 0o600))
-	cfg, err := Load(root)
-	require.NoError(t, err)
+	cfg := mustLoad(t, root)
 	require.NoError(t, cfg.Validate())
 	origin, err := CanonicalWebOrigin(cfg.Web.PublicOrigin)
 	require.NoError(t, err)
@@ -32,8 +31,7 @@ func TestWebBasePathConfig(t *testing.T) {
 		t.Run("valid:"+value, func(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[web]\nbase_path = "+strconv.Quote(value)+"\n"), 0o600))
-			cfg, err := Load(root)
-			require.NoError(t, err)
+			cfg := mustLoad(t, root)
 			require.NoError(t, cfg.Validate())
 		})
 	}

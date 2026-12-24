@@ -17,20 +17,13 @@ func TestContentReferencesByHashIncludesCurrentHistoricalAndTrash(t *testing.T) 
 	const wantedMD5 = "f6fdffe48c908deb0f4c3bd36c032e72"
 	const replacementMD5 = "8d777f385d3dfec8815d20f7496026dc"
 
-	historical, err := s.CreateFile(ctx, s.RootID(), "historical.txt", wanted, 10, "text/plain")
-	require.NoError(t, err)
+	historical := mustFile(t, s, s.RootID(), "historical.txt", wanted, 10, "text/plain")
 	historicalVersion := historical.CurrentVersionID
-	historical, _, err = s.ReplaceContent(
-		ctx, historical.ID, historical.Revision, replacement, 11, "text/plain",
-	)
-	require.NoError(t, err)
+	historical, _ = mustReplace(t, s, historical.ID, historical.Revision, replacement, 11, "text/plain")
 
-	current, err := s.CreateFile(ctx, s.RootID(), "current.txt", wanted, 10, "text/plain")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, s.RootID(), "trashed.txt", wanted, 10, "text/plain")
-	require.NoError(t, err)
-	trashed, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	current := mustFile(t, s, s.RootID(), "current.txt", wanted, 10, "text/plain")
+	trashed := mustFile(t, s, s.RootID(), "trashed.txt", wanted, 10, "text/plain")
+	trashed = mustTrash(t, s, trashed.ID, trashed.Revision)
 	require.NoError(t, s.RecordVerifiedBlobChecksum(ctx,
 		BlobChecksumRecord{BlobSHA256: wanted, MD5: wantedMD5}))
 	require.NoError(t, s.RecordVerifiedBlobChecksum(ctx,
@@ -150,18 +143,15 @@ func TestContentReferencesByHashPagesRepeatedVersions(t *testing.T) {
 	parent, err := s.MkdirAll(ctx, "/nested/folder")
 	require.NoError(t, err)
 	wanted := fakeHash("a1")
-	file, err := s.CreateFile(ctx, parent.ID, "repeated.txt", wanted, 10, "text/plain")
-	require.NoError(t, err)
+	file := mustFile(t, s, parent.ID, "repeated.txt", wanted, 10, "text/plain")
 	versions := []string{file.CurrentVersionID}
 	for _, hash := range []string{fakeHash("b2"), wanted, fakeHash("b2"), wanted} {
-		file, _, err = s.ReplaceContent(ctx, file.ID, file.Revision, hash, 10, "text/plain")
-		require.NoError(t, err)
+		file, _ = mustReplace(t, s, file.ID, file.Revision, hash, 10, "text/plain")
 		if hash == wanted {
 			versions = append(versions, file.CurrentVersionID)
 		}
 	}
-	other, err := s.CreateFile(ctx, s.RootID(), "other.txt", wanted, 10, "text/plain")
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "other.txt", wanted, 10, "text/plain")
 
 	first, total, err := s.ContentReferencesByHash(ctx, wanted, 2, 0, ContentReferenceOptions{})
 	require.NoError(t, err)

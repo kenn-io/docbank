@@ -7,6 +7,24 @@ import {
   type SnapshotPage,
 } from "./snapshots.js";
 
+const missingTagPrefix = "unknown tag reference: ";
+
+function missingTagMessage(query: Query, cause: APIError): string {
+  const tag = cause.message.slice(missingTagPrefix.length);
+  // Only a tag picked in Filter has no place in the search text.
+  if (!cause.position) {
+    const key = query.filters.exclude_tag_ids?.includes(tag) ? "exclude_tag_ids" : "tag_ids";
+    return `The tag "${tag}" doesn't exist. Remove or replace it in "${key}" under Filter, More, Filters JSON.`;
+  }
+  return `The tag “${tag}” doesn't exist. Replace or remove it in the search box or in the saved search that uses it (Searches, Rename, then Edit as JSON).`;
+}
+
+export class MissingTagError extends APIError {
+  constructor(query: Query, cause: APIError) {
+    super(missingTagMessage(query, cause), cause.status, cause.code, cause.position);
+  }
+}
+
 export interface SnapshotState {
   status: "idle" | "loading" | "ready" | "expired" | "error";
   firstPage?: SnapshotPage;
@@ -77,7 +95,12 @@ export class SnapshotSession {
       if (!this.accepted?.page?.rows.length) this.accepted = undefined;
       this.fail(
         started.epoch,
-        error,
+        error instanceof APIError &&
+          error.status === 422 &&
+          (error.code === "invalid_query" || error.code === "unknown_query_reference") &&
+          error.message.startsWith(missingTagPrefix)
+          ? new MissingTagError(started.query, error)
+          : error,
         this.accepted ?? {
           status: "error",
           query: started.query,

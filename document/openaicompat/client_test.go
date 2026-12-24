@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedconfig"
@@ -37,22 +38,6 @@ var successIndexedResponse []byte
 //go:embed testdata/schema-drift.json
 var schemaDriftResponse []byte
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
-}
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("missing synthetic secret")
-	}
-	return value, nil
-}
-
 type capturedRequest struct {
 	Input          []string `json:"input"`
 	Model          string   `json:"model"`
@@ -63,7 +48,7 @@ func TestEmbedSplitsTimedOutBatch(t *testing.T) {
 	contract := modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic})
 	profile := testProfile(t, contract)
 	var batches [][]string
-	client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		var body capturedRequest
 		require.NoError(t, json.UnmarshalRead(request.Body, &body))
 		batches = append(batches, body.Input)
@@ -144,7 +129,7 @@ func TestResponsePolicyPreservesContextDeadlineTimeout(t *testing.T) {
 				request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://example.com", nil)
 				require.NoError(t, err)
 				var policyErr error
-				httpClient := &http.Client{Timeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				httpClient := &http.Client{Timeout: time.Second, Transport: mediatest.RoundTripFunc(func(r *http.Request) (*http.Response, error) {
 					response, err := (responsePolicy{client: client}).RoundTrip(r)
 					policyErr = err
 					return response, err
@@ -177,7 +162,7 @@ func TestResponsePolicyCancellationAtDeadline(t *testing.T) {
 	require.NoError(t, err)
 	request.Cancel = cancel //nolint:staticcheck // Reproduce net/http cancellation before the context deadline fires.
 	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
-	client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("connection canceled")
 	}))
 	response, err := (responsePolicy{client: client}).RoundTrip(request)
@@ -212,7 +197,7 @@ func TestResponsePolicyCancellation(t *testing.T) {
 			request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://example.com", nil)
 			require.NoError(t, err)
 			profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic}))
-			client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, context.Canceled
 			}))
 			response, err := (responsePolicy{client: client}).RoundTrip(request)
@@ -229,7 +214,7 @@ func TestResponsePolicyCancellation(t *testing.T) {
 func TestEmbedReportsTimeout(t *testing.T) {
 	contract := modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileNomic})
 	profile := testProfile(t, contract)
-	client := newTestClient(t, profile, nil, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, context.DeadlineExceeded
 	}))
 	_, err := document.ExecuteEmbedding(t.Context(), client, testInputs()[:1], testAuthorization(profile.Descriptor))
@@ -257,7 +242,7 @@ func TestEmbedAppliesExplicitModelInputProfilesAndRestoresResponseIndices(t *tes
 			require.NoError(t, err)
 			profile := testProfile(t, contract)
 			var seen capturedRequest
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				require.Equal(t, http.MethodPost, request.Method)
 				assert.Equal(t, "/v1/embeddings", request.URL.Path)
 				assert.Empty(t, request.URL.RawQuery)
@@ -465,7 +450,7 @@ func TestEmbedReturnsClassifiedProviderFailures(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := jsonResponse(request, testCase.status, []byte(`{"error":"synthetic"}`))
 				if testCase.retry != "" {
 					response.Header.Set("Retry-After", testCase.retry)
@@ -489,7 +474,7 @@ func TestEmbedEnforcesProfileAuthorizationAndTextOnlyBoundsBeforeNetwork(t *test
 	profile.MaxResponseBytes = 4096
 	profile.Descriptor = descriptorFor(t, profile)
 	var requests atomic.Int64
-	client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return jsonResponse(request, http.StatusOK, successIndexedResponse), nil
 	}))
@@ -523,11 +508,11 @@ func TestEmbedUsesOptionalNamedBearerSecretWithoutAmbientCookies(t *testing.T) {
 	require.NoError(t, err)
 	var seenAuthorization string
 	base := &http.Client{Jar: jar, Timeout: time.Hour, CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
-	base.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	base.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		seenAuthorization = request.Header.Get("Authorization")
 		return jsonResponse(request, http.StatusOK, successIndexedResponse), nil
 	})
-	client, err := New(profile, testSecrets{"local-embedding-key": "synthetic-secret"}, base)
+	client, err := New(profile, mediatest.Secrets{"local-embedding-key": "synthetic-secret"}, base)
 	require.NoError(t, err)
 	assert.Nil(t, client.http.Jar)
 	assert.Zero(t, client.http.Timeout)
@@ -540,7 +525,7 @@ func TestEmbedUsesOptionalNamedBearerSecretWithoutAmbientCookies(t *testing.T) {
 	withoutBinding := profile
 	withoutBinding.SecretBinding = ""
 	withoutBinding.Descriptor = descriptorFor(t, withoutBinding)
-	_, err = New(withoutBinding, testSecrets{}, base)
+	_, err = New(withoutBinding, mediatest.Secrets{}, base)
 	require.ErrorContains(t, err, "binding")
 
 	for name, secret := range map[string]string{
@@ -553,7 +538,7 @@ func TestEmbedUsesOptionalNamedBearerSecretWithoutAmbientCookies(t *testing.T) {
 		"padding only":      "==",
 	} {
 		t.Run(name, func(t *testing.T) {
-			client = newTestClient(t, profile, testSecrets{"local-embedding-key": secret}, base.Transport)
+			client = newTestClient(t, profile, mediatest.Secrets{"local-embedding-key": secret}, base.Transport)
 			_, err = client.Embed(t.Context(), testInputs(), testAuthorization(profile.Descriptor))
 			require.ErrorIs(t, err, ErrUnauthorized)
 			assert.NotContains(t, err.Error(), "bad")
@@ -565,7 +550,7 @@ func TestEmbedUsesOptionalNamedBearerSecretWithoutAmbientCookies(t *testing.T) {
 		"full alphabet and padding": "aZ09-._~+/==",
 	} {
 		t.Run(name, func(t *testing.T) {
-			client = newTestClient(t, profile, testSecrets{"local-embedding-key": secret}, base.Transport)
+			client = newTestClient(t, profile, mediatest.Secrets{"local-embedding-key": secret}, base.Transport)
 			_, err = client.Embed(t.Context(), testInputs(), testAuthorization(profile.Descriptor))
 			require.NoError(t, err)
 		})
@@ -576,7 +561,7 @@ func TestEmbedAcceptsJSONUTF8ContentType(t *testing.T) {
 	profile := testProfile(t, modelInput(t, document.ModelInputContractConfig{Profile: document.ModelInputProfileGTE}))
 	for _, contentType := range []string{"application/json; charset=utf-8", "application/json; charset=Utf-8"} {
 		t.Run(contentType, func(t *testing.T) {
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := jsonResponse(request, http.StatusOK, singleVectorResponse("synthetic-model", []float32{1, 0, 0}))
 				response.Header.Set("Content-Type", contentType)
 				return response, nil
@@ -592,7 +577,7 @@ func TestEmbedAcceptsJSONUTF8ContentType(t *testing.T) {
 		"application/json; charset=utf-8; profile=embedding",
 	} {
 		t.Run(contentType, func(t *testing.T) {
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := jsonResponse(request, http.StatusOK, singleVectorResponse("synthetic-model", []float32{1, 0, 0}))
 				response.Header.Set("Content-Type", contentType)
 				return response, nil
@@ -619,7 +604,7 @@ func TestEmbedRequiresModelAndProviderRevisionEcho(t *testing.T) {
 		"wrong model":        {body: singleVectorResponse("alias-drift", []float32{1, 0, 0}), revisions: []string{"epoch-2026-08-26"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := jsonResponse(request, http.StatusOK, testCase.body)
 				if testCase.revisions != nil {
 					response.Header["X-Model-Revision"] = testCase.revisions
@@ -631,7 +616,7 @@ func TestEmbedRequiresModelAndProviderRevisionEcho(t *testing.T) {
 		})
 	}
 
-	client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := jsonResponse(request, http.StatusOK, singleVectorResponse("synthetic-model", []float32{1, 0, 0}))
 		response.Header.Set("X-Model-Revision", "  epoch-2026-08-26  ")
 		return response, nil
@@ -665,7 +650,7 @@ func TestEmbedRejectsSchemaVectorAndTransportDriftWithoutLeakingBodies(t *testin
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
-			client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := jsonResponse(request, testCase.status, testCase.body)
 				response.Header.Set("Content-Type", testCase.contentType)
 				return response, nil
@@ -689,7 +674,7 @@ func TestEmbedRejectsSchemaVectorAndTransportDriftWithoutLeakingBodies(t *testin
 	bounded := profile
 	bounded.MaxResponseBytes = 64
 	bounded.Descriptor = descriptorFor(t, bounded)
-	client := newTestClient(t, bounded, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newTestClient(t, bounded, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return jsonResponse(request, http.StatusOK, []byte(strings.Repeat("x", 65))), nil
 	}))
 	_, err := client.Embed(t.Context(), one, mutateAuthorization(testAuthorization(bounded.Descriptor), func(value *document.EmbeddingAuthorization) { value.MaxResponseBytes = 64 }))
@@ -718,7 +703,7 @@ func TestEmbedRefusesRedirectsAndHonorsCancellation(t *testing.T) {
 
 	started := make(chan struct{})
 	canceledProfile := testProfile(t, contract)
-	canceledClient := newTestClient(t, canceledProfile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	canceledClient := newTestClient(t, canceledProfile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		close(started)
 		<-request.Context().Done()
 		return nil, request.Context().Err()
@@ -740,7 +725,7 @@ func TestEmbedBoundsRequestBodyAndPreservesDescriptorSnapshot(t *testing.T) {
 	profile.MaxRequestBytes = 128
 	profile.Descriptor = descriptorFor(t, profile)
 	var requests atomic.Int64
-	client := newTestClient(t, profile, nil, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newTestClient(t, profile, nil, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return jsonResponse(request, http.StatusOK, singleVectorResponse("synthetic-model", []float32{1, 0, 0})), nil
 	}))
@@ -832,7 +817,7 @@ func newTestClient(t *testing.T, profile Profile, secrets SecretResolver, transp
 }
 
 func staticSuccessTransport() http.RoundTripper {
-	return roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	return mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return jsonResponse(request, http.StatusOK, successIndexedResponse), nil
 	})
 }
@@ -966,7 +951,7 @@ func TestSharedTransportKeepsPreMigrationFingerprints(t *testing.T) {
 
 func TestSharedAdmissionRejectsBeforeTransport(t *testing.T) {
 	var calls atomic.Int64
-	transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return jsonResponse(request, http.StatusOK, successIndexedResponse), nil
 	})
@@ -1127,3 +1112,6 @@ func TestManagedServiceOriginFailureIsTransientAndCanRetry(t *testing.T) {
 	_, err = document.ExecuteEmbedding(t.Context(), client, testInputs(), testAuthorization(p.Descriptor))
 	require.NoError(t, err)
 }
+
+// roundTripFunc is the shared fake under the name kit_test.go uses.
+type roundTripFunc = mediatest.RoundTripFunc

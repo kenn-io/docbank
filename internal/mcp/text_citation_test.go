@@ -1,10 +1,8 @@
 package mcp
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,7 +21,6 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -121,10 +118,7 @@ func citationMCPArguments() map[string]any {
 
 func TestMCPTextCitationFailures(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errors.New("unexpected acquisition")
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	valid := citationMCPArguments()
 	var invalid []map[string]any

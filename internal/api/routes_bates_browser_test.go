@@ -28,15 +28,11 @@ func TestBatesBrowserCandidates(t *testing.T) {
 	request, err = json.Marshal(api.BatesExportRequest{AllocationID: allocation.AllocationID, Recipe: recipe})
 	require.NoError(t, err)
 	published := srv.call(t, http.MethodPost, "/api/v1/bates/exports", string(request), nil)
-	require.Equal(t, http.StatusCreated, published.Code, published.Body.String())
-	var artifact api.BatesExport
-	require.NoError(t, json.Unmarshal(published.Body.Bytes(), &artifact))
+	artifact := decodeRecorded[api.BatesExport](t, http.StatusCreated, published)
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, srv.ts)}
 	const path = "/api/v1/bates/exports/candidates"
 	found := srv.call(t, http.MethodGet, path+"?bates_label=OUR000041&limit=50", "", browser)
-	require.Equal(t, http.StatusOK, found.Code, found.Body.String())
-	var result api.BatesCandidatePage
-	require.NoError(t, json.Unmarshal(found.Body.Bytes(), &result))
+	result := decodeRecorded[api.BatesCandidatePage](t, http.StatusOK, found)
 	require.Len(t, result.Items, 1)
 	require.Equal(t, artifact.ArtifactID, result.Items[0].ArtifactID)
 	require.Equal(t, allocation.AllocationID, result.Items[0].AllocationID)

@@ -75,7 +75,21 @@ func newClient(t *testing.T, clientKey string) (*daemonconn.Connection, *store.S
 }
 
 // serverRequests counts the API requests a test server is still handling.
-type serverRequests struct{ active sync.WaitGroup }
+type serverRequests struct {
+	active                       sync.WaitGroup
+	pauseNextStreamUntilCanceled atomic.Bool
+}
+
+type pauseAfterFlush struct {
+	http.ResponseWriter
+
+	done <-chan struct{}
+}
+
+func (w pauseAfterFlush) Flush() {
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	<-w.done
+}
 
 // waitIdle blocks until every request the server has started has returned,
 // including requests the client already abandoned.
@@ -113,6 +127,9 @@ func newTrackedClient(
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.active.Add(1)
 		defer requests.active.Done()
+		if requests.pauseNextStreamUntilCanceled.Swap(false) {
+			w = pauseAfterFlush{w, r.Context().Done()}
+		}
 		handler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(ts.Close)
@@ -356,7 +373,7 @@ func TestTagRoundTrip(t *testing.T) {
 
 	require.NoError(t, err)
 
-	tag, err := c.CreateTag(ctx, "cafe\u0301")
+	tag, err := c.CreateTag(ctx, " cafe\u0301 ")
 	require.NoError(t, err)
 	assert.Equal(t, "café", tag.Name)
 	assert.Equal(t, int64(1), tag.Revision)
@@ -397,7 +414,7 @@ func TestTagRoundTrip(t *testing.T) {
 	require.Len(t, nodes.Items, 1)
 	assert.Equal(t, "/records", nodes.Items[0].Path)
 
-	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, "archive")
+	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, " archive ")
 	require.NoError(t, err)
 	assert.Equal(t, "archive", tag.Name)
 	assert.Equal(t, int64(3), tag.Revision)
@@ -785,19 +802,34 @@ func TestBackupCreateStreamRoundTripAndTypedError(t *testing.T) {
 
 	cancelledTarget := filepath.Join(t.TempDir(), "cancelled-restore")
 	restoreCtx, cancelRestore := context.WithCancel(t.Context())
+	defer cancelRestore()
+	// Flushing progress doesn't mean the client has read it. Hold the restore
+	// at its first progress event until the server sees the client disconnect.
+	requests.pauseNextStreamUntilCanceled.Store(true)
 	_, err = c.BackupRestoreStream(restoreCtx, daemonconn.BackupRestoreOptions{
 		Repo: repoPath, Target: cancelledTarget, SnapshotID: snapshot.ID, Jobs: 1,
 	}, func(api.BackupProgress) { cancelRestore() })
-	require.Error(t, err)
+	require.ErrorIs(t, err, context.Canceled)
+	requests.waitIdle()
 	_, err = os.Stat(filepath.Join(cancelledTarget, "docbank.db"))
 	require.ErrorIs(t, err, os.ErrNotExist, "cancelled restore must not publish its database")
-	// The shared repo lock is released only after the aborted restore fully
-	// unwinds (target lease, staged files, durability passes), which its
-	// handler does before it returns.
-	requests.waitIdle()
 	lock, err = repo.AcquireExclusiveLock("restore-cancel-test", false)
 	require.NoError(t, err, "server-side cancellation must release the restore repository lock")
 	require.NoError(t, lock.Release())
+
+	completedTarget := filepath.Join(t.TempDir(), "completed-restore")
+	lateCtx, cancelLate := context.WithCancel(t.Context())
+	defer cancelLate()
+	_, err = c.BackupRestoreStream(lateCtx, daemonconn.BackupRestoreOptions{
+		Repo: repoPath, Target: completedTarget, SnapshotID: snapshot.ID, Jobs: 1,
+	}, func(api.BackupProgress) {
+		// Let the daemon finish while this small response is buffered.
+		requests.waitIdle()
+		cancelLate()
+	})
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "check the target before retrying")
+	require.FileExists(t, filepath.Join(completedTarget, "docbank.db"), "client cancellation cannot undo a completed restore")
 
 	var restoreEvents []api.BackupProgress
 	restored, err := c.BackupRestoreStream(t.Context(), daemonconn.BackupRestoreOptions{
@@ -1812,7 +1844,7 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 
 		require.NoError(t, err)
 	}
-	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(""), Run: new(true)}})
+	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{Run: new(true)}})
 
 	require.NoError(t, err)
 	_, err = c.API().Gc(t.Context(), &apiclient.GcRequestOptions{Body: &apiclient.GcBody{Run: true}})

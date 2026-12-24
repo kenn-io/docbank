@@ -55,6 +55,20 @@ func NormalizeTagName(name string) (string, error) {
 	return name, nil
 }
 
+// NormalizeNewTagName trims names on create and rename only. Older tags
+// must remain addressable by their exact stored names.
+func NormalizeNewTagName(name string) (string, error) {
+	name, err := NormalizeTagName(name)
+	if err != nil {
+		return "", err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "", fmt.Errorf("%w: empty", ErrInvalidTag)
+	}
+	return name, nil
+}
+
 func scanTag(row interface{ Scan(args ...any) error }) (Tag, error) {
 	var tag Tag
 	if err := row.Scan(
@@ -69,7 +83,7 @@ func scanTag(row interface{ Scan(args ...any) error }) (Tag, error) {
 
 // CreateTag defines a tag with a fresh stable identity.
 func (s *Store) CreateTag(ctx context.Context, name string) (Tag, error) {
-	name, err := NormalizeTagName(name)
+	name, err := NormalizeNewTagName(name)
 	if err != nil {
 		return Tag{}, err
 	}
@@ -213,7 +227,7 @@ func (s *Store) Tags(ctx context.Context, limit, offset int) ([]Tag, int, error)
 // advances every assigned node's metadata revision. Repeating the current name
 // is an idempotent no-op only when ifRev still matches.
 func (s *Store) RenameTag(ctx context.Context, id string, ifRev int64, name string) (Tag, error) {
-	name, err := NormalizeTagName(name)
+	name, err := NormalizeNewTagName(name)
 	if err != nil {
 		return Tag{}, err
 	}

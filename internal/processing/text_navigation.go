@@ -62,6 +62,13 @@ func (service *Service) readTextNavigation(
 		if err != nil {
 			return err
 		}
+		if artifact.Inline != nil {
+			if artifact.Size > document.MaxTextNavigationBytes {
+				return document.ErrTextNavigationLimit
+			}
+			data = artifact.Inline
+			return nil
+		}
 		data, err = readTextNavigationBlob(ctx, service.blobs, citation, artifact.Size)
 		return err
 	})

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
@@ -67,7 +68,7 @@ func TestProfileBindsGeminiSearchPrefixesDimensionAndTransport(t *testing.T) {
 			require.NoError(t, err)
 
 			client, err := New(profile, syntheticSecrets{"secret:gemini": "synthetic-key"},
-				syntheticResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+				mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 			require.NoError(t, err)
 			assert.Equal(t, "gemini-embedding-2", client.Descriptor().Model)
 			assert.Equal(t, 768, client.Descriptor().Dimension)
@@ -121,12 +122,6 @@ type syntheticSecrets map[string]string
 
 func (secrets syntheticSecrets) ResolveSecret(_ context.Context, binding string) (string, error) {
 	return secrets[binding], nil
-}
-
-type syntheticResolver []netip.Addr
-
-func (resolver syntheticResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return append([]netip.Addr(nil), resolver...), nil
 }
 
 func TestPolicyFingerprintPreservesCanonicalIdentity(t *testing.T) {

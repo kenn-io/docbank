@@ -691,19 +691,18 @@ func mediaTypeMatches(declared, retained string) bool {
 	if declaredErr != nil || retainedErr != nil {
 		return false
 	}
-	if declaredType == "audio/x-m4a" {
-		declaredType = "audio/mp4"
+	return canonicalMediaType(declaredType) == canonicalMediaType(retainedType)
+}
+
+func canonicalMediaType(baseType string) string {
+	switch baseType {
+	case "audio/x-m4a":
+		return "audio/mp4"
+	case "audio/x-wav":
+		return "audio/wav"
+	default:
+		return baseType
 	}
-	if retainedType == "audio/x-m4a" {
-		retainedType = "audio/mp4"
-	}
-	if declaredType == "audio/x-wav" {
-		declaredType = "audio/wav"
-	}
-	if retainedType == "audio/x-wav" {
-		retainedType = "audio/wav"
-	}
-	return declaredType == retainedType
 }
 
 // MediaSourceMaxBytes exposes the same ceiling used by staging and admission.

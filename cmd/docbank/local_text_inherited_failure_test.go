@@ -14,11 +14,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/daemonconn"
+
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
-	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
 
@@ -38,12 +37,7 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 		localTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(server.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, server.URL)
 	layout := home.Layout{Root: root}
 	require.NoError(t, layout.Ensure())
 	catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -52,10 +46,7 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	require.NoError(t, err)
 	cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.TextModel)
 	require.NoError(t, err)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
-	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
+	profiles := runtimeProfiles(t, cfg)
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 	require.NoError(t, err)
 	_, err = service.RevokeConsent(t.Context())
@@ -67,8 +58,7 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	stop, _ := startServeReady(t)
 	defer stop()
 	settleDaemon(t)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonClient(t)
 	defer func() { require.NoError(t, connection.Close()) }()
 	status, err := connection.API().GetLocalTextStatus(t.Context())
 	require.NoError(t, err)

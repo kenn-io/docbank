@@ -543,7 +543,10 @@ it("loads a prior request, changes its source, and sends a fresh run without old
     onauthfailure: vi.fn(),
   });
   await fireEvent.click(await screen.findByRole("button", { name: "Use as draft" }));
+  const attachmentNote = "Email attachments aren't included.";
+  expect(screen.queryByText(attachmentNote)).toBeNull();
   await fireEvent.click(screen.getByRole("radio", { name: "Selected imports" }));
+  expect(screen.getByText(attachmentNote)).toBeTruthy();
   await fireEvent.click(await screen.findByRole("checkbox", { name: /New source/ }));
   await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
   await waitFor(() => expect(submitted).toHaveLength(1));

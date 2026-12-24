@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -87,6 +86,38 @@ func TestStartupServerRedactsUpgradeErrorsFromUnauthenticatedCallers(t *testing.
 	assert.Contains(t, string(body), rawErr)
 }
 
+func TestStartupServerShowsUpgradePageAtWebAddresses(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Server.APIKey = "startup-test-key"
+	cfg.Web.BasePath = "/docbank"
+	srv := api.NewStartupServer(api.StartupDeps{Cfg: cfg})
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for _, path := range []string{
+		"/", "/searches", "/productions", "/imports", "/trash", "/settings",
+		"/photos", "/photos/hidden", "/photos/map", "/photos/map/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/photos/people",
+		"/photos/albums", "/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/vaults/work/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
+		"/docbank/", "/docbank/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
+	} {
+		resp, body := get(t, ts, path, nil)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
+		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"), path)
+		assert.Contains(t, body, "Upgrading your vault", path)
+		assert.Contains(t, body, "location.reload()", path)
+	}
+
+	key := map[string]string{"X-Api-Key": cfg.Server.APIKey}
+	for path, hdr := range map[string]map[string]string{"/api/v1/info": key, "/docbank/api/v1/info": key, "/docs": nil} {
+		resp, body := get(t, ts, path, hdr)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
+		assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"), path)
+		assert.Contains(t, body, api.ProblemVaultUpgrading, path)
+	}
+}
+
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 	if !pagerender.SupportedPlatform() {
@@ -117,9 +148,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 		Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: hash, Size: size},
 	}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/redaction/prepare", nil, processing.RedactionPreparationRequest{Selection: selection})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var preparation processing.RedactionPreparation
-	require.NoError(t, json.Unmarshal([]byte(body), &preparation))
+	preparation := decodeReply[processing.RedactionPreparation](t, http.StatusOK, response, body)
 	rawPreparation := jsontext.Value(body)
 	masks := []processing.RedactionMask{{
 		ID:       uuid.New(),
@@ -129,9 +158,7 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/resolve", nil, map[string]any{
 		"preparation": rawPreparation, "masks": masks,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var review processing.RedactionReview
-	require.NoError(t, json.Unmarshal([]byte(body), &review))
+	review := decodeReply[processing.RedactionReview](t, http.StatusOK, response, body)
 
 	ns, err := s.EnsureBatesNamespace(t.Context(), "PT", "", 4)
 	require.NoError(t, err)
@@ -140,15 +167,11 @@ func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 		"preparation": rawPreparation, "masks": masks, "review_sha256": review.SHA256,
 		"namespace_id": ns.NamespaceID, "start_at": 1, "retain_original": true,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var reservation processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(body), &reservation))
+	reservation := decodeReply[processing.NumberedReservation](t, http.StatusOK, response, body)
 
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/publications", nil, map[string]any{
 		"preparation": rawPreparation, "masks": masks, "review_sha256": review.SHA256, "allocation_id": reservation.AllocationID,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var published api.BatesExport
-	require.NoError(t, json.Unmarshal([]byte(body), &published))
+	published := decodeReply[api.BatesExport](t, http.StatusOK, response, body)
 	assert.Equal(t, reservation.AllocationID.String(), published.ArtifactID)
 }

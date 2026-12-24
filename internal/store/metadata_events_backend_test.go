@@ -20,8 +20,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	require.Empty(t, xmpTargets(t, source))
 	ctx := t.Context()
 	target, _ := copyRetentionStore(t, source)
-	node, err := source.NodeByID(ctx, raw.NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, source, raw.NodeID)
 	canonical := photoCanonical(t,
 		photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2024:05:06 00:34:56.25+02:00", "2024-05-06T00:34:56.25+02:00", document.SourceMetadataPrecisionFraction, document.SourceMetadataTimezoneOffset, "+02:00")),
 		photoMetadataField("image.exif.orientation", "image.exif", "Orientation", photoInteger(2)),
@@ -72,13 +71,11 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 		t.Run(recovery, func(t *testing.T) {
 			// An older projection recipe can omit these facts. Copy that retained
 			// state, including SQLite's resulting timeline and receipt token.
-			_, err := source.db.ExecContext(ctx, `DELETE FROM photo_technical_metadata
+			mustExec(t, source.db, `DELETE FROM photo_technical_metadata
 				WHERE generation_id=(SELECT generation_id FROM source_metadata_heads WHERE source_sha256=$1)`, node.BlobHash)
-			require.NoError(t, err)
 			stale := read(t, source)
 			require.NotEqual(t, after, stale)
-			_, err = source.db.ExecContext(ctx, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
-			require.NoError(t, err)
+			mustExec(t, source.db, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
 			recovering, _ := copyRetentionStore(t, source)
 			require.Equal(t, stale, read(t, recovering))
 			for _, s := range []*Store{source, recovering} {
@@ -107,10 +104,9 @@ func checkMetadataEventSnapshotsPostgres(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			s := newPostgresQueryStore(t)
 			ctx := t.Context()
-			node, err := s.CreateFile(ctx, s.RootID(), "snapshot.jpg", fakeHash("a9"), 1, "image/jpeg")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "snapshot.jpg", fakeHash("a9"), 1, "image/jpeg")
 			canonical := photoCanonical(t, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Snapshot")))
-			_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("b9"), canonical)
+			_, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("b9"), canonical)
 			require.NoError(t, err)
 			target := requireDocumentEventTarget(t, s, node.CurrentVersionID)
 			record := documentEventRecord(t, s.VaultID(), node.CurrentVersionID, "d9")
@@ -174,8 +170,7 @@ func checkMetadataPublicationRollbackPostgres(t *testing.T) {
 			setup, owner, login := newTemplateDatabase(t)
 			s := openPostgresStore(t, owner, login)
 			ctx := t.Context()
-			node, err := s.CreateFile(ctx, s.RootID(), "rollback.txt", fakeHash("a7"), 1, "text/plain")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "rollback.txt", fakeHash("a7"), 1, "text/plain")
 			require.NoError(t, s.EnsureDocumentEventRecipe(ctx, DocumentEventsDeriverFingerprint))
 			before, err := s.DocumentEventStateRow(ctx, DocumentEventsDeriverFingerprint)
 			require.NoError(t, err)

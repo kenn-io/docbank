@@ -12,13 +12,11 @@ func checkPathQueries(t *testing.T, s *Store, directory, file Node) {
 	t.Helper()
 	ctx := t.Context()
 	for _, path := range []string{"/café/report.pdf", "//cafe\u0301//report.pdf/", "café/report.pdf"} {
-		got, err := s.NodeByPath(ctx, path)
-		require.NoError(t, err)
+		got := mustNodeAt(t, s, path)
 		require.Equal(t, file, got)
 	}
 	for _, path := range []string{"", "/", "///"} {
-		got, err := s.NodeByPath(ctx, path)
-		require.NoError(t, err)
+		got := mustNodeAt(t, s, path)
 		require.Equal(t, s.RootID(), got.ID)
 	}
 	for _, tc := range []struct {
@@ -31,6 +29,9 @@ func checkPathQueries(t *testing.T, s *Store, directory, file Node) {
 		{"/café/report.pdf/..", ErrInvalidName},
 		{"/café/missing/..", ErrNotFound},
 		{"/café/\x00", ErrInvalidName},
+		{"/café/\xff", ErrInvalidName},
+		{"/café/../report.pdf", ErrInvalidName},
+		{"/./missing", ErrInvalidName},
 	} {
 		_, err := s.NodeByPath(ctx, tc.path)
 		require.ErrorIs(t, err, tc.want, tc.path)

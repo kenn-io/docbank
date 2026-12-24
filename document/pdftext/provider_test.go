@@ -167,6 +167,28 @@ func TestPDFTextPageLimitBoundaries(t *testing.T) {
 	}
 }
 
+func TestPDFTextRenderResumesAfterHandoff(t *testing.T) {
+	p, err := New(Profile{MaxDocumentBytes: 1 << 20, MaxPages: 2})
+	require.NoError(t, err)
+	pages := []string{"first", "second"}
+	var starts []int
+	p.readPages = func(_ context.Context, _ []byte, first int, _ int64, _ int, visit func(pdfproduction.PDFTextPage) (int, error)) error {
+		starts = append(starts, first)
+		text := pages[first]
+		_, err := visit(pdfproduction.PDFTextPage{Pages: len(pages), Characters: len(text), Text: text})
+		return err
+	}
+	upload := newTestUpload(mediatest.PDFTextPages(pages, false))
+	result, err := p.Render(t.Context(), upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	require.NoError(t, err)
+	require.Equal(t, []int{0, 1}, starts)
+	require.Len(t, result.Evidence.Units, len(pages))
+	for i, unit := range result.Evidence.Units {
+		require.Equal(t, pages[i], unit.Text)
+		require.Equal(t, int64(i+1), unit.Locator.Start)
+	}
+}
+
 func TestPDFTextPageReadFailures(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -180,8 +202,8 @@ func TestPDFTextPageReadFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			p, err := New(Profile{MaxDocumentBytes: 1 << 20, MaxPages: 2})
 			require.NoError(t, err)
-			p.readPage = func(context.Context, []byte, int, int64, int) (pdfproduction.PDFTextPage, error) {
-				return pdfproduction.PDFTextPage{}, test.err
+			p.readPages = func(context.Context, []byte, int, int64, int, func(pdfproduction.PDFTextPage) (int, error)) error {
+				return test.err
 			}
 			upload := newTestUpload(mediatest.PDFTextPages([]string{"sample"}, false))
 			_, err = p.Render(t.Context(), upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))

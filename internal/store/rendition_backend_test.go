@@ -24,9 +24,7 @@ func checkRenditionWorkerResume(t *testing.T, open func(*testing.T) *Store) {
 	ctx := t.Context()
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
-	grantRenditionJobConsent(t, s, request)
-	job, waiter, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
 	claim, found, err := s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute)
 	require.NoError(t, err)
@@ -80,8 +78,7 @@ func checkRenditionSnapshotsPostgres(t *testing.T) {
 			attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}
 			generationID := testSHA256([]byte("snapshot-generation"))
 			require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), generationID))
-			node, err := s.NodeByPath(ctx, "/synthetic-source-a.pdf")
-			require.NoError(t, err)
+			node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 			read := func(s *Store) (any, error) {
 				switch operation {
 				case "build":
@@ -147,9 +144,7 @@ func checkRenditionPublicationRollbackPostgres(t *testing.T) {
 	before, err := s.ActiveRendition(ctx, versions[0], profile.Fingerprint)
 	require.NoError(t, err)
 	request := renditionJobTestRequest(versions[0], profile)
-	grantRenditionJobConsent(t, s, request)
-	job, waiter, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
 	claim, err := s.ClaimRenditionJob(ctx, job.ID, "publication-worker", at, time.Minute)
 	require.NoError(t, err)
@@ -230,8 +225,7 @@ func checkRenditionArtifactStaging(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	_, err := s.CreateFile(ctx, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
 	profile := catalogProcessingProfile(t, false)
 	build := catalogRenditionBuild(s, profile)
 	build.PartialSuccess, build.Truncated = true, true
@@ -304,8 +298,7 @@ func checkCompatibleRenditions(t *testing.T, open func(*testing.T) *Store) {
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
 	grantRenditionJobConsent(t, s, request)
-	_, _, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	mustEnqueueRendition(t, s, request)
 	refs, total, err := s.ContentReferencesByHash(ctx, catalogSourceHash, 1, 0, ContentReferenceOptions{LiveCurrent: true, Size: new(int64(20))})
 	require.NoError(t, err)
 	require.Equal(t, 2, total)

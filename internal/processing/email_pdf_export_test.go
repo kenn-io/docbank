@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -34,8 +34,7 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 	t.Helper()
 	f := newFixture(t)
 	target := f.add(t, "synthetic.eml", emailPipelineSource, "message/rfc822")
-	view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-	require.NoError(t, err)
+	view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{
 		OperationID: uuid.NewString(), Kind: "explicit", Members: []bundle.Member{{NodeID: target.Version.NodeID, VersionID: target.Version.ID, SHA256: target.Version.BlobHash, Size: target.Version.Size}},
 	}, nil)
@@ -57,20 +56,15 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 	require.NoError(t, pdf.Output(&rendered))
 	runtime.Renderer = pdfTestRenderer{rendered.Bytes()}
 	grantWorkerConsent(t, f.catalog, request)
-	job, _, err := f.catalog.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-	require.NoError(t, err)
-	_, err = worker.RunOne(t.Context())
-	require.NoError(t, err)
-	status, err := f.catalog.RenditionJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
+	job, _ := mustEnqueueRendition(t, f.catalog, request)
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-export", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	mustRunRendition(t, worker)
+	status := mustRenditionJob(t, f.catalog, job.ID)
 	require.Equal(t, store.RenditionJobCompleted, status.State)
 	retained, err := f.catalog.EmailPDFReceipt(t.Context(), target.Version.ID, request.Profile.Fingerprint)
 	require.NoError(t, err)
 	// Failed admission is atomic, so retry can freeze the now-retained PDF.
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", planRequest)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, planRequest)
 	require.Equal(t, 1, plan.Total)
 	require.Equal(t, 1, plan.RoleEntries)
 	require.Equal(t, int64(rendered.Len()), plan.RoleBytes)
@@ -101,8 +95,7 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 			changed.Roles = append([]bundle.Role(nil), changed.Roles...)
 			forged := retained
 			mutate(&forged)
-			changed.Roles[0].Recipe, err = canonical.Marshal(forged)
-			require.NoError(t, err)
+			changed.Roles[0].Recipe = mustCanonical(t, forged)
 			changedWalk := func(visit func(bundle.Document) error) error { return visit(changed) }
 			changedPlan := plan
 			changedPlan.Fingerprint, err = bundle.Fingerprint(changedPlan, changedWalk)
@@ -117,12 +110,9 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 		})
 	}
 
-	replacement, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("Subject: Changed\r\n\r\nDifferent body"))
-	require.NoError(t, err)
-	_, _, err = f.catalog.ReplaceContent(t.Context(), target.Version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
-	require.NoError(t, err)
-	again, err := f.catalog.CreateExportPlan(t.Context(), "owner", planRequest)
-	require.NoError(t, err)
+	replacement := mustWriteBlob(t, f.blobs, strings.NewReader("Subject: Changed\r\n\r\nDifferent body"))
+	mustReplace(t, f.catalog, target.Version.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "message/rfc822", processingBlobPhysical(t, replacement))
+	again := mustExportPlan(t, f.catalog, planRequest)
 	require.Equal(t, plan, again)
 	archive, err := os.Create(filepath.Join(t.TempDir(), "export.zip"))
 	require.NoError(t, err)
@@ -142,16 +132,13 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 		changed.Roles = append([]bundle.Role(nil), changed.Roles...)
 		if forged {
 			binding.Source.VersionID = uuid.NewString()
-			changed.Roles[0].Recipe, err = canonical.Marshal(binding)
-			require.NoError(t, err)
+			changed.Roles[0].Recipe = mustCanonical(t, binding)
 		}
 		changedPlan := plan
 		changedPlan.Fingerprint, err = bundle.Fingerprint(changedPlan, func(visit func(bundle.Document) error) error { return visit(changed) })
 		require.NoError(t, err)
-		header, err := canonical.Marshal(changedPlan)
-		require.NoError(t, err)
-		member, err := canonical.Marshal(changed)
-		require.NoError(t, err)
+		header := mustCanonical(t, changedPlan)
+		member := mustCanonical(t, changed)
 		manifest := []byte(fmt.Sprintf("{\"plan\":%s,\"documents\":[%s]}\n", header, member))
 		repacked := repackEmailExportManifest(t, archive, receipt.Size, manifest)
 		_, err = bundle.Verify(t.Context(), bytes.NewReader(repacked), int64(len(repacked)), changedPlan.Fingerprint)
@@ -163,8 +150,7 @@ func checkExportEmailPDFPinsRetainedReceiptAndArchive(t *testing.T, newFixture f
 	}
 	var metadata bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
@@ -232,19 +218,14 @@ func checkExportEmailPDFRecipeAcrossDistinctMessages(t *testing.T, newFixture fu
 	var profiles []string
 	for _, name := range []string{"first.eml", "second.eml"} {
 		target := f.add(t, name, strings.Replace(emailPipelineSource, "Subject:", "X-Synthetic-Occurrence: "+name+"\r\nSubject:", 1), "message/rfc822")
-		view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-		require.NoError(t, err)
+		view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
 		request, err := runtime.Request(t.Context(), target.Version.ID, view.Generation.ID, "A4")
 		require.NoError(t, err)
 		grantWorkerConsent(t, f.catalog, request)
-		job, _, err := f.catalog.EnqueueRenditionJob(t.Context(), request)
-		require.NoError(t, err)
-		worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-batch", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-		require.NoError(t, err)
-		_, err = worker.RunOne(t.Context())
-		require.NoError(t, err)
-		status, err := f.catalog.RenditionJobByID(t.Context(), job.ID)
-		require.NoError(t, err)
+		job, _ := mustEnqueueRendition(t, f.catalog, request)
+		worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: runtime, Gate: newTestOperationGate(), Owner: "synthetic-batch", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+		mustRunRendition(t, worker)
+		status := mustRenditionJob(t, f.catalog, job.ID)
 		require.Equal(t, store.RenditionJobCompleted, status.State)
 		members = append(members, bundle.Member{NodeID: target.Version.NodeID, VersionID: target.Version.ID, SHA256: target.Version.BlobHash, Size: target.Version.Size})
 		profiles = append(profiles, request.Profile.Fingerprint)
@@ -252,16 +233,14 @@ func checkExportEmailPDFRecipeAcrossDistinctMessages(t *testing.T, newFixture fu
 	require.NotEqual(t, profiles[0], profiles[1])
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "explicit", Members: members}, nil)
 	require.NoError(t, err)
-	raw, err := canonical.Marshal(recipe)
-	require.NoError(t, err)
+	raw := mustCanonical(t, recipe)
 	digest := sha256.Sum256(raw)
 	choices, err := f.catalog.ExportEmailPDFRecipes(t.Context(), "owner", source.ID)
 	require.NoError(t, err)
 	require.Equal(t, source.MemberHash, choices.MemberHash)
 	require.Equal(t, []bundle.EmailPDFRecipeChoice{{RecipeSHA256: hex.EncodeToString(digest[:]), Paper: "A4", RendererVersion: recipe.RendererVersion, Messages: 2}}, choices.Recipes)
 	request := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "email_pdf", RecipeSHA256: hex.EncodeToString(digest[:])}}}
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", request)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, request)
 	require.Equal(t, 2, plan.Total)
 	require.Equal(t, 2, plan.RoleEntries)
 	paths := map[string]bool{}
@@ -289,8 +268,7 @@ func checkExportEmailPDFRecipeAcrossDistinctMessages(t *testing.T, newFixture fu
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	changed.OperationID = uuid.NewString()
 	changed.Roles[0].AllowUnavailable = true
-	partial, err := f.catalog.CreateExportPlan(t.Context(), "owner", changed)
-	require.NoError(t, err)
+	partial := mustExportPlan(t, f.catalog, changed)
 	require.Zero(t, partial.RoleEntries)
 	require.NoError(t, f.catalog.WalkExportDocuments(t.Context(), partial.ID, func(d bundle.Document) error {
 		require.Equal(t, "unavailable", d.Roles[0].Status)

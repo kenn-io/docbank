@@ -78,7 +78,7 @@ func (s *daemonStartupStatus) Fail(code string, err error) {
 	defer s.mu.Unlock()
 	s.failed = true
 	s.code = code
-	s.detail = err.Error()
+	s.detail = "the vault upgrade did not finish; check the daemon logs for the cause: " + err.Error()
 }
 
 func (s *daemonStartupStatus) State() (bool, string, string) {
@@ -227,6 +227,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, err
 	}
 	addCleanup(func(context.Context) { _ = s.Close() })
+	if err := s.ExpireInterruptedRenditionLeases(sigCtx, time.Now()); err != nil {
+		return nil, fmt.Errorf("recovering interrupted rendition jobs: %w", err)
+	}
 
 	catalogStores, err := s.BlobStores(sigCtx)
 	if err != nil {
@@ -634,6 +637,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
 		}
+		watcher.QueueImport = watchImportQueue(watchConfig, processingService.RenditionConsentState, logger)
 		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
 		configuredWatches = append(configuredWatches, configuredWatch{name: watchConfig.Name, watcher: watcher})
 	}

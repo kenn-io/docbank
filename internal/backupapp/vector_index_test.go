@@ -1,10 +1,11 @@
 package backupapp
 
 import (
-	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/store"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestRebuildRestoredVectorIndexesAcceptsVaultWithoutEmbeddingAuthority(t *testing.T) {

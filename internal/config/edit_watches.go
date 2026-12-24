@@ -39,7 +39,7 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	if err != nil {
 		return nil, Config{}, err
 	}
-	doc, err := tomledit.Parse(bytes.NewReader(data))
+	doc, err := parseSettings(data)
 	if err != nil {
 		return nil, Config{}, fmt.Errorf("parse config for editing: %w", err)
 	}

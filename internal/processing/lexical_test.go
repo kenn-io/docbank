@@ -12,17 +12,14 @@ func TestLexicalGenerationRebuildRemainsUnreachableUntilPublication(t *testing.T
 	// Mutation caught: rebuilding a generation must not flip the lexical head;
 	// only the later atomic attachment/rendition/lexical publication may do so.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
-	first, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+	first := mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"b1", "51"}, "prior mercury evidence", "first markdown",
 	))
-	require.NoError(t, err)
 
 	failingCatalog := &failAfterCatalogStage{renditionPublicationCatalog: fixture.catalog}
-	failingPublisher, err := NewArtifactPublisher(failingCatalog, fixture.blobs)
-	require.NoError(t, err)
-	_, err = failingPublisher.PublishRendition(t.Context(), fixture.replacementStage(t,
+	failingPublisher := mustPublisher(t, failingCatalog, fixture.blobs)
+	_, err := failingPublisher.PublishRendition(t.Context(), fixture.replacementStage(t,
 		publicationIDs{"b2", "52"}, "replacement venus evidence", "second markdown",
 	))
 	require.ErrorIs(t, err, errInjectedPublication)
@@ -35,7 +32,6 @@ func TestLexicalGenerationRebuildRemainsUnreachableUntilPublication(t *testing.T
 	require.NoError(t, err)
 	assert.Equal(t, first.LexicalGeneration, active)
 
-	hits, _, err := fixture.catalog.SearchPage(t.Context(), "venus", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, fixture.catalog, "venus")
 	assert.Empty(t, hits, "an unreachable generation cannot serve")
 }

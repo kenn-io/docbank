@@ -316,7 +316,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, gaps := 0, 0
+	committed, rejected, gaps := 0, 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,11 +378,16 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else if len(data.Gaps) == 0 {
-			gaps++
+		} else {
+			rejected++
+			if len(data.Gaps) == 0 {
+				gaps++
+			}
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
+	// Only a partial import may drop a record. A strict import refuses missing
+	// files before commit, so its committed gaps are text kept but not indexed.
+	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -713,24 +718,26 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+// indexPackageSuppliedText returns one gap for each text file it cannot index.
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
-	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
-) error {
+	occurrenceID, encoding string, record loadfile.Record, member *store.CollectionSnapshotMember,
+) ([]string, error) {
+	var gaps []string
 	for index := range member.Representations {
 		rep := &member.Representations[index]
 		if rep.Role != "supplied_text" || rep.Status != packageStateAvailable {
 			continue
 		}
 		if rep.ContentVersionID == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		sourceVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, member.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		textVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, rep.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
@@ -739,18 +746,24 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 				packageID, occurrenceID, sourceVersion, textVersion, encoding)
 			return publishErr
 		}); err != nil {
-			if errors.Is(err, store.ErrLexicalGenerationStale) {
-				return err
+			if errors.Is(err, errSuppliedTextUnindexed) {
+				// A representation's ordinal is its file's position in the record.
+				ref := record.Files[rep.Ordinal]
+				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
+				continue
 			}
-			return fmt.Errorf("%w: %w", errPackageSuppliedText, err)
+			if errors.Is(err, store.ErrLexicalGenerationStale) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", errPackageSuppliedText, err)
 		}
 		if generation == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		rep.TextAuthority = "supplied"
 		rep.LexicalGenerationID = generation
 	}
-	return nil
+	return gaps, nil
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
@@ -783,6 +796,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
+	hasNative := false
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -814,7 +828,8 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
 				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					representation.Role == "native" && member.SourcePageCount == 0 {
+					representation.Role == "native" && !hasNative && member.SourcePageCount == 0 {
+					hasNative = representation.Role == "native"
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash
@@ -857,9 +872,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
+			unindexed, err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, record, &member)
+			if err != nil {
 				return store.PackageImportReceipt{}, err
 			}
+			gaps = append(gaps, unindexed...)
 		}
 		frozen = &member
 	} else {
@@ -1082,7 +1099,7 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return store.ErrPackageConflict
 	}
 	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes(ref.RelPath))
 	n, readErr := io.ReadFull(source, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)

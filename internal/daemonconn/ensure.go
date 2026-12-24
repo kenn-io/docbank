@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/kit/selfupdate"
 	"golang.org/x/mod/semver"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
@@ -130,11 +131,11 @@ func Find(ctx context.Context, root string) (kitdaemon.RuntimeRecord, kitdaemon.
 	return rec, info, ok, nil
 }
 
-// newProvenClientFor authenticates with the key the daemon itself published in
+// NewProvenClientFor authenticates with the key the daemon itself published in
 // its runtime record (configured or ephemeral) rather than re-reading
 // config.toml. Before the key can cross the socket, the endpoint must prove it
 // owns that private record, and every later request stays on the proven socket.
-func newProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
+func NewProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
 	return newProvenClientForDial(ctx, rec, (&net.Dialer{}).DialContext)
 }
 
@@ -203,7 +204,7 @@ var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 // close the result; the receiver is never reused or closed.
 func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error) {
 	if c.pinned != nil {
-		return newProvenClientFor(ctx, c.pinned.record)
+		return NewProvenClientFor(ctx, c.pinned.record)
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -331,6 +332,43 @@ func WithLaunchLock(ctx context.Context, root string, fn func() error) error {
 // starting (and if needed, replacing an incompatible) one. CLI commands call
 // this.
 func Ensure(ctx context.Context) (*Connection, error) {
+	c, err := EnsureStartup(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.WaitForVault(ctx, os.Stderr)
+}
+
+// WaitForVault probes readiness without replaying work and closes c on failure.
+func (c *Connection) WaitForVault(ctx context.Context, out io.Writer) (*Connection, error) {
+	waiting := false
+	for {
+		_, err := c.API().VaultIdentity(ctx)
+		if err == nil {
+			return c, nil
+		}
+		if code, _ := ProblemCode(err); code != api.ProblemVaultUpgrading {
+			_ = c.Close()
+			if ctx.Err() == nil && waiting {
+				return nil, fmt.Errorf("the vault upgrade did not finish; check the daemon logs for the cause: %w", err)
+			}
+			return nil, err
+		}
+		if !waiting {
+			_, _ = fmt.Fprintln(out, "Waiting for the vault upgrade to finish…")
+			waiting = true
+		}
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+			return nil, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// EnsureStartup connects even during an upgrade so jobs can report progress.
+func EnsureStartup(ctx context.Context) (*Connection, error) {
 	layout, err := home.Resolve()
 	if err != nil {
 		return nil, err
@@ -339,7 +377,7 @@ func Ensure(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
@@ -356,7 +394,7 @@ func Running(ctx context.Context) (*Connection, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	c, err := newProvenClientFor(ctx, rec)
+	c, err := NewProvenClientFor(ctx, rec)
 	return c, err == nil, err
 }
 
@@ -376,11 +414,11 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if !validWebAddress(res.Record.Metadata[metaWebAddress]) {
 		return nil, errors.New("started daemon does not provide the compiled web application")
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
-	return c, nil
+	return c.WaitForVault(ctx, os.Stderr)
 }
 
 // EnsureDaemon converges the vault on exactly one version- and
@@ -817,7 +855,7 @@ func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
 }
 
 func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
-	c, proofErr := newProvenClientFor(ctx, rec)
+	c, proofErr := NewProvenClientFor(ctx, rec)
 	if proofErr != nil {
 		// Endpoint ownership could not be proven without exposing credentials.
 		// Signal only the identity-verified process recorded in private state.

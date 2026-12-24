@@ -23,24 +23,11 @@ beforeEach(() => {
   vi.mocked(actions.reportAction).mockClear();
   vi.mocked(actions.reportSearch).mockClear();
   vi.mocked(actions.reportFailure).mockClear();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
 });
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it.each(["simple", "advanced"] as const)("submits %s text", async (syntax) => {

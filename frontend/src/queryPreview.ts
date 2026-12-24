@@ -121,6 +121,15 @@ export async function previewQuery(
   return { query: decoded, query_fingerprint: expected, dependencies };
 }
 
+// Server validation codes whose 400/422 body may carry an expression byte span.
+export const queryErrorCodes: ReadonlySet<string> = new Set([
+  "invalid_query",
+  "unknown_query_reference",
+  "invalid_date",
+  "invalid_timezone",
+  "date_not_in_zone",
+]);
+
 export function querySelection(
   text: string,
   position: unknown,

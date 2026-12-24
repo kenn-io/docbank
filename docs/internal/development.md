@@ -686,9 +686,11 @@ SQLite retains its released receipt trigger.
 
 The received-package worker also runs against both backends. The worker reads
 verified local files, resumes after a committed record or an interrupted staging
-write, and records missing files when the import accepts gaps. Cancellation
-removes unreceipted documents and supplied text while preserving committed
-representations and bytes shared with other documents.
+write, and records missing files when the import accepts gaps. Supplied text it
+cannot index is kept and recorded as a gap even in a strict import, which still
+refuses a missing file or a rejected record. Cancellation removes unreceipted
+documents and supplied text while preserving committed representations and bytes
+shared with other documents.
 
 The load-file round trip exports a sealed selection, uploads its ZIP and
 imports it into a separate vault. It verifies native bytes, family links,
@@ -1642,7 +1644,8 @@ The email and page suites below qualify their own native producers.
 The shared Store discovers selected text versions, deduplicates queued blobs,
 returns bounded ready batches, and defers retryable work behind ready items.
 Terminal failures retire their queue entry. Startup seeding queues missing or
-older results without reviving completed failures or purge-suppressed versions.
+older results and retries failures from the old UTF-8-only check. It skips
+other terminal failures and purge-suppressed versions.
 
 `RecordExtraction` keeps the extractor version, exact UTF-8 text, attempt count
 and outcome together. It rejects version downgrades and same-version failures
@@ -2844,7 +2847,8 @@ that catch integration breakage between separately green PRs:
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
   without FTS5 build tags.
 - `lint` (`golangci-lint`): timing-suppression check and `golangci-lint` for
-  Linux, Windows (`GOOS=windows`), and macOS (`GOOS=darwin`).
+  Linux, Windows, and macOS in one run. On Windows and macOS it lints the
+  packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
 - `report-export-browser` (`Browser reports and original exports`): Chromium
@@ -2857,9 +2861,9 @@ that catch integration breakage between separately green PRs:
   records from the pull-request or merge-group base.
 
 `release-commands` (`Released commands`) runs only on pull requests that change
-public docs, the README, the website, an install script, or the CI workflow. It
-compares the docs with the latest release, so a new release can change its
-result.
+the README, public docs, the website, an install script, or the CI workflow.
+Changelog edits do not start it. It compares the docs with the latest release,
+so a new release can change its result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
 with `CGO_ENABLED=0`), `macos`, and `windows` (all eight amd64 and arm64

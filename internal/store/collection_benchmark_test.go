@@ -89,10 +89,8 @@ func BenchmarkCollectionReads(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			ctx := b.Context()
-			target, err := s.BeginIngest(ctx, "cli", "Selected synthetic import")
-			require.NoError(b, err)
-			other, err := s.BeginIngest(ctx, "cli", "Unrelated synthetic import")
-			require.NoError(b, err)
+			target := mustIngestRun(b, s, "cli", "Selected synthetic import")
+			other := mustIngestRun(b, s, "cli", "Unrelated synthetic import")
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range 100 + unrelated {
 					run := target
@@ -161,8 +159,7 @@ func BenchmarkCollectionMemberPaths(b *testing.B) {
 			prefix := strings.Repeat("/folder", depth)
 			parent, err := s.MkdirAll(ctx, prefix)
 			require.NoError(b, err)
-			run, err := s.BeginIngest(ctx, "cli", "Synthetic nested import")
-			require.NoError(b, err)
+			run := mustIngestRun(b, s, "cli", "Synthetic nested import")
 			paths := make([]string, 1000)
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range paths {

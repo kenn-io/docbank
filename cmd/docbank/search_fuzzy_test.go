@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -13,24 +12,18 @@ import (
 func TestSearchFuzzyCLI(t *testing.T) {
 	setupVaultHome(t)
 	source := writeSourceFile(t, "invoice.txt", "synthetic accounts")
-	_, err := runCLI(t, "add", source, "--dest", "/cases/acme")
-	require.NoError(t, err)
-	out, err := runCLI(t, "search", "invocie")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/cases/acme")
+	out := mustCLI(t, "search", "invocie")
 	require.NotContains(t, out, "invoice.txt")
 	for _, query := range []string{"invocie", "cases/acme/invocie", "/cases/acme/invoice"} {
-		out, err = runCLI(t, "search", query, "--fuzzy", "--under", "/cases", "--json")
-		require.NoError(t, err, out)
-		var report api.SearchReport
-		require.NoError(t, json.Unmarshal([]byte(out), &report))
+		report := cliJSON[api.SearchReport](t, "search", query, "--fuzzy", "--under", "/cases", "--json")
 		require.Len(t, report.Hits, 1)
 		require.Equal(t, "/cases/acme/invoice.txt", report.Hits[0].Path)
 		require.NotNil(t, report.Fuzzy)
 		require.NotNil(t, report.Fuzzy.Reasons)
 		require.Equal(t, "complete", report.Fuzzy.Status)
 	}
-	out, err = runCLI(t, "search", "invoice", "--json")
-	require.NoError(t, err)
+	out = mustCLI(t, "search", "invoice", "--json")
 	require.NotContains(t, out, `"fuzzy"`)
 }
 
@@ -81,17 +74,14 @@ func TestSearchEmptyUnder(t *testing.T) {
 	setupVaultHome(t)
 	source := writeSourceFile(t, "invoice.txt", "synthetic invoice")
 	for _, dir := range []string{"/cases/alpha", "/cases/beta"} {
-		_, err := runCLI(t, "add", source, "--dest", dir)
-		require.NoError(t, err)
+		mustCLI(t, "add", source, "--dest", dir)
 	}
 
 	for _, format := range []string{"--json", "--agent"} {
-		out, err := runCLI(t, "search", "invoice", format)
-		require.NoError(t, err)
+		out := mustCLI(t, "search", "invoice", format)
 		require.Contains(t, out, "/cases/alpha/invoice.txt")
 		require.Contains(t, out, "/cases/beta/invoice.txt")
-		out, err = runCLI(t, "search", "invoice", "--under", "/cases/alpha", format)
-		require.NoError(t, err)
+		out = mustCLI(t, "search", "invoice", "--under", "/cases/alpha", format)
 		require.Contains(t, out, "/cases/alpha/invoice.txt")
 		require.NotContains(t, out, "/cases/beta/invoice.txt")
 	}

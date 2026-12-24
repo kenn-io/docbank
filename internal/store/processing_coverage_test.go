@@ -56,8 +56,7 @@ func TestProcessingCoverageLargeFenceKeepsStatesDisjoint(t *testing.T) {
 	s.SetMaxSearchSourceFenceIDsForTest(total)
 	ids := []string{versionID}
 	for i := 1; i < total-1; i++ {
-		node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("coverage-%04d.pdf", i), catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("coverage-%04d.pdf", i), catalogSourceHash, 20, "application/pdf")
 		ids = append(ids, node.CurrentVersionID)
 	}
 	ids = append(ids, "00000000-0000-4000-8000-000000000001")
@@ -78,8 +77,7 @@ func TestProcessingCoverageLargeFenceKeepsStatesDisjoint(t *testing.T) {
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	for _, id := range []string{ids[0], ids[2]} {
-		_, err := s.EnqueueEmbeddingJob(t.Context(), embeddingJobTestRequest(t, s, id, profile, "coverage-rebuild-"+id))
-		require.NoError(t, err)
+		mustEnqueueEmbedding(t, s, embeddingJobTestRequest(t, s, id, profile, "coverage-rebuild-"+id))
 	}
 	coverage, err := s.ProcessingCoverage(t.Context(), ProcessingCoverageScope{
 		ContentVersionIDs: ids, ProcessingProfileFingerprint: profile.Fingerprint,
@@ -101,24 +99,12 @@ func checkProcessingCoverageReportsRebuildWhilePreviousGenerationServes(t *testi
 	s := open(t)
 	versions := seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
-	oldBuild := catalogRenditionBuild(s, profile)
-	require.NoError(t, s.StageRenditionBuild(t.Context(), oldBuild))
-	oldGeneration, err := s.StageLexicalGeneration(t.Context(), testSHA256([]byte("coverage-old-generation")))
-	require.NoError(t, err)
-	oldAttachment := RenditionAttachmentRecord{
-		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0],
-		BuildID: oldBuild.ID, Profile: profile, AttachedAt: nowRFC3339(),
-	}
-	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), oldAttachment,
-		RenditionHeadRecord{ContentVersionID: versions[0], ProcessingProfileFingerprint: profile.Fingerprint,
-			AttachmentID: oldAttachment.ID, PublishedAt: nowRFC3339()}, oldGeneration.ID))
+	oldBuild, _ := publishCatalogHead(t, s, versions[0], profile, testSHA256([]byte("coverage-old-generation")))
 
 	policy := []byte(catalogCapturedPolicy)
 	request := renditionJobTestRequest(versions[0], profile)
 	request.CapturedArtifactPolicy = policy
-	grantRenditionJobConsent(t, s, request)
-	job, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	job, waiter := queueRendition(t, s, request)
 
 	coverage, err := s.ProcessingCoverage(t.Context(), ProcessingCoverageScope{
 		ContentVersionIDs: []string{versions[0]}, ProcessingProfileFingerprint: profile.Fingerprint,
@@ -129,12 +115,8 @@ func checkProcessingCoverageReportsRebuildWhilePreviousGenerationServes(t *testi
 	assert.Equal(t, 1, coverage.Renditions.PreviousGenerationServing)
 	assert.Zero(t, coverage.Renditions.Complete)
 
-	now := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker:coverage", now, time.Minute)
-	require.NoError(t, err)
-	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
-		now.Add(time.Second), renditionJobTestSnapshot(request))
-	require.NoError(t, err)
+	claim, now := claimRendition(t, s, job.ID, "worker:coverage")
+	beginRendition(t, s, claim, waiter.ID, request, now)
 	newBuild := cloneCatalogBuild(oldBuild)
 	newBuild.ID = job.ID
 	newBuild.CapturedArtifactPolicy = policy
@@ -169,8 +151,7 @@ func checkProcessingCoverageEmbeddingReplacementKeepsServingHead(t *testing.T, o
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "coverage-replacement")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	scope := ProcessingCoverageScope{ContentVersionIDs: []string{versionID},
 		ProcessingProfileFingerprint: profile.Fingerprint,
 		Bindings:                     []ProcessingCoverageBinding{{BindingID: "optional"}}}
@@ -196,12 +177,9 @@ func checkProcessingCoverageEmbeddingReplacementKeepsServingHead(t *testing.T, o
 	assert.Zero(t, coverage.Embeddings[0].Rebuilding)
 	assert.Zero(t, coverage.Embeddings[0].PreviousGenerationServing)
 
-	version, err := s.ContentVersionByID(t.Context(), versionID)
-	require.NoError(t, err)
-	node, err := s.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	version := mustVersion(t, s, versionID)
+	node := mustNode(t, s, version.NodeID)
+	mustTrash(t, s, node.ID, node.Revision)
 	coverage, err = s.ProcessingCoverage(t.Context(), scope)
 	require.NoError(t, err)
 	assert.Equal(t, "stale", coverage.Renditions.State)
@@ -226,11 +204,9 @@ func TestProcessingCoverageChunkRequiresCurrentEvidence(t *testing.T) {
 	coverage, err := s.ProcessingCoverage(t.Context(), scope)
 	require.NoError(t, err)
 	require.Equal(t, "complete", coverage.Embeddings[0].State)
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER rendition_builds_immutable_update`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_builds SET evidence_checksum=? WHERE build_id=(
+	mustExec(t, s.db, `DROP TRIGGER rendition_builds_immutable_update`)
+	mustExec(t, s.db, `UPDATE rendition_builds SET evidence_checksum=? WHERE build_id=(
 		SELECT build_id FROM rendition_attachments WHERE attachment_id=?)`, testSHA256([]byte("changed-evidence")), attachmentID)
-	require.NoError(t, err)
 	coverage, err = s.ProcessingCoverage(t.Context(), scope)
 	require.NoError(t, err)
 	assert.Equal(t, "unavailable", coverage.Embeddings[0].State)
@@ -252,12 +228,10 @@ func checkProcessingCoverageSharedBuildKeepsVersionStates(t *testing.T, open fun
 			BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
 		}, nowRFC3339(), fakeHash("c1")))
 	}
-	missing, err := s.CreateFile(t.Context(), s.RootID(), "unprocessed.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
+	missing := mustFile(t, s, s.RootID(), "unprocessed.pdf", catalogSourceHash, 20, "application/pdf")
 	request := renditionJobTestRequest(versions[0], profile)
 	grantRenditionJobConsent(t, s, request)
-	_, _, err = s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueRendition(t, s, request)
 	scope := ProcessingCoverageScope{
 		ContentVersionIDs:            append(versions, missing.CurrentVersionID, "00000000-0000-4000-8000-000000000001"),
 		ProcessingProfileFingerprint: profile.Fingerprint,
@@ -267,12 +241,9 @@ func checkProcessingCoverageSharedBuildKeepsVersionStates(t *testing.T, open fun
 	assert.Equal(t, ProcessingClassCoverage{Name: "rendition", State: "rebuilding", Total: 4,
 		Complete: 1, Rebuilding: 1, PreviousGenerationServing: 1, Unavailable: 1, Stale: 1}, coverage.Renditions)
 
-	version, err := s.ContentVersionByID(t.Context(), versions[1])
-	require.NoError(t, err)
-	node, err := s.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	version := mustVersion(t, s, versions[1])
+	node := mustNode(t, s, version.NodeID)
+	mustTrash(t, s, node.ID, node.Revision)
 	coverage, err = s.ProcessingCoverage(t.Context(), scope)
 	require.NoError(t, err)
 	assert.Equal(t, ProcessingClassCoverage{Name: "rendition", State: "rebuilding", Total: 4,
@@ -302,10 +273,8 @@ func TestProcessingCoverageValidatesEachBuildAndSnapshot(t *testing.T) {
 			assert.Equal(t, 2, coverage.Renditions.Complete)
 			// Deliberately corrupt retained text after a successful read. Coverage
 			// must still validate every distinct build in the new snapshot.
-			_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER rendition_lexical_segments_immutable_update`)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_lexical_segments SET char_end=999 WHERE build_id=?`, corruptBuild)
-			require.NoError(t, err)
+			mustExec(t, s.db, `DROP TRIGGER rendition_lexical_segments_immutable_update`)
+			mustExec(t, s.db, `UPDATE rendition_lexical_segments SET char_end=999 WHERE build_id=?`, corruptBuild)
 			_, err = s.ProcessingCoverage(t.Context(), scope)
 			require.ErrorContains(t, err, "rendition lexical segment 0 is invalid")
 		})

@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/emailmime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 )
@@ -29,7 +33,7 @@ func mailboxFixture(t *testing.T, drivers ...docsqlite.Driver) *Service {
 func mailboxFixtureWithStore(t *testing.T, s *store.Store, dir string) *Service {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	b, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+	b, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(dir, "blobs"), blob.ManagedOptions())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 	return &Service{Store: s, Blobs: b, Spool: dir}
@@ -157,6 +161,57 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 	}
 }
 
+func TestStageMessageStoresAllBatches(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	var msg bytes.Buffer
+	msg.WriteString("Subject: Many attachments\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n")
+	for i := range 10 {
+		fmt.Fprintf(&msg, "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nAttachment %d\r\n", i)
+	}
+	msg.WriteString("--m--\r\n")
+	raw := msg.Bytes()
+	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, decoded.Close()) }()
+	hashes := map[string]bool{request.SHA256: true}
+	var parts []store.EmailPartArtifactRecord
+	for _, a := range decoded.Artifacts() {
+		hashes[a.Reference.SHA256] = true
+		parts = append(parts, store.EmailPartArtifactRecord{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size})
+	}
+	require.Greater(t, len(hashes), 8)
+	require.NoError(t, f.Blobs.WithMutation(ctx, func() error {
+		return f.stageMessage(ctx, bytes.NewReader(raw), decoded, request, parts)
+	}))
+	for hash := range hashes {
+		_, err := f.Store.HeldPhysical(ctx, hash)
+		require.NoError(t, err, hash)
+	}
+}
+
+func TestStageMessageRecordsSiblingAfterWriteFailure(t *testing.T) {
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	raw := []byte("Subject: Synthetic failure\r\n\r\nBody.\r\n")
+	request := store.MailboxTransferRequest{SHA256: hashBytes(raw), Size: int64(len(raw))}
+	decoded, err := emailmime.Decode(ctx, request.SHA256, request.Size, bytes.NewReader(raw), f.Spool)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, decoded.Close()) }()
+	a := decoded.Artifacts()[0]
+	parts := []store.EmailPartArtifactRecord{
+		{PartPath: a.PartPath, Role: "missing", BlobSHA256: hashBytes([]byte("missing"))},
+		{PartPath: a.PartPath, Role: string(a.Reference.Role), BlobSHA256: a.Reference.SHA256, Size: a.Reference.Size},
+	}
+	err = f.Blobs.WithMutation(ctx, func() error {
+		return f.stageMessage(ctx, iotest.ErrReader(io.ErrUnexpectedEOF), decoded, request, parts)
+	})
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	_, err = f.Store.HeldPhysical(ctx, a.Reference.SHA256)
+	require.NoError(t, err)
+}
+
 func TestFailedMailboxTransferIsCollected(t *testing.T) {
 	checkFailedMailboxTransferIsCollected(t, mailboxFixture(t))
 }
@@ -164,7 +219,9 @@ func TestFailedMailboxTransferIsCollected(t *testing.T) {
 func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 	t.Helper()
 	ctx := t.Context()
-	raw := []byte("Subject: Synthetic failure\r\n\r\nSynthetic body.\r\n")
+	// Repeated attachments must remain collectible after staging.
+	const attachment = "--m\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=sample.bin\r\n\r\nRepeated bytes.\r\n"
+	raw := []byte("Subject: Synthetic failure\r\nContent-Type: multipart/mixed; boundary=m\r\n\r\n" + strings.Repeat(attachment, 10) + "--m--\r\n")
 	_, err := f.Transfer(ctx, "one", store.MailboxTransferRequest{
 		ArchiveID: "unregistered", Reference: "message-1", SHA256: hashBytes(raw), Size: int64(len(raw)),
 		Settings: "synthetic", DestinationID: f.Store.RootID(), Name: "message.eml",

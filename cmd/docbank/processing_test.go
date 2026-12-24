@@ -52,15 +52,13 @@ func TestProcessingCLIWatchEmbeddingConsent(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	})
-	out, err := runCLI(t, "processing", "plan", "id:42", "--profile", "asr")
-	require.NoError(t, err)
+	out := mustCLI(t, "processing", "plan", "id:42", "--profile", "asr")
 	require.Contains(t, out, watchFingerprint)
 	require.Contains(t, out, "Published transcripts from routed watches")
 	args := []string{"processing", "consent-watch-embeddings", "id:42", "--profile", "asr", "--plan-fingerprint", watchFingerprint}
-	_, err = runCLI(t, args...)
+	_, err := runCLI(t, args...)
 	require.ErrorContains(t, err, "--consent is required")
-	out, err = runCLI(t, append(args, "--consent")...)
-	require.NoError(t, err)
+	out = mustCLI(t, append(args, "--consent")...)
 	require.Contains(t, out, "Automatic watch text-chunk embedding consent granted for asr")
 }
 

@@ -22,8 +22,7 @@ func BenchmarkMediaSearchSelectors4096(b *testing.B) {
 			f, request := mediaSearchSelectorWorkload(b, distinct)
 			b.ResetTimer()
 			for b.Loop() {
-				report, err := f.service.Search(b.Context(), request)
-				require.NoError(b, err)
+				report := mustSearch(b, f.service, request)
 				require.Len(b, report.Results, 100)
 				require.Equal(b, 4096, report.Coverage.CompleteDocuments)
 				require.Equal(b, 4096, report.Coverage.ScopedDocuments)
@@ -36,19 +35,16 @@ func BenchmarkMediaSearchSelectors4096(b *testing.B) {
 func mediaSearchSelectorWorkload(tb testing.TB, distinct bool) (mediaStateFixture, SearchRequest) {
 	tb.Helper()
 	f := newMediaStateFixture(tb)
-	retained, err := f.service.SubmitSuppliedMedia(tb.Context(), f.suppliedRequest(uuid.New().String(), &MediaProcessingRequest{Profile: "speech"}))
-	require.NoError(tb, err)
+	retained := mustSubmitSuppliedMedia(tb, f.service, f.suppliedRequest(uuid.New().String(), &MediaProcessingRequest{Profile: "speech"}))
 	require.NoError(tb, f.run(tb, retained.JobID))
-	active, err := f.catalog.ActiveRendition(tb.Context(), f.version.ID, f.service.profiles["speech"].record.Fingerprint)
-	require.NoError(tb, err)
+	active := mustActiveRendition(tb, f.catalog, f.version.ID, f.service.profiles["speech"].record.Fingerprint)
 	generation, err := f.catalog.ActiveLexicalGeneration(tb.Context())
 	require.NoError(tb, err)
 	request := SearchRequest{Query: "Synthetic worker output", Mode: "lexical", Profile: "speech", Limit: 100, Fence: SourceFence{VaultUID: f.catalog.VaultID()}}
 	attachments := make([]store.RenditionAttachmentRecord, 0, 4096)
 	for i := range 4096 {
 		label := fmt.Sprintf("cost-%04d", i)
-		node, err := f.catalog.CreateFile(tb.Context(), f.catalog.RootID(), label+".wav", f.version.BlobHash, f.version.Size, "audio/wav")
-		require.NoError(tb, err)
+		node := mustFile(tb, f.catalog, f.catalog.RootID(), label+".wav", f.version.BlobHash, f.version.Size, "audio/wav")
 		identity := processingSHA256([]byte(label))
 		sourceID, err := store.MediaSourceKey("remote_recording", f.catalog.VaultID(), "synthetic", "cost", label)
 		require.NoError(tb, err)

@@ -726,10 +726,7 @@ func TestBrowserPhotoImportRecordsOriginalMtime(t *testing.T) {
 			asset, err := catalog.PhotoAssetByID(t.Context(), reply.Receipt.AssetID)
 			require.NoError(t, err)
 			require.Len(t, asset.Files, 1)
-			resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID), nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var page api.ProvenancePage
-			require.NoError(t, json.Unmarshal([]byte(body), &page))
+			page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID))
 			require.Len(t, page.Items, 1)
 			if tc.modified == nil {
 				assert.Nil(t, page.Items[0].OriginalMTime)
@@ -921,10 +918,7 @@ func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
 	const source = "20000000-0000-4000-8000-000000000001"
-	empty, emptyBody := get(t, ts, "/api/v1/photos/browser-imports", nil)
-	require.Equal(t, http.StatusOK, empty.StatusCode, emptyBody)
-	var emptyFields map[string]any
-	require.NoError(t, json.Unmarshal([]byte(emptyBody), &emptyFields))
+	emptyFields := getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports")
 	delete(emptyFields, "$schema")
 	require.Empty(t, emptyFields)
 	files := []map[string]any{
@@ -1219,10 +1213,7 @@ func TestBrowserPhotoFolderContinuationKeepsImportedSource(t *testing.T) {
 			asset, err := catalog.PhotoAssetByID(t.Context(), reply.Receipt.AssetID)
 			require.NoError(t, err)
 			require.Len(t, asset.Files, 1)
-			resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID), nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var provenance api.ProvenancePage
-			require.NoError(t, json.Unmarshal([]byte(body), &provenance))
+			provenance := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID))
 			require.Len(t, provenance.Items, 1)
 			expectedPath := "browser:" + source + "/" + fmt.Sprint(file["relative_path"])
 			if selection == 1 && i == 0 {
@@ -1296,10 +1287,7 @@ func TestBrowserPhotoPlanAsksForHashesOnlyOfSizeMatches(t *testing.T) {
 	// The unhashed sibling still joins the folder its hashed neighbor continued.
 	node, err := catalog.NodeByPath(t.Context(), "/photos/IMG_002.JPG")
 	require.NoError(t, err)
-	resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var provenance api.ProvenancePage
-	require.NoError(t, json.Unmarshal([]byte(body), &provenance))
+	provenance := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID))
 	require.Equal(t, "browser:"+first+"/Preview/IMG_002.JPG", provenance.Items[0].OriginalPath)
 }
 

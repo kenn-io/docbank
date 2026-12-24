@@ -40,10 +40,8 @@ func TestWorkerRetriesExpiredAuthorization(t *testing.T) {
 		fixture.profile = profile
 		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
 		grantWorkerConsent(t, fixture.catalog, request)
-		job, _, err := fixture.catalog.EnqueueRenditionJob(t.Context(), request)
-		require.NoError(t, err)
-		worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: retryExpiryRuntime{provider: provider}, Gate: newTestOperationGate(), Owner: "worker-expiry", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
-		require.NoError(t, err)
+		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+		worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Runtime: retryExpiryRuntime{provider: provider}, Gate: newTestOperationGate(), Owner: "worker-expiry", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
 		type runResult struct {
 			processed bool
 			err       error
@@ -61,15 +59,12 @@ func TestWorkerRetriesExpiredAuthorization(t *testing.T) {
 		require.NoError(t, first.err)
 		require.True(t, first.processed)
 		provider.renderStarted, provider.renderRelease, provider.renderErr = nil, nil, nil
-		current, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
-		require.NoError(t, err)
+		current := mustRenditionJob(t, fixture.catalog, job.ID)
 		require.Equal(t, store.RenditionJobRetryWait, current.State)
 		time.Sleep(31 * time.Second)
-		processed, err := worker.RunOne(t.Context())
-		require.NoError(t, err)
+		processed := mustRunRendition(t, worker)
 		require.True(t, processed)
-		current, err = fixture.catalog.RenditionJobByID(t.Context(), job.ID)
-		require.NoError(t, err)
+		current = mustRenditionJob(t, fixture.catalog, job.ID)
 		require.Equal(t, store.RenditionJobCompleted, current.State)
 	})
 }

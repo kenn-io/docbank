@@ -55,9 +55,7 @@ func TestTermReportRoutesFreezeSummaryDatesAndDownload(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, body)
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, endpoint,
 		map[string]string{"X-Api-Key": testAPIKey}, string(encoded))
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, resp, body)
 	require.Equal(t, "complete", summary.State)
 	require.NotEmpty(t, summary.ID)
 	require.Len(t, summary.Counts, 1)
@@ -80,9 +78,7 @@ func TestTermReportRoutesFreezeSummaryDatesAndDownload(t *testing.T) {
 
 	resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, endpoint+"/"+summary.ID+"/dates",
 		map[string]string{"X-Api-Key": testAPIKey}, `{}`)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var page report.DatePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[report.DatePage](t, http.StatusOK, resp, body)
 	require.Len(t, page.Members, 1)
 	require.NotEmpty(t, page.Members[0].Candidates)
 
@@ -144,9 +140,7 @@ func TestTermReportRejectsMalformedRevisionAsClientError(t *testing.T) {
 		`"dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 		map[string]string{"X-Api-Key": testAPIKey}, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 	malformed, err := json.Marshal(struct {
 		Choices []report.DateChoice `json:"choices"`
 	}{Choices: []report.DateChoice{{Document: report.Identity{NodeID: 1, VersionID: "v1",
@@ -220,9 +214,7 @@ func TestTermReportOldDownloadStaysFrozenAfterSourceChange(t *testing.T) {
 			create := func() report.Summary {
 				response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports",
 					map[string]string{"X-Api-Key": testAPIKey}, string(encoded))
-				require.Equal(t, http.StatusOK, response.StatusCode, body)
-				var summary report.Summary
-				require.NoError(t, json.Unmarshal([]byte(body), &summary))
+				summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 				return summary
 			}
 			first := create()
@@ -284,9 +276,7 @@ func TestTermReportBrowserTicketIsOneUseAndOwnerBound(t *testing.T) {
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	resp, body := webRequest(http.MethodPost, "/api/v1/search-exports", string(encoded))
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, resp, body)
 	resp, body = webRequest(http.MethodGet, "/api/v1/search-exports/"+summary.ID+"/csv", "")
 	require.Equal(t, http.StatusForbidden, resp.StatusCode, body)
 	resp, body = webRequest(http.MethodPost, "/api/v1/search-exports/"+summary.ID+"/download", `{"format":"csv"}`)
@@ -397,9 +387,7 @@ func TestTermReportDatePageByteLimits(t *testing.T) {
 	createFileWithContent(t, ts, s, "/alpha.txt", "alpha")
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/search-exports", map[string]string{"X-Api-Key": testAPIKey},
 		`{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"alpha","syntax":"simple","dates":{"start":"2020-01-01","end":"2100-01-01"}}]}`)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := decodeReply[report.Summary](t, http.StatusOK, response, body)
 	for _, test := range []struct {
 		body   string
 		status int
@@ -431,9 +419,7 @@ func TestRefreshTermReportSelectionRoute(t *testing.T) {
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost, endpoint, map[string]string{"X-Api-Key": ""}, string(encoded))
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, endpoint, nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var items []store.TermReportSelectionItem
-	require.NoError(t, json.Unmarshal([]byte(body), &items))
+	items := decodeReply[[]store.TermReportSelectionItem](t, http.StatusOK, response, body)
 	require.Len(t, items, 1)
 	require.Equal(t, "current", items[0].Status)
 	require.Equal(t, identity, *items[0].Current)

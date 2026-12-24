@@ -57,10 +57,7 @@ func TestListJobsReturnsStableObservableState(t *testing.T) {
 		ts, _ := newTestServer(t, func(d *api.Deps) {
 			d.Jobs = supervisor
 		})
-		resp, body := get(t, ts, "/api/v1/jobs", nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var got api.JobList
-		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		got := getJSON[api.JobList](t, ts, "/api/v1/jobs")
 		require.Len(t, got.Items, 2)
 		assert.Equal(t, "maintenance.failed", got.Items[0].Name)
 		assert.Equal(t, "failed", got.Items[0].Status)
@@ -89,10 +86,7 @@ func TestListJobsOmitsFinishedStorageSnapshotsWithoutDurableRows(t *testing.T) {
 		require.Equal(t, jobs.StatusCompleted, items[1].Status)
 
 		ts, _ := newTestServer(t, func(d *api.Deps) { d.Jobs = supervisor })
-		resp, body := get(t, ts, "/api/v1/jobs", nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var got api.JobList
-		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		got := getJSON[api.JobList](t, ts, "/api/v1/jobs")
 		require.Len(t, got.Items, 1)
 		assert.Equal(t, "storage:pack", got.Items[0].Name)
 		assert.Equal(t, "completed", got.Items[0].Status)
@@ -107,10 +101,7 @@ func TestListJobsOmitsFinishedStorageSnapshotsWithoutDurableRows(t *testing.T) {
 func TestListJobsWithoutSupervisorReturnsEmptyObject(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	resp, body := get(t, ts, "/api/v1/jobs", nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var got api.JobList
-	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	got := getJSON[api.JobList](t, ts, "/api/v1/jobs")
 	assert.Empty(t, got.Items)
 }
 
@@ -199,9 +190,7 @@ func TestBrowserJobListWatchTags(t *testing.T) {
 	})
 	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	resp, body := get(t, ts, "/api/v1/jobs", headers)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var got api.JobList
-	require.NoError(t, json.Unmarshal([]byte(body), &got))
+	got := decodeReply[api.JobList](t, http.StatusOK, resp, body)
 	require.Len(t, got.Items, 1)
 	assert.Equal(t, []string{"receipts"}, got.Items[0].Tags)
 }

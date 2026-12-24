@@ -70,13 +70,13 @@ func (s *Store) MaterializeTermReportFrame(
 		}
 		matchProfile := &coverage.ProfileFingerprint
 		var legacyProfileFingerprint string
-		if generation.ID != "" && coverage.Configuration == "unconfigured" {
+		if generation.ID != "" && request.Profile == "" {
 			legacyProfile, err := legacyPlainTextProfile()
 			if err != nil {
 				return err
 			}
 			legacyProfileFingerprint = legacyProfile.Fingerprint
-			matchProfile = &legacyProfileFingerprint
+			matchProfile = nil
 		}
 		witnesses, err := reportCollectionWitnesses(ctx, q, request, budget, postgres)
 		if err != nil {
@@ -157,17 +157,18 @@ func (s *Store) MaterializeTermReportFrame(
 					return fmt.Errorf("document %d date evidence: %w", info.identity.NodeID, err)
 				}
 			}
-			switch {
-			case generation.ID == "":
+			switch generation.ID {
+			case "":
 				if err := readTermReportNativeText(ctx, q, info, i, budget, textBudget, &frame, postgres); err != nil {
 					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
 				}
-			case coverage.Configuration == "unconfigured":
-				if err := readTermReportLegacyPlainText(ctx, q, info, i, legacyProfileFingerprint, generation.ID, budget, textBudget, &frame, postgres); err != nil {
-					return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
-				}
 			default:
-				if err := readTermReportRendition(ctx, q, info, i, coverage, generation.ID, budget, &frame); err != nil {
+				if request.Profile == "" {
+					if err := readTermReportLegacyPlainText(ctx, q, info, i, legacyProfileFingerprint, generation.ID, budget, textBudget, &frame, postgres); err != nil {
+						return fmt.Errorf("document %d native text: %w", info.identity.NodeID, err)
+					}
+				}
+				if err := readTermReportRendition(ctx, q, info, i, matchProfile, generation.ID, budget, &frame, postgres); err != nil {
 					return fmt.Errorf("document %d rendition text: %w", info.identity.NodeID, err)
 				}
 			}
@@ -494,35 +495,42 @@ func readTermReportLegacyPlainText(ctx context.Context, q metadataQuerier, info 
 	return nil
 }
 
+const maxReportRenditionBytes = 16 << 20
+
 // readTermReportRendition captures the entire authority tuple while the lexical
 // generation and metadata snapshot are held. Physical reads later use only this
 // immutable artifact hash, never a live rendition head.
 func readTermReportRendition(ctx context.Context, q metadataQuerier, info termReportVersion,
-	index int, coverage CoverageSelection, generationID string, budget report.Budget, frame *report.Frame,
+	index int, matchProfile *string, generationID string, budget report.Budget, frame *report.Frame, postgres bool,
 ) error {
-	if coverage.Configuration != "configured" {
-		frame.Members[index].Coverage.SearchState = termReportSearchMissing
+	if frame.Members[index].Coverage.SearchState == report.StateComplete {
 		return nil
 	}
-	binding := report.TextBinding{Kind: "rendition", Document: info.identity,
-		NodeRevision: info.revision, ProfileFingerprint: coverage.ProfileFingerprint,
-		GenerationID: generationID, ArtifactRole: catalogArtifactSanitizedMarkdown}
-	var sourceHash, markdownHash, artifactChecksum string
-	err := q.QueryRowContext(ctx, `SELECT h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum,
-		x.artifact_id,x.blob_hash,x.size,x.checksum
-		FROM rendition_heads h
-		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+	// Keep SQLite on this version's heads instead of scanning the generation for each document.
+	join := orderedSQLiteJoin(postgres)
+	query := `SELECT h.profile_fingerprint,h.attachment_id,a.build_id,b.source_sha256,b.markdown_checksum,
+ x.artifact_id,x.blob_hash,x.size,x.checksum
+ FROM rendition_heads h
+		` + join + ` rendition_attachments a ON a.attachment_id=h.attachment_id
 			AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
-		JOIN rendition_builds b ON b.build_id=a.build_id AND b.vault_uid=a.vault_uid
-		JOIN rendition_lexical_generation_builds gb ON gb.build_id=b.build_id AND gb.generation_id=$1
-		JOIN rendition_artifacts x ON x.build_id=b.build_id AND x.role=$2
-		WHERE h.content_version_id=$3 AND h.profile_fingerprint=$4
-		ORDER BY x.artifact_id LIMIT 1`, generationID, catalogArtifactSanitizedMarkdown,
-		info.identity.VersionID, coverage.ProfileFingerprint).Scan(
+		` + join + ` rendition_builds b ON b.build_id=a.build_id AND b.vault_uid=a.vault_uid
+		` + join + ` rendition_lexical_generation_builds gb ON gb.build_id=b.build_id AND gb.generation_id=$1
+		` + join + ` rendition_artifacts x ON x.build_id=b.build_id AND x.role=$2
+		WHERE h.content_version_id=$3`
+	args := []any{generationID, catalogArtifactSanitizedMarkdown, info.identity.VersionID}
+	if matchProfile != nil {
+		query += " AND h.profile_fingerprint=$4"
+		args = append(args, *matchProfile)
+	} else {
+		query += " AND " + renditionHasSearchableTextSQL("b.build_id", postgres)
+	}
+	query += fmt.Sprintf(" ORDER BY (x.size > %d), x.size DESC, h.profile_fingerprint, x.artifact_id LIMIT 1", maxReportRenditionBytes)
+	binding := report.TextBinding{Kind: "rendition", Document: info.identity, NodeRevision: info.revision, GenerationID: generationID, ArtifactRole: catalogArtifactSanitizedMarkdown}
+	var sourceHash, markdownHash, artifactChecksum string
+	err := q.QueryRowContext(ctx, query, args...).Scan(&binding.ProfileFingerprint,
 		&binding.AttachmentID, &binding.BuildID, &sourceHash, &markdownHash,
 		&binding.ArtifactID, &binding.ArtifactSHA256, &binding.Size, &artifactChecksum)
 	if errors.Is(err, sql.ErrNoRows) {
-		frame.Members[index].Coverage.SearchState = termReportSearchMissing
 		return nil
 	}
 	if err != nil {
@@ -532,7 +540,12 @@ func readTermReportRendition(ctx context.Context, q metadataQuerier, info termRe
 		binding.ArtifactSHA256 != artifactChecksum || binding.Size < 0 {
 		return ErrRenditionTextUnavailable
 	}
-	if binding.Size > 16<<20 {
+	if binding.Size > maxReportRenditionBytes {
+		// Without a named profile, one huge document must not fail the report.
+		// Its terms still match; the text stays missing because dates can't be read from it.
+		if matchProfile == nil {
+			return nil
+		}
 		return fmt.Errorf("%w: rendition text exceeds per-document report limit", report.ErrReportLimit)
 	}
 	if _, err := budget.Reserve(ctx, 1024); err != nil {

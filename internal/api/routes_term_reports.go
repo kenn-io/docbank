@@ -24,11 +24,7 @@ func termReportError(err error) *Error {
 		return NewError(http.StatusRequestEntityTooLarge, "report_limit", limit.Error())
 	}
 	if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-		problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
-		if positioned.Offset != 0 || positioned.End != 0 {
-			problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-		}
-		return problem
+		return queryExpressionError(positioned)
 	}
 	switch {
 	case errors.Is(err, store.ErrReportUnavailable):
@@ -88,9 +84,6 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 				selection, err := selectCollectionProfile(d, profile, false)
 				if err != nil {
 					return report.CoverageSelection{}, err
-				}
-				if selection.Coverage.Configuration == "profile_required" {
-					return report.CoverageSelection{}, store.ErrInvalidCoverageSelection
 				}
 				return report.CoverageSelection{Configuration: selection.Coverage.Configuration,
 					ProfileFingerprint: selection.Coverage.ProfileFingerprint}, nil

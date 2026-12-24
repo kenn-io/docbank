@@ -1,10 +1,9 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"fmt"
-	"path/filepath"
+
 	"slices"
 	"testing"
 	"time"
@@ -38,12 +37,9 @@ func TestPhotoPreparedSkipsTrashedMembersAndRefusesStaleSelection(t *testing.T) 
 			if (member.ID == *asset.DisplayFileID) != tc.displayTrashed {
 				member = fileByRole(asset.Files, PhotoRoleImage)
 			}
-			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: member.ID, Revision: member.Revision, Patch: PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
-			require.NoError(t, err)
-			node, err := s.NodeByID(ctx, member.NodeID)
-			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, node.ID, node.Revision)
-			require.NoError(t, err)
+			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: member.ID, Revision: member.Revision, Patch: PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
+			node := mustNode(t, s, member.NodeID)
+			mustTrash(t, s, node.ID, node.Revision)
 			other := albumAsset(t, s, "other.jpg")
 			q, err := query.Parse([]byte(`{}`))
 			require.NoError(t, err)
@@ -54,8 +50,7 @@ func TestPhotoPreparedSkipsTrashedMembersAndRefusesStaleSelection(t *testing.T) 
 				require.ErrorContains(t, err, "refresh your selection")
 				require.ErrorContains(t, err, asset.ID)
 				selection.SkipUnavailable = true
-				prepared, err = s.PreparePhotoAuthored(ctx, selection)
-				require.NoError(t, err)
+				prepared = mustPrepareAuthored(t, s, selection)
 				require.Len(t, prepared.Targets, tc.targets)
 				for _, target := range prepared.Targets {
 					require.Equal(t, other.ID, target.AssetID)
@@ -104,8 +99,7 @@ func TestPhotoPreparedTargetsAtLimitAndScopeLimits(t *testing.T) {
 	s.maxPhotoAuthoredTargets = targetLimit
 	s.photoSelectChunkSize = chunkSize
 	ctx := t.Context()
-	tag, err := s.CreateTag(ctx, "Portfolio")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Portfolio")
 	ids := make([]string, 0, targetLimit)
 	tagged := map[string]bool{}
 	for i := range targetLimit {
@@ -113,23 +107,19 @@ func TestPhotoPreparedTargetsAtLimitAndScopeLimits(t *testing.T) {
 		ids = append(ids, asset.ID)
 		if i%chunkSize == 0 || i == targetLimit-1 {
 			file := asset.Files[0]
-			node, err := s.NodeByID(ctx, file.NodeID)
-			require.NoError(t, err)
-			_, err = s.AssignTag(ctx, tag.ID, file.NodeID, node.Revision)
-			require.NoError(t, err)
+			node := mustNode(t, s, file.NodeID)
+			mustAssignTag(t, s, tag.ID, file.NodeID, node.Revision)
 			tagged[file.ID] = true
 		}
 	}
 	q, err := query.Parse([]byte(`{}`))
 	require.NoError(t, err)
 	for _, selection := range []PhotoSetSelection{{AssetIDs: ids}, {Query: &q}} {
-		prepared, err := s.PreparePhotoAuthored(ctx, selection)
-		require.NoError(t, err)
+		prepared := mustPrepareAuthored(t, s, selection)
 		require.Empty(t, prepared.Assets)
 		require.Len(t, prepared.Targets, targetLimit)
 		for i, target := range prepared.Targets {
-			asset, err := s.PhotoAssetByID(ctx, target.AssetID)
-			require.NoError(t, err)
+			asset := mustAsset(t, s, target.AssetID)
 			if selection.Query == nil {
 				require.Equal(t, ids[i], asset.ID)
 			}
@@ -138,8 +128,7 @@ func TestPhotoPreparedTargetsAtLimitAndScopeLimits(t *testing.T) {
 			require.Equal(t, asset.Files[0].ID, target.FileID)
 			require.Equal(t, asset.Files[0].Revision, target.Revision)
 			require.Equal(t, asset.Files[0].Authored(), target.Values)
-			node, err := s.NodeByID(ctx, target.NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, target.NodeID)
 			require.Equal(t, node.Name, target.FileName)
 			require.Equal(t, node.Revision, target.NodeRevision)
 			if tagged[target.FileID] {
@@ -164,28 +153,19 @@ func TestPhotoAuthoredBatchKeywordsUndoAndRestore(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	asset := authoredPair(t, s)
-	tag, err := s.CreateTag(ctx, "Portfolio")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Portfolio")
 	seedInitialAuditAuthority(t, s, s.RootID())
 	request := PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(4)}, Keywords: []PhotoKeywordEdit{{tag.ID, true}}}
-	receipt, err := s.EditPhotoAuthoredBatch(ctx, request)
-	require.NoError(t, err)
+	receipt := mustEditBatch(t, s, request)
 	require.Len(t, receipt.After, 2)
 	require.Len(t, receipt.Keywords, 2)
 	require.Len(t, receipt.KeywordNodes, 2)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
-	undo, err := restored.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-	require.NoError(t, err)
+	restored := restoredFromExport(t, s)
+	undo := mustUndoAuthored(t, restored, receipt.ReceiptID)
 	require.Len(t, undo.Keywords, 2)
 	for _, before := range receipt.Before {
-		file, err := photoFileByIDQuery(ctx, restored.db, before.FileID)
-		require.NoError(t, err)
+		file := mustPhotoFile(t, restored, before.FileID)
 		require.Equal(t, before.Values, file.Authored())
 	}
 	for _, change := range receipt.Keywords {
@@ -194,13 +174,12 @@ func TestPhotoAuthoredBatchKeywordsUndoAndRestore(t *testing.T) {
 		require.Equal(t, change.Before, count == 1)
 	}
 	fence := receipt.KeywordNodes[0]
-	_, err = s.UnassignTag(ctx, tag.ID, fence.NodeID, fence.AfterRevision)
+	_, err := s.UnassignTag(ctx, tag.ID, fence.NodeID, fence.AfterRevision)
 	require.NoError(t, err)
 	_, err = s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
 	require.ErrorIs(t, err, ErrStaleRevision)
 	for _, file := range receipt.After {
-		current, err := photoFileByIDQuery(ctx, s.db, file.FileID)
-		require.NoError(t, err)
+		current := mustPhotoFile(t, s, file.FileID)
 		require.Equal(t, file.Revision, current.Revision)
 	}
 }
@@ -216,15 +195,13 @@ func checkPhotoAuthoredBatchRotationDeltaPreservesMemberDifferencesAndUndo(t *te
 	setRotation := func(fileID string, rotation int) {
 		targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		targets = slices.DeleteFunc(targets, func(target PhotoAuthoredEditTarget) bool { return target.FileID != fileID })
-		_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rotation: &rotation}})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rotation: &rotation}})
 	}
 	setRotation(raw.ID, 90)
 	setRotation(image.ID, 180)
 
 	rotationDelta := 90
-	receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), RotationDelta: &rotationDelta})
-	require.NoError(t, err)
+	receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), RotationDelta: &rotationDelta})
 	rotations := map[string]int{}
 	for _, file := range receipt.After {
 		rotations[file.FileID] = file.Values.Rotation
@@ -232,8 +209,7 @@ func checkPhotoAuthoredBatchRotationDeltaPreservesMemberDifferencesAndUndo(t *te
 	require.Equal(t, 180, rotations[raw.ID])
 	require.Equal(t, 270, rotations[image.ID])
 
-	undo, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-	require.NoError(t, err)
+	undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 	rotations = map[string]int{}
 	for _, file := range undo.After {
 		rotations[file.FileID] = file.Values.Rotation
@@ -263,17 +239,15 @@ func checkPhotoAuthoredBatchConflictsAndAtomicFailure(t *testing.T, newStore fun
 		file := fileByRole(asset.Files, PhotoRoleRAW)
 		request := PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("River")}}
 		request.Targets = slices.DeleteFunc(request.Targets, func(target PhotoAuthoredEditTarget) bool { return target.FileID != file.ID })
-		r, err := s.EditPhotoAuthoredBatch(ctx, request)
-		require.NoError(t, err)
+		r := mustEditBatch(t, s, request)
 		require.Len(t, r.After, 1)
-		_, err = s.EditPhotoAuthoredBatch(ctx, request)
+		_, err := s.EditPhotoAuthoredBatch(ctx, request)
 		require.ErrorIs(t, err, ErrStaleRevision)
 		request.Targets = preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		request.Keywords = []PhotoKeywordEdit{{"40000000-0000-4000-8000-000000000099", false}}
 		_, err = s.EditPhotoAuthoredBatch(ctx, request)
 		require.ErrorIs(t, err, ErrNotFound)
-		current, err := s.PhotoAssetByID(ctx, asset.ID)
-		require.NoError(t, err)
+		current := mustAsset(t, s, asset.ID)
 		require.Empty(t, fileByRole(current.Files, PhotoRoleImage).Caption)
 		require.False(t, current.Agreement["caption"])
 	})
@@ -282,21 +256,17 @@ func checkPhotoAuthoredBatchConflictsAndAtomicFailure(t *testing.T, newStore fun
 		ctx := t.Context()
 		asset := authoredPair(t, s)
 		targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-		tag, err := s.CreateTag(ctx, "Portfolio")
-		require.NoError(t, err)
-		_, err = s.AssignTag(ctx, tag.ID, fileByRole(asset.Files, PhotoRoleRAW).NodeID, targets[0].NodeRevision)
-		require.NoError(t, err)
-		_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(5)}, Keywords: []PhotoKeywordEdit{{tag.ID, false}}})
+		tag := mustTag(t, s, "Portfolio")
+		mustAssignTag(t, s, tag.ID, fileByRole(asset.Files, PhotoRoleRAW).NodeID, targets[0].NodeRevision)
+		_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(5)}, Keywords: []PhotoKeywordEdit{{tag.ID, false}}})
 		require.ErrorIs(t, err, ErrStaleRevision)
 		for _, target := range targets {
-			current, err := photoFileByIDQuery(ctx, s.db, target.FileID)
-			require.NoError(t, err)
+			current := mustPhotoFile(t, s, target.FileID)
 			require.Zero(t, current.Rating)
 		}
 		targets = preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		display := fileByRole(asset.Files, PhotoRoleImage).ID
-		_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &display)
-		require.NoError(t, err)
+		mustSetDisplay(t, s, asset.ID, asset.Revision, &display)
 		_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(5)}})
 		require.ErrorIs(t, err, ErrStaleRevision)
 	})
@@ -333,20 +303,17 @@ func checkPhotoAuthoredBatchViewedContent(t *testing.T, newStore func(*testing.T
 					other = file
 				}
 			}
-			node, err := s.NodeByID(ctx, display.NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, display.NodeID)
 			if s.postgresSchema == "" {
 				page := browsePhotoPage(t, s, `{}`)
 				require.Len(t, page.Items, 1)
 				require.Equal(t, node.CurrentVersionID, page.Items[0].ContentVersionID)
 			}
 			if tc.replace {
-				_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, browseHash("viewed-replacement"), 20, "image/jpeg")
-				require.NoError(t, err)
+				mustReplace(t, s, node.ID, node.Revision, browseHash("viewed-replacement"), 20, "image/jpeg")
 			}
 			if tc.swap {
-				_, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, &other.ID)
-				require.NoError(t, err)
+				mustSetDisplay(t, s, asset.ID, asset.Revision, &other.ID)
 			}
 			// Fresh preparation must still refuse a decision about the old display.
 			targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
@@ -363,8 +330,7 @@ func checkPhotoAuthoredBatchViewedContent(t *testing.T, newStore func(*testing.T
 				require.NoError(t, err)
 				require.Len(t, receipt.After, 2)
 			}
-			current, err := s.PhotoAssetByID(ctx, asset.ID)
-			require.NoError(t, err)
+			current := mustAsset(t, s, asset.ID)
 			for _, file := range current.Files {
 				if tc.stale {
 					require.Empty(t, file.Flag)
@@ -386,12 +352,10 @@ func TestPhotoAuthoredBatchRequestValidation(t *testing.T) {
 		"rating": {Rating: new(6)}, "flag": {Flag: new("invalid")}, "label": {Label: new("invalid")}, "rotation": {Rotation: new(45)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			before, err := s.PhotoAssetByID(ctx, asset.ID)
-			require.NoError(t, err)
-			_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: patch})
+			before := mustAsset(t, s, asset.ID)
+			_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: patch})
 			require.ErrorIs(t, err, ErrInvalidPhotoAsset)
-			after, err := s.PhotoAssetByID(ctx, asset.ID)
-			require.NoError(t, err)
+			after := mustAsset(t, s, asset.ID)
 			require.Equal(t, before.Files, after.Files)
 		})
 	}
@@ -403,21 +367,17 @@ func TestPhotoAuthoredBatchRequestValidation(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
 	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: append(slices.Clone(targets), targets[0]), Patch: PhotoAuthoredPatch{Rating: new(4)}})
 	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
-	tag, err := s.CreateTag(ctx, "Keyword")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Keyword")
 	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Keywords: []PhotoKeywordEdit{{tag.ID, true}, {tag.ID, true}}})
 	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
 	var keywords []PhotoKeywordEdit
 	for i := range 100 {
-		tag, err := s.CreateTag(ctx, fmt.Sprintf("Keyword %03d", i))
-		require.NoError(t, err)
+		tag := mustTag(t, s, fmt.Sprintf("Keyword %03d", i))
 		keywords = append(keywords, PhotoKeywordEdit{tag.ID, true})
 	}
 	request := PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: keywords}
-	_, err = s.EditPhotoAuthoredBatch(ctx, request)
-	require.NoError(t, err)
-	extra, err := s.CreateTag(ctx, "Keyword 100")
-	require.NoError(t, err)
+	mustEditBatch(t, s, request)
+	extra := mustTag(t, s, "Keyword 100")
 	request.Targets = make([]PhotoAuthoredEditTarget, maxBatchTagTargets+1)
 	_, err = s.EditPhotoAuthoredBatch(ctx, request)
 	require.ErrorIs(t, err, ErrPhotoEditFileLimit)
@@ -434,14 +394,10 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 	ctx := t.Context()
 	makeAsset := func(name string) PhotoAsset {
 		image := albumAsset(t, s, name)
-		_, err := s.DetachPhotoFile(ctx, image.ID, image.Revision, image.Files[0].ID, PhotoDetachOptions{})
-		require.NoError(t, err)
-		raw, err := s.CreateFile(ctx, s.RootID(), name+".cr2", fakeHash("a1"), 4, "application/octet-stream")
-		require.NoError(t, err)
-		asset, err := s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
-		require.NoError(t, err)
-		asset, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, image.Files[0].NodeID, PhotoRoleImage, nil)
-		require.NoError(t, err)
+		mustDetach(t, s, image.ID, image.Revision, image.Files[0].ID, PhotoDetachOptions{})
+		raw := mustFile(t, s, s.RootID(), name+".cr2", fakeHash("a1"), 4, "application/octet-stream")
+		asset := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
+		asset = mustAttach(t, s, asset.ID, asset.Revision, image.Files[0].NodeID, PhotoRoleImage, nil)
 		return asset
 	}
 	changed, unchanged := makeAsset("changed.jpg"), makeAsset("unchanged.jpg")
@@ -450,13 +406,10 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 		for _, file := range asset.Files {
 			targets = append(targets, PhotoAuthoredTarget{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Rating: new(4)}})
 		}
-		_, err := editPhotoAuthored(ctx, s, targets)
-		require.NoError(t, err)
+		mustEditAuthored(t, s, targets)
 	}
-	current, err := photoFileByIDQuery(ctx, s.db, changed.Files[0].ID)
-	require.NoError(t, err)
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: current.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(2)}}})
-	require.NoError(t, err)
+	current := mustPhotoFile(t, s, changed.Files[0].ID)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: current.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(2)}}})
 	seedInitialAuditAuthority(t, s, s.RootID())
 	targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{changed.ID, unchanged.ID}})
 	histories := map[string]AuditEventPage{}
@@ -464,20 +417,18 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 	originals := map[string]PhotoFile{}
 	changedIDs := []string{}
 	for _, target := range targets {
-		file, err := photoFileByIDQuery(ctx, s.db, target.FileID)
-		require.NoError(t, err)
-		node, err := s.NodeByID(ctx, file.NodeID)
-		require.NoError(t, err)
+		file := mustPhotoFile(t, s, target.FileID)
+		node := mustNode(t, s, file.NodeID)
 		before[target.FileID] = node
 		originals[target.FileID] = file
 		if target.AssetID == changed.ID {
 			changedIDs = append(changedIDs, target.FileID)
 		}
+		var err error
 		histories[target.FileID], err = s.AuditHistory(ctx, node.ID, 100, "")
 		require.NoError(t, err)
 	}
-	receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(4)}})
-	require.NoError(t, err)
+	receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(4)}})
 	afterIDs := make([]string, len(receipt.After))
 	for i, file := range receipt.After {
 		afterIDs[i] = file.FileID
@@ -488,11 +439,9 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 			if target.AssetID != unchanged.ID {
 				continue
 			}
-			file, err := photoFileByIDQuery(ctx, s.db, target.FileID)
-			require.NoError(t, err)
+			file := mustPhotoFile(t, s, target.FileID)
 			require.Equal(t, target.Revision, file.Revision)
-			node, err := s.NodeByID(ctx, file.NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, file.NodeID)
 			require.Equal(t, before[target.FileID], node)
 			history, err := s.AuditHistory(ctx, node.ID, 100, "")
 			require.NoError(t, err)
@@ -501,16 +450,14 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 	}
 	check()
 	for _, after := range receipt.After {
-		file, err := photoFileByIDQuery(ctx, s.db, after.FileID)
-		require.NoError(t, err)
+		file := mustPhotoFile(t, s, after.FileID)
 		expected := originals[after.FileID].Authored()
 		expected.Rating = 4
 		require.Equal(t, expected, file.Authored())
 		require.Equal(t, after.Revision, file.Revision)
 		require.Equal(t, originals[after.FileID].Revision+1, file.Revision)
 	}
-	undo, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-	require.NoError(t, err)
+	undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 	require.Equal(t, receipt.ReceiptID, undo.UndoOf)
 	afterIDs = make([]string, len(undo.After))
 	for i, file := range undo.After {
@@ -518,14 +465,13 @@ func checkPhotoAuthoredBatchRevisionGroups(t *testing.T, newStore func(*testing.
 	}
 	require.ElementsMatch(t, changedIDs, afterIDs)
 	for _, after := range undo.After {
-		file, err := photoFileByIDQuery(ctx, s.db, after.FileID)
-		require.NoError(t, err)
+		file := mustPhotoFile(t, s, after.FileID)
 		require.Equal(t, originals[after.FileID].Authored(), file.Authored())
 		require.Equal(t, after.Revision, file.Revision)
 		require.Equal(t, originals[after.FileID].Revision+2, file.Revision)
 	}
 	check()
-	_, err = s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
+	_, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
 	require.ErrorIs(t, err, ErrStaleRevision)
 }
 
@@ -535,17 +481,14 @@ func checkPhotoKeywordEditNoop(t *testing.T, newStore func(*testing.T) *Store) {
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "keyword-noop.jpg")
-	tag, err := s.CreateTag(ctx, "Portfolio")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Portfolio")
 	request := PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: []PhotoKeywordEdit{{tag.ID, true}}}
-	_, err = s.EditPhotoAuthoredBatch(ctx, request)
-	require.NoError(t, err)
+	mustEditBatch(t, s, request)
 	before := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	beforeTag, err := s.TagByID(ctx, tag.ID)
 	require.NoError(t, err)
 	request.Targets = before
-	noOp, err := s.EditPhotoAuthoredBatch(ctx, request)
-	require.NoError(t, err)
+	noOp := mustEditBatch(t, s, request)
 	require.Empty(t, noOp.ReceiptID)
 	require.Empty(t, noOp.After)
 	require.Equal(t, before, preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}))
@@ -561,15 +504,11 @@ func checkPhotoKeywordUndo(t *testing.T, newStore func(*testing.T) *Store) {
 		s := newStore(t)
 		ctx := t.Context()
 		asset := albumAsset(t, s, "keyword.jpg")
-		tag, err := s.CreateTag(ctx, "Portfolio")
-		require.NoError(t, err)
+		tag := mustTag(t, s, "Portfolio")
 		file := asset.Files[0]
-		node, err := s.NodeByID(ctx, file.NodeID)
-		require.NoError(t, err)
-		_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
-		require.NoError(t, err)
-		receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: []PhotoKeywordEdit{{tag.ID, false}}})
-		require.NoError(t, err)
+		node := mustNode(t, s, file.NodeID)
+		mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+		receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: []PhotoKeywordEdit{{tag.ID, false}}})
 		currentTag, err := s.TagByID(ctx, tag.ID)
 		require.NoError(t, err)
 		_, err = s.DeleteTag(ctx, tag.ID, currentTag.Revision)
@@ -582,52 +521,37 @@ func checkPhotoKeywordUndo(t *testing.T, newStore func(*testing.T) *Store) {
 		s := newStore(t)
 		ctx := t.Context()
 		changed, unchanged := albumAsset(t, s, "changed-keyword.jpg"), albumAsset(t, s, "existing-keyword.jpg")
-		tag, err := s.CreateTag(ctx, "Portfolio")
-		require.NoError(t, err)
-		node, err := s.NodeByID(ctx, unchanged.Files[0].NodeID)
-		require.NoError(t, err)
-		_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
-		require.NoError(t, err)
-		receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{changed.ID, unchanged.ID}}), Keywords: []PhotoKeywordEdit{{tag.ID, true}}})
-		require.NoError(t, err)
-		_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: unchanged.Files[0].ID, Revision: unchanged.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("Later caption")}}})
-		require.NoError(t, err)
-		undo, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-		require.NoError(t, err)
+		tag := mustTag(t, s, "Portfolio")
+		node := mustNode(t, s, unchanged.Files[0].NodeID)
+		mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+		receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{changed.ID, unchanged.ID}}), Keywords: []PhotoKeywordEdit{{tag.ID, true}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: unchanged.Files[0].ID, Revision: unchanged.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("Later caption")}}})
+		undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 		require.Len(t, undo.Keywords, 1)
 		require.False(t, undo.Keywords[0].After)
-		current, err := s.PhotoAssetByID(ctx, unchanged.ID)
-		require.NoError(t, err)
+		current := mustAsset(t, s, unchanged.ID)
 		require.Equal(t, "Later caption", current.Files[0].Caption)
-		_, err = s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
+		_, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
 		require.ErrorIs(t, err, ErrStaleRevision)
-		_, err = s.UndoPhotoAuthored(ctx, undo.ReceiptID)
-		require.NoError(t, err)
+		mustUndoAuthored(t, s, undo.ReceiptID)
 	})
 	t.Run("value-only edit after keyword changes", func(t *testing.T) {
 		s := newStore(t)
 		ctx := t.Context()
 		asset := authoredPair(t, s)
-		tag, err := s.CreateTag(ctx, "Portfolio")
-		require.NoError(t, err)
-		_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(4)}})
-		require.NoError(t, err)
-		node, err := s.NodeByID(ctx, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
-		require.NoError(t, err)
-		_, err = s.AssignTag(ctx, tag.ID, node.ID, node.Revision)
-		require.NoError(t, err)
-		receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(5)}})
-		require.NoError(t, err)
+		tag := mustTag(t, s, "Portfolio")
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(4)}})
+		node := mustNode(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
+		mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+		receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(5)}})
 		require.Empty(t, receipt.KeywordNodes)
 		for _, after := range receipt.After {
 			require.Equal(t, 5, after.Values.Rating)
 		}
-		node, err = s.NodeByID(ctx, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
+		node = mustNode(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
+		_, err := s.UnassignTag(ctx, tag.ID, node.ID, node.Revision)
 		require.NoError(t, err)
-		_, err = s.UnassignTag(ctx, tag.ID, node.ID, node.Revision)
-		require.NoError(t, err)
-		undo, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-		require.NoError(t, err)
+		undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 		for _, after := range undo.After {
 			require.Equal(t, 4, after.Values.Rating)
 		}
@@ -640,11 +564,9 @@ func checkPhotoAuthoredInitialDecisionUndoRestoresConfirmation(t *testing.T, new
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "initial-decision.jpg")
-	receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(0)}})
-	require.NoError(t, err)
+	receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(0)}})
 	require.NotEmpty(t, receipt.ReceiptID)
-	undo, err := s.UndoPhotoAuthored(ctx, receipt.ReceiptID)
-	require.NoError(t, err)
+	undo := mustUndoAuthored(t, s, receipt.ReceiptID)
 	require.NotEmpty(t, undo.ReceiptID)
 	require.Len(t, undo.After, 1)
 	require.Equal(t, PhotoConfirmedRating, undo.Before[0].Values.Confirmed)
@@ -688,8 +610,7 @@ func checkPhotoAuthoredBatchTargetChecksFollowRequestOrder(t *testing.T, newStor
 			_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: tc.targets, Patch: PhotoAuthoredPatch{Rating: new(3)}})
 			require.ErrorIs(t, err, tc.want)
 			for _, id := range []string{valid.FileID, otherValid.FileID} {
-				current, err := photoFileByIDQuery(ctx, s.db, id)
-				require.NoError(t, err)
+				current := mustPhotoFile(t, s, id)
 				require.Zero(t, current.Rating)
 			}
 		})
@@ -707,12 +628,10 @@ func checkPhotoAuthoredBatchEditsTargetsAcrossLoadChunks(t *testing.T, newStore 
 	}
 	targets := preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids})
 	require.Len(t, targets, photoSelectionChunkSize+1)
-	receipt, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(2)}})
-	require.NoError(t, err)
+	receipt := mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Rating: new(2)}})
 	require.Len(t, receipt.After, len(targets))
 	for _, target := range targets {
-		current, err := photoFileByIDQuery(ctx, s.db, target.FileID)
-		require.NoError(t, err)
+		current := mustPhotoFile(t, s, target.FileID)
 		require.Equal(t, 2, current.Rating)
 		require.Equal(t, target.Revision+1, current.Revision)
 	}

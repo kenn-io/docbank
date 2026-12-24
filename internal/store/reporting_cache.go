@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sync"
@@ -235,7 +236,7 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 	entry := &cacheEntry{owner: owner, frame: shared, scope: artifactScope,
 		readers: make(map[*pinnedReader]struct{}), summary: report.Summary{
 			ID: id, ParentID: parent, ObservedAt: shared.value.ObservedAt, ExpiresAt: expires,
-			Terms: slices.Clone(frame.Request.Terms),
+			Terms: slices.Clone(frame.Request.Terms), ImportsOnly: len(frame.Request.CollectionIDs) > 0,
 		}}
 	entry.choices = slices.Clone(frame.Request.DateChoices)
 	entry.selected = make([]report.DateSelection, len(frame.Members))
@@ -273,6 +274,11 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		_ = artifactScope.Close()
 		return nil, err
 	}
+	if result.FallbackLeftOut > 0 {
+		terms := frame.Request.Terms
+		sameDates := !slices.ContainsFunc(terms, func(term report.Term) bool { return term.Dates != terms[0].Dates })
+		result.Frame.Coverage.Warnings = append(result.Frame.Coverage.Warnings, fallbackLeftOutWarning(result.FallbackLeftOut, sameDates))
+	}
 	bundle, err := report.BuildBundle(ctx, artifactScope, result)
 	if err != nil {
 		_ = artifactScope.Close()
@@ -296,6 +302,19 @@ func (c *ReportCache) makeEntryWithFrame(ctx context.Context, owner, parent stri
 		return nil, err
 	}
 	return entry, nil
+}
+
+// fallbackLeftOutWarning names a term when dates differ, because a document one
+// term leaves out can still count for another.
+func fallbackLeftOutWarning(count int64, sameDates bool) string {
+	counted, dates := "counted", "the date range"
+	if !sameDates {
+		counted, dates = "counted for at least one term", "that term's date range"
+	}
+	if count == 1 {
+		return fmt.Sprintf("1 matching document wasn't %s. It has no usable creation date, and it was added to Docbank outside %s.", counted, dates)
+	}
+	return fmt.Sprintf("%d matching documents weren't %s. They have no usable creation dates, and they were added to Docbank outside %s.", count, counted, dates)
 }
 
 func checkSummaryLimit(summary report.Summary) error {

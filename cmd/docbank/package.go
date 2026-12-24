@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/loadfile"
 )
 
 var (
@@ -97,6 +98,18 @@ var packagePreflightCmd = &cobra.Command{
 		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "preflight %s: %d records, %d pages, blocking=%t\n", result.PreflightID, result.Records, result.Pages, result.Blocking); err != nil {
 			return fmt.Errorf("writing package preflight: %w", err)
 		}
+		for _, diagnostic := range result.Diagnostics {
+			if diagnostic.Severity == "warning" {
+				if _, err := fmt.Fprintf(cmd.OutOrStdout(), "warning: %s\n", diagnostic.Detail); err != nil {
+					return fmt.Errorf("writing package warning: %w", err)
+				}
+			}
+		}
+		if remaining := result.DiagnosticCount - len(result.Diagnostics); remaining > 0 {
+			if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%d more diagnostics not shown\n", remaining); err != nil {
+				return fmt.Errorf("writing package diagnostic count: %w", err)
+			}
+		}
 		return nil
 	},
 }
@@ -140,13 +153,13 @@ var packageImportStatusCmd = &cobra.Command{
 	Short:   "Read load-file import progress",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
+		}
+		client, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
 		}
 		result, err := client.API().ReadPackageImport(cmd.Context(), &apiclient.ReadPackageImportRequestOptions{
 			PathParams: &apiclient.ReadPackageImportPath{OperationID: operation},
@@ -164,13 +177,13 @@ var packageImportCancelCmd = &cobra.Command{
 	Short:   "Cancel a queued or running load-file import",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		client, err := daemonconn.Ensure(cmd.Context())
-		if err != nil {
-			return err
-		}
 		operation, err := uuid.Parse(args[0])
 		if err != nil {
 			return usageError(errors.New("operation ID must be a UUID"))
+		}
+		client, err := daemonconn.Ensure(cmd.Context())
+		if err != nil {
+			return err
 		}
 		result, err := client.API().CancelPackageImport(cmd.Context(), &apiclient.CancelPackageImportRequestOptions{
 			PathParams: &apiclient.CancelPackageImportPath{OperationID: operation},
@@ -183,7 +196,7 @@ var packageImportCancelCmd = &cobra.Command{
 }
 
 var packageExportCmd = &cobra.Command{
-	Example: `  docbank package export <snapshot-id> ./produced.zip --profile <profile>`,
+	Example: `  docbank package export <snapshot-id> ./produced.zip --profile export-dat-pdf-v1`,
 	Use:     "export <snapshot-id> <local-file>",
 	Short:   "Build and download a verified load-file export",
 	Args:    cobra.ExactArgs(2),
@@ -445,6 +458,11 @@ func writePackageImport(cmd *cobra.Command, result *api.PackageImportJob) error 
 	if err == nil && result.FailureCode != "" {
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "reason: %s\nhint: %s\n", result.FailureCode, result.FailureHint)
 	}
+	for _, gap := range result.Gaps {
+		if err == nil {
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "gap: %s\n", strconv.QuoteToASCII(gap))
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("writing package import status: %w", err)
 	}
@@ -489,7 +507,7 @@ func init() {
 	packageReceiptsCmd.Flags().IntVar(&packageReadLimit, "limit", 100, "page size: 50, 100, or 250")
 	packageReceiptsCmd.Flags().BoolVar(&packageReadJSON, "json", false, "print JSON to stdout")
 	packageRecordCmd.Flags().BoolVar(&packageReadJSON, "json", false, "print JSON to stdout")
-	packageExportCmd.Flags().StringVar(&packageExportProfile, "profile", "", "export profile ID")
+	packageExportCmd.Flags().StringVar(&packageExportProfile, "profile", "", "export profile: "+loadfile.ExportProfileIDs())
 	packageExportCmd.Flags().StringVar(&packageExportSourcePackage, "source-package", "", "source package UUID for received labels")
 	packageExportCmd.Flags().StringVar(&packageExportBatesAllocation, "bates-allocation", "", "committed Bates allocation UUID to reuse")
 	packageExportCmd.Flags().BoolVar(&packageExportOverwrite, "overwrite", false, "replace an existing destination")

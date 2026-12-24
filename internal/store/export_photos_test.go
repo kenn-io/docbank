@@ -77,8 +77,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	require.NoError(t, snapshot.ExportBackup(ctx, &backup))
 	require.NoError(t, snapshot.Close())
 	for _, data := range [][]byte{metadata.Bytes(), backup.Bytes()} {
-		restored := newTestStore(t)
-		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(data)))
+		restored := restoreMetadata(t, data)
 		_, err = restored.ExportPlan(ctx, "owner", plan.ID)
 		require.ErrorIs(t, err, ErrNotFound)
 		restoredPlan, err := loadExportPlan(t.Context(), restored.db, plan.ID)
@@ -179,8 +178,7 @@ func TestPhotoExportResolvesCompleteScopeAndSelectedDisplayMembers(t *testing.T)
 	for index := range MaxDocumentCatalogPageSize + 1 {
 		n := browsePhotoNode(t, s, fmt.Sprintf("frame-%04d.jpg", index), fakeHash("a4"), "image/jpeg")
 		if index == MaxDocumentCatalogPageSize {
-			a, err := s.PhotoAssetForNode(ctx, n.ID)
-			require.NoError(t, err)
+			a := mustAssetOf(t, s, n.ID)
 			selected = []string{a.ID}
 		}
 	}
@@ -209,8 +207,7 @@ func TestPhotoExportResolvesCompleteScopeAndSelectedDisplayMembers(t *testing.T)
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
 	require.ErrorContains(t, err, fmt.Sprintf("photo %d (frame-%04d.jpg)", members[0].NodeID, MaxDocumentCatalogPageSize))
-	_, _, err = s.Trash(ctx, members[0].NodeID, members[0].Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, members[0].NodeID, members[0].Revision)
 	selection.Query.Text = ""
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selection)
 	require.ErrorIs(t, err, bundle.ErrConflict)
@@ -230,8 +227,7 @@ func TestPhotoExportRejectsNonDisplayMember(t *testing.T) {
 	ctx := t.Context()
 	asset := authoredPair(t, s)
 	file := fileByRole(asset.Files, PhotoRoleImage)
-	n, err := s.NodeByID(ctx, file.NodeID)
-	require.NoError(t, err)
+	n := mustNode(t, s, file.NodeID)
 	m := bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
 	source, err := s.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{m}}, nil)
 	require.NoError(t, err)
@@ -344,10 +340,8 @@ func TestPhotoExportInputCaptureBoundsKeywordsWithoutWaitingForWriter(t *testing
 	require.NoError(t, err)
 	require.Len(t, inputs[0].Keywords, keywordCount)
 	require.NoError(t, writer.Rollback())
-	tag, err := s.CreateTag(ctx, strings.Repeat("x", maxPhotoExportKeywordBytes))
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, n.ID, n.Revision)
-	require.NoError(t, err)
+	tag := mustTag(t, s, strings.Repeat("x", maxPhotoExportKeywordBytes))
+	mustAssignTag(t, s, tag.ID, n.ID, n.Revision)
 	_, err = s.ExportPhotoInputs(ctx, "owner", request)
 	require.ErrorIs(t, err, bundle.ErrLimit)
 	require.ErrorContains(t, err, fmt.Sprintf("photo %d", n.ID))
@@ -364,8 +358,7 @@ func TestPhotoExportSelectionIgnoresRelevanceOrder(t *testing.T) {
 	var assets []string
 	for _, name := range []string{"harbor-a.jpg", "harbor-b.jpg", "harbor-c.jpg"} {
 		n := browsePhotoNode(t, s, name, fakeHash("a5"), "image/jpeg")
-		a, err := s.PhotoAssetForNode(ctx, n.ID)
-		require.NoError(t, err)
+		a := mustAssetOf(t, s, n.ID)
 		nodes, assets = append(nodes, n.ID), append(assets, a.ID)
 	}
 	search := snapshotTestQuery(t, `{ "text": "harbor", "syntax": "simple", "sort": { "field": "relevance", "direction": "desc" } }`)
@@ -392,8 +385,7 @@ func checkStructuredPhotoExportMembers(t *testing.T, open func(*testing.T) *Stor
 	require.Equal(t, a.CurrentVersionID, members[0].VersionID)
 	require.Equal(t, a.BlobHash, members[0].SHA256)
 	require.Contains(t, identity, "sha256:")
-	excluded, err := s.PhotoAssetForNode(ctx, b.ID)
-	require.NoError(t, err)
+	excluded := mustAssetOf(t, s, b.ID)
 	selectPhotos.AssetIDs = []string{excluded.ID}
 	_, _, err = s.ResolvePhotoExportMembers(ctx, selectPhotos)
 	require.ErrorIs(t, err, bundle.ErrConflict)

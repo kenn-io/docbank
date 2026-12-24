@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 func TestEmbedClosesAllOriginalUploadsWhenAuthorizationIsInvalid(t *testing.T) {
@@ -26,7 +27,7 @@ func TestEmbedClosesAllOriginalUploadsWhenAuthorizationIsInvalid(t *testing.T) {
 	second := newLifecycleUpload(t, tinyPNG(t), imageMetadata(t, tinyPNG(t)))
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, testProfile(t, 256), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -69,7 +70,7 @@ func TestEmbedClosesAllUploadsWithoutEgressWhenFrozenMetadataIsInvalidOrDrifts(t
 			second := newLifecycleUpload(t, data, imageMetadata(t, data))
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := testClient(t, testProfile(t, 256), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(t, 256), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, errors.New("request must not run")
 			}))
@@ -115,7 +116,7 @@ func TestExecuteEmbeddingRejectsMismatchedImageFamilyBeforeReading(t *testing.T)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
 	transport := imageSuccessTransport(t)
-	client := testClient(t, testProfile(t, 256), secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return transport.RoundTrip(request)
 	}))
@@ -156,7 +157,7 @@ func TestEmbedCancellationOrTimeoutClosesBlockedImageAndEveryEnrolledUploadOnce(
 					profile.Descriptor = descriptorFor(t, profile)
 				}
 				secrets := &countingSecrets{value: "synthetic-key"}
-				client := testClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client := testClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return nil, errors.New("request must not run")
 				}))
 				ctx, cancel := context.WithCancel(t.Context())
@@ -213,7 +214,7 @@ func imageMetadata(t *testing.T, data []byte) document.AuthorizedUploadMetadata 
 
 func imageSuccessTransport(t *testing.T) http.RoundTripper {
 	t.Helper()
-	return roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	return mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		body, err := json.Marshal(map[string]any{"id": "synthetic", "embeddings": map[string]any{"float": [][]float32{vector}},
 			"images": []map[string]any{{"width": 1, "height": 1, "format": "png", "bit_depth": 8}}})
