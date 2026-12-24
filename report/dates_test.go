@@ -213,3 +213,12 @@ func TestRecordDateEvidence(t *testing.T) {
 	files[1].Candidates[1] = DateCandidate{ID: "sent", SourceClass: "native", Role: "sent", Value: "2024-06-01"}
 	check("2024-06-01")
 }
+
+func TestHourPrecisionDateWithoutZone(t *testing.T) {
+	candidate := DateCandidate{ID: "sent", SourceClass: "source_metadata", SourceNamespace: "loadfile",
+		Role: "sent", Value: "2024-03-05T09", Precision: "hour", Rejection: "timezone_omitted"}
+	got, err := SelectDate("other", []DateCandidate{candidate}, nil, Request{Timezone: "UTC", SourceTimezone: "UTC"})
+	if err != nil || got.Date != "2024-03-05" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

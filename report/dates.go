@@ -265,7 +265,7 @@ func normalizeCandidateDate(candidate DateCandidate, request Request, reportZone
 	if err != nil {
 		return "", ErrUnusableDate
 	}
-	for _, layout := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02 15:04:05"} {
+	for _, layout := range []string{"2006-01-02T15:04:05.999999999", "2006-01-02T15:04:05", "2006-01-02T15:04", "2006-01-02T15", "2006-01-02 15:04:05"} {
 		wall, err := time.Parse(layout, value)
 		if err == nil {
 			stamp, err := resolveReportWallClock(wall, location)
