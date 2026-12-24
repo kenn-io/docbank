@@ -741,6 +741,10 @@ PDFs up to 500 MiB and 5,000 pages. When no profile is configured, the **Text**
 tab selects the built-in profile and shows its retained page text, while a
 configured profile keeps its own text and processing state.
 
+Values typed into a PDF form's text and drop-down fields are searched too.
+Password fields and hidden fields are not. A scanned page under a form still
+counts as having no text, so it needs OCR.
+
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You
 can still find these files by name and read their stored bytes; see

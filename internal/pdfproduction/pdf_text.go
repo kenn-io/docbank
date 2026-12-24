@@ -19,10 +19,11 @@ import (
 )
 
 // PDFTextPolicy binds extraction behavior to the pinned engine and resource policy.
-// Keep per-page-lease in the fingerprint so existing profiles and indexed text stay valid.
-const PDFTextPolicy = "pdftext/v1:count-before-get;native-zero-omissions;empty-text-omissions;remove-U+FFFE-and-controls-except-LF-CR-tab;literal-markdown;per-page-lease;memory=512MiB;execution=60s;rss=1GiB;text-only-admission;" + wasmSHA256
+// Changing it makes every vault read all its PDFs again.
+const PDFTextPolicy = "pdftext/v2:form-field-values;join-line-end-U+2010;join-spaced-capitals;reorder-lam-ligatures;count-before-get;native-zero-omissions;empty-text-omissions;remove-U+FFFE-and-controls-except-LF-CR-tab;literal-markdown;per-page-lease;memory=512MiB;execution=60s;rss=1GiB;text-only-admission;" + wasmSHA256
 
-// PDFTextPage contains the native character count before any text normalization.
+// PDFTextPage contains the native character count before any text normalization,
+// plus the characters of any appended form values.
 type PDFTextPage struct {
 	Pages      int
 	Characters int
@@ -49,7 +50,7 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 	budget := time.Duration(e.recipe.PageTimeoutSeconds) * time.Second
 	timer := time.AfterFunc(budget, func() { cancel(context.DeadlineExceeded) })
 	defer timer.Stop()
-	return e.runInstance(ctx, func(ctx context.Context, instance pdfium.Pdfium) error {
+	return e.runInstance(ctx, func(ctx context.Context, instance pdfium.Pdfium) (formErr error) {
 		doc, pages, err := openPDF(instance, data, maxPages)
 		if err != nil {
 			return err
@@ -57,6 +58,11 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 		if first < 0 || first >= pages {
 			return errors.New("PDF text page limit exceeded")
 		}
+		form, err := openSearchForm(instance, doc)
+		if err != nil {
+			return err
+		}
+		defer func() { formErr = errors.Join(formErr, form.close(instance)) }()
 		for index := first; index < pages; index++ {
 			if index != first {
 				timer.Reset(budget)
@@ -64,7 +70,7 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			page, err := pageText(instance, doc, index, maxBytes)
+			page, err := pageText(instance, doc, index, maxBytes, &form)
 			if err != nil {
 				return err
 			}
@@ -153,8 +159,12 @@ func openPDF(instance pdfium.Pdfium, data []byte, maxPages int64) (references.FP
 	}
 	return doc.Document, count.PageCount, nil
 }
-func pageText(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index, maxBytes int) (result PDFTextPage, err error) {
-	loaded, err := instance.FPDFText_LoadPage(&requests.FPDFText_LoadPage{Page: requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}})
+
+// pageText reads one page. A nil search returns PDFium's text layer alone;
+// otherwise the text is repaired for search and gains the form values.
+func pageText(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index, maxBytes int, search *searchForm) (result PDFTextPage, err error) {
+	page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
+	loaded, err := instance.FPDFText_LoadPage(&requests.FPDFText_LoadPage{Page: page})
 	if err != nil {
 		return result, fmt.Errorf("load PDF text page: %w", err)
 	}
@@ -167,18 +177,48 @@ func pageText(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index, maxBy
 		return result, errors.New("PDF text character limit exceeded")
 	}
 	result.Characters = chars.Count
-	if chars.Count == 0 {
+	if chars.Count > 0 {
+		if result.Text, err = layerText(instance, loaded.TextPage, chars.Count, maxBytes, search != nil); err != nil {
+			return result, err
+		}
+	}
+	if search == nil || !search.present {
 		return result, nil
 	}
-	text, err := instance.FPDFText_GetText(&requests.FPDFText_GetText{TextPage: loaded.TextPage, Count: chars.Count})
+	values, err := search.values(instance, page, loaded.TextPage, maxBytes-len(result.Text))
+	if err != nil || values == "" {
+		return result, err
+	}
+	if strings.TrimSpace(result.Text) == "" {
+		// A scanned page under a filled form stays reported as having no text.
+		scanned, err := pageHasImage(instance, page)
+		if err != nil || scanned {
+			return result, err
+		}
+		result.Text = values
+	} else {
+		result.Text += "\n" + values
+	}
+	result.Characters += utf8.RuneCountInString(values)
+	return result, nil
+}
+
+func layerText(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, count, maxBytes int, search bool) (string, error) {
+	text, err := instance.FPDFText_GetText(&requests.FPDFText_GetText{TextPage: textPage, Count: count})
 	if err != nil {
-		return result, fmt.Errorf("read PDF text: %w", err)
+		return "", fmt.Errorf("read PDF text: %w", err)
 	}
 	if len(text.Text) > maxBytes {
-		return result, errors.New("PDF text byte limit exceeded")
+		return "", errors.New("PDF text byte limit exceeded")
 	}
-	result.Text = normalizePDFText(text.Text)
-	return result, nil
+	if !search {
+		return normalizePDFText(text.Text), nil
+	}
+	repaired, err := repairTextGeometry(instance, textPage, count, text.Text)
+	if err != nil {
+		return "", err
+	}
+	return lineEndHyphen.ReplaceAllString(normalizePDFText(repaired), "$1$2"), nil
 }
 
 // ScannedPDFPages inspects candidate pages without rendering or disclosing them.
@@ -195,7 +235,7 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 		}
 		pages = count
 		for index := range min(count, limit) {
-			text, err := pageText(instance, doc, index, 16<<20)
+			text, err := pageText(instance, doc, index, 16<<20, nil)
 			if err != nil {
 				return err
 			}
@@ -204,28 +244,35 @@ func ScannedPDFPages(ctx context.Context, data []byte, maxPages int64, limit int
 				continue
 			}
 			page := requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: index}}
-			count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
+			image, err := pageHasImage(instance, page)
 			if err != nil {
-				return fmt.Errorf("count PDF page objects: %w", err)
+				return err
 			}
-			for i := range count.Count {
-				object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: i})
-				if err != nil {
-					return fmt.Errorf("read PDF page object: %w", err)
-				}
-				found, err := hasImage(instance, object.PageObject)
-				if err != nil {
-					return err
-				}
-				if found {
-					scanned = append(scanned, index)
-					break
-				}
+			if image {
+				scanned = append(scanned, index)
 			}
 		}
 		return nil
 	})
 	return pages, scanned, err
+}
+
+func pageHasImage(instance pdfium.Pdfium, page requests.Page) (bool, error) {
+	count, err := instance.FPDFPage_CountObjects(&requests.FPDFPage_CountObjects{Page: page})
+	if err != nil {
+		return false, fmt.Errorf("count PDF page objects: %w", err)
+	}
+	for i := range count.Count {
+		object, err := instance.FPDFPage_GetObject(&requests.FPDFPage_GetObject{Page: page, Index: i})
+		if err != nil {
+			return false, fmt.Errorf("read PDF page object: %w", err)
+		}
+		found, err := hasImage(instance, object.PageObject)
+		if err != nil || found {
+			return found, err
+		}
+	}
+	return false, nil
 }
 
 func hasImage(instance pdfium.Pdfium, object references.FPDF_PAGEOBJECT) (bool, error) {
