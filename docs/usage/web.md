@@ -667,6 +667,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Closing the drawer while an upload runs asks before stopping it. Files already
+uploaded stay in the vault.
+
 Docbank makes two bounded-memory passes over each selected file. The first pass
 computes the browser's declared SHA-256 while showing hashing progress, and the
 second streams the bytes with visible progress over a dedicated upload channel.

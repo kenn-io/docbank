@@ -86,6 +86,7 @@
   import ProvenanceDrawer from "./ProvenanceDrawer.svelte";
   import SelectionDock from "./SelectionDock.svelte";
   import { photoNavigationGuard } from "./photoNavigation.js";
+  import { askToStopTransfer, transferRunning } from "./runningTransfer.js";
   import { PhotoUndoState } from "./photoAuthored.svelte.js";
   import { mapTiles } from "./photoMap.js";
   import PhotosWorkspace, { searchablePhotoView } from "./PhotosWorkspace.svelte";
@@ -775,7 +776,18 @@
     const photos = activePhotos();
     if (changePhoto("", "close", discarded) && photos) photos.viewerReturn = undefined;
   }
+  // Another vault or a linked version replaces the drawer a running upload or import belongs to.
+  function leavesTransfer(url: URL): boolean {
+    const next = parseHostedVaultRoute(webPath(url.pathname));
+    if (next?.provider !== hostedRoute?.provider || next?.vaultID !== hostedRoute?.vaultID)
+      return true;
+    return !hostedRoute && url.hash !== nodeVersionHash && parseNodeVersionLink(url.hash) !== null;
+  }
   const photoNavigation = photoNavigationGuard((url) => {
+    if (transferRunning() && leavesTransfer(url)) {
+      askToStopTransfer();
+      return true;
+    }
     const id = new URLSearchParams(url.hash.slice(1)).get("photo") ?? "";
     return (
       (webPath(url.pathname) !== photoPath || id !== photoID) &&
@@ -790,8 +802,8 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
-  function guardPhotoUnload(event: BeforeUnloadEvent) {
-    if (!photoMode || !retainedPhotoEditor()?.dirty) return;
+  function guardUnload(event: BeforeUnloadEvent) {
+    if (!transferRunning() && (!photoMode || !retainedPhotoEditor()?.dirty)) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -4837,7 +4849,7 @@
 <svelte:window
   onpopstate={syncPhotoLocation}
   onhashchange={syncPhotoLocation}
-  onbeforeunload={guardPhotoUnload}
+  onbeforeunload={guardUnload}
   onfocus={noteReturn}
 />
 <svelte:document

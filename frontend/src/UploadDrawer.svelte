@@ -30,6 +30,9 @@
   import { localFilePath, type PickerKind } from "./localFiles.js";
   import { uploadParent } from "./uploadFolders.js";
   import { formatBytes } from "./format.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
+  import { holdTransfer } from "./runningTransfer.js";
+  import { showToast } from "./toast.svelte.js";
 
   type UploadState =
     | "ready"
@@ -88,6 +91,11 @@
   const directories = new Map<string, number>();
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
+  let remaining = $state(0);
+  let closing = $state(false);
+  let confirmation = $state<PhotoCullConfirmation>();
+  let run: Promise<void> | undefined;
+  let destroyed = false;
   let hostedPause = $state<HostedUploadPause | null>(null);
   let cancelingApproval = $state(false);
   let cancelError = $state("");
@@ -104,7 +112,11 @@
   );
   const failures = $derived(items.filter((item) => item.state === "failed").length);
 
-  onDestroy(() => controller?.abort());
+  onDestroy(() => {
+    destroyed = true;
+    controller?.abort();
+  });
+  $effect(() => (running ? holdTransfer(() => void close()) : undefined));
 
   function addFiles(selected: File[]): void {
     items = [
@@ -130,11 +142,16 @@
     updateItem(id, { progress });
   }
 
+  function launch(): void {
+    if (!running) run = start();
+  }
+
   async function start(): Promise<void> {
     if (running || pending === 0 || disabledReason || !channel) return;
     const active = new AbortController();
     controller = active;
     running = true;
+    remaining = pending;
     hostedPause = null;
     cancelError = "";
     refreshWarning = "";
@@ -303,6 +320,7 @@
         failedCause ??= cause;
         if (cause instanceof UploadChannelError) break;
       }
+      remaining--;
     }
 
     if (added) reportAction(session, "document_added");
@@ -346,9 +364,41 @@
     controller?.abort();
   }
 
-  function close(): void {
-    controller?.abort();
+  // Closing drops the queue, so a running upload asks first. The drawer stays until
+  // the upload has stopped and the folder has refreshed.
+  async function close(): Promise<void> {
+    if (closing) return;
+    if (running) {
+      closing = true;
+      const stop = await confirmation?.confirm(
+        `Stop uploading ${remaining} remaining file${remaining === 1 ? "" : "s"}?`,
+        "Stop upload",
+        "Files already uploaded stay in the vault.",
+        "Keep uploading",
+      );
+      if (!stop || destroyed) {
+        closing = false;
+        return;
+      }
+      const stopped = running;
+      controller?.abort();
+      await run;
+      if (destroyed) return;
+      if (stopped) reportStopped();
+    }
     onclose();
+  }
+
+  function reportStopped(): void {
+    const unconfirmed = items.filter((item) => item.state === "unconfirmed").length;
+    const missed = items.length - completed - unconfirmed;
+    const results = [
+      missed ? `${missed} file${missed === 1 ? " was" : "s were"} not uploaded` : "",
+      unconfirmed
+        ? `${unconfirmed}${missed ? "" : ` file${unconfirmed === 1 ? "" : "s"}`} could not be confirmed`
+        : "",
+    ].filter(Boolean);
+    if (results.length) showToast(`Upload stopped. ${results.join(", and ")}.`);
   }
 
   function percentage(item: UploadItem): number {
@@ -392,7 +442,7 @@
       surface="solid"
       disabled={pending === 0 || Boolean(disabledReason) || !channel}
       label={pending > 0 ? `Upload ${pending} file${pending === 1 ? "" : "s"}` : "Upload"}
-      onclick={() => void start()}
+      onclick={launch}
     >
       <FileUpIcon size="14" aria-hidden="true" />
     </Button>
@@ -403,7 +453,7 @@
   title={`Upload to ${directory.path ?? directory.name}`}
   ariaLabel="Upload documents"
   closeLabel="Close upload documents"
-  onclose={close}
+  onclose={() => void close()}
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">
@@ -432,7 +482,7 @@
               size="sm"
               tone="info"
               disabled={running || Boolean(disabledReason) || !channel}
-              onclick={() => void start()}
+              onclick={launch}
               >{hostedPause.code === "approval_required" ? "Check approval" : "Try again"}</Button
             >
           {/if}
@@ -541,6 +591,8 @@
     {/if}
   </div>
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 <style>
   .picker {

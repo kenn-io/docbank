@@ -1,10 +1,11 @@
 import * as actions from "./action-events.js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import UploadDrawer from "./UploadDrawer.svelte";
 import { APIError } from "./api-transport.js";
 import * as upload from "./upload.js";
 import * as folders from "./uploadFolders.js";
+import { getToasts } from "./toast.svelte.js";
 
 afterEach(() => {
   cleanup();
@@ -403,4 +404,81 @@ it("passes folder uploads to uploadParent and retries in place", async () => {
     ["second.txt", 3, "/Work"],
     ["first.txt", 3, "/Work"],
   ]);
+});
+
+it("asks before closing stops a running upload, then says what was not uploaded", async () => {
+  vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+  vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
+  let signal!: AbortSignal;
+  const channel: upload.UploadTransport = {
+    uploadFile: vi.fn(
+      async (
+        _parentID: number,
+        _file: File,
+        _hash: string,
+        active: AbortSignal,
+        onprogress: (progress: upload.TransferProgress) => void,
+      ) =>
+        await new Promise<never>((_resolve, reject) => {
+          signal = active;
+          onprogress({ processed: 0, total: 1 });
+          active.addEventListener("abort", () =>
+            reject(new DOMException("Canceled", "AbortError")),
+          );
+        }),
+    ),
+  };
+  const close = vi.fn();
+  const complete = vi.fn(() => expect(close).not.toHaveBeenCalled());
+
+  render(UploadDrawer, {
+    session: "session",
+    channel,
+    directory: {
+      id: 3,
+      name: "Reports",
+      path: "/Reports",
+      kind: "dir",
+      size: 0,
+      revision: 1,
+      created_at: "",
+      modified_at: "",
+    },
+    onclose: close,
+    oncomplete: complete,
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.change(screen.getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
+  await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledOnce());
+
+  const drawer = screen.getByRole("dialog", { name: "Upload documents" });
+  const question = "Stop uploading 2 remaining files?";
+  for (const leave of [
+    () => fireEvent.click(screen.getByRole("button", { name: "Close upload documents" })),
+    () => fireEvent.keyDown(document.body, { key: "Escape" }),
+    async () => {
+      await fireEvent.pointerDown(drawer.parentElement!);
+      await fireEvent.pointerUp(drawer.parentElement!);
+      await fireEvent.click(drawer.parentElement!);
+    },
+  ]) {
+    await leave();
+    const dialog = await screen.findByRole("dialog", { name: question });
+    await fireEvent.click(within(dialog).getByRole("button", { name: "Keep uploading" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: question })).toBeNull());
+  }
+  expect(signal.aborted).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+
+  await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(signal.aborted).toBe(true);
+  expect(complete).toHaveBeenCalledOnce();
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Upload stopped. 1 file was not uploaded, and 1 could not be confirmed.",
+  );
 });

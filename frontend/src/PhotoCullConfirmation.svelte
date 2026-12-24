@@ -6,10 +6,16 @@
     message: string;
     label: string;
     detail?: string;
+    keepLabel: string;
     resolve: (confirmed: boolean) => void;
   }>();
-  export function confirm(message: string, label: string, detail?: string): Promise<boolean> {
-    return new Promise((resolve) => (request = { message, label, detail, resolve }));
+  export function confirm(
+    message: string,
+    label: string,
+    detail?: string,
+    keepLabel = "Cancel",
+  ): Promise<boolean> {
+    return new Promise((resolve) => (request = { message, label, detail, keepLabel, resolve }));
   }
   function answer(confirmed: boolean) {
     request?.resolve(confirmed);
@@ -23,7 +29,7 @@
   <Modal title={pending.message} ariaLabel={pending.message} onclose={() => answer(false)}>
     {#if pending.detail}<p>{pending.detail}</p>{/if}
     {#snippet footer()}
-      <Button onclick={() => answer(false)}>Cancel</Button>
+      <Button onclick={() => answer(false)}>{pending.keepLabel}</Button>
       <Button tone="danger" surface="solid" onclick={() => answer(true)}>{pending.label}</Button>
     {/snippet}
   </Modal>

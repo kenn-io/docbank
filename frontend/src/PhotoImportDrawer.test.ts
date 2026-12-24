@@ -5,6 +5,7 @@ import { tick } from "svelte";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { photoSelectionFiles as files } from "./photo-test-fixtures.js";
 import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
+import { getToasts } from "./toast.svelte.js";
 import { APIError } from "./api-transport.js";
 import {
   UploadChannelError,
@@ -700,6 +701,42 @@ it("cancels a group when the drawer closes before sending bytes", async () => {
     expect(vi.mocked(channel.uploadPhotoGroup).mock.calls[0][3].aborted).toBe(true),
   );
   expect(complete).not.toHaveBeenCalled();
+});
+
+it("asks before closing stops a running import", async () => {
+  let signal!: AbortSignal;
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1", groups: [[0], [2]] },
+    vi.fn().mockImplementation(
+      (_id, _index, _group, active: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal = active;
+          active.addEventListener("abort", () =>
+            reject(new DOMException("Canceled", "AbortError")),
+          );
+        }),
+    ),
+  );
+  const close = vi.fn();
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test", { onclose: close }));
+  await enabled();
+  await chooseFiles(files());
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
+
+  await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Keep importing" }));
+  expect(signal.aborted).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await screen.findByRole("dialog", { name: "Stop importing 2 remaining groups?" });
+  await fireEvent.click(screen.getByRole("button", { name: "Stop import" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(signal.aborted).toBe(true);
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Import stopped. 2 groups were not added.",
+  );
 });
 
 it("shows a library refresh failure", async () => {
