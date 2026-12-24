@@ -306,3 +306,27 @@ func TestWatcherHeldFolderRefusalFailsAfterAdmissionDrains(t *testing.T) {
 		require.NoError(t, s.Shutdown(t.Context()))
 	})
 }
+
+func TestWatchRenameDeniedAtRecheck(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	for _, stage := range []string{"before rebind", "inside mutation"} {
+		t.Run(stage, func(t *testing.T) {
+			watcher, root, _, source, _ := promptRenameFixture(t, runTestMutation)
+			file := filepath.Join(source, "notes", "final.md")
+			watcher.beforeRebind = func(string) {
+				if stage == "before rebind" {
+					require.NoError(t, os.Chmod(file, 0))
+					return
+				}
+				watcher.mutate = func(ctx context.Context, fn func() error) error {
+					require.NoError(t, os.Chmod(file, 0))
+					return fn()
+				}
+			}
+			require.ErrorContains(t, watcher.scan(t.Context(), root), `can't open the file "notes/final.md"`)
+			require.NotNil(t, watcher.observations["draft.md"].accepted)
+		})
+	}
+}
