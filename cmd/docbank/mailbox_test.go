@@ -242,48 +242,81 @@ func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	succeed("import", source, "--job-id", "second")
 }
 
-func TestMailboxRepeatNamesHowToFinishEarlierJob(t *testing.T) {
-	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+func TestMailboxRepeatRefusesByEarlierJobState(t *testing.T) {
+	const (
+		hash    = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+		added   = "job earlier already added messages from this mailbox to this folder; pass a new --job-id to import another copy"
+		pending = "job earlier, which imports this mailbox into this folder, is still %s; pass a new --job-id to import another copy"
+	)
 	for _, tc := range []struct {
 		state    string
 		imported int64
-		tail     bool
-		refused  bool
-		command  string
+		refusal  string
 	}{
-		{state: "queued", refused: true, command: "watch"},
-		{state: "running", imported: 1, refused: true, command: "watch"},
-		{state: "partial", imported: 1, refused: true, command: "continue"},
-		{state: "partial", imported: 1, tail: true, refused: true},
-		{state: "complete", imported: 1, tail: true, refused: true},
-		{state: "failed", imported: 1, refused: true, command: "resume"},
-		{state: "canceled", imported: 1, refused: true, command: "resume"},
+		{state: "queued", refusal: fmt.Sprintf(pending, "queued")},
+		{state: "running", imported: 1, refusal: fmt.Sprintf(pending, "running")},
+		{state: "complete", imported: 1, refusal: added},
+		{state: "partial", imported: 1, refusal: added},
+		{state: "failed", imported: 1, refusal: added},
+		{state: "canceled", imported: 1, refusal: added},
 		{state: "partial"},
 		{state: "failed"},
 		{state: "canceled"},
 	} {
-		t.Run(fmt.Sprintf("%s imported=%d tail=%t", tc.state, tc.imported, tc.tail), func(t *testing.T) {
-			job := store.MailboxJob{MailboxJobRequest: store.MailboxJobRequest{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}}, State: tc.state, Imported: tc.imported, ScannedTail: tc.tail}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Run(fmt.Sprintf("%s imported=%d", tc.state, tc.imported), func(t *testing.T) {
+			job := store.MailboxJob{MailboxJobRequest: store.MailboxJobRequest{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}}, State: tc.state, Imported: tc.imported}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				if strings.HasSuffix(r.URL.Path, "/earlier") {
+					_ = json.MarshalWrite(w, job)
+					return
+				}
 				_ = json.MarshalWrite(w, []store.MailboxJob{job})
 			}))
 			defer server.Close()
 			c := daemonconn.New(server.URL, "test-key")
 			require.NoError(t, checkMailboxRepeat(t.Context(), c, "earlier", hash, "mboxrd", 1), "same job ID")
 			err := checkMailboxRepeat(t.Context(), c, "", hash, "mboxrd", 1)
-			if !tc.refused {
+			if tc.refusal == "" {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorContains(t, err, "pass a new --job-id")
-			for _, command := range []string{"watch", "continue", "resume"} {
-				if command == tc.command {
-					require.ErrorContains(t, err, "mailbox "+command+" earlier")
-				} else {
-					require.NotContains(t, err.Error(), "mailbox "+command)
-				}
-			}
+			require.EqualError(t, err, tc.refusal)
 		})
 	}
+}
+
+type onUpload func()
+
+func (f onUpload) Write(p []byte) (int, error) {
+	if bytes.HasPrefix(p, []byte("Uploaded ")) {
+		f()
+	}
+	return len(p), nil
+}
+
+func TestMailboxImportRefusesRepeatStartedDuringUpload(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
+	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "other", "--preview")
+	require.NoError(t, err)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	root, err := c.MailboxDestination(t.Context(), "/", "")
+	require.NoError(t, err)
+	hash := sha256.Sum256([]byte(syntheticMbox))
+	other := store.MailboxJobRequest{ID: "other", ContainerID: "other", ContainerSHA256: hex.EncodeToString(hash[:]), Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: root.ID}}
+
+	// The other import starts while this command is still uploading.
+	resetFlags(rootCmd)
+	rootCmd.SetOut(io.Discard)
+	rootCmd.SetErr(onUpload(func() {
+		_, err := c.BeginMailboxJob(t.Context(), other)
+		require.NoError(t, err)
+	}))
+	rootCmd.SetArgs([]string{"email", "mailbox", "import", source})
+	err = rootCmd.ExecuteContext(t.Context())
+	rootCmd.SetArgs(nil)
+	require.ErrorContains(t, err, "job other")
+	require.ErrorContains(t, err, "pass a new --job-id")
 }

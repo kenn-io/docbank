@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -78,8 +79,8 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if id == "" {
 				id = rand.Text()
 			}
-			jobID := cmp.Or(jobID, id)
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, jobID)
+			importID := cmp.Or(jobID, id)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, importID)
 			format := "mbox"
 			if strings.EqualFold(filepath.Ext(args[0]), ".zip") {
 				format = "zip"
@@ -90,7 +91,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				return err
 			}
 			if err = uploadMailboxChunks(cmd.Context(), c, file, container, cmd.ErrOrStderr()); err != nil {
-				return fmt.Errorf("upload interrupted; retry with --id %s --job-id %s: %w", id, jobID, err)
+				return fmt.Errorf("upload interrupted; retry with --id %s --job-id %s: %w", id, importID, err)
 			}
 			if _, err = c.SealMailboxContainer(cmd.Context(), id); err != nil {
 				return err
@@ -106,7 +107,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
+			job, err := startMailboxImport(cmd.Context(), c, jobID, store.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
@@ -238,47 +239,47 @@ func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source i
 	return nil
 }
 
+// startMailboxImport looks for a repeat again, since one can start during a long upload.
+func startMailboxImport(ctx context.Context, c *daemonconn.Connection, newJobID string, r store.MailboxJobRequest) (store.MailboxJob, error) {
+	if newJobID == "" {
+		if err := checkMailboxRepeat(ctx, c, r.ID, r.ContainerSHA256, r.Settings.Dialect, r.Settings.DestinationID); err != nil {
+			return store.MailboxJob{}, err
+		}
+	}
+	return c.BeginMailboxJob(ctx, r)
+}
+
 func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash, dialect string, destinationID int64) error {
+	if id != "" {
+		// Reusing an existing job ID is an idempotent retry.
+		if _, err := c.MailboxJob(ctx, id); !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
 	const limit = 20
-	var earlier *store.MailboxJob
 	for after := ""; ; {
 		jobs, err := c.MailboxJobs(ctx, after, limit)
 		if err != nil {
 			return err
 		}
 		for _, job := range jobs {
-			// Reusing an existing job ID is an idempotent retry.
-			if job.ID == id {
-				return nil
-			}
 			// A queued or running job has yet to add its messages.
 			live := job.State == "queued" || job.State == "running"
 			if (live || job.Imported > 0) && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
-				earlier = &job
+				return mailboxRepeatError(job)
 			}
 		}
-		if len(jobs) < limit || (earlier != nil && id == "") {
-			if earlier != nil {
-				return mailboxRepeatError(*earlier)
-			}
+		if len(jobs) < limit {
 			return nil
 		}
 		after = jobs[len(jobs)-1].ID
 	}
 }
 
-// mailboxRepeatError refuses a repeat and says how to finish the earlier job.
 func mailboxRepeatError(job store.MailboxJob) error {
-	found, finish := "job "+job.ID+" already imported messages from this mailbox into the destination folder", ""
-	switch {
-	case job.State == "queued" || job.State == "running":
-		found = "job " + job.ID + ", which imports this mailbox into the destination folder, is still " + job.State
-		finish = "run `docbank email mailbox watch " + job.ID + "` to follow it, or "
-	case job.ScannedTail:
-	case job.State == "partial":
-		finish = "run `docbank email mailbox continue " + job.ID + "` to finish it, or "
-	default: // failed or canceled
-		finish = "run `docbank email mailbox resume " + job.ID + "` to finish it, or "
+	found := "job " + job.ID + " already added messages from this mailbox to this folder"
+	if job.State == "queued" || job.State == "running" {
+		found = "job " + job.ID + ", which imports this mailbox into this folder, is still " + job.State
 	}
-	return fmt.Errorf("%s; %spass a new --job-id to import another copy", found, finish)
+	return errors.New(found + "; pass a new --job-id to import another copy")
 }

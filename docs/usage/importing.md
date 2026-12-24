@@ -42,22 +42,11 @@ Docbank first looks for an earlier import of the same file, with the same
 dialect, into the same folder. An import counts if it is queued or running, or
 if it added any messages.
 
-- On the command line, `mailbox import` stops before uploading and names the
-  earlier job. To import another copy, pass a new `--job-id`. If you pass the
-  earlier job's IDs and settings instead, Docbank returns that job and adds
-  nothing.
+- On the command line, `mailbox import` names the earlier job and adds nothing.
+  To import another copy, pass a new `--job-id`. If you pass the earlier job's
+  IDs and settings instead, Docbank returns that job and adds nothing.
 - In the web app, Docbank asks after you select **Import messages**. Select
   **Import again** to add another copy, or **Cancel** to add nothing.
-
-You can follow or finish the earlier import instead. In the web app, reopen
-**Import mailbox**, which shows your newest import. To open an older one, select
-**Show** next to it under **Earlier imports**.
-
-- If it is queued or running, follow it there or with `mailbox watch <id>`.
-- If it is `partial` with unscanned messages, for example after reaching the
-  segment limit, select **Continue import** or run `mailbox continue <id>`.
-- If it failed or was canceled, select **Resume import** or run
-  `mailbox resume <id>`.
 
 You can have two unfinished uploads at a time. Docbank refuses a third and names
 the two in the error. To make room, finish one by importing its file with that

@@ -145,7 +145,7 @@ it("keeps a separate import identity when starting again after an error", async 
   await fireEvent.click(await screen.findByRole("button", { name: "Import messages" }));
   await screen.findByRole("alert");
   await fireEvent.click(screen.getByRole("button", { name: "Import messages" }));
-  expect(requests).toHaveLength(2);
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[0].id).not.toBe("source");
   expect(requests[0]).toEqual(requests[1]);
 });
@@ -167,21 +167,21 @@ it("asks before importing a completed mailbox again, including one on a later pa
   await fireEvent.click(await screen.findByRole("button", { name: "Import again" }));
   await vi.waitFor(() => expect(requests).toHaveLength(1));
 });
-const unscanned = { state: "partial", scanned_tail: false };
+const added = "already added messages from this mailbox to this folder.";
 it.each([
-  ["a complete", {}, ""],
-  ["a rejecting partial", { state: "partial", rejected: 1 }, ""],
-  ["a queued", { state: "queued", imported: 0 }, "is still queued. To follow it"],
-  ["a running", { state: "running" }, "is still running. To follow it"],
-  ["an unscanned partial", unscanned, "select Continue import."],
-  ["a failed", { state: "failed", scanned_tail: false }, "select Resume import."],
-  ["a canceled", { state: "canceled", scanned_tail: false }, "select Resume import."],
-])("asks after %s import", async (_, change, way) => {
+  ["a complete", {}, added],
+  ["a partial", { state: "partial" }, added],
+  ["a failed", { state: "failed" }, added],
+  ["a canceled", { state: "canceled" }, added],
+  ["a queued", { state: "queued", imported: 0 }, "is still queued."],
+  ["a running", { state: "running" }, "is still running."],
+])("asks after %s import", async (_, change, found) => {
   const requests = await previewMailbox(1, [], () => [{ ...completed, ...change }]);
   await startImport();
   const dialog = await screen.findByRole("dialog", { name: "Import this mailbox again?" });
-  expect(dialog.textContent).toContain(way);
-  if (!way) expect(dialog.textContent).not.toContain("select Cancel");
+  expect(dialog.textContent).toContain(
+    `${found} Importing the mailbox again adds another copy of its messages and attachments.`,
+  );
   expect(requests).toHaveLength(0);
 });
 it.each([
@@ -206,6 +206,16 @@ it("retries its own import without asking when the first answer was lost", async
   await startImport();
   await vi.waitFor(() => expect(requests).toHaveLength(2));
   expect(screen.queryByRole("button", { name: "Import again" })).toBeNull();
+});
+it("asks on a second try when the mailbox was imported elsewhere in between", async () => {
+  let saved: unknown[] = [];
+  const requests = await previewMailbox(1, [], () => saved);
+  await startImport();
+  await screen.findByRole("alert");
+  saved = [{ ...completed, id: "elsewhere" }];
+  await startImport();
+  expect(await screen.findByRole("dialog", { name: "Import this mailbox again?" })).toBeTruthy();
+  expect(requests).toHaveLength(1);
 });
 
 const unfinished: UnfinishedUpload = {
