@@ -1834,7 +1834,9 @@ func TestClientResumesSavedTask(t *testing.T) {
 		require.ErrorIs(t, err, stopped)
 		require.Zero(t, polls.Load())
 		time.Sleep(time.Hour) // overdue, but finished: one check still collects it
-		result, err := fresh().RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+		resumed := fresh()
+		resumed.pollInterval = 15 * time.Minute
+		result, err := resumed.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
 		require.NoError(t, err)
 		require.Len(t, result.Evidence.Units, 2)
 		var failure *document.RenditionProviderError

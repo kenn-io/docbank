@@ -254,7 +254,7 @@ func (client *Client) boundResume(ctx context.Context, run *rendering, accepted 
 	left := bound - recordtime.Now().Sub(accepted)
 	if left <= client.pollInterval {
 		once := *client
-		once.maxPollAttempts = 1
+		once.maxPollAttempts, once.pollInterval = 1, 0
 		client, left = &once, bound
 	}
 	run.operation.Cancel()
