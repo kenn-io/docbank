@@ -46,9 +46,8 @@ func newFaceSuggestionPass(vectors []faceVector) *faceSuggestionPass {
 }
 
 // advance preserves the exact leader order while releasing the maintenance gate
-// after one batch of comparisons. No partial candidates are published.
-func (p *faceSuggestionPass) advance(ctx context.Context) (bool, error) {
-	budget := faceSuggestionComparisonBatch
+// after at most budget comparisons. No partial candidates are published.
+func (p *faceSuggestionPass) advance(ctx context.Context, budget int) (bool, error) {
 nextFace:
 	for p.face < len(p.vectors) {
 		if err := ctx.Err(); err != nil {
@@ -188,7 +187,7 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
 	}
-	done, err := pass.advance(ctx)
+	done, err := pass.advance(ctx, faceSuggestionComparisonBatch)
 	if err != nil || !done {
 		return err
 	}

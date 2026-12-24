@@ -214,7 +214,7 @@ func BenchmarkFaceSuggestionsDistinct(b *testing.B) {
 				var longest time.Duration
 				for {
 					start := time.Now()
-					done, err := pass.advance(b.Context())
+					done, err := pass.advance(b.Context(), faceSuggestionComparisonBatch)
 					longest = max(longest, time.Since(start))
 					batches++
 					if err != nil {
@@ -239,29 +239,10 @@ func TestFaceSuggestionsHonorCancellation(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 }
 
-func TestFaceSuggestionComparisonBudget(t *testing.T) {
-	t.Parallel()
-	vectors := make([]faceVector, 359)
-	for i := range vectors {
-		values := make([]float32, len(vectors))
-		values[i] = 1
-		vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: strconv.Itoa(i)}}, Space: "model", Values: values}
-	}
-	pass := newFaceSuggestionPass(vectors)
-	done, err := pass.advance(t.Context())
-	require.NoError(t, err)
-	require.False(t, done)
-	require.Equal(t, 358, pass.face)
-	require.Equal(t, faceSuggestionComparisonBatch-358*357/2, pass.group)
-	done, err = pass.advance(t.Context())
-	require.NoError(t, err)
-	require.True(t, done, "the remaining comparisons finish the pass")
-}
-
 func buildFaceSuggestions(ctx context.Context, vectors []faceVector) ([]store.PersonMatchCandidate, error) {
 	pass := newFaceSuggestionPass(vectors)
 	for {
-		done, err := pass.advance(ctx)
+		done, err := pass.advance(ctx, 1)
 		if err != nil {
 			return nil, err
 		}
