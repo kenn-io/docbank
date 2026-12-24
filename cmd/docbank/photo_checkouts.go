@@ -3,13 +3,13 @@ package main
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -59,7 +59,7 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 				if args[0] == "" {
 					return usageError(errors.New("destination must not be empty"))
 				}
-				destination, err := filepath.Abs(args[0])
+				destination, err := home.AbsolutePath(args[0])
 				if err != nil {
 					return err
 				}
@@ -175,7 +175,7 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 			if action == "scan" {
 				out, err = connection.ScanPhotoCheckout(cmd.Context(), args[0])
 			} else {
-				destination, pathErr := filepath.Abs(args[1])
+				destination, pathErr := home.AbsolutePath(args[1])
 				if pathErr != nil {
 					return pathErr
 				}

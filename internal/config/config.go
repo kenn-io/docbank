@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/docbank/document/mistral"
 	"go.kenn.io/docbank/document/pagerender"
 	"go.kenn.io/docbank/document/vision"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/kit/embedconfig"
 )
@@ -804,7 +805,7 @@ const (
 )
 
 func resolveWatches(c *Config) error {
-	home, homeErr := os.UserHomeDir()
+	userHome, homeErr := os.UserHomeDir()
 	names := make(map[string]struct{}, len(c.Watches))
 	sources := make(map[string]string, len(c.Watches))
 	for i := range c.Watches {
@@ -820,9 +821,9 @@ func resolveWatches(c *Config) error {
 					watch.Name, watch.Source, homeErr)
 			}
 			if watch.Source == "~" {
-				watch.Source = home
+				watch.Source = userHome
 			} else {
-				watch.Source = filepath.Join(home, strings.TrimLeft(watch.Source[1:], `/\`))
+				watch.Source = userHome + string(filepath.Separator) + strings.TrimLeft(watch.Source[1:], `/\`)
 			}
 		}
 		if watch.Source != "" && !filepath.IsAbs(watch.Source) {
@@ -830,7 +831,7 @@ func resolveWatches(c *Config) error {
 				watch.Name, watch.Source)
 		}
 		if watch.Source != "" {
-			abs, err := filepath.Abs(watch.Source)
+			abs, err := home.AbsolutePath(watch.Source)
 			if err != nil {
 				return fmt.Errorf("resolving [[watch]] %q source %q: %w",
 					watch.Name, watch.Source, err)
@@ -858,20 +859,20 @@ func resolveBackupRepo(root string, backup *BackupConfig) error {
 	}
 	repo := backup.Repo
 	if repo == "~" || strings.HasPrefix(repo, "~/") || strings.HasPrefix(repo, `~\`) {
-		home, err := os.UserHomeDir()
+		userHome, err := os.UserHomeDir()
 		if err != nil {
 			return fmt.Errorf("resolving [backup] repo %q: %w", repo, err)
 		}
 		if repo == "~" {
-			repo = home
+			repo = userHome
 		} else {
-			repo = filepath.Join(home, strings.TrimLeft(repo[1:], `/\`))
+			repo = userHome + string(filepath.Separator) + strings.TrimLeft(repo[1:], `/\`)
 		}
 	}
 	if !filepath.IsAbs(repo) {
-		repo = filepath.Join(root, repo)
+		repo = root + string(filepath.Separator) + repo
 	}
-	abs, err := filepath.Abs(repo)
+	abs, err := home.AbsolutePath(repo)
 	if err != nil {
 		return fmt.Errorf("resolving [backup] repo %q: %w", backup.Repo, err)
 	}

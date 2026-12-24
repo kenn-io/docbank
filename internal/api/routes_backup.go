@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/version"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
@@ -669,7 +670,7 @@ func backupRestoreReport(
 // a not-yet-created suffix. This makes overlap checks meaningful for a new
 // restore target nested beneath a symlinked repository or vault path.
 func canonicalServerPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
+	abs, err := home.AbsolutePath(path)
 	if err != nil {
 		return "", err
 	}

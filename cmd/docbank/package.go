@@ -477,7 +477,7 @@ func packagePreflightSource(source string) (string, error) {
 	if !info.IsDir() {
 		return "", errors.New("package source must be a directory")
 	}
-	return filepath.Abs(source)
+	return home.AbsolutePath(source)
 }
 
 func init() {

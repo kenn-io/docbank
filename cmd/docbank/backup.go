@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 )
 
 var backupCmd = &cobra.Command{
@@ -357,7 +358,7 @@ The target must be empty unless --overwrite.`,
 		}
 		storeMap := ""
 		if backupRestoreStoreMap != "" {
-			storeMap, err = filepath.Abs(backupRestoreStoreMap)
+			storeMap, err = home.AbsolutePath(backupRestoreStoreMap)
 			if err != nil {
 				return usageError(fmt.Errorf(
 					"resolving restore store map %q: %w", backupRestoreStoreMap, err,
@@ -419,7 +420,7 @@ func absoluteBackupRepo(repo string) (string, error) {
 	if repo == "" {
 		return "", nil
 	}
-	abs, err := filepath.Abs(repo)
+	abs, err := home.AbsolutePath(repo)
 	if err != nil {
 		return "", fmt.Errorf("resolving backup repository %q: %w", repo, err)
 	}
@@ -430,7 +431,7 @@ func absoluteBackupTarget(target string) (string, error) {
 	if target == "" {
 		return "", errors.New("backup restore: --target is required")
 	}
-	abs, err := filepath.Abs(target)
+	abs, err := home.AbsolutePath(target)
 	if err != nil {
 		return "", fmt.Errorf("resolving backup restore target %q: %w", target, err)
 	}
