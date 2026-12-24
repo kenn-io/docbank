@@ -463,10 +463,11 @@ complete scan resumes the deferred work and clears that signal, while any active
 notification failure remains visible.
 
 If a symlink replaces a known source file, the daemon skips it without following
-its target. If a directory replaces that file, the daemon scans the directory
-but skips its files with a warning while the archived document
+its target. If a directory replaces that file, importing a new file from it
+stops the watch while the archived document
 [holds the folder's name](usage/importing.md#when-a-name-is-taken). The archived
-file and durable cursor remain, and an occupied old path never authorizes a rename join. If a symlink
+file and durable cursor remain, and an occupied old path never authorizes a
+rename join. If a symlink
 hides previously observed descendants, a known path becomes another nonregular
 file, or a known path crosses a filesystem boundary, the daemon skips that path
 and restarts the settle window for files below it. Reconciliation is deferred

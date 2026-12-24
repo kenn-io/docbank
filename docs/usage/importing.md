@@ -668,7 +668,7 @@ the watched folder again as a new document.
 
 ### When a name is taken
 
-A file whose name is taken does not stop the watch. What happens to the file depends on
+A taken file name does not stop the watch. What happens to the file depends on
 what holds the name in Docbank:
 
 - **A document this watch imported from another file:** the new file gets a
@@ -678,17 +678,15 @@ what holds the name in Docbank:
   `Scan (2).pdf`. Later edits to the new file add versions to `Scan (2).pdf`.
 - **Anything else,** such as a folder or a document you added yourself: the
   watcher skips the file, logs a warning, and leaves the existing item
-  unchanged. It also skips files in a source folder when a document holds that
-  folder's name.
+  unchanged.
 
 To import a skipped file, move or rename the item holding its name in Docbank,
 then save the file again or restart the daemon.
 
-The exception is the watch's destination folder. If a document holds that
-folder's name, or the name of a folder above it, the watch stops when it next
-tries to import a new file. For example, a watch that imports into
-`/archive/scans` stops if `/archive` or `/archive/scans` is a document. Move or
-rename that document, then restart the daemon.
+A taken folder name does stop the watch. For example, importing a new file to
+`/archive/scans/2026/bill.pdf` fails if `/archive`, `/archive/scans`, or
+`/archive/scans/2026` is a document. Move or rename that document, then restart
+the daemon.
 
 If you rename a file to a name this watch has already imported, that name's
 document gets the file's content as a new version. For example, after you delete
