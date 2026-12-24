@@ -212,15 +212,17 @@ file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
 The import then finishes as `partial`, even without `--accept-partial`, and
 `status` names the file and reason as a gap.
 
-An original PDF that needs a password to open doesn't block an import.
-`preflight` warns with the file's name, and the import keeps the file as sent.
-It then finishes as `partial`, even without `--accept-partial`, and `status`
-lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`. A
-password-locked produced PDF still blocks the import. `export-dat-pdf-v1` needs a
-page count for every PDF, so it refuses a document whose only PDF is locked with
-`package_incomplete` and names the document. Bates numbering a package that
-includes such a document fails with `bates_page_count_mismatch`, which doesn't
-name the document. To extract the PDF's text after the import, see
+An original PDF that needs a password to open doesn't block an import. If its
+file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
+file as sent, finishes as `partial`, even without `--accept-partial`, and
+`status` lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`.
+Under any other file name, the PDF is imported without a warning or gap.
+A password-locked produced PDF still blocks the import.
+`export-dat-pdf-v1` needs a page count for every PDF, so it refuses a document
+whose only PDF is locked with `package_incomplete` and names the document. Bates
+numbering a package that includes such a document fails with
+`bates_page_count_mismatch`, which doesn't name the document. To extract the
+PDF's text after the import, see
 [Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
 
 `cancel` stops a queued or running job. It keeps records already committed with
