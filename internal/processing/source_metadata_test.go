@@ -2110,14 +2110,14 @@ func TestPDFZeroOffsetTimestamp(t *testing.T) {
 
 func TestExtractID3RecordingDate(t *testing.T) {
 	for _, tc := range []struct {
-		name, date, clock, tdrc, want, warning string
+		name, date, clock, tdrc, want, raw, warning string
 	}{
-		{"date", "1503", "", "", "2024-03-15", ""},
-		{"minute", "2902", "1420", "", "2024-02-29T14:20", ""},
-		{"year", "", "", "", "2024", ""},
-		{"bad day", "3102", "1420", "", "2024", "TDAT"},
-		{"bad time", "1503", "2560", "", "2024-03-15", "TIME"},
-		{"preferred date", "1503", "", "2023-12-31", "2023-12-31", ""},
+		{"date", "1503", "", "", "2024-03-15", "2024 1503", ""},
+		{"minute", "2902", "1420", "", "2024-02-29T14:20", "2024 2902 1420", ""},
+		{"year", "", "", "", "2024", "2024", ""},
+		{"bad day", "3102", "1420", "", "2024", "2024", "TDAT"},
+		{"bad time", "1503", "2560", "", "2024-03-15", "2024 1503", "TIME"},
+		{"preferred date", "1503", "", "2023-12-31", "2023-12-31", "2023-12-31", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var frames []syntheticID3Frame
@@ -2133,6 +2133,7 @@ func TestExtractID3RecordingDate(t *testing.T) {
 			stamp, found := sourceMetadataTimestamp(metadata, "created")
 			require.True(t, found)
 			assert.Equal(t, tc.want, stamp.Normalized)
+			assert.Equal(t, tc.raw, stamp.Raw)
 			assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
 			if tc.warning != "" {
 				require.Len(t, metadata.Warnings, 1)

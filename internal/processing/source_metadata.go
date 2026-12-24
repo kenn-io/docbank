@@ -1742,7 +1742,7 @@ func (c *metadataCollector) id3RecordingDate(year, date, clock string) {
 		if err != nil {
 			c.warn("unparseable_timestamp", "media.id3", "TDAT", "embedded timestamp was not coerced")
 		} else {
-			stamp.Normalized = day.Format(time.DateOnly)
+			stamp.Raw, stamp.Normalized = stamp.Raw+" "+date, day.Format(time.DateOnly)
 			stamp.Precision = document.SourceMetadataPrecisionDate
 		}
 	}
@@ -1751,7 +1751,7 @@ func (c *metadataCollector) id3RecordingDate(year, date, clock string) {
 		if err != nil {
 			c.warn("unparseable_timestamp", "media.id3", "TIME", "embedded timestamp was not coerced")
 		} else {
-			stamp.Normalized += parsed.Format("T15:04")
+			stamp.Raw, stamp.Normalized = stamp.Raw+" "+clock, stamp.Normalized+parsed.Format("T15:04")
 			stamp.Precision = document.SourceMetadataPrecisionMinute
 		}
 	}
