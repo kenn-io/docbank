@@ -715,7 +715,7 @@ func (c queryCompiler) compilePath(path string, start, end int) (compiledQueryFr
 	if c.checkPath != nil {
 		if err := c.checkPath(path); err != nil {
 			if errors.Is(err, query.ErrUnknownReference) {
-				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference", Cause: err}
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference: " + path, Cause: err}
 			}
 			return compiledQueryFragment{}, err
 		}

@@ -114,8 +114,12 @@ func writeReportHistory(output io.Writer, page store.TermReportHistoryPage, offs
 	text.WriteString("History records past runs; it does not retain downloadable artifacts.\n")
 	for _, item := range page.Items {
 		summary := item.Summary
-		fmt.Fprintf(&text, "report %s · recorded state: %s · %d terms\n",
-			summary.ID, summary.State, len(summary.Terms))
+		noun := "terms"
+		if len(summary.Terms) == 1 {
+			noun = "term"
+		}
+		fmt.Fprintf(&text, "report %s · recorded state: %s · %d %s\n",
+			summary.ID, summary.State, len(summary.Terms), noun)
 		if summary.ParentID != "" {
 			fmt.Fprintf(&text, "  parent: %s\n", summary.ParentID)
 		}
