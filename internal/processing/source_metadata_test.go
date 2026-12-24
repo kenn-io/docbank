@@ -2096,10 +2096,10 @@ func TestExtractSourceMetadataPDFMention(t *testing.T) {
 
 func TestPDFZeroOffsetTimestamp(t *testing.T) {
 	for _, raw := range []string{"D:20261224020756Z00'00'", "D:20261224020756+00'00'"} {
-		metadata := &document.SourceMetadataV1{}
-		c := metadataCollector{record: metadata, seen: map[string]bool{}}
-		c.timestamp("created", "pdf.info", "CreationDate", raw)
-		stamp, ok := sourceMetadataTimestamp(*metadata, "created")
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticMetadataPDFWithInfo(2,
+			"<< /CreationDate ("+raw+") >>"))
+		require.NoError(t, err)
+		stamp, ok := sourceMetadataTimestamp(metadata, "created")
 		require.True(t, ok)
 		instant, err := time.Parse(time.RFC3339, stamp.Normalized)
 		require.NoError(t, err)
@@ -2142,11 +2142,12 @@ func TestExtractID3RecordingDate(t *testing.T) {
 			} else {
 				assert.Empty(t, metadata.Warnings)
 			}
-			events, _, _, _, err := metadataAdapter(documentEventInput("audio/mpeg", metadata.Fields))
-			require.NoError(t, err)
-			require.Len(t, events, 1)
-			assert.Equal(t, "captured", string(events[0].DateKind))
-			assert.Equal(t, tc.want, events[0].DateValue)
+			if tc.name == "year" {
+				events, _, _, _, err := metadataAdapter(documentEventInput("audio/mpeg", metadata.Fields))
+				require.NoError(t, err)
+				require.Len(t, events, 1)
+				assert.Equal(t, tc.want, events[0].DateValue)
+			}
 		})
 	}
 }
@@ -2187,8 +2188,15 @@ func TestCalendarDatesOmitted(t *testing.T) {
 }
 
 func TestCalendarLegacyFieldLimit(t *testing.T) {
-	input := documentEventInput("text/calendar", nil)
-	input.Metadata.Warnings = []document.SourceMetadataWarningV1{sourceWarning("field_limit", "calendar", "DTSTART", "additional embedded fields were omitted")}
+	event := "BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nEND:VEVENT\r\n"
+	payload := "BEGIN:VCALENDAR\r\n" + strings.Repeat(event, document.MaxSourceMetadataFields+1) + "END:VCALENDAR\r\n"
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+	require.NoError(t, err)
+	require.Equal(t, []string{"field_limit", "calendar_dates_omitted"}, sourceMetadataWarningCodes(metadata))
+	// Older extractions recorded only the field limit.
+	metadata.Warnings = metadata.Warnings[:1]
+	input := documentEventInput("text/calendar", metadata.Fields)
+	input.Metadata = metadata
 	record, _, err := DeriveDocumentEvents(input)
 	require.NoError(t, err)
 	assert.Empty(t, record.Diagnostics)

@@ -60,8 +60,16 @@ func TestDateFieldsRejectSensitiveUnfilteredEvidence(t *testing.T) {
 
 func TestDateFieldsRejectYearOnly(t *testing.T) {
 	for value, want := range map[string]string{"2024": "year_only_date", "": "missing_date_value", "oops": "invalid_calendar_date"} {
-		if got := rawFieldRejection(DateCandidate{Precision: "year", Value: value}); got != want {
-			t.Errorf("rejection for %q = %q, want %q", value, got, want)
+		root := NewBudget(1 << 20)
+		got, err := AdaptDateFields(t.Context(), root, []RawDateField{{
+			Document:  Identity{NodeID: 1, VersionID: "v1"},
+			Namespace: "media.id3", SourceField: "TYER", Key: "created",
+			Raw: value, Normalized: value, Precision: "year",
+			GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64),
+		}})
+		_ = root.Close()
+		if err != nil || len(got) != 1 || got[0].Rejection != want || got[0].Raw != value {
+			t.Errorf("value=%q candidates=%+v err=%v, want %q", value, got, err, want)
 		}
 	}
 }
