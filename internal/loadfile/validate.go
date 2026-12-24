@@ -94,7 +94,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 						if fileRef.Role == "native" && errors.Is(countErr, pdfcpu.ErrWrongPassword) {
 							passwordLocked = true
 							d.Severity = "warning"
-							d.Detail = prefix + "PDF is password-locked"
+							d.Detail = fileRef.PasswordLockedDetail()
 						}
 						return addDiagnostic(d)
 					}
@@ -237,6 +237,11 @@ func matchesUnimportedFile(raw string, roots map[string]string, unimported map[s
 		}
 	}
 	return false
+}
+
+// PasswordLockedDetail identifies the locked PDF in preflight warnings and import gaps.
+func (f FileRef) PasswordLockedDetail() string {
+	return f.Volume + "/" + f.RelPath + ": PDF is password-locked"
 }
 
 func packageDiagnostic(code string, record Record, detail string) Diagnostic {

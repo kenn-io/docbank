@@ -868,7 +868,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	for i, input := range files {
 		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
-			gaps = append(gaps, input.ref.Volume+"/"+input.ref.RelPath+": PDF is password-locked")
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
 		}
 	}
 	state := "committed"

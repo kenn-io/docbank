@@ -27,29 +27,12 @@ func TestPackageImportKeepsPasswordLockedPDF(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "NATIVES", "DOC-A.pdf"), locked, 0o600))
 
-	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
-		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
-	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
-	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+	preview, status := runPackageImport(t, srv, catalog, root, false)
 	require.Len(t, preview.Diagnostics, 1)
 	const gap = "VOL001/NATIVES/DOC-A.pdf: PDF is password-locked"
 	require.Equal(t, "page_count_unavailable", preview.Diagnostics[0].Code)
 	require.Equal(t, "warning", preview.Diagnostics[0].Severity)
 	require.Equal(t, gap, preview.Diagnostics[0].Detail)
-
-	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.NewString()}
-	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
-	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
-	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
-		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
-	})
-	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
-	require.NoError(t, err)
-	status := suppliedTextImportStatus(t, srv, api.PackageImportJob{OperationID: request.OperationID})
 	require.Equal(t, "partial", status.State)
 	require.Equal(t, 2, status.Total)
 	require.Equal(t, 2, status.Committed)
@@ -93,7 +76,7 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "records.dat"), []byte(dat), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.txt"), []byte("quenchwood sender text\n"), 0o600))
-			job := runSuppliedTextImport(t, srv, catalog, root, testCase.index)
+			_, job := runPackageImport(t, srv, catalog, root, testCase.index)
 			pkg, err := catalog.Package(t.Context(), job.PackageID)
 			require.NoError(t, err)
 			require.Equal(t, "complete", pkg.State)
@@ -216,7 +199,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 		require.NoError(t, os.WriteFile(filepath.Join(volume, name), []byte(content), 0o600))
 	}
 	shared := createFileWithContent(t, srv.ts, catalog, "/shared.txt", nativeB)
-	job := admitSuppliedTextImport(t, srv, root, true)
+	_, job := admitPackageImport(t, srv, root, true)
 	secondKey, err := store.PackageRecordKey("records.dat", 3, "DOC-B")
 	require.NoError(t, err)
 	occurrence := store.PackageOccurrenceID(job.PackageID, secondKey)
@@ -238,7 +221,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	_, err = worker.ProcessOnce(ctx)
 	require.ErrorIs(t, err, store.ErrPackageConflict)
 	require.True(t, injected)
-	status := suppliedTextImportStatus(t, srv, job)
+	status := packageImportStatus(t, srv, job)
 	require.Equal(t, "failed", status.State)
 	require.Equal(t, 1, status.Committed)
 	pkg, err := catalog.Package(ctx, job.PackageID)
@@ -302,7 +285,7 @@ func TestPackageImportTerminalFailureRemovesOnlyUnreceiptedDocuments(t *testing.
 	require.Equal(t, first.ContentVersionID, page.Items[0].ContentVersionID)
 }
 
-func admitSuppliedTextImport(t *testing.T, srv *testServer, root string, index bool) api.PackageImportJob {
+func admitPackageImport(t *testing.T, srv *testServer, root string, index bool) (api.PackagePreflight, api.PackageImportJob) {
 	t.Helper()
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
@@ -319,22 +302,22 @@ func admitSuppliedTextImport(t *testing.T, srv *testServer, root string, index b
 	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
 	var job api.PackageImportJob
 	require.NoError(t, json.Unmarshal(admitted.Body.Bytes(), &job))
-	return job
+	return preview, job
 }
 
-func runSuppliedTextImport(t *testing.T, srv *testServer, catalog *testStore, root string, index bool) api.PackageImportJob {
+func runPackageImport(t *testing.T, srv *testServer, catalog *testStore, root string, index bool) (api.PackagePreflight, api.PackageImportJob) {
 	t.Helper()
-	job := admitSuppliedTextImport(t, srv, root, index)
+	preview, job := admitPackageImport(t, srv, root, index)
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
 		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
 	})
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(t.Context())
 	require.NoError(t, err)
-	return suppliedTextImportStatus(t, srv, job)
+	return preview, packageImportStatus(t, srv, job)
 }
 
-func suppliedTextImportStatus(t *testing.T, srv *testServer, job api.PackageImportJob) api.PackageImportJob {
+func packageImportStatus(t *testing.T, srv *testServer, job api.PackageImportJob) api.PackageImportJob {
 	t.Helper()
 	statusResponse := srv.get(t, "/api/v1/packages/imports/"+job.OperationID)
 	require.Equal(t, http.StatusOK, statusResponse.Code, statusResponse.Body.String())
