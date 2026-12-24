@@ -473,7 +473,7 @@ export class ExportSession {
         this.emit({
           ...this.state,
           downloading: false,
-          status: error instanceof APIError && error.status === 410 ? "expired" : this.state.status,
+          status: [404, 410].includes((error as APIError).status) ? "expired" : this.state.status,
           error: error instanceof Error ? error : new Error("Export download failed."),
         });
     }
