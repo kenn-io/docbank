@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	_ "time/tzdata"
@@ -366,7 +367,9 @@ func checkPackageReportLinkedEmailParents(t *testing.T, open openPackageImportCa
 	require.NoError(t, err)
 	require.Len(t, files, 2)
 
-	f := emailPipelineFixture{catalog: env.Catalog, blobs: env.Blobs, spool: t.TempDir()}
+	spool, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	f := emailPipelineFixture{catalog: env.Catalog, blobs: env.Blobs, spool: spool}
 	req := packageReportRequest("firstmarker")
 	req.AllDocuments = false
 	req.SelectedDocuments = &report.SelectedDocuments{}
