@@ -1087,7 +1087,8 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 		read = true
 		return errors.New("unexpected source read")
 	}
-	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}, cursors: cursors}
+	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}}
+	p.setCursors(cursors)
 	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
 	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
 	require.False(t, read, "the trash refusal must precede hashing")
@@ -1477,4 +1478,102 @@ func next[T any](t *testing.T, ch <-chan T, what string) T {
 	require.FailNowf(t, "timed out", "waiting for %s", what)
 	var zero T
 	return zero
+}
+
+// One é is one character (NFC) in composed and two (NFD) in decomposed.
+func TestPushTreatsBothUnicodeFormsAsOneSource(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt"
+	const mixed, otherMixed = "\u00e9e\u0301.txt", "e\u0301\u00e9.txt"
+	for _, tc := range []struct {
+		name          string
+		before, after map[string]string
+		first, second pushReport
+		kept          []string // Acceptable contents of the one document.
+	}{
+		{name: "stored composed", before: map[string]string{composed: "one"}, after: map[string]string{decomposed: "one"},
+			first: pushReport{Added: 1}, second: pushReport{Skipped: 1}, kept: []string{"one"}},
+		{name: "stored decomposed", before: map[string]string{decomposed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "stored mixed", before: map[string]string{mixed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "both forms", before: map[string]string{composed: "one", decomposed: "two"},
+			first: pushReport{Added: 1, Failed: 1}, second: pushReport{Skipped: 1, Failed: 1}, kept: []string{"two"}},
+		{name: "two other forms", before: map[string]string{composed: "one"}, after: map[string]string{mixed: "two", otherMixed: "three"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1, Failed: 1}, kept: []string{"three"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if tc.after == nil {
+				tc.after = tc.before
+			}
+			for i, run := range []struct {
+				files map[string]string
+				want  pushReport
+			}{{tc.before, tc.first}, {tc.after, tc.second}} {
+				dir := t.TempDir()
+				for name, content := range run.files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
+				}
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				if len(entries) != len(run.files) {
+					t.Skip("this filesystem treats both forms as one name")
+				}
+				report, err := executePush(t.Context(), f.connection, options(dir))
+				if run.want.Failed > 0 {
+					require.ErrorIs(t, err, errPushFilesFailed, "push %d", i+1)
+				} else {
+					require.NoError(t, err, "push %d", i+1)
+				}
+				assert.Equal(t, run.want, report, "push %d", i+1)
+			}
+			cursors, err := f.store.PushCursors(t.Context(), "laptop", "", 10)
+			require.NoError(t, err)
+			require.Len(t, cursors, 1)
+			assert.Contains(t, tc.kept, readNode(t, f, cursors[0].NodeID))
+		})
+	}
+}
+
+// Stored sources from before this rule can hold two spellings of one name.
+func TestPushSourceRefWithSeveralSpellings(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed, mixed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt", "\u00e9e\u0301.txt"
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, mixed), []byte("one"), 0o600))
+	info, err := os.Lstat(filepath.Join(dir, mixed))
+	require.NoError(t, err)
+	p := &pusher{opts: options(dir), claims: map[string]string{}}
+
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}, decomposed: {NodeID: 8}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.ErrorContains(t, err, "separate documents")
+	ref, err := p.sourceRef(ingest.FolderFile{Ref: decomposed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, decomposed, ref)
+
+	// The stored name can come back while another file uses its document.
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, composed), []byte("two"), 0o600))
+	second, err := os.Lstat(filepath.Join(dir, composed))
+	require.NoError(t, err)
+	if os.SameFile(info, second) {
+		t.Skip("this filesystem treats both forms as one name")
+	}
+	_, err = p.sourceRef(ingest.FolderFile{Ref: composed, Info: second})
+	require.ErrorContains(t, err, "two files")
+	require.NoError(t, os.Remove(filepath.Join(dir, composed)))
+
+	// Push skips links, so one left at the stored name is not a second file.
+	if err := os.Symlink(mixed, filepath.Join(dir, composed)); err != nil {
+		t.Skipf("cannot create a link beside the file here: %v", err)
+	}
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	ref, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, composed, ref)
 }

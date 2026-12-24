@@ -380,6 +380,15 @@ The output contains the package's selected pages, and the stored page map keeps
 their original source-page numbers. A reserved number is never issued again,
 even if the export was abandoned.
 
+Reserving fails if a PDF in the package has annotations (such as clickable
+links, comments, or form fields), accessibility tags, or an existing watermark
+or stamp that Docbank detects. PDFs saved from Word or a browser often have
+links or tags. The error names the first PDF it finds and says why, and no
+numbers are used. In the package files, replace that PDF with a flattened,
+untagged, or unmarked copy, keep the same filename, and import the package
+again under a new package name. If other PDFs in the package have the same
+problem, replace them too before you import.
+
 ![A completed Bates export with its reserved labels and verified PDF](https://docbank.ai/assets/generated/web-bates-export.png)
 
 ## Find a retained PDF by number

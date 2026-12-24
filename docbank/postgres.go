@@ -82,6 +82,9 @@ func OpenPostgres(ctx context.Context, config Config, catalog PostgresCatalog, r
 			if !metadata.PostgresPrimaryBound() {
 				return nil, errors.Join(ErrPostgresPrimaryUnbound, metadata.Close())
 			}
+			if err := metadata.RefreshCR2Previews(ctx); err != nil {
+				return nil, errors.Join(err, metadata.Close())
+			}
 			return metadata, nil
 		},
 	)
