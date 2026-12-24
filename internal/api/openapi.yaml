@@ -12,6 +12,8 @@ components:
         modified:
           format: date-time
           type: string
+        modified_is_local:
+          type: boolean
         path:
           type: string
         size:
