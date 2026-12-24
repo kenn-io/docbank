@@ -892,7 +892,7 @@ func (worker *RenditionWorker) classifyProviderError(
 	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID {
 		return worker.markSafeTransient(ctx, claim)
 	}
-	if document.IsRenditionAuthorizationPolicyMismatch(err) {
+	if document.IsRenditionAuthorizationPolicyMismatch(err) || errors.Is(err, document.ErrRenditionTaskOverdue) {
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
 	providerError, classified := err.(*document.RenditionProviderError) //nolint:errorlint

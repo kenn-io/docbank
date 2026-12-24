@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1999,4 +2001,81 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	}
 	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, store.RenditionFailureTerminal)
 	require.False(t, mustRunRendition(t, worker))
+}
+
+// doclingWorkerRuntime runs the real direct Docling client over the synthetic source.
+type doclingWorkerRuntime struct{ client *docling.Client }
+
+func (runtime doclingWorkerRuntime) Prepare(
+	ctx context.Context, work store.RenditionJobWork, now time.Time,
+) (RenditionExecution, error) {
+	provider := &workerProvider{descriptor: runtime.client.Descriptor()}
+	execution, err := (workerRuntime{provider: provider}).Prepare(ctx, work, now)
+	execution.Provider = runtime.client
+	return execution, err
+}
+
+func (runtime doclingWorkerRuntime) ResumeProvider(
+	context.Context, store.RenditionJobWork, document.RenditionExecutionSnapshotV1,
+) (document.RenditionProvider, error) {
+	return runtime.client, nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (roundTrip roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
+	return roundTrip(request)
+}
+
+func TestRenditionWorkerStopsResumingUnfinishedDoclingTask(t *testing.T) {
+	t.Parallel()
+	t.Run("still converting", func(t *testing.T) { testUnfinishedDoclingTask(t, http.StatusOK) })
+	t.Run("still failing", func(t *testing.T) { testUnfinishedDoclingTask(t, http.StatusServiceUnavailable) })
+}
+
+func testUnfinishedDoclingTask(t *testing.T, pollStatus int) {
+	t.Helper()
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	descriptor := newWorkerProvider(t).descriptor
+	descriptor.ID = document.DoclingProviderID
+	descriptor.TrustBoundary = document.RenditionTrustOperatorNetwork
+	descriptor.Fingerprint = ""
+	descriptor = mustRenditionDescriptor(t, descriptor)
+	job := fixture.queueRendition(t, descriptor)
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		// Queued work keeps the timestamps assigned by the real fixture.
+		time.Sleep(time.Until(now))
+		var uploads int
+		client, err := docling.New(docling.Profile{
+			Origin: "http://127.0.0.1:5001", Descriptor: descriptor, MaxPollAttempts: 2,
+		}, nil, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			status := pollStatus
+			if request.URL.Path == "/v1/convert/file/async" {
+				uploads++
+				status = http.StatusOK
+				_, err := io.Copy(io.Discard, request.Body)
+				if err := errors.Join(err, request.Body.Close()); err != nil {
+					return nil, err
+				}
+			}
+			return &http.Response{
+				StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"task_id":"task-1","task_type":"convert","task_status":"started"}`)),
+			}, nil
+		})})
+		require.NoError(t, err)
+		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: doclingWorkerRuntime{client: client}})
+		accepted := time.Now()
+		for time.Since(accepted) < 23*time.Hour {
+			require.True(t, mustRunRendition(t, worker))
+			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobRetryWait, store.RenditionFailureTransient)
+			time.Sleep(time.Hour)
+		}
+		time.Sleep(time.Hour)
+		require.True(t, mustRunRendition(t, worker))
+		assert.Equal(t, store.RenditionJobOperatorRequired, mustRenditionJob(t, fixture.catalog, job.ID).State)
+		assert.Equal(t, 1, uploads)
+	})
 }
