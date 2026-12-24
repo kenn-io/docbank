@@ -354,6 +354,9 @@ func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAG
 		return g, "", nativeObjectKey{}, err
 	}
 	g.Text = string(char)
+	if char == '-' && value.Unicode == 0x02 {
+		g.Text += "\n"
+	}
 	return g, object.TextObject, key, nil
 }
 

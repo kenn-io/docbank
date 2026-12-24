@@ -75,7 +75,7 @@ func TestInspectActualTextWrappedHyphen(t *testing.T) {
 		require.Empty(t, glyph.GapReason)
 		text.WriteString(glyph.Text)
 	}
-	require.Equal(t, "Secret name. An exam-ple of wrapped text.", text.String())
+	require.Equal(t, "Secret name. An exam-\nple of wrapped text.", text.String())
 }
 
 func TestInspectVerifiedActualTextKeepsGlyphBoxes(t *testing.T) {

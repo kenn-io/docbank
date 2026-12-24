@@ -197,7 +197,7 @@ func TestRedactionOperationRenderCancellation(t *testing.T) {
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestNativeRedactionWrappedHyphen(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
-	f := newPreparationFixture(t, "Secret name. An exam-\nple of wrapped text.")
+	f := newPreparationFixture(t, "Secret name. An exam-\nple well-known 555-1234.")
 	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
 	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
@@ -212,7 +212,7 @@ func TestNativeRedactionWrappedHyphen(t *testing.T) {
 	require.NoError(t, err)
 	retained, err := fs.ReadFile(archive, "redacted.txt")
 	require.NoError(t, err)
-	require.Contains(t, string(retained), "exam-ple")
+	require.Contains(t, string(retained), "exam-\nple")
 	require.NotContains(t, string(retained), "Secret")
 	t.Run("PDF reading order", func(t *testing.T) {
 		if _, err := exec.LookPath("pdftotext"); err != nil {
@@ -224,6 +224,6 @@ func TestNativeRedactionWrappedHyphen(t *testing.T) {
 		cmd.Stdin = bytes.NewReader(pdf)
 		text, err := cmd.Output()
 		require.NoError(t, err)
-		require.Contains(t, strings.Join(strings.Fields(string(text)), " "), "An exam- ple of wrapped text.")
+		require.Contains(t, strings.Join(strings.Fields(string(text)), " "), "An exam- ple well-known 555-1234.")
 	})
 }
