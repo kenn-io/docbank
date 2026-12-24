@@ -81,15 +81,6 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			_ = os.Remove(file.Name())
 		}
 	}()
-	hash := sha256.New()
-	size, prefix, err := hashPutSource(io.LimitReader(resp.Body, maxBytes+1), io.MultiWriter(file, hash))
-	if err != nil {
-		return nil, fmt.Errorf("downloading: %w", err)
-	}
-	if size > maxBytes {
-		return nil, fmt.Errorf("download exceeds %d bytes", maxBytes)
-	}
-	fetch := ingest.URLFetch{Version: 1, RequestedURL: raw, FinalURL: resp.Request.URL.String(), FetchedAt: time.Now().UTC().Format(time.RFC3339Nano), ETag: []byte(resp.Header.Get("ETag")), LastModified: []byte(resp.Header.Get("Last-Modified"))}
 	_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 	var name string
 	for _, candidate := range []string{params["filename"], path.Base(resp.Request.URL.Path), path.Base(u.Path), "download"} {
@@ -98,6 +89,15 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			break
 		}
 	}
+	hash := sha256.New()
+	size, prefix, err := hashPutSource(name, io.LimitReader(resp.Body, maxBytes+1), io.MultiWriter(file, hash))
+	if err != nil {
+		return nil, fmt.Errorf("downloading: %w", err)
+	}
+	if size > maxBytes {
+		return nil, fmt.Errorf("download exceeds %d bytes", maxBytes)
+	}
+	fetch := ingest.URLFetch{Version: 1, RequestedURL: raw, FinalURL: resp.Request.URL.String(), FetchedAt: time.Now().UTC().Format(time.RFC3339Nano), ETag: []byte(resp.Header.Get("ETag")), LastModified: []byte(resp.Header.Get("Last-Modified"))}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}

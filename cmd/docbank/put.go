@@ -73,7 +73,7 @@ var putCmd = &cobra.Command{
 
 		hash := sha256.New()
 		hashReader := newPutProgressReader(cmd.Context(), source, size, "hash", renderer, putJSON)
-		read, prefix, err := hashPutSource(hashReader, hash)
+		read, prefix, err := hashPutSource(sourcePath, hashReader, hash)
 		if err != nil {
 			return fmt.Errorf("hashing %s: %w", sourcePath, err)
 		}
@@ -179,8 +179,8 @@ func putSourceMIME(path string, prefix []byte, override string) (string, error) 
 	return ingest.DetectMIME(path, prefix), nil
 }
 
-func hashPutSource(source io.Reader, dst io.Writer) (int64, []byte, error) {
-	prefix := putMIMEPrefixCapture(make([]byte, 0, 512))
+func hashPutSource(path string, source io.Reader, dst io.Writer) (int64, []byte, error) {
+	prefix := putMIMEPrefixCapture(make([]byte, 0, ingest.MIMESniffBytes(path)))
 	read, err := io.Copy(io.MultiWriter(dst, &prefix), source)
 	return read, []byte(prefix), err
 }
@@ -189,7 +189,7 @@ type putMIMEPrefixCapture []byte
 
 func (p *putMIMEPrefixCapture) Write(data []byte) (int, error) {
 	n := len(data)
-	if remaining := 512 - len(*p); remaining > 0 {
+	if remaining := cap(*p) - len(*p); remaining > 0 {
 		if remaining > n {
 			remaining = n
 		}
