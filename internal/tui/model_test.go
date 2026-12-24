@@ -2578,15 +2578,13 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			assert.NotContains(t, top, "Open this help")
 
 			seen := top
-			var seenSb2576 strings.Builder
 			for range len(model.helpLines()) {
 				model, _ = updateModel(t, model, key(tea.KeyDown))
 				require.True(t, model.helpOpen)
 				assert.Contains(t, shown(), "Keyboard shortcuts")
 				assert.Equal(t, border(top), border(shown()), "dialog keeps its width")
-				seenSb2576.WriteString(shown())
+				seen += shown()
 			}
-			seen += seenSb2576.String()
 			for _, row := range []string{
 				"J              Inspect daemon background jobs",
 				"O              Inspect storage and backups",
@@ -2616,6 +2614,44 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			require.False(t, model.helpOpen)
 			model, _ = updateModel(t, model, runeKey('?'))
 			assert.Equal(t, top, shown(), "reopened help starts at the top")
+		})
+	}
+}
+
+func TestHelpDialogFitsTinyTerminals(t *testing.T) {
+	for _, height := range []int{6, 7, 8} {
+		t.Run(fmt.Sprintf("80x%d", height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: height})
+			model, _ = updateModel(t, model, runeKey('?'))
+			screen := ansi.Strip(model.View().Content)
+			assert.Len(t, strings.Split(screen, "\n"), height)
+			assert.Contains(t, screen, "╭")
+			assert.Contains(t, screen, "↑/↓ scroll · 1-")
+			assert.Contains(t, screen, "╰")
+		})
+	}
+}
+
+func TestScrolledHelpKeepsLastSentence(t *testing.T) {
+	for _, tt := range []struct {
+		name, sentence string
+		open           func(*Model)
+	}{
+		{"packages", "Loading a page replaces the current rows.", func(m *Model) { m.packagesOpen = true }},
+		{"operations", "remain deliberate CLI or API operations.", func(m *Model) { m.operationsOpen = true }},
+		{"processing", "Revoke all processing consent in the web app or API.", func(m *Model) { m.processingOpen = true }},
+		{"trash", "Permanent deletion is not available here.", func(m *Model) { m.trashOpen = true }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+			tt.open(&model)
+			model.helpOpen = true
+			seen := ansi.Strip(model.View().Content)
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				seen += ansi.Strip(model.View().Content)
+			}
+			assert.Contains(t, seen, tt.sentence)
 		})
 	}
 }

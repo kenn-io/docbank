@@ -1667,8 +1667,11 @@ func (m Model) renderHelp(background string) string {
 		rows := lines[2+offset : 2+offset+viewport]
 		lines = append(append(lines[:2:2], rows...), "", position)
 	}
+	// Very short terminals keep the last line and drop rows above it.
+	maxLines := max(m.height-4, 1)
+	lines = append(lines[:min(len(lines), maxLines)-1], lines[len(lines)-1])
 	for index := range lines {
-		lines[index] = pad(fit(lines[index], contentWidth), width)
+		lines[index] = pad(lines[index], width)
 	}
 	lines[0] = m.styles.modalTitle.Render(lines[0])
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))
@@ -1848,6 +1851,7 @@ func (m Model) helpLines() []string {
 			"",
 			"Counts describe this page; + means more are available.",
 			"Loading a page replaces the current rows.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1864,6 +1868,7 @@ func (m Model) helpLines() []string {
 			"",
 			"Packing, repacking, backup creation, and restore",
 			"remain deliberate CLI or API operations.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1882,6 +1887,7 @@ func (m Model) helpLines() []string {
 			"Consent covers this profile's documents and searches",
 			"for the vault's daemon operator, with no expiry.",
 			"Revoke all processing consent in the web app or API.",
+			"",
 			"Press any key to close",
 		}
 	}
@@ -1898,6 +1904,7 @@ func (m Model) helpLines() []string {
 			"q              Quit",
 			"",
 			"Permanent deletion is not available here.",
+			"",
 			"Press any key to close",
 		}
 	}
