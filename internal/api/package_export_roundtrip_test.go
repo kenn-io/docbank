@@ -27,19 +27,31 @@ func TestPackageImportSharesPagePDFWithinRecord(t *testing.T) {
 	t.Parallel()
 	root := syntheticPackageRoot(t)
 	data := filepath.Join(root, "VOL001", "DATA")
-	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.dat"), []byte("DOCID\nREC001\nREC003\n"), 0o600))
+	pdf, err := os.ReadFile(filepath.Join(root, "VOL001", "NATIVES", "DOC-A.pdf"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "IMAGES", "copy.pdf"), pdf, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.dat"), []byte("DOCID\x14NATIVE\nREC001\x14NATIVES/DOC-A.pdf\nREC003\x14NATIVES/DOC-A.pdf\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.opt"), []byte(
-		"REC001,VOL001,NATIVES/DOC-A.pdf,Y,,,2\n"+
-			"REC002,VOL001,NATIVES\\DOC-A.pdf,,,,\n"+
-			"REC003,VOL001,NATIVES/DOC-A.pdf,Y,,,1\n"), 0o600))
+		"REC001,VOL001,IMAGES/copy.pdf,Y,,,2\n"+
+			"REC002,VOL001,IMAGES\\copy.pdf,,,,\n"+
+			"REC003,VOL001,NATIVES/DOC-A.pdf,Y,,,2\n"+
+			"REC004,VOL001,NATIVES/DOC-A.pdf,,,,\n"), 0o600))
 	srv, catalog := newPackageTestServer(t)
 	pkg, members := importExportFixture(t, srv, catalog, root, "dat-concordance-v1", nil)
 	require.Len(t, members, 2)
 	require.NotEqual(t, members[0].NodeID, members[1].NodeID)
+	folders, err := catalog.Children(t.Context(), catalog.RootID())
+	require.NoError(t, err)
+	require.Len(t, folders, 1)
+	docs, err := catalog.Children(t.Context(), folders[0].ID)
+	require.NoError(t, err)
+	require.Len(t, docs, 2)
 	var pages []int
 	for _, rep := range members[0].Representations {
 		if rep.Role == "page_image" {
 			require.Equal(t, members[0].ContentVersionID, rep.ContentVersionID)
+			require.Zero(t, rep.VerifiedPageCount)
+			require.Equal(t, rep.PageNumber, rep.Ordinal)
 			pages = append(pages, rep.PageNumber)
 		}
 	}
