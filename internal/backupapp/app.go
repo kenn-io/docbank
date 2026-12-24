@@ -22,21 +22,20 @@ import (
 // snapshot. Physical pack rows are deliberately excluded: restore may choose a
 // different loose/packed representation while preserving the same archive.
 type Stats struct {
-	Nodes                int64                     `json:"nodes"`
-	Files                int64                     `json:"files"`
-	Directories          int64                     `json:"directories"`
-	TrashedNodes         int64                     `json:"trashed_nodes"`
-	Blobs                int64                     `json:"blobs"`
-	BlobBytes            int64                     `json:"blob_bytes"`
-	ContentVersions      int64                     `json:"content_versions"`
-	Ingests              int64                     `json:"ingests"`
-	Provenance           int64                     `json:"provenance"`
-	Tags                 int64                     `json:"tags"`
-	NodeTags             int64                     `json:"node_tags"`
-	ExtractedText        int64                     `json:"extracted_text"`
-	Coverage             *BackupCoverage           `json:"coverage,omitempty"`
-	DerivativeAuthority  *DerivativeAuthorityStats `json:"derivative_authority,omitempty"`
-	CR2PreviewsRefreshed bool                      `json:"cr2_previews_refreshed,omitzero"`
+	Nodes               int64                     `json:"nodes"`
+	Files               int64                     `json:"files"`
+	Directories         int64                     `json:"directories"`
+	TrashedNodes        int64                     `json:"trashed_nodes"`
+	Blobs               int64                     `json:"blobs"`
+	BlobBytes           int64                     `json:"blob_bytes"`
+	ContentVersions     int64                     `json:"content_versions"`
+	Ingests             int64                     `json:"ingests"`
+	Provenance          int64                     `json:"provenance"`
+	Tags                int64                     `json:"tags"`
+	NodeTags            int64                     `json:"node_tags"`
+	ExtractedText       int64                     `json:"extracted_text"`
+	Coverage            *BackupCoverage           `json:"coverage,omitempty"`
+	DerivativeAuthority *DerivativeAuthorityStats `json:"derivative_authority,omitempty"`
 }
 
 type rowQuerier interface {
@@ -224,7 +223,6 @@ func (a *App) ExcludedPaths() []string {
 type frozenView struct {
 	tx       rowQuerier
 	postgres bool
-	vault    *store.Store // nil when the capture has no vault directory
 }
 
 func (v *frozenView) ContentInfo(ctx context.Context) (*backup.ContentInfo, error) {
@@ -254,20 +252,11 @@ func (v *frozenView) ContentInfo(ctx context.Context) (*backup.ContentInfo, erro
 }
 
 func (v *frozenView) Stats(ctx context.Context) (jsontext.Value, error) {
-	stats, err := v.captureStats(ctx)
+	stats, err := computeStats(ctx, v.tx, captureStatsScope, v.postgres)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(stats)
-}
-
-func (v *frozenView) captureStats(ctx context.Context) (Stats, error) {
-	stats, err := computeStats(ctx, v.tx, captureStatsScope, v.postgres)
-	if err != nil || v.vault == nil {
-		return stats, err
-	}
-	stats.CR2PreviewsRefreshed, err = v.vault.CR2PreviewsRefreshed(ctx)
-	return stats, err
 }
 
 func (a *App) RestoredContentPaths(ctx context.Context, db *sql.DB) (map[string][]string, error) {
@@ -324,7 +313,6 @@ func (a *App) RestoredStats(ctx context.Context, db *sql.DB) (jsontext.Value, er
 	if stats.Coverage != nil {
 		stats.Coverage.Excluded = a.restoreStats.Coverage.Excluded
 	}
-	stats.CR2PreviewsRefreshed = a.restoreStats.CR2PreviewsRefreshed
 	return json.Marshal(stats)
 }
 

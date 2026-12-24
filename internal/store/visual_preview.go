@@ -601,7 +601,7 @@ func (s *Store) RefreshCR2Previews(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.MarkCR2PreviewsRefreshed(ctx, s.vaultDir)
+	return atomicfile.WriteFile(filepath.Join(s.vaultDir, cr2RefreshFile), []byte(incarnation.ID))
 }
 
 func (s *Store) cr2RefreshMarked(incarnation string) (bool, error) {
@@ -610,36 +610,4 @@ func (s *Store) cr2RefreshMarked(incarnation string) (bool, error) {
 		return false, fmt.Errorf("reading CR2 refresh marker: %w", err)
 	}
 	return string(marker) == incarnation, nil
-}
-
-// CR2PreviewsRefreshed reports whether this vault has had its CR2 preview refresh.
-func (s *Store) CR2PreviewsRefreshed(ctx context.Context) (bool, error) {
-	incarnation, err := s.CurrentProcessingIncarnation(ctx)
-	if err != nil {
-		return false, err
-	}
-	return s.cr2RefreshMarked(incarnation.ID)
-}
-
-// MarkCR2PreviewsRefreshed records in vaultDir that the refresh is done for this
-// catalog's incarnation. A restore passes the directory it is about to publish.
-func (s *Store) MarkCR2PreviewsRefreshed(ctx context.Context, vaultDir string) error {
-	incarnation, err := s.CurrentProcessingIncarnation(ctx)
-	if err != nil {
-		return err
-	}
-	return atomicfile.WriteFile(filepath.Join(vaultDir, cr2RefreshFile), []byte(incarnation.ID))
-}
-
-// CarryCR2PreviewRefresh moves a marker written during a restore to this
-// catalog's incarnation. A vault without a marker still needs the refresh.
-func (s *Store) CarryCR2PreviewRefresh(ctx context.Context) error {
-	_, err := os.Stat(filepath.Join(s.vaultDir, cr2RefreshFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("checking CR2 refresh marker: %w", err)
-	}
-	return s.MarkCR2PreviewsRefreshed(ctx, s.vaultDir)
 }

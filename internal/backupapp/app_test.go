@@ -758,6 +758,26 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	_, err = seeded.SetLaneControl(t.Context(),
 		store.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
+	ctx := t.Context()
+	blobs := mustBlobs(t, store.NewPackCatalog(seeded), filepath.Join(target, "blobs"))
+	hash, size, err := blobs.WriteContext(ctx, strings.NewReader("photo bytes"))
+	require.NoError(t, err)
+	node, err := seeded.CreateFile(ctx, seeded.RootID(), "photo.cr2", hash, size, "image/x-canon-cr2")
+	require.NoError(t, err)
+	output, n, err := blobs.WriteContext(ctx, strings.NewReader("preview bytes"))
+	require.NoError(t, err)
+	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
+		ContractVersion: document.VisualPreviewContractV1, SourceSHA256: hash,
+		Recipe: recipe, State: document.VisualPreviewReady,
+		Output: &document.VisualPreviewOutputV1{BlobSHA256: output, Size: n, MediaType: "image/jpeg", Width: 320, Height: 240},
+	})
+	require.NoError(t, err)
+	preview, err := seeded.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, &store.BlobPhysical{Encoding: "raw", StoredBytes: n})
+	require.NoError(t, err)
+
+	require.NoError(t, blobs.Close())
 	require.NoError(t, seeded.Close())
 	claimedPath := filepath.Join(t.TempDir(), "claimed-store")
 	claimedBinding := config.StoreBindingConfig{Kind: "filesystem", Path: claimedPath}
@@ -792,6 +812,9 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	require.ErrorContains(t, err, "explicit takeover is required")
 
 	priorMetadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+	got, err := priorMetadata.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, preview.RecipeFingerprint)
+	require.NoError(t, err)
+	require.Equal(t, preview.GenerationID, got.GenerationID)
 	assert.Equal(t, priorOwnership, store.NewPackCatalog(priorMetadata).PrimaryOwnership())
 	priorBlobs := mustBlobs(t, store.NewPackCatalog(priorMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, priorBlobs.Close())
@@ -3182,52 +3205,6 @@ func TestVerifyReportsUnsupportedCoverage(t *testing.T) {
 					assert.Contains(t, problem.Detail, "loading verified backup manifest: backup: parsing snapshot "+supportedID)
 				}
 			}
-		})
-	}
-}
-
-func TestRestoreCR2PreviewRefresh(t *testing.T) {
-	for _, refreshed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refreshed=%t", refreshed), func(t *testing.T) {
-			ctx := t.Context()
-			root := t.TempDir()
-			// Open without startup maintenance to model a vault from before the refresh.
-			metadata, err := store.OpenForRestore(ctx, filepath.Join(root, "docbank.db"), store.DefaultSQLiteDriver())
-			require.NoError(t, err)
-			fixture := archiveFixtureWithStore(t, root, metadata)
-			if refreshed {
-				require.NoError(t, metadata.RefreshCR2Previews(ctx))
-			}
-			hash, size, err := fixture.blobs.WriteContext(ctx, strings.NewReader("photo bytes"))
-			require.NoError(t, err)
-			node, err := metadata.CreateFile(ctx, metadata.RootID(), "photo.cr2", hash, size, "image/x-canon-cr2")
-			require.NoError(t, err)
-			output, n, err := fixture.blobs.WriteContext(ctx, strings.NewReader("preview bytes"))
-			require.NoError(t, err)
-			recipe, err := document.BuiltInVisualPreviewRecipe("grid")
-			require.NoError(t, err)
-			canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
-				ContractVersion: document.VisualPreviewContractV1, SourceSHA256: hash,
-				Recipe: recipe, State: document.VisualPreviewReady,
-				Output: &document.VisualPreviewOutputV1{BlobSHA256: output, Size: n, MediaType: "image/jpeg", Width: 320, Height: 240},
-			})
-			require.NoError(t, err)
-			preview, err := metadata.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, &store.BlobPhysical{Encoding: "raw", StoredBytes: n})
-			require.NoError(t, err)
-
-			repo := newBackupRepo(t)
-			mustBackup(t, repo, "test", metadata, fixture.blobs, backup.CreateOptions{})
-			target := filepath.Join(t.TempDir(), "restored")
-			mustRestoreBackup(t, repo, "test", backup.RestoreOptions{TargetDir: target})
-			restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
-			t.Cleanup(func() { require.NoError(t, restored.Close()) })
-			got, err := restored.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, preview.RecipeFingerprint)
-			if !refreshed {
-				require.ErrorIs(t, err, store.ErrNotFound)
-				return
-			}
-			require.NoError(t, err)
-			require.Equal(t, preview.GenerationID, got.GenerationID)
 		})
 	}
 }

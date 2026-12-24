@@ -312,12 +312,11 @@ func (s *MetadataSource) OpenSnapshot(ctx context.Context) (backup.MetadataSnaps
 	if err != nil {
 		return nil, fmt.Errorf("backupapp: opening metadata snapshot: %w", err)
 	}
-	return &metadataSnapshot{tx: tx, vault: s.metadata}, nil
+	return &metadataSnapshot{tx: tx}, nil
 }
 
 type metadataSnapshot struct {
 	tx         *store.MetadataSnapshot
-	vault      *store.Store
 	reader     *io.PipeReader
 	exportDone chan error
 	opened     bool
@@ -360,7 +359,7 @@ func (s *metadataSnapshot) Stats(ctx context.Context) (jsontext.Value, error) {
 	if s.closed {
 		return nil, errors.New("backupapp: metadata snapshot is closed")
 	}
-	return (&frozenView{tx: s.tx, postgres: s.tx.IsPostgres(), vault: s.vault}).Stats(ctx)
+	return (&frozenView{tx: s.tx, postgres: s.tx.IsPostgres()}).Stats(ctx)
 }
 
 func (s *metadataSnapshot) Close() error {

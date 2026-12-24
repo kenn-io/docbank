@@ -338,38 +338,3 @@ func TestBackupRestoresRenditionBytesAndSearchPostgres(t *testing.T) {
 		return restored
 	})
 }
-
-func TestRestoreCR2PreviewRefreshPostgres(t *testing.T) {
-	for _, refreshed := range []bool{false, true} {
-		t.Run(fmt.Sprintf("refreshed=%t", refreshed), func(t *testing.T) {
-			setup, owner := pgtest.NewDatabase(t)
-			ctx := t.Context()
-			root := t.TempDir()
-			// Open without startup maintenance to model a vault from before the refresh.
-			metadata, err := store.OpenForRestore(ctx, filepath.Join(root, "docbank.db"), store.DefaultSQLiteDriver())
-			require.NoError(t, err)
-			source := archiveFixtureWithStore(t, root, metadata)
-			if refreshed {
-				require.NoError(t, metadata.RefreshCR2Previews(ctx))
-			}
-			repo := newBackupRepo(t)
-			mustBackup(t, repo, "test-version", source.metadata, source.blobs, backup.CreateOptions{})
-
-			cfg := pgschema.Config{Schema: "documents", SchemaOwner: owner}
-			runtime := pgstoretest.RuntimeConfig(t, setup, cfg)
-			target := filepath.Join(t.TempDir(), "restored")
-			release := pgtest.ReserveSchemaInstall(t)
-			_, err = backupapp.RestorePostgres(ctx, repo, "test-version", store.DefaultSQLiteDriver(),
-				backupapp.PostgresRestoreTarget{Owner: setup, Runtime: runtime, Schema: cfg}, backup.RestoreOptions{TargetDir: target})
-			release()
-			require.NoError(t, err)
-
-			restored, err := store.OpenPostgres(ctx, runtime, cfg, target)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, restored.Close()) }()
-			got, err := restored.CR2PreviewsRefreshed(ctx)
-			require.NoError(t, err)
-			require.Equal(t, refreshed, got)
-		})
-	}
-}
