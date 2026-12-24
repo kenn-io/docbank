@@ -540,4 +540,7 @@
     font-size: var(--font-size-sm);
     line-height: 1.5;
   }
+  p a {
+    color: var(--accent-blue);
+  }
 </style>
