@@ -38,10 +38,15 @@ func photoTrashFixture(t *testing.T, s *Store) (PhotoAsset, []Node) {
 	for _, name := range []string{"capture.raw", "capture.jpg", "capture.xmp"} {
 		dir, err := s.Mkdir(t.Context(), s.RootID(), name+"-folder")
 		require.NoError(t, err)
-		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, "application/octet-stream")
+		mime := "application/octet-stream"
+		if name == "capture.raw" {
+			mime = "image/x-canon-cr2"
+		}
+		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, mime)
 		require.NoError(t, err)
 		nodes = append(nodes, n)
 	}
+	detachEnrolledImage(t, s, nodes[0])
 	jpegAsset, err := s.PhotoAssetForNode(t.Context(), nodes[1].ID)
 	require.NoError(t, err)
 	_, err = s.DetachPhotoFile(t.Context(), jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
@@ -220,6 +225,9 @@ func TestPhotoTrashAndRestoreMember(t *testing.T) {
 			trashed, err := s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
 			require.NoError(t, err)
 			assert.Equal(t, asset.Revision+1, trashed.Revision)
+			for i := range asset.Files {
+				asset.Files[i].trashed = true
+			}
 			assert.Equal(t, asset.Files, trashed.Files)
 			receipts := photoReceiptRows(t, s, asset.ID)
 			_, err = s.TrashPhotoAsset(t.Context(), asset.ID, trashed.Revision)

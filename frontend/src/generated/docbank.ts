@@ -14,6 +14,7 @@ export interface ArchiveEntry {
   directory: boolean;
   encrypted: boolean;
   modified: string;
+  modified_is_local?: boolean;
   path: string;
   size: number;
   unsupported: boolean;

@@ -943,6 +943,9 @@ archive and lists names, sizes and dates one page at a time. Select a file to
 preview eligible text, images or PDFs. Choose **Back to archive** to return
 to the list. Browsing leaves the vault unchanged.
 
+A date stored in the ZIP without a time zone appears as written. A date with a
+time zone appears in your browser's time zone.
+
 Once the preview verifies, copy the archive version ID, entry path and entry
 SHA-256 together to cite the file. The hash covers that file alone. You can
 also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
@@ -1217,6 +1220,9 @@ effect immediately.
   zone.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
+  When Docbank can't preview the preferred file, such as a CR3 or HEIC, the
+  photo shows another RAW or image it can preview, if it has one that isn't in
+  the trash.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
   **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**
