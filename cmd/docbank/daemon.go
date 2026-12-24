@@ -157,8 +157,9 @@ func runServe(ctx context.Context) error {
 // serveReady describes a daemon that is ready to serve. In-process tests use
 // it to wait for background work and to check idle shutdown without polling.
 type serveReady struct {
-	tracker *api.ActivityTracker
-	jobs    *jobs.Supervisor
+	tracker   *api.ActivityTracker
+	jobs      *jobs.Supervisor
+	listeners []net.Listener
 }
 
 // serveDaemon runs the daemon until ctx ends or a shutdown request arrives.
@@ -592,7 +593,11 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		logger.Info("docbank MCP HTTP listening", "url", mcpURL)
 	}
 	if ready != nil {
-		ready(serveReady{tracker: tracker, jobs: jobSupervisor})
+		listeners := make([]net.Listener, 0, len(servers))
+		for _, running := range servers {
+			listeners = append(listeners, running.listener)
+		}
+		ready(serveReady{tracker: tracker, jobs: jobSupervisor, listeners: listeners})
 	}
 
 	serveErr := serveDaemonHTTP(sigCtx, stopCh, servers, drainMCP, func() {

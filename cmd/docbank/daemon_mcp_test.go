@@ -49,12 +49,15 @@ func unusedMCPAddress(t *testing.T) string {
 	return address
 }
 
-func assertDaemonMCPCleanedUp(t *testing.T, root string, addresses ...string) {
+func assertDaemonMCPCleanedUp(t *testing.T, root string, listeners ...net.Listener) {
 	t.Helper()
-	for _, address := range addresses {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-		require.NoError(t, err, "released listener %s", address)
-		require.NoError(t, listener.Close())
+	for _, listener := range listeners {
+		// Rebinding the old port races other sockets that can reuse it after
+		// shutdown. Check the original descriptor instead; an open listener
+		// accepts a deadline, while a closed one returns net.ErrClosed.
+		tcp, ok := listener.(*net.TCPListener)
+		require.True(t, ok, "daemon listener must be TCP")
+		require.ErrorIs(t, tcp.SetDeadline(time.Now()), net.ErrClosed, "closed listener %s", tcp.Addr())
 	}
 	records, err := daemonconn.RuntimeStore(root).List()
 	require.NoError(t, err)
@@ -117,7 +120,7 @@ func TestDaemonMCPHTTPReadsSameVaultAndShutsDown(t *testing.T) {
 			if test.separate {
 				t.Setenv("DOCBANK_MCP_HTTP_ENABLED", "true")
 			}
-			stop := startServe(t)
+			stop, daemon := startServeReady(t)
 			record := waitForDaemon(t, root)
 			connection := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 			info, err := connection.API().VaultInfo(t.Context())
@@ -243,11 +246,7 @@ func TestDaemonMCPHTTPReadsSameVaultAndShutsDown(t *testing.T) {
 			_, err = daemonconn.New("http://"+record.Address, "synthetic-mcp-bearer").API().VaultInfo(t.Context())
 			require.Error(t, err)
 			stop()
-			addresses := []string{record.Address}
-			if test.separate {
-				addresses = append(addresses, separate)
-			}
-			assertDaemonMCPCleanedUp(t, root, addresses...)
+			assertDaemonMCPCleanedUp(t, root, daemon.listeners...)
 		})
 	}
 }
@@ -297,12 +296,12 @@ func TestDaemonMCPHTTPNotHostedWithoutUsableCredentialOrWhenDisabled(t *testing.
 			if test.tokenFile != "" {
 				t.Setenv("DOCBANK_MCP_HTTP_TOKEN_FILE", filepath.Join(root, test.tokenFile))
 			}
-			stop := startServe(t)
+			stop, daemon := startServeReady(t)
 			record := waitForDaemon(t, root)
 			status, data := postDaemonMCP(t, "http://"+record.Address+"/mcp", record.Address, "synthetic-mcp-bearer", "tools/call")
 			assert.Equal(t, http.StatusUnauthorized, status, data)
 			stop()
-			assertDaemonMCPCleanedUp(t, root, record.Address)
+			assertDaemonMCPCleanedUp(t, root, daemon.listeners...)
 		})
 	}
 }
@@ -313,12 +312,12 @@ func TestDaemonMCPHTTPUsesEnvironmentOverriddenPort(t *testing.T) {
 	t.Setenv("DOCBANK_MCP_HTTP_PORT", "0")
 	t.Setenv("DOCBANK_MCP_HTTP_ENABLED", "true")
 	t.Setenv("DOCBANK_MCP_HTTP_TOKEN", "synthetic-mcp-bearer")
-	stop := startServe(t)
+	stop, daemon := startServeReady(t)
 	record := waitForDaemon(t, root)
 	status, data := postDaemonMCP(t, "http://"+record.Address+"/mcp", record.Address, "synthetic-mcp-bearer", "tools/call")
 	assert.Equal(t, http.StatusOK, status, data)
 	stop()
-	assertDaemonMCPCleanedUp(t, root, record.Address)
+	assertDaemonMCPCleanedUp(t, root, daemon.listeners...)
 }
 
 func TestDaemonMCPHTTPDisablesBackgroundIdleTimeout(t *testing.T) {
@@ -326,12 +325,12 @@ func TestDaemonMCPHTTPDisablesBackgroundIdleTimeout(t *testing.T) {
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	t.Setenv("DOCBANK_MCP_HTTP_TOKEN", "synthetic-mcp-bearer")
 	stop, daemon := startServeReady(t)
-	record := waitForDaemon(t, root)
+	waitForDaemon(t, root)
 	for _, job := range daemon.jobs.Snapshot() {
 		assert.NotEqual(t, idleTimeoutJob, job.Name, "hosted MCP must keep a background daemon alive")
 	}
 	stop()
-	assertDaemonMCPCleanedUp(t, root, record.Address)
+	assertDaemonMCPCleanedUp(t, root, daemon.listeners...)
 }
 
 // The drain tests serve over in-memory listeners inside synctest bubbles, so
@@ -605,8 +604,8 @@ credential_binding = "credential:inbound"
 [credential_bindings.inbound]
 environment_variable = "SYNTHETIC_MCP_BEARER"
 `), 0o600))
-	stop := startServe(t)
-	record := waitForDaemon(t, root)
+	stop, daemon := startServeReady(t)
+	waitForDaemon(t, root)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address+"/mcp", strings.NewReader("{}"))
 	require.NoError(t, err)
 	response, err := http.DefaultClient.Do(request)
@@ -614,5 +613,5 @@ environment_variable = "SYNTHETIC_MCP_BEARER"
 	require.NoError(t, response.Body.Close())
 	assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 	stop()
-	assertDaemonMCPCleanedUp(t, root, record.Address, address)
+	assertDaemonMCPCleanedUp(t, root, daemon.listeners...)
 }
