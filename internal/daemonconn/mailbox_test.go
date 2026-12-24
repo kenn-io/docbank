@@ -17,9 +17,13 @@ func TestMailboxTypedClientUploadPreviewAndDurableJob(t *testing.T) {
 	raw := []byte("From synthetic@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nBody\n")
 	sum := sha256.Sum256(raw)
 	hash := hex.EncodeToString(sum[:])
-	req := store.MailboxContainerRequest{ID: "client-source", SHA256: hash, Size: int64(len(raw)), Format: "mbox"}
+	const id = "mail/2024 %41?#"
+	req := store.MailboxContainerRequest{ID: id, SHA256: hash, Size: int64(len(raw)), Format: "mbox"}
 	_, err := c.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
+	declared, err := c.MailboxContainer(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, id, declared.ID)
 	require.NoError(t, c.UploadMailboxChunk(ctx, req.ID, 0, hash, req.Size, bytes.NewReader(raw)))
 	sealed, err := c.SealMailboxContainer(ctx, req.ID)
 	require.NoError(t, err)

@@ -129,8 +129,10 @@ it.each([
   [1, "1 mailbox file"],
   [2, "2 mailbox files"],
 ] as const)("shows the mailbox file count: %i", async (count, label) => {
-  await previewMailbox(count);
+  await previewMailbox(count, [unfinished]);
   const preview = await screen.findByRole("region", { name: "Import preview" });
+  const list = await screen.findByRole("region", { name: "Unfinished uploads" });
+  expect(preview.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(preview.textContent?.replace(/\s+/g, " ")).toContain(`${label} · mboxrd`);
 });
 it("keeps a separate import identity when starting again after an error", async () => {
@@ -208,41 +210,41 @@ it("finishes an interrupted upload of the chosen file under its original ID", as
     await screen.findByRole("region", { name: "Import preview" }, { timeout: 20000 }),
   ).toBeTruthy();
 }, 30000);
-it("tells similar unfinished uploads apart by their source hash", async () => {
-  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) =>
-    path.endsWith("/containers")
-      ? [unfinished, { ...unfinished, id: "other", sha256: "3f9a1c2e".repeat(8) }]
-      : [],
-  );
+it("discards an unfinished upload and removes its row", async () => {
+  const other = { ...unfinished, id: "other", sha256: "3f9a1c2e".repeat(8) };
+  const changed = { ...unfinished, sha256: "0badcafe".repeat(8) };
+  const replacement = { ...changed, created_at: "2026-09-13T00:00:00Z" };
+  let uploads = [unfinished, other];
+  const deleted = vi.fn();
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (options.method === "DELETE") {
+      deleted(path, options);
+      uploads = [];
+    }
+    return path.endsWith("/containers") ? uploads : [];
+  });
   render(MailboxImportDrawer, props);
   const rows = await screen.findAllByRole("listitem");
   expect(rows.map((row) => row.textContent?.replace(/\s+/g, " "))).toEqual([
     expect.stringContaining("MBOX · ba7816bf · 0 B of 64.0 MiB"),
     expect.stringContaining("MBOX · 3f9a1c2e · 0 B of 64.0 MiB"),
   ]);
-  expect(screen.getByRole("button", { name: /^Discard upload ba7816bf,/ })).toBeTruthy();
   expect(screen.getByRole("button", { name: /^Discard upload 3f9a1c2e,/ })).toBeTruthy();
-});
-it("discards an unfinished upload and removes its row", async () => {
-  const { remove } = mockUnfinished(unfinished);
-  render(MailboxImportDrawer, props);
-  await fireEvent.click(await screen.findByRole("button", { name: /^Discard upload/ }));
+  // Each click is on a row whose ID now belongs to another upload.
+  uploads = [changed];
+  await fireEvent.click(screen.getByRole("button", { name: /^Discard upload ba7816bf,/ }));
+  const stale = await screen.findByRole("button", { name: /^Discard upload 0badcafe,/ });
+  const before = stale.getAttribute("aria-label");
+  uploads = [replacement];
+  await fireEvent.click(stale);
+  await vi.waitFor(() => expect(stale.getAttribute("aria-label")).not.toBe(before));
+  expect(deleted).not.toHaveBeenCalled();
+  await fireEvent.click(stale);
   await vi.waitFor(() => expect(screen.queryByText("Unfinished uploads")).toBeNull());
-  expect(remove).toHaveBeenCalledWith("/api/v1/mailbox/containers/earlier", {
+  expect(deleted).toHaveBeenCalledWith("/api/v1/mailbox/containers/earlier", {
     session: "session",
     method: "DELETE",
   });
-});
-it("keeps a new upload that reused a discarded row's ID", async () => {
-  const replacement = { ...unfinished, sha256: "3f9a1c2e".repeat(8) };
-  const { remove, request } = mockUnfinished(unfinished);
-  render(MailboxImportDrawer, props);
-  const button = await screen.findByRole("button", { name: /^Discard upload ba7816bf,/ });
-  request.mockImplementation(async (path) => (path.endsWith("/containers") ? [replacement] : []));
-  await fireEvent.click(button);
-  expect(await screen.findByRole("button", { name: /^Discard upload 3f9a1c2e,/ })).toBeTruthy();
-  expect(remove).not.toHaveBeenCalled();
-  expect(request.mock.calls.some(([, options]) => options.method === "DELETE")).toBe(false);
 });
 it("cancels a resumed upload under its original ID", async () => {
   const { remove } = mockUnfinished({ ...unfinished, size: 3 });
@@ -284,7 +286,7 @@ it("discards an upload canceled before its create request is answered", async ()
 });
 it.each([
   [
-    'you already have 2 unfinished uploads: "a", "b"; finish or discard one',
+    'you already have 2 unfinished uploads: "a", "b"; finish or discard one, or wait for one to expire 24 hours after it started',
     "Finish or discard an unfinished upload below, then try again.",
   ],
   [
@@ -298,10 +300,4 @@ it.each([
   await screen.findByText("Unfinished uploads");
   await chooseAndUpload(new File(["abc"], "mail.mbox"));
   await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
-});
-it("lists unfinished uploads below the current preview", async () => {
-  await previewMailbox(1, [unfinished]);
-  const preview = await screen.findByRole("region", { name: "Import preview" });
-  const list = await screen.findByRole("region", { name: "Unfinished uploads" });
-  expect(preview.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 });
