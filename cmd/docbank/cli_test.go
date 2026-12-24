@@ -467,7 +467,8 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanPreview, err := runCLI(t, "audit", "enable", "/Taxes")
 	require.NoError(t, err, humanPreview)
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
-	const limits = "\n\nEnabling audit can't be undone, and metadata from the whole vault is kept permanently.\n" +
+	const limits = "\n\nEnabling audit can't be undone.\n" +
+		"This commitment permanently retains protected history plus names, topology, tags, assignments, ingests, provenance, photo decisions, captions, creators, and copyrights across the entire vault, including outside the selected scope.\n" +
 		"Documents outside audited folders can't be added, changed, moved, or removed.\n" +
 		"Everywhere, including audited folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.\n" +
 		"Full list: https://docbank.ai/docs/usage/audited-history/\n\nPreview expires: "
