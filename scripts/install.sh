@@ -88,6 +88,7 @@ verify_checksum() {
 
 
 install_release() {
+    tmpdir=$(mktemp -d) || return 1
     version="${DOCBANK_VERSION:-}"
     if [ -z "$version" ]; then
         fetch "$releases/latest" /dev/null latest || return 1
@@ -155,7 +156,7 @@ configure_path() {
                 if [ -f "$HOME/$profile" ] && [ -r "$HOME/$profile" ]; then break; fi
             done
             set -- "$HOME/.bashrc" "$HOME/$profile" ;;
-        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" ;;
+        zsh) set -- "$HOME/.zshenv" "${ZDOTDIR:-$HOME}/.zshenv" "${ZDOTDIR:-$HOME}/.zshrc" "${ZDOTDIR:-$HOME}/.zlogin" ;;
         fish)
             quoted=$(printf '%s' "$install_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
             line="fish_add_path --append --path '$quoted'"
@@ -164,7 +165,7 @@ configure_path() {
     esac
     manual=
     for profile do
-        if grep -qxF -- "$line" "$profile" 2>/dev/null; then continue; fi
+        if [ "$(tail -n 1 "$profile" 2>/dev/null)" = "$line" ]; then continue; fi
         if enabled "${DOCBANK_NO_MODIFY_PATH:-}"; then
             manual=1
         elif mkdir -p "$(dirname "$profile")" && printf '\n%s\n' "$line" >> "$profile"; then
@@ -206,8 +207,7 @@ main() {
     dest="$install_dir/$binary"
     [ ! -d "$dest" ] || fail "Cannot install: $dest is a directory. Move or delete it, then try again."
     sudo=
-    pid= staged=
-    tmpdir=$(mktemp -d) || fail "Cannot create a temporary directory"
+    pid= staged= tmpdir=
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if ! install_release; then

@@ -47,7 +47,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.kenn.io/kata v0.27.0
-	go.kenn.io/kit v0.72.1-0.20261224072603-55b55758e625
+	go.kenn.io/kit v0.72.1-0.20261224145722-a53955807f61
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
@@ -133,6 +133,7 @@ require (
 	github.com/netresearch/go-cron v0.16.1 // indirect
 	github.com/odvcencio/gotreesitter v0.59.0 // indirect
 	github.com/oklog/ulid/v2 v2.1.2 // indirect
+	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 	github.com/posthog/posthog-go v1.44.1 // indirect
 	github.com/power-devops/perfstat v0.0.0-20260916203055-22a1a467d9f0 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
