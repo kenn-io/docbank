@@ -141,6 +141,21 @@ func TestMailboxDiscardRemovesUnfinishedUpload(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+func TestMailboxDiscardRemovesUploadWithReservedCharactersInID(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	const id = "mail/2024 %41?#"
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err)
+
+	_, err = runCLI(t, "email", "mailbox", "discard", id)
+	require.NoError(t, err)
+	next, err := c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("b", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err, "the discarded ID is free again")
+	require.Equal(t, strings.Repeat("b", 64), next.SHA256)
+}
+
 func TestMailboxDestinationsShareNewParent(t *testing.T) {
 	setupVaultHome(t)
 	c, err := daemonconn.Ensure(t.Context())

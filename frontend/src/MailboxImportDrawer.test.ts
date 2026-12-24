@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import * as api from "./api-transport.js";
 import * as mailbox from "./mailbox.js";
+import type { MailboxContainer as UnfinishedUpload } from "./generated/docbank.js";
 import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
 
 const job = {
@@ -91,7 +92,7 @@ it("polls the selected job until it finishes and then stops", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   expect(request).toHaveBeenCalledTimes(2);
 });
-async function previewMailbox(entryCount: number, uploads: mailbox.MailboxContainer[] = []) {
+async function previewMailbox(entryCount: number, uploads: UnfinishedUpload[] = []) {
   const requests: { id: string; container_id: string }[] = [];
   vi.spyOn(mailbox, "uploadMailboxArchive").mockResolvedValue({
     id: "source",
@@ -101,7 +102,6 @@ async function previewMailbox(entryCount: number, uploads: mailbox.MailboxContai
     state: "sealed",
     chunks: [],
     manifest_sha256: "b".repeat(64),
-    created_at: "2026-09-12T00:00:00Z",
   });
   vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
     if (path.endsWith("/preview"))
@@ -143,7 +143,7 @@ it("keeps a separate import identity when starting again after an error", async 
   expect(requests[0]).toEqual(requests[1]);
 });
 
-const unfinished: mailbox.MailboxContainer = {
+const unfinished: UnfinishedUpload = {
   id: "earlier",
   sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
   size: 64 * 1024 ** 2 + 3,
@@ -151,9 +151,10 @@ const unfinished: mailbox.MailboxContainer = {
   state: "uploading",
   created_at: "2026-09-12T00:00:00Z",
   manifest_sha256: "",
+  owner: "vault:synthetic",
   chunks: [],
 };
-function mockUnfinished(upload: mailbox.MailboxContainer) {
+function mockUnfinished(upload: UnfinishedUpload) {
   let uploads = [upload];
   const declared: string[] = [];
   const remove = vi.fn();

@@ -14,7 +14,6 @@ export interface MailboxContainer {
   size: number;
   format: "mbox" | "zip";
   state: string;
-  created_at: string;
   manifest_sha256: string;
   chunks: MailboxChunk[];
 }

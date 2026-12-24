@@ -12,7 +12,6 @@ const container: MailboxContainer = {
   format: "mbox",
   state: "uploading",
   chunks: [chunk],
-  created_at: "2026-09-12T00:00:00Z",
   manifest_sha256: "",
 };
 const sealed = {

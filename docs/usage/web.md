@@ -719,7 +719,7 @@ You can have two unfinished uploads at a time. The drawer lists them under
 sooner, choose **Discard** beside one.
 
 The list also includes uploads still running in another tab or terminal, and
-load-file uploads, shown as ZIP. Discarding one, or cancelling it from a second
+load-file uploads made with an API key, shown as ZIP. Discarding one, or cancelling it from a second
 tab, makes that import fail until you run it again.
 
 See [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status

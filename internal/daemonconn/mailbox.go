@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 
@@ -79,7 +80,7 @@ func (c *Connection) SealMailboxContainer(ctx context.Context, id string) (store
 	return out, err
 }
 func (c *Connection) AbortMailboxContainer(ctx context.Context, id string) error {
-	_, err := c.API().AbortMailboxContainer(ctx, &apiclient.AbortMailboxContainerRequestOptions{PathParams: &apiclient.AbortMailboxContainerPath{ID: id}})
+	_, err := c.API().AbortMailboxContainer(ctx, &apiclient.AbortMailboxContainerRequestOptions{PathParams: &apiclient.AbortMailboxContainerPath{ID: url.PathEscape(id)}})
 	return err
 }
 func (c *Connection) PreviewMailbox(ctx context.Context, id, dialect string) (mailbox.Preview, error) {
