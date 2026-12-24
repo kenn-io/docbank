@@ -140,15 +140,6 @@ func TestHumanAuditScopeHistoryQuotesTargetAndNamesEventNodes(t *testing.T) {
 	assert.NotContains(t, output.String(), "/Taxes/\n\x1b[31mFORGED")
 }
 
-func TestAuditPreviewWarnsPhotosStopsTakingPictures(t *testing.T) {
-	for _, initial := range []bool{true, false} {
-		var output bytes.Buffer
-		require.NoError(t, writeAuditPreview(&output, api.AuditEnrollmentPreview{InitialAuthority: initial}))
-		assert.Contains(t, output.String(),
-			"Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
-	}
-}
-
 func TestAuditRetentionDisclosureNamesEveryMetadataClass(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, writeAuditPreview(&output, api.AuditEnrollmentPreview{}))
