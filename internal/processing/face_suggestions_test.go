@@ -114,6 +114,21 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
 }
 
+func TestFaceSuggestionNamedBlocks(t *testing.T) {
+	t.Parallel()
+	ref := suggestionVector(1, 1, 0)
+	ref.Face.PersonID, ref.Face.PersonName, ref.Face.AssertionID = "00000000-0000-4000-8000-000000000020", "Ada", "named"
+	vectors := []faceVector{ref}
+	for i := range 49 {
+		vectors = append(vectors, suggestionVector(i+2, 1, 0))
+	}
+	cards, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Len(t, cards, 2)
+	require.EqualValues(t, 48, cards[0].OccurrenceCount)
+	require.EqualValues(t, 1, cards[1].OccurrenceCount)
+}
+
 func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
 	t.Parallel()
 	a, b, c := suggestionVector(1, 1, 0), suggestionVector(2, 1, 0), suggestionVector(3, 1, 0)

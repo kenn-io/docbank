@@ -143,8 +143,12 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 			return strings.Compare(a.FaceID, b.FaceID)
 		})
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
-		n := (len(faces) + 47) / 48
-		for chunk := range slices.Chunk(faces, (len(faces)+n-1)/n) {
+		size := 48
+		if g.person == "" {
+			n := (len(faces) + 47) / 48
+			size = (len(faces) + n - 1) / n
+		}
+		for chunk := range slices.Chunk(faces, size) {
 			if g.person == "" && !hasThreePhotos(chunk) {
 				continue
 			}

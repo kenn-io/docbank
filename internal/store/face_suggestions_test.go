@@ -497,6 +497,42 @@ func TestFaceSuggestionsExpandTwoPhotoCards(t *testing.T) {
 	require.True(t, slices.ContainsFunc(page, func(card FaceCandidate) bool { return len(card.Faces) == 4 }))
 }
 
+func checkHiddenFaceCardCoverage(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := newStore(t)
+	ctx := t.Context()
+	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
+	var faces []FaceSuggestionFace
+	var hiddenNodeID int64
+	for i := range 4 {
+		node := browsePhotoNode(t, s, strconv.Itoa(i)+".jpg", fakeHash("a1"), "image/jpeg")
+		face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
+		hiddenNodeID = node.ID
+	}
+	full, err := NewFaceCandidate(faces, "", "")
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{full}))
+	asset, err := s.PhotoAssetForNode(ctx, hiddenNodeID)
+	require.NoError(t, err)
+	_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
+	require.NoError(t, err)
+	visible, err := NewFaceCandidate(faces[:3], "", "")
+	require.NoError(t, err)
+	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
+	require.NoError(t, err)
+	unlocked := WithPhotoHiddenToken(ctx, token)
+	snapshot, err := s.FaceMatchingInputs(unlocked)
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(unlocked, snapshot, []PersonMatchCandidate{visible}))
+	page, _, err := s.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.Len(t, page, 1)
+	require.Len(t, page[0].Faces, 3)
+}
+
 func TestFaceSuggestionsSkipRegroupedOpenFaces(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
