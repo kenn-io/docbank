@@ -217,7 +217,7 @@ func TestCompiledQuerySQLiteRequiresPopulationRelations(t *testing.T) {
 func checkUnspacedContentSearch(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	const sentence = "去年在北京拍的照片"
-	text := strings.Repeat("before ", 100) + "\x00" + strings.Repeat("日", 70) + "a" + sentence + "a" + strings.Repeat("日", 70) + " photographs 李小龙 東京都庁 大阪 report Éclair店 小か\u3099っこう " + strings.Repeat("far ", 200) + "travel"
+	text := strings.Repeat("before ", 100) + "\x00" + strings.Repeat("日", 70) + "a" + sentence + "a" + strings.Repeat("日", 70) + " photographs 李小龙 東京都庁 大阪 report Éclair店 小か\u3099っこう がき\u3099 " + strings.Repeat("far ", 200) + "travel"
 
 	for _, source := range []string{"legacy", "rendition"} {
 		t.Run(source, func(t *testing.T) {
@@ -273,6 +273,7 @@ func checkUnspacedContentSearch(t *testing.T, open func(*testing.T) *Store) {
 			}
 			if s.postgresSchema != "" {
 				check("がっこう", node.ID)
+				check("がぎ", node.ID)
 				check("か")
 			}
 			for _, term := range []string{"what 東京", "the, 東京"} {

@@ -101,19 +101,25 @@ func postgresContentCondition(index sqlquery.Predicate, alias string, words []st
 }
 
 func postgresWordCondition(column, word string) sqlquery.Predicate {
-	composed, decomposed := norm.NFC.String(word), norm.NFD.String(word)
-	match := pgsearch.Contains(column, composed, nil)
-	if composed != decomposed {
-		other := pgsearch.Contains(column, decomposed, nil)
-		match.SQL = "(" + match.SQL + " OR " + other.SQL + ")"
-		match.Args = append(match.Args, other.Args...)
-	}
+	composed := norm.NFC.String(word)
 	// A bare kana must not match the base of a voiced kana.
-	if !norm.NFC.IsNormalString(composed+"\u3099") || !norm.NFC.IsNormalString(composed+"\u309a") {
-		match.SQL = "(" + match.SQL + " AND " + column + " ~ ?)"
-		match.Args = append(match.Args, "("+composed+"|"+decomposed+")(?![\u3099\u309a])")
+	guard := !norm.NFC.IsNormalString(composed+"\u3099") || !norm.NFC.IsNormalString(composed+"\u309a")
+	if !guard && norm.NFD.IsNormalString(composed) {
+		return pgsearch.Contains(column, composed, nil)
 	}
-	return match
+	var pattern strings.Builder
+	for _, r := range composed {
+		char := string(r)
+		if split := norm.NFD.String(char); split != char {
+			pattern.WriteString("(?:" + char + "|" + split + ")")
+		} else {
+			pattern.WriteRune(r)
+		}
+	}
+	if guard {
+		pattern.WriteString("(?![\u3099\u309a])")
+	}
+	return sqlquery.Predicate{SQL: column + " ~ ?", Args: []any{pattern.String()}}
 }
 
 func (terms contentTerms) sqliteCondition(table string) sqlquery.Predicate {
