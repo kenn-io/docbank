@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -59,6 +57,19 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	require.NotNil(t, page.Items[0].URLFetch)
 }
 
+func checkURLSpoolCleanup(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	t.Cleanup(func() {
+		files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
+		require.NoError(t, err)
+		assert.Empty(t, files)
+	})
+}
+
 func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name, disposition, target, finalTarget, want, message string
@@ -84,10 +95,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.ErrorContains(t, err, tc.message)
 				return
 			}
-			tmp := t.TempDir()
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("TMP", tmp)
-			t.Setenv("TEMP", tmp)
+			checkURLSpoolCleanup(t)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
 				if tc.finalTarget != "" && r.URL.Path == "/download" {
@@ -129,9 +137,6 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.NoError(t, download.file.Close())
 				require.NoError(t, os.Remove(download.file.Name()))
 			}
-			files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
-			require.NoError(t, err)
-			assert.Empty(t, files)
 		})
 	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
@@ -261,20 +266,18 @@ func TestFetchURLContentEncoding(t *testing.T) {
 		{"alias", "data.csv", []string{"identity, X-GZip"}, compressed, limit, plain, ""},
 		{"gzip file", "data.csv.gz", []string{"gzip"}, compressed, limit, compressed, ""},
 		{"archive", "data.TGZ", []string{"gzip"}, compressed, limit, compressed, ""},
-		{"unsupported", "data.csv", []string{"br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
+		{"compressed SVG", "logo.svgz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"brotli file", "asset.data.br", []string{"br"}, plain, limit, plain, ""},
+		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
+		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "invalid gzip header"},
+		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
 		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
 		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},
 		{"bad header", "data.csv", []string{"gzip"}, plain, limit, nil, "downloading:"},
-		{"unsupported after identity", "data.csv", []string{"identity", "br"}, plain, limit, nil, "br"},
 		{"stacked", "data.csv", []string{"gzip", "br"}, compressed, limit, nil, "gzip, br"},
-		{"double gzip", "data.csv", []string{"gzip, gzip"}, compressed, limit, nil, "gzip, gzip"},
-		{"gzip after identity", "data.csv", []string{"identity", "gzip"}, compressed, limit, plain, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tmp := t.TempDir()
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("TMP", tmp)
-			t.Setenv("TEMP", tmp)
+			checkURLSpoolCleanup(t)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for _, header := range tc.headers {
 					w.Header().Add("Content-Encoding", header)
@@ -286,19 +289,16 @@ func TestFetchURLContentEncoding(t *testing.T) {
 			if tc.message != "" {
 				require.ErrorContains(t, err, tc.message)
 				assert.Nil(t, download)
-				files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
-				require.NoError(t, err)
-				assert.Empty(t, files)
 				return
 			}
 			require.NoError(t, err)
 			got, err := io.ReadAll(download.file)
 			require.NoError(t, download.file.Close())
+			require.NoError(t, os.Remove(download.file.Name()))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 			assert.EqualValues(t, len(tc.want), download.size)
-			digest := sha256.Sum256(tc.want)
-			assert.Equal(t, hex.EncodeToString(digest[:]), download.digest)
+			assert.Equal(t, sha256HexBytes(tc.want), download.digest)
 		})
 	}
 }

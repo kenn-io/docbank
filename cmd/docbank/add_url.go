@@ -99,13 +99,15 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 		}
 	}
 	var body io.Reader = resp.Body
-	switch encoding := strings.Join(encodings, ", "); encoding {
-	case "":
-	case "gzip", "x-gzip":
-		if ext := strings.ToLower(path.Ext(name)); ext != ".gz" && ext != ".tgz" {
+	encoding := strings.Join(encodings, ", ")
+	ext := strings.ToLower(path.Ext(name))
+	switch {
+	case encoding == "", encoding == "br" && ext == ".br", encoding == "zstd" && ext == ".zst":
+	case encoding == "gzip" || encoding == "x-gzip":
+		if ext != ".gz" && ext != ".tgz" && ext != ".svgz" {
 			reader, err := gzip.NewReader(resp.Body)
 			if err != nil {
-				return nil, fmt.Errorf("downloading: %w", err)
+				return nil, fmt.Errorf("downloading: invalid gzip header: %w", err)
 			}
 			defer func() { _ = reader.Close() }()
 			body = reader
