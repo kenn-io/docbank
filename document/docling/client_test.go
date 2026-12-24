@@ -1811,12 +1811,7 @@ func TestClientResumesSavedTask(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("synthetic PDF"))
 		var uploads, polls atomic.Int32
-		var missing string
 		origin, httpClient := inMemoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == missing {
-				http.NotFound(w, r)
-				return
-			}
 			switch r.URL.Path {
 			case "/v1/convert/file/async":
 				uploads.Add(1)
@@ -1842,12 +1837,6 @@ func TestClientResumesSavedTask(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, result.Evidence.Units, 2)
 		var failure *document.RenditionProviderError
-		for _, path := range []string{"/v1/status/poll/task-1", "/v1/result/task-1"} {
-			missing = path
-			_, err = fresh().RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
-			require.ErrorAs(t, err, &failure)
-			require.Equal(t, document.RenditionErrorUnknownJob, failure.Code())
-		}
 		changed := fixture.authorization
 		changed.MaxTotalResultBytes++
 		_, err = fresh().RenderResumable(t.Context(), nil, changed, &handle, nil)

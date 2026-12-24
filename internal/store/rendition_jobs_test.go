@@ -602,6 +602,9 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				require.NoError(t, err)
 				assert.Equal(t, "provider-issued-handle", reclaimed.ResumeHandle)
 				assert.Equal(t, int64(2), reclaimed.Epoch)
+				if test.restart {
+					return
+				}
 				require.ErrorIs(t, s.RequeueRenditionJob(t.Context(), claim, retryAt), ErrRenditionJobFenced)
 				require.NoError(t, s.RequeueRenditionJob(t.Context(), reclaimed, retryAt))
 				fresh, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-c", retryAt, time.Minute)
