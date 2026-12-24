@@ -135,39 +135,18 @@ func hasThreePhotos(faces []store.FaceSuggestionFace) bool {
 }
 
 func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) {
-	type orderedGroup struct {
-		group faceSuggestionGroup
-		minID string
-	}
-	groups := make([]orderedGroup, 0, len(p.groups))
-	for _, g := range p.groups {
-		minID := g.faces[0].FaceID
-		for _, face := range g.faces[1:] {
-			minID = min(minID, face.FaceID)
-		}
-		groups = append(groups, orderedGroup{group: g, minID: minID})
-	}
-	slices.SortFunc(groups, func(a, b orderedGroup) int { return strings.Compare(a.minID, b.minID) })
-
 	var candidates []store.PersonMatchCandidate
-	for _, ordered := range groups {
-		g := ordered.group
+	for _, g := range p.groups {
 		faces := g.faces
-		if g.person == "" {
-			// The pass already ordered unnamed faces by area, then FaceID.
-			faces = faces[:min(len(faces), 48)]
-			if !hasThreePhotos(faces) {
-				continue
-			}
-		} else {
-			// Preserve named chunk membership independently of face quality.
-			slices.SortFunc(faces, func(a, b store.FaceSuggestionFace) int {
-				return strings.Compare(a.FaceID, b.FaceID)
-			})
-		}
+		slices.SortFunc(faces, func(a, b store.FaceSuggestionFace) int {
+			return strings.Compare(a.FaceID, b.FaceID)
+		})
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
 		for start := 0; start < len(faces); start += 48 {
 			chunk := faces[start:min(start+48, len(faces))]
+			if g.person == "" && !hasThreePhotos(chunk) {
+				continue
+			}
 			c, err := store.NewFaceCandidate(chunk, g.person, g.name)
 			if err != nil {
 				return nil, err
@@ -182,9 +161,13 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 // signature omits payload availability and queue capacity, so a pass that left
 // either short is not cached.
 func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
+	return service.rebuildFaceSuggestionsWithBudget(ctx, faceSuggestionComparisonBatch)
+}
+
+func (service *Service) rebuildFaceSuggestionsWithBudget(ctx context.Context, budget int) error {
 	pass := service.faceSuggestionsPending
 	if pass == nil {
-		if full, err := service.catalog.FaceSuggestionQueueFull(ctx); err != nil || full {
+		if _, full, err := service.catalog.OpenPersonCandidateCount(ctx); err != nil || full {
 			return err
 		}
 		snapshot, err := service.catalog.FaceMatchingInputs(ctx)
@@ -201,10 +184,6 @@ func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
 		pass = newFaceSuggestionPass(vectors)
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
-	}
-	budget := service.faceSuggestionBudget
-	if budget == 0 {
-		budget = faceSuggestionComparisonBatch
 	}
 	done, err := pass.advance(ctx, budget)
 	if err != nil || !done {

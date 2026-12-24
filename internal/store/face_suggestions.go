@@ -192,7 +192,24 @@ func (s *Store) ReplaceFaceSuggestions(ctx context.Context, captured FaceMatchin
 		if signature != captured.Signature {
 			return ErrStaleRevision
 		}
+		ids, err := stringColumnTx(ctx, tx, "open unnamed faces", `SELECT face_id FROM person_candidate_faces JOIN person_match_candidates USING (candidate_id) WHERE state='open' AND reason='face_match' AND suggested_person_id IS NULL`)
+		if err != nil {
+			return err
+		}
+		covered := stringSet(ids)
 		for _, c := range candidates {
+			if c.SuggestedPersonID == "" && len(covered) > 0 {
+				faces, err := decodeStoredCandidateEvidence(c.Evidence)
+				if err != nil {
+					return err
+				}
+				if !slices.ContainsFunc(faces, func(face PersonCandidateOccurrence) bool {
+					_, exists := covered[face.EvidenceID]
+					return !exists
+				}) {
+					continue
+				}
+			}
 			opened, retained, err := s.retainPersonCandidate(ctx, tx, c, false)
 			if errors.Is(err, ErrPersonRetired) || errors.Is(err, ErrNotFound) {
 				continue
@@ -237,93 +254,6 @@ type FaceCandidate struct {
 	Faces             []FaceSuggestionFace `json:"faces"`
 }
 
-// faceCandidatePhotoCountSQL counts reviewable assets without applying Hidden
-// authorization or depending on embedding payloads.
-func faceCandidatePhotoCountSQL() string {
-	return `(SELECT COUNT(*) FROM (SELECT DISTINCT a.asset_id FROM person_candidate_faces e JOIN photo_faces f ON f.face_id=e.face_id AND f.content_version_id=e.content_version_id JOIN content_versions cv ON cv.version_id=f.content_version_id JOIN nodes n ON n.id=cv.node_id JOIN photo_files pf ON pf.node_id=n.id JOIN photo_assets a ON a.asset_id=pf.asset_id WHERE e.candidate_id=person_match_candidates.candidate_id AND f.assertion_id IS NULL AND a.kind='photo' AND a.excluded_at IS NULL AND ` + currentPhotoSourcePredicate("pf", "n", "f.content_version_id") + ` AND NOT ` + faceSuggestionDecided("f.face_id", "f.content_version_id", "person_match_candidates.suggested_person_id") + ` LIMIT 3) eligible_photos)`
-}
-
-// FaceSuggestionQueueFull frees obsolete unnamed cards only when admission is
-// blocked. Eligible cards, decisions and cards a face decision receipt can undo
-// remain untouched.
-func (s *Store) FaceSuggestionQueueFull(ctx context.Context) (full bool, err error) {
-	var obsolete []string
-	err = s.withReadTx(ctx, func(tx *sql.Tx) (err error) {
-		if _, full, err = s.openPersonCandidateCount(ctx, tx); err != nil || !full {
-			return err
-		}
-		obsolete, err = s.obsoleteFaceCandidatesTx(ctx, tx)
-		return err
-	})
-	if err != nil || !full || len(obsolete) == 0 {
-		return full, err
-	}
-	err = s.withLogicalTx(ctx, func(tx *sql.Tx) (err error) {
-		if _, full, err = s.openPersonCandidateCount(ctx, tx); err != nil || !full {
-			return err
-		}
-		if err = s.supersedeObsoleteFaceCandidatesTx(ctx, tx); err != nil {
-			return err
-		}
-		_, full, err = s.openPersonCandidateCount(ctx, tx)
-		return err
-	})
-	return full, err
-}
-
-// obsoleteFaceCandidatesTx lists open unnamed cards below three photos that no
-// face decision receipt can undo. One pass decodes the raw receipts in Go on both
-// engines, so imported and escaped evidence needs no stored projection, and only
-// obsolete IDs are held in memory.
-func (s *Store) obsoleteFaceCandidatesTx(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	obsolete, err := stringColumnTx(ctx, tx, "obsolete face candidates", `SELECT candidate_id FROM person_match_candidates WHERE state='open' AND reason='face_match' AND suggested_person_id IS NULL AND `+faceCandidatePhotoCountSQL()+` < 3 ORDER BY candidate_id`)
-	if err != nil || len(obsolete) == 0 {
-		return nil, err
-	}
-	unprotected := make(map[string]bool, len(obsolete))
-	for _, id := range obsolete {
-		unprotected[id] = true
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT receipt_id,before_json,after_json FROM photo_change_receipts WHERE operation='face_decision'`)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id string
-		var before, after []byte
-		if err := rows.Scan(&id, &before, &after); err != nil {
-			return nil, err
-		}
-		receipt, err := decodeFaceDecisionReceipt(before, after, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range receipt.After.Candidates {
-			delete(unprotected, c.CandidateID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(obsolete, func(id string) bool { return !unprotected[id] }), nil
-}
-
-// supersedeObsoleteFaceCandidatesTx recomputes the set inside the write
-// transaction, so a card an undo receipt now protects is never superseded.
-func (s *Store) supersedeObsoleteFaceCandidatesTx(ctx context.Context, tx *sql.Tx) error {
-	obsolete, err := s.obsoleteFaceCandidatesTx(ctx, tx)
-	if err != nil || len(obsolete) == 0 {
-		return err
-	}
-	encoded, err := stringListJSON(obsolete)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE person_match_candidates SET state='superseded',decided_at=NULL,decided_person_id=NULL,revision=revision+1 WHERE state='open' AND candidate_id IN (SELECT value FROM `+(metadataJSONDialect{s.postgresSchema != ""}).arrayValues("$1")+`)`, encoded)
-	return err
-}
-
 func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, limit, offset int) ([]FaceCandidate, int64, error) {
 	if limit < 1 || limit > 250 || offset < 0 || offset > 10000 {
 		return nil, 0, ErrInvalidPerson
@@ -346,8 +276,7 @@ func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, 
 			locked = 1
 		}
 		args := []any{1, locked}
-		// Mirror hasThreePhotos: count distinct live photo assets, not file members.
-		visible += ` AND ` + faceCandidatePhotoCountSQL() + ` >= CASE WHEN person_match_candidates.suggested_person_id IS NULL THEN 3 ELSE 1 END`
+		visible += ` AND (SELECT COUNT(*) FROM (SELECT 1 FROM person_candidate_faces e JOIN photo_faces f ON f.face_id=e.face_id AND f.content_version_id=e.content_version_id JOIN content_versions cv ON cv.version_id=f.content_version_id JOIN nodes n ON n.id=cv.node_id JOIN photo_files pf ON pf.node_id=n.id JOIN photo_assets a ON a.asset_id=pf.asset_id WHERE e.candidate_id=person_match_candidates.candidate_id AND f.assertion_id IS NULL AND a.kind='photo' AND a.excluded_at IS NULL AND ` + currentPhotoSourcePredicate("pf", "n", "f.content_version_id") + ` AND NOT ` + faceSuggestionDecided("f.face_id", "f.content_version_id", "person_match_candidates.suggested_person_id") + ` LIMIT 2) eligible_faces) >= CASE WHEN person_match_candidates.suggested_person_id IS NULL THEN 2 ELSE 1 END`
 		ids, err := stringColumnTx(ctx, tx, "face candidates", `SELECT candidate_id FROM person_match_candidates WHERE state='open' AND reason='face_match' AND `+visible+` ORDER BY created_at,candidate_id`, args...)
 		if err != nil {
 			return err

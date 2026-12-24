@@ -32,29 +32,6 @@ func addMatchingPhotos(t *testing.T, x *faceEmbeddingFixture, box document.FaceB
 	return versions
 }
 
-func TestFaceSuggestionsRecoverFromLegacyFullQueue(t *testing.T) {
-	t.Parallel()
-	x := newFaceEmbeddingFixture(t, false)
-	x.matchAll = true
-	ctx := t.Context()
-	addMatchingPhotos(t, x, document.FaceBox{Width: .2, Height: .2})
-	x.enable(t)
-	_, err := x.worker.ScanOnce(ctx)
-	require.NoError(t, err)
-	legacy, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: x.inputs[0]}, {PhotoFace: x.inputs[1]}}, "", "")
-	require.NoError(t, err)
-	snapshot, err := x.f.catalog.FaceMatchingInputs(ctx)
-	require.NoError(t, err)
-	require.NoError(t, x.f.catalog.ReplaceFaceSuggestions(ctx, snapshot, []store.PersonMatchCandidate{legacy}))
-	x.f.catalog.SetMaxOpenPersonCandidatesForTest(1)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
-	groups, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, total)
-	require.Len(t, groups, 1)
-	require.Len(t, groups[0].Faces, 4)
-}
-
 func TestFaceSuggestionsRecoverAfterQueueSpaceReturns(t *testing.T) {
 	t.Parallel()
 	x := newFaceEmbeddingFixture(t, false)
@@ -215,7 +192,6 @@ func faceSuggestionBatchFixtureWith(t *testing.T, open faceEmbeddingFixtureFacto
 	t.Helper()
 	x := open(t, false)
 	x.matchAll = true
-	x.service.faceSuggestionBudget = 4
 	x.vectorForBox = func(box embedclient.FaceBox) []float32 {
 		values := make([]float32, 512)
 		values[int(math.Round(box.X*600))/2] = 1
@@ -260,8 +236,7 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 			service, err := NewService(ctx, ServiceConfig{Catalog: x.f.catalog, Blobs: x.f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: ctx})
 			require.NoError(t, err)
 			t.Cleanup(service.Stop)
-			service.faceSuggestionBudget = 4
-			require.NoError(t, service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 			require.NotNil(t, service.faceSuggestionsPending)
 			page, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
 			require.NoError(t, err)
@@ -277,7 +252,7 @@ func checkFaceSuggestionBatchesPublishThenCatchUp(t *testing.T, open faceEmbeddi
 			_, err = x.f.catalog.DecidePhotoFace(ctx, omitted.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: omitted.FaceID, Revision: omitted.Revision, Action: action, PersonID: personID})
 			require.NoError(t, err)
 			for attempt := 0; attempt < 32 && service.faceSuggestionsSignature == ""; attempt++ {
-				require.NoError(t, service.rebuildFaceSuggestions(ctx))
+				require.NoError(t, service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 			}
 			require.NotEmpty(t, service.faceSuggestionsSignature)
 			_, total, err = x.f.catalog.FaceCandidates(ctx, nil, 1, 0)
@@ -364,14 +339,14 @@ func checkFaceSuggestionLaneCatchesUpAfterMidPassWrite(t *testing.T, open faceEm
 	_, err = x.f.catalog.DecidePhotoFace(ctx, face.ContentVersionID, store.PhotoFaceDecisionRequest{FaceID: face.FaceID, Revision: face.Revision, Action: "name", PersonID: person.PersonID})
 	require.NoError(t, err)
 	for attempts := 0; x.service.faceSuggestionsSignature == "" && attempts < 32; attempts++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 	}
 	require.NotEmpty(t, x.service.faceSuggestionsSignature)
 	for i, name := range []string{"Beth", "Cora"} {
 		person, err = x.f.catalog.UpdatePerson(ctx, person.PersonID, person.Revision, name)
 		require.NoError(t, err)
 		if i == 0 {
-			require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+			require.NoError(t, x.service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 			require.NotNil(t, x.service.faceSuggestionsPending, "the next rename must happen during an unfinished pass")
 		}
 	}
@@ -401,7 +376,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	x, _ := faceSuggestionBatchFixtureWith(t, open)
 	ctx := t.Context()
 	require.Nil(t, x.service.faceSuggestionsPending)
-	require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+	require.NoError(t, x.service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 	require.NotNil(t, x.service.faceSuggestionsPending)
 	version := x.f.addPhoto(t, "import.jpg", 700)
 	for _, left := range []float64{.2, .201} {
@@ -413,7 +388,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	require.NoError(t, err)
 	require.Positive(t, n)
 	for attempt := 0; attempt < 32 && x.service.faceSuggestionsPending != nil; attempt++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 	}
 	require.Nil(t, x.service.faceSuggestionsPending)
 	_, total, err := x.f.catalog.FaceCandidates(ctx, nil, 24, 0)
@@ -422,7 +397,7 @@ func checkFaceSuggestionsPublishDuringImports(t *testing.T, open faceEmbeddingFi
 	current, err := x.f.catalog.FaceMatchingInputs(ctx)
 	require.NoError(t, err)
 	for attempt := 0; attempt < 32 && x.service.faceSuggestionsSignature != current.Signature; attempt++ {
-		require.NoError(t, x.service.rebuildFaceSuggestions(ctx))
+		require.NoError(t, x.service.rebuildFaceSuggestionsWithBudget(ctx, 4))
 	}
 	require.Equal(t, current.Signature, x.service.faceSuggestionsSignature)
 	seen := map[string]bool{}

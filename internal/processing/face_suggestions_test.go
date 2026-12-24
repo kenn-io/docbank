@@ -79,7 +79,7 @@ func TestFaceSuggestionLargestLeaderAndHiddenScope(t *testing.T) {
 	require.Len(t, suggestions, 2)
 	for i, group := range suggestions {
 		require.EqualValues(t, 3, group.OccurrenceCount)
-		require.Equal(t, "face:"+suggestionVector(3*i+2).Face.FaceID, group.ActorKey)
+		require.Equal(t, "face:"+suggestionVector(3*i+1).Face.FaceID, group.ActorKey)
 	}
 }
 
@@ -93,22 +93,18 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 		vectors = append(vectors, v)
 		faces = append(faces, v.Face)
 	}
-	for _, count := range []int{49, 51} {
-		suggestions, err := buildFaceSuggestions(t.Context(), append([]faceVector(nil), vectors[:count]...))
-		require.NoError(t, err)
-		selected := slices.Clone(faces[count-48 : count])
-		slices.Reverse(selected)
-		expected, err := store.NewFaceCandidate(selected, "", "")
-		require.NoError(t, err)
-		require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
-	}
-	// Even if the entire group spans three photos, the best 48 must do so.
-	for i := 3; i < len(vectors); i++ {
-		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
-	}
-	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
+	first, err := store.NewFaceCandidate(faces[:48], "", "")
 	require.NoError(t, err)
-	require.Empty(t, suggestions)
+	last, err := store.NewFaceCandidate(faces[48:], "", "")
+	require.NoError(t, err)
+	suggestions, err := buildFaceSuggestions(t.Context(), slices.Clone(vectors))
+	require.NoError(t, err)
+	require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
+
+	vectors[50].Face.MatchingAssetID = faces[49].MatchingAssetID
+	suggestions, err = buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
 }
 
 func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
@@ -121,23 +117,6 @@ func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
 	expected, err := store.NewFaceCandidate([]store.FaceSuggestionFace{b.Face, c.Face}, a.Face.PersonID, a.Face.PersonName)
 	require.NoError(t, err)
 	require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
-}
-
-func TestFaceSuggestionNamedGroupAdmissionOrder(t *testing.T) {
-	t.Parallel()
-	a, b := suggestionVector(10, 1, 0), suggestionVector(11, -1, 0)
-	a.Face.PersonID, a.Face.PersonName, a.Face.AssertionID = "00000000-0000-4000-8000-000000000020", "Ada", "named"
-	b.Face.PersonID, b.Face.PersonName, b.Face.AssertionID = "00000000-0000-4000-8000-000000000021", "Bea", "named"
-	first, other, larger := suggestionVector(1, 1, 0), suggestionVector(2, -1, 0), suggestionVector(3, 1, 0)
-	first.Face.Box = document.FaceBox{Width: .1, Height: .1}
-	other.Face.Box = document.FaceBox{Width: .9, Height: .9}
-	larger.Face.Box = document.FaceBox{Width: .5, Height: .5}
-	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{a, b, first, other, larger})
-	require.NoError(t, err)
-	require.Len(t, suggestions, 2)
-	// With room for one card, the group containing the lowest FaceID wins.
-	require.Equal(t, a.Face.PersonID, suggestions[0].SuggestedPersonID)
-	require.Equal(t, b.Face.PersonID, suggestions[1].SuggestedPersonID)
 }
 
 func TestFaceSuggestionCentroidsKeepFaceIDOrder(t *testing.T) {
