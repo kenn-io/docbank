@@ -208,6 +208,8 @@ func (source watchSource) open() (*os.File, error) {
 	return f, nil
 }
 
+var errWatchFileDenied = errors.New("cannot read file")
+
 func openWatchFile(root *os.Root, ref string) (*os.File, error) {
 	parts := strings.Split(ref, "/")
 	dir := root
@@ -236,6 +238,9 @@ func openWatchFile(root *os.Root, ref string) (*os.File, error) {
 		return nil, ErrSourceChanged
 	}
 	f, err := openWatchLeaf(dir, name)
+	if errors.Is(err, fs.ErrPermission) && !errors.Is(err, ErrSourceChanged) {
+		return nil, fmt.Errorf("%w: %w", errWatchFileDenied, err)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1302,7 +1307,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 				pending = append(pending, pendingWatch{source: source, state: entry.state, observation: observation})
 			}
 			if len(pending) == localBatchSize || err != nil {
-				if flushErr := w.flushWatch(ctx, pending, seen); flushErr != nil {
+				if flushErr := w.flushWatch(ctx, pending, seen, inventory); flushErr != nil {
 					return false, flushErr
 				}
 				pending = pending[:0]
@@ -1313,7 +1318,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 				}
 			}
 		}
-		if err := w.flushWatch(ctx, pending, seen); err != nil {
+		if err := w.flushWatch(ctx, pending, seen, inventory); err != nil {
 			return false, err
 		}
 		if !inventory.complete {
@@ -1402,7 +1407,23 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 	return w.reject(ctx, rel, err)
 }
 
-var errWatchBlocked = errors.New("watched source blocks reconciliation")
+var errWatchBlocked = errors.New("other files are still imported, but renames and deletions wait until this is fixed")
+
+const watchBlockedFilesSummary = "Docbank can't read one or more files. Other files are still imported. Give Docbank read access, or rename files or folders whose names it can't read, and it will retry automatically. Run docbank watch list to see them."
+
+func (inventory *watchInventory) blockDeniedFile(rel string, err error) bool {
+	if inventory == nil || !errors.Is(err, errWatchFileDenied) {
+		return false
+	}
+	inventory.blockFile(rel, "can't open the file", "Give Docbank read access, and it will retry automatically.")
+	return true
+}
+
+func (inventory *watchInventory) blockFile(rel, problem, fix string) {
+	inventory.complete = false
+	err := fmt.Errorf("%s %q: %w. %s", problem, rel, errWatchBlocked, fix)
+	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, watchBlockedFilesSummary))
+}
 
 // blockWatchPath skips a known path whose structure changed and defers
 // reconciliation until it is restored. Time spent hidden behind the change
@@ -1553,6 +1574,11 @@ func (w *Watcher) scanDirectory(
 			}
 			continue
 		}
+		nameErr := validateSourcePath(rel)
+		if inventory != nil && nameErr != nil && (info.IsDir() || info.Mode().IsRegular()) {
+			inventory.blockFile(rel, "can't read the file or folder name", "Rename the file or folder, and Docbank will retry automatically.")
+			continue
+		}
 		if info.IsDir() {
 			if w.beforeDescend != nil {
 				w.beforeDescend(rel)
@@ -1668,14 +1694,14 @@ func (w *Watcher) scanDirectory(
 				continue
 			}
 		}
-		if err := validateSourcePath(rel); err != nil {
+		if nameErr != nil {
 			if w.reject != nil {
-				if err := w.rejectEntry(ctx, rel, err, seen); err != nil {
+				if err := w.rejectEntry(ctx, rel, nameErr, seen); err != nil {
 					return err
 				}
 				continue
 			}
-			return err
+			return nameErr
 		}
 		if w.beforeFile != nil {
 			if err := w.beforeFile(ctx, rel); err != nil {
@@ -1694,6 +1720,9 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
+		if inventory.blockDeniedFile(rel, err) {
+			continue
+		}
 		if err != nil {
 			err = w.sourceDenied(err)
 			if inventory != nil {
@@ -1820,7 +1849,7 @@ type pendingWatch struct {
 	result      WatchResult
 }
 
-func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map[string]struct{}) error {
+func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map[string]struct{}, inventory *watchInventory) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -1859,24 +1888,24 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		batch = batch[:1]
 		pending[0].err = err
 	}
-	if firstErr := w.finishBatch(ctx, batch, pending, seen); firstErr != nil || !recorded {
+	if firstErr := w.finishBatch(ctx, batch, pending, seen, inventory); firstErr != nil || !recorded {
 		return firstErr
 	}
 	return err
 }
 
-func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending []pendingLocalFile, seen map[string]struct{}) error {
+func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending []pendingLocalFile, seen map[string]struct{}, inventory *watchInventory) error {
 	// Give all committed files one drain window after releasing the mutation gate.
 	admission, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
 	defer cancel()
 	var settled []store.Node
 	var firstErr error
 	for i, f := range batch {
-		finishCtx := ctx
-		if pending[i].err == nil {
+		finishCtx, fileErr := ctx, pending[i].err
+		inventory.blockDeniedFile(f.source.ref, fileErr)
+		if fileErr == nil {
 			finishCtx = admission
 		}
-		fileErr := pending[i].err
 		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
@@ -1915,7 +1944,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 }
 
 func retryWatchObservation(err error) bool {
-	return errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrRetryLater) || transientWatchObservationError(err)
+	return errors.Is(err, ErrSourceChanged) || errors.Is(err, errWatchFileDenied) || errors.Is(err, ErrRetryLater) || transientWatchObservationError(err)
 }
 
 func (w *Watcher) finishObservation(ctx context.Context, rel string, state watchFileState, observation watchObservation, seen map[string]struct{}, result WatchResult, err error) error {

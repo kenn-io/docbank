@@ -472,6 +472,15 @@ hides previously observed descendants, a known path becomes another nonregular
 file, or a known path crosses a filesystem boundary, the daemon skips that path
 and restarts the settle window for files below it. Reconciliation is deferred
 the same way, and the path appears in the watch job error until it recovers.
+
+If Docbank isn't allowed to read a file, or the name of a file or folder isn't
+valid UTF-8 (as can happen with old ZIP archives), the watch keeps running and
+imports the other files. `docbank watch list` names what it couldn't read. A
+long list is cut off, and more names appear as you fix the ones shown. Give
+Docbank read access to the file, or rename the file or folder, and a later scan
+imports it without a restart. Until then, Docbank doesn't act on files renamed
+or deleted in the watched folder.
+
 Other permission or native observation failures stop the watch with a job error.
 
 Docbank identifies each watched source by `(name, relative source path)`. If you
@@ -594,15 +603,18 @@ destination, tags, capture mode (`settled` or `prompt`), settle window, minimum
 source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
 as `idle` and an ingesting watcher as `running`. While a watcher waits to read
-its folder, it shows `checking`. If access is refused, the failure explains how
-to allow access and restart Docbank. If the folder is missing at startup, the
-failure says to check the path or reconnect the drive, then restart Docbank.
+its folder, it shows `checking`. If access to a folder is refused, the failure
+explains how to allow access and restart Docbank. If the folder is missing at
+startup, the failure says to check the path or reconnect the drive, then restart
+Docbank.
 `EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
 permanent source, destination, or read failure puts the named job in the failed
 state and records the reason; restart the daemon after correcting the problem.
+A file Docbank isn't allowed to read, or a name that isn't valid UTF-8, doesn't
+stop the job or need a restart.
 Per-file successes are written to the daemon log.
 
 Prompt notifications are best effort: coalesced events and slow ingestion can
