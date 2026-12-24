@@ -288,10 +288,11 @@ added 3, updated 1, unchanged 12, failed 0, waiting 2
 ```
 
 Push exits nonzero if any files failed or are waiting. Run the same command
-again to push the waiting files. The waiting count leaves out files you have
-since deleted or renamed, and files push has not tried yet, such as those still
-in their settle window. If you restart `--watch` while the daemon is down, the
-count can include files already in the vault.
+again to push the waiting files. The waiting count leaves out files push has not
+tried under their current name, such as new ones still in their settle window,
+and files you have since deleted or renamed, unless a file with the old name is
+there again. If you restart `--watch` while the daemon is down, the count can
+include files already in the vault.
 
 When the daemon rejects a file, push reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.
 If the daemon is unreachable, returns a server error, or loses the connection
