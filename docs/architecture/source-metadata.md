@@ -65,6 +65,10 @@ Docbank marks GPS coordinate fields, `image.exif.body_serial_number`, and
 trusted application code, while browser-session reads remove sensitive fields.
 Other callers must enforce their own disclosure boundary.
 
+For ID3v2.3 recordings, Docbank reads the year from `TYER`, the day and month
+from `TDAT`, and the hour and minute from `TIME`. A year alone keeps year
+precision. A readable `TDRC` takes precedence.
+
 ## PDF evidence
 
 The v26 extractor fingerprint queues retained originals of every format,

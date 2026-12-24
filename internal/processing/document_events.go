@@ -83,7 +83,7 @@ func DeriveDocumentEvents(input DocumentEventInput) (document.DocumentEventsV1, 
 func metadataDateKind(field document.SourceMetadataFieldV1) (document.DateKind, bool) {
 	if field.Key == "created" {
 		switch field.Namespace + "/" + field.SourceField {
-		case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.container/mvhd.CreationTime":
+		case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.id3/TYER", "media.container/mvhd.CreationTime":
 			return "captured", true
 		}
 	}

@@ -1669,15 +1669,16 @@ func (c *metadataCollector) extractID3(data []byte) {
 		return
 	}
 	tagEnd := 10 + tagSize
+	var year, date, clock string
 	for offset := 10; offset+10 <= tagEnd; {
 		id := string(data[offset : offset+4])
 		if strings.Trim(id, "\x00") == "" {
-			return
+			break
 		}
 		if strings.IndexFunc(id, func(value rune) bool {
 			return (value < 'A' || value > 'Z') && (value < '0' || value > '9')
 		}) >= 0 {
-			return
+			break
 		}
 		size := int(binary.BigEndian.Uint32(data[offset+4 : offset+8]))
 		if data[3] == 4 {
@@ -1686,7 +1687,7 @@ func (c *metadataCollector) extractID3(data []byte) {
 		unsupportedFlags := data[offset+9]
 		offset += 10
 		if size < 1 || size > tagEnd-offset {
-			return
+			break
 		}
 		payload := data[offset : offset+size]
 		offset += size
@@ -1694,10 +1695,56 @@ func (c *metadataCollector) extractID3(data []byte) {
 			continue
 		}
 		value, ok := decodeID3Text(data[3], payload)
-		if ok {
-			c.addID3Frame(id, value)
+		if !ok {
+			continue
+		}
+		if data[3] == 3 {
+			switch id {
+			case "TYER":
+				year = value
+			case "TDAT":
+				date = value
+			case "TIME":
+				clock = value
+			}
+		}
+
+		c.addID3Frame(id, value)
+	}
+	if year != "" {
+		c.id3RecordingDate(year, date, clock)
+	}
+}
+
+func (c *metadataCollector) id3RecordingDate(year, date, clock string) {
+	const source = "TYER"
+	if !c.timestampAllowed("created", "media.id3", source, year) {
+		return
+	}
+	if _, err := time.Parse("2006", year); err != nil {
+		c.warn("unparseable_timestamp", "media.id3", source, "embedded timestamp was not coerced")
+		return
+	}
+	stamp := document.SourceMetadataTimestampV1{Raw: year, Normalized: year, Precision: document.SourceMetadataPrecisionYear, Timezone: document.SourceMetadataTimezoneOmitted}
+	if date != "" {
+		day, err := time.Parse("20060201", year+date)
+		if err != nil {
+			c.warn("unparseable_timestamp", "media.id3", "TDAT", "embedded timestamp was not coerced")
+		} else {
+			stamp.Normalized = day.Format(time.DateOnly)
+			stamp.Precision = document.SourceMetadataPrecisionDate
 		}
 	}
+	if clock != "" && stamp.Precision == document.SourceMetadataPrecisionDate {
+		parsed, err := time.Parse("1504", clock)
+		if err != nil {
+			c.warn("unparseable_timestamp", "media.id3", "TIME", "embedded timestamp was not coerced")
+		} else {
+			stamp.Normalized += parsed.Format("T15:04")
+			stamp.Precision = document.SourceMetadataPrecisionMinute
+		}
+	}
+	c.addTimestamp("created", "media.id3", source, stamp)
 }
 
 func decodeID3Text(version byte, payload []byte) (string, bool) {

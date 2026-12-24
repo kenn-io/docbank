@@ -2107,3 +2107,45 @@ func TestPDFZeroOffsetTimestamp(t *testing.T) {
 		assert.Equal(t, raw, stamp.Raw)
 	}
 }
+
+func TestExtractID3RecordingDate(t *testing.T) {
+	for _, tc := range []struct {
+		name, date, clock, tdrc, want, warning string
+	}{
+		{"date", "1503", "", "", "2024-03-15", ""},
+		{"minute", "2902", "1420", "", "2024-02-29T14:20", ""},
+		{"year", "", "", "", "2024", ""},
+		{"bad day", "3102", "1420", "", "2024", "TDAT"},
+		{"bad time", "1503", "2560", "", "2024-03-15", "TIME"},
+		{"preferred date", "1503", "", "2023-12-31", "2023-12-31", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames []syntheticID3Frame
+			for _, frame := range []struct{ id, text string }{{"TIME", tc.clock}, {"TDAT", tc.date}, {"TYER", "2024"}, {"TDRC", tc.tdrc}} {
+				if frame.text != "" {
+					frames = append(frames, syntheticID3Frame{id: frame.id, text: []byte(frame.text)})
+				}
+			}
+			tag := append(syntheticID3Tag(3, frames...), make([]byte, 10)...)
+			putSynchsafe(tag[6:10], len(tag)-10)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tag)
+			require.NoError(t, err)
+			stamp, found := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, found)
+			assert.Equal(t, tc.want, stamp.Normalized)
+			assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
+			if tc.warning != "" {
+				require.Len(t, metadata.Warnings, 1)
+				assert.Equal(t, tc.warning, metadata.Warnings[0].SourceField)
+				assert.Equal(t, "unparseable_timestamp", metadata.Warnings[0].Code)
+			} else {
+				assert.Empty(t, metadata.Warnings)
+			}
+			events, _, _, _, err := metadataAdapter(documentEventInput("audio/mpeg", metadata.Fields))
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			assert.Equal(t, "captured", string(events[0].DateKind))
+			assert.Equal(t, tc.want, events[0].DateValue)
+		})
+	}
+}
