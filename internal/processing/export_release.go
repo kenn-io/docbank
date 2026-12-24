@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/store"
 )
 
 // Release retires a finished job without interrupting a ticket or download.
@@ -27,4 +28,28 @@ func (w *ExportWorker) Release(ctx context.Context, owner, id string) error {
 			})
 		})
 	})
+}
+
+// ReleaseBrowserExports releases finished jobs across all sessions if owner is empty.
+// A zero limit releases every eligible job.
+func (w *ExportWorker) ReleaseBrowserExports(ctx context.Context, owner string, limit int) (int, error) {
+	jobs, err := w.catalog.FinishedBrowserExportJobs(ctx, owner)
+	if err != nil {
+		return 0, err
+	}
+	released := 0
+	for _, job := range jobs {
+		err := w.Release(ctx, job.Owner, job.ID)
+		if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return released, err
+		}
+		released++
+		if released == limit {
+			break
+		}
+	}
+	return released, nil
 }

@@ -1,6 +1,7 @@
 package processing_test
 
 import (
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"os"
@@ -174,4 +175,49 @@ func sqliteArchiveWorkerFixture(t *testing.T, gate processing.RenditionMutationG
 	t.Helper()
 	w, s, job, _, path := workerFixture(t, gate)
 	return w, s, job, filepath.Dir(path)
+}
+
+func TestReleaseBrowserExportsOnStartup(t *testing.T) {
+	t.Parallel()
+	checkReleaseBrowserExportsOnStartup(t, sqliteArchiveWorkerFixture)
+}
+
+func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixtureFactory) {
+	t.Helper()
+	gate := api.NewOperationGate()
+	var startupMutations int
+	stop := errors.New("stop after startup cleanup")
+	w, s, cli, root := open(t, mutationFunc(func(ctx context.Context, fn func() error) error {
+		if startupMutations > 0 {
+			startupMutations--
+			if startupMutations == 0 {
+				return stop
+			}
+		}
+		return gate.MutateContext(ctx, fn)
+	}))
+	ctx := t.Context()
+	_, err := w.RunOne(ctx)
+	require.NoError(t, err)
+	n, err := s.NodeByPath(ctx, "/synthetic.txt")
+	require.NoError(t, err)
+	source, err := s.CreateExportSource(ctx, "browser", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
+	require.NoError(t, err)
+	plan, err := s.CreateExportPlan(ctx, "browser", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+	require.NoError(t, err)
+	job, err := s.QueueExportJob(ctx, "browser", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	_, err = w.RunOne(ctx)
+	require.NoError(t, err)
+	archive := filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	require.FileExists(t, archive)
+	// Stop before requeue, after revocation and release.
+	startupMutations = 3
+	require.ErrorIs(t, w.Run(ctx), stop)
+	require.NoFileExists(t, archive)
+	_, err = s.ExportJob(ctx, "browser", job.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	require.FileExists(t, filepath.Join(root, processing.ExportArchiveDirectory, cli.ID+".zip"))
+	_, err = s.ExportJob(ctx, "master", cli.ID)
+	require.NoError(t, err)
 }

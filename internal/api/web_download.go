@@ -483,7 +483,19 @@ func registerWebDownload(
 				"the browser download is missing, expired, or already used"))
 			return
 		}
-		defer ticket.release()
+		defer func() {
+			ticket.release()
+			if ticket.planFingerprint == "" || ticket.owner == "master" {
+				return
+			}
+			// Session revocation cannot see a ticket consumed by this download.
+			if active, _ := sessions.withActiveOwner(ticket.owner, func() error { return nil }); !active {
+				// Cleanup must outlive a disconnected request.
+				if _, err := d.Exports.ReleaseBrowserExports(context.Background(), ticket.owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports after download", "error", err)
+				}
+			}
+		}()
 		if ticket.original != nil {
 			deliverOriginalDownload(w, r, d, ticket)
 			return
