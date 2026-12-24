@@ -471,6 +471,32 @@ func TestFaceCandidateCover(t *testing.T) {
 	}
 }
 
+func TestFaceSuggestionsExpandTwoPhotoCards(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	var faces []FaceSuggestionFace
+	for i := range 4 {
+		node := browsePhotoNode(t, s, strconv.Itoa(i)+".jpg", fakeHash("a1"), "image/jpeg")
+		face, _, err := s.CreatePhotoFace(ctx, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		faces = append(faces, FaceSuggestionFace{PhotoFace: face})
+	}
+	var pairs []PersonMatchCandidate
+	for pair := range slices.Chunk(faces, 2) {
+		card, err := NewFaceCandidate(pair, "", "")
+		require.NoError(t, err)
+		pairs = append(pairs, card)
+	}
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), pairs))
+	full, err := NewFaceCandidate(faces, "", "")
+	require.NoError(t, err)
+	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{full}))
+	page, _, err := s.FaceCandidates(ctx, nil, 24, 0)
+	require.NoError(t, err)
+	require.True(t, slices.ContainsFunc(page, func(card FaceCandidate) bool { return len(card.Faces) == 4 }))
+}
+
 func TestFaceSuggestionsSkipRegroupedOpenFaces(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

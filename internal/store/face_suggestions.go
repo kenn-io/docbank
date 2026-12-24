@@ -192,7 +192,15 @@ func (s *Store) ReplaceFaceSuggestions(ctx context.Context, captured FaceMatchin
 		if signature != captured.Signature {
 			return ErrStaleRevision
 		}
-		ids, err := stringColumnTx(ctx, tx, "open unnamed faces", `SELECT face_id FROM person_candidate_faces JOIN person_match_candidates USING (candidate_id) WHERE state='open' AND reason='face_match' AND suggested_person_id IS NULL`)
+		ids, err := stringColumnTx(ctx, tx, "open unnamed faces", `SELECT face_id FROM person_candidate_faces WHERE candidate_id IN (
+			SELECT c.candidate_id FROM person_match_candidates c
+			JOIN person_candidate_faces e ON e.candidate_id=c.candidate_id
+			JOIN photo_faces f ON f.face_id=e.face_id AND f.content_version_id=e.content_version_id
+			JOIN content_versions v ON v.version_id=f.content_version_id
+			JOIN photo_files pf ON pf.node_id=v.node_id
+			WHERE c.state='open' AND c.reason='face_match' AND c.suggested_person_id IS NULL
+			GROUP BY c.candidate_id HAVING COUNT(DISTINCT pf.asset_id)>=3
+		)`)
 		if err != nil {
 			return err
 		}

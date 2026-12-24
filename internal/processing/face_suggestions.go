@@ -46,8 +46,9 @@ func newFaceSuggestionPass(vectors []faceVector) *faceSuggestionPass {
 }
 
 // advance preserves the exact leader order while releasing the maintenance gate
-// after at most budget comparisons. No partial candidates are published.
-func (p *faceSuggestionPass) advance(ctx context.Context, budget int) (bool, error) {
+// after one batch of comparisons. No partial candidates are published.
+func (p *faceSuggestionPass) advance(ctx context.Context) (bool, error) {
+	budget := faceSuggestionComparisonBatch
 nextFace:
 	for p.face < len(p.vectors) {
 		if err := ctx.Err(); err != nil {
@@ -142,8 +143,8 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 			return strings.Compare(a.FaceID, b.FaceID)
 		})
 		// 48 UUID occurrences fit the existing 16 KiB evidence limit.
-		for start := 0; start < len(faces); start += 48 {
-			chunk := faces[start:min(start+48, len(faces))]
+		n := (len(faces) + 47) / 48
+		for chunk := range slices.Chunk(faces, (len(faces)+n-1)/n) {
 			if g.person == "" && !hasThreePhotos(chunk) {
 				continue
 			}
@@ -161,10 +162,6 @@ func (p *faceSuggestionPass) candidates() ([]store.PersonMatchCandidate, error) 
 // signature omits payload availability and queue capacity, so a pass that left
 // either short is not cached.
 func (service *Service) rebuildFaceSuggestions(ctx context.Context) error {
-	return service.rebuildFaceSuggestionsWithBudget(ctx, faceSuggestionComparisonBatch)
-}
-
-func (service *Service) rebuildFaceSuggestionsWithBudget(ctx context.Context, budget int) error {
 	pass := service.faceSuggestionsPending
 	if pass == nil {
 		if _, full, err := service.catalog.OpenPersonCandidateCount(ctx); err != nil || full {
@@ -185,7 +182,7 @@ func (service *Service) rebuildFaceSuggestionsWithBudget(ctx context.Context, bu
 		pass.snapshot, pass.incomplete = snapshot, unavailable != nil
 		service.faceSuggestionsPending = pass
 	}
-	done, err := pass.advance(ctx, budget)
+	done, err := pass.advance(ctx)
 	if err != nil || !done {
 		return err
 	}

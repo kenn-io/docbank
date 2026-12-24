@@ -93,16 +93,23 @@ func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
 		vectors = append(vectors, v)
 		faces = append(faces, v.Face)
 	}
-	first, err := store.NewFaceCandidate(faces[:48], "", "")
-	require.NoError(t, err)
-	last, err := store.NewFaceCandidate(faces[48:], "", "")
-	require.NoError(t, err)
-	suggestions, err := buildFaceSuggestions(t.Context(), slices.Clone(vectors))
-	require.NoError(t, err)
-	require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
+	for _, size := range []int{49, 50, 51} {
+		mid := (size + 1) / 2
+		first, err := store.NewFaceCandidate(faces[:mid], "", "")
+		require.NoError(t, err)
+		last, err := store.NewFaceCandidate(faces[mid:size], "", "")
+		require.NoError(t, err)
+		suggestions, err := buildFaceSuggestions(t.Context(), slices.Clone(vectors[:size]))
+		require.NoError(t, err)
+		require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
+	}
 
-	vectors[50].Face.MatchingAssetID = faces[49].MatchingAssetID
-	suggestions, err = buildFaceSuggestions(t.Context(), vectors)
+	for i := 26; i < len(vectors); i++ {
+		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
+	}
+	first, err := store.NewFaceCandidate(faces[:26], "", "")
+	require.NoError(t, err)
+	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
 	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
 }
@@ -178,7 +185,7 @@ func BenchmarkFaceSuggestionsDistinct(b *testing.B) {
 				var longest time.Duration
 				for {
 					start := time.Now()
-					done, err := pass.advance(b.Context(), faceSuggestionComparisonBatch)
+					done, err := pass.advance(b.Context())
 					longest = max(longest, time.Since(start))
 					batches++
 					if err != nil {
@@ -205,27 +212,27 @@ func TestFaceSuggestionsHonorCancellation(t *testing.T) {
 
 func TestFaceSuggestionComparisonBudget(t *testing.T) {
 	t.Parallel()
-	vectors := make([]faceVector, 4)
+	vectors := make([]faceVector, 359)
 	for i := range vectors {
-		values := make([]float32, 4)
+		values := make([]float32, len(vectors))
 		values[i] = 1
 		vectors[i] = faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: strconv.Itoa(i)}}, Space: "model", Values: values}
 	}
 	pass := newFaceSuggestionPass(vectors)
-	done, err := pass.advance(t.Context(), 4)
+	done, err := pass.advance(t.Context())
 	require.NoError(t, err)
 	require.False(t, done)
-	require.Equal(t, 3, pass.face)
-	require.Equal(t, 1, pass.group, "four comparisons stop midway through the fourth face")
-	done, err = pass.advance(t.Context(), 2)
+	require.Equal(t, 358, pass.face)
+	require.Equal(t, faceSuggestionComparisonBatch-358*357/2, pass.group)
+	done, err = pass.advance(t.Context())
 	require.NoError(t, err)
-	require.True(t, done, "the remaining two comparisons finish the pass")
+	require.True(t, done, "the remaining comparisons finish the pass")
 }
 
 func buildFaceSuggestions(ctx context.Context, vectors []faceVector) ([]store.PersonMatchCandidate, error) {
 	pass := newFaceSuggestionPass(vectors)
 	for {
-		done, err := pass.advance(ctx, 1)
+		done, err := pass.advance(ctx)
 		if err != nil {
 			return nil, err
 		}
