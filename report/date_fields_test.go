@@ -66,13 +66,19 @@ func TestDateFieldsRejectSensitiveUnfilteredEvidence(t *testing.T) {
 func TestDateFieldsNamedTimezone(t *testing.T) {
 	root := NewBudget(1 << 20)
 	defer func() { _ = root.Close() }()
-	got, err := AdaptDateFields(t.Context(), root, []RawDateField{{
+	field := RawDateField{
 		Document:  Identity{NodeID: 1, VersionID: "v1"},
 		Namespace: "loadfile", SourceField: "DATESENT", Key: "loadfile.date.sent",
 		Raw: "2024-03-05T23:30", Normalized: "2024-03-05T23:30", Precision: "minute", Timezone: "America/New_York",
 		GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64),
-	}})
+	}
+	got, err := AdaptDateFields(t.Context(), root, []RawDateField{field})
 	if err != nil || len(got) != 1 || got[0].Rejection != "" {
 		t.Fatalf("candidates=%+v err=%v", got, err)
+	}
+	field.Timezone = "America/New_Yrok"
+	got, err = AdaptDateFields(t.Context(), root, []RawDateField{field})
+	if err != nil || len(got) != 1 || got[0].Rejection != "invalid_calendar_date" {
+		t.Fatalf("invalid zone candidates=%+v err=%v", got, err)
 	}
 }

@@ -1,6 +1,7 @@
 package report
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -127,10 +128,7 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 }
 
 func rawFieldRejection(candidate DateCandidate) string {
-	value := candidate.Value
-	if value == "" {
-		value = candidate.Raw
-	}
+	value := cmp.Or(candidate.Value, candidate.Raw)
 	if value == "" {
 		return "missing_date_value"
 	}
@@ -145,10 +143,12 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if len(value) > 10 && strings.Contains(value, "T") && !strings.HasSuffix(value, "Z") &&
 		!strings.ContainsAny(value[10:], "+-") {
-		if candidate.Timezone != "" && candidate.Timezone != "omitted" {
+		if candidate.Timezone == "" || candidate.Timezone == "omitted" {
+			return "timezone_omitted"
+		}
+		if validateTimezone(candidate.Timezone) == nil {
 			return ""
 		}
-		return "timezone_omitted"
 	}
 	return "invalid_calendar_date"
 }
