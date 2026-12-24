@@ -59,7 +59,7 @@ var errMsgvaultSentAt = fmt.Errorf("%w: sender.sent_at must be a UTC RFC3339 tim
 	"without trailing zeros in the fraction", ErrInvalidPerson)
 
 // invalidValue says which format the sender's kind requires.
-func (r metadataMsgvaultSender) invalidValue() error {
+func (r *metadataMsgvaultSender) invalidValue() error {
 	rule := "sender.kind must be vcard_uid, email, phone, handle, or withdrawn"
 	switch r.Kind {
 	case "vcard_uid":
@@ -97,7 +97,7 @@ func (r *metadataMsgvaultSender) normalizeAddress() error {
 	return nil
 }
 
-func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
+func (r *metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	a := DocumentPeopleActor{Role: "sender", EvidenceKind: "msgvault_sender", DisplayName: "Msgvault sender"}
 	if r.SentAt != "" {
 		sent, err := parseProvenanceTime(r.SentAt)
@@ -274,26 +274,33 @@ func msgvaultSenderClaimsTx(ctx context.Context, tx *sql.Tx, versionID string) (
 func invalidateMirroredSendersTx(ctx context.Context, tx *sql.Tx, provisioned map[string]bool) error {
 	var versions []string
 	for key := range provisioned {
-		kind, value, _ := strings.Cut(key, ":")
-		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT m.content_version_id
-			FROM msgvault_senders m JOIN document_people_heads h ON h.content_version_id=m.content_version_id
-			WHERE m.sender_kind=$1 AND m.sender_value=$2`, kind, value)
+		matches, err := mirroredSenderVersionsTx(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var version string
-			if err := rows.Scan(&version); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			versions = append(versions, version)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+		versions = append(versions, matches...)
 	}
 	return invalidateDocumentPeopleForVersionsTx(ctx, tx, versions)
+}
+
+func mirroredSenderVersionsTx(ctx context.Context, tx *sql.Tx, key string) ([]string, error) {
+	kind, value, _ := strings.Cut(key, ":")
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT m.content_version_id
+			FROM msgvault_senders m JOIN document_people_heads h ON h.content_version_id=m.content_version_id
+			WHERE m.sender_kind=$1 AND m.sender_value=$2`, kind, value)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var versions []string
+	for rows.Next() {
+		var version string
+		if err := rows.Scan(&version); err != nil {
+			return nil, err
+		}
+		versions = append(versions, version)
+	}
+	return versions, rows.Err()
 }
 
 func requireNoMsgvaultSenders(ctx context.Context, q metadataQuerier) error {

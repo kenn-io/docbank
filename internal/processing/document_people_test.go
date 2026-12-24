@@ -278,12 +278,17 @@ func TestRebuildDocumentPeopleCountsMirroredMessages(t *testing.T) {
 	require.NoError(t, err)
 	o := store.MsgvaultOccurrence{NodeID: file.ID, VersionID: file.CurrentVersionID, ArchiveID: testDigest("archive")}
 	claim := store.MsgvaultSender{Kind: "email", Value: "sender@example.test"}
-	for i := range document.MaxPersonEdgesPerVersion + 1 {
+	const messages = 3
+	for i := range messages {
 		o.MessageRef = fmt.Sprintf("%064x", i)
 		_, err = catalog.MsgvaultSenderRevision(ctx, o, &claim)
 		require.NoError(t, err)
 	}
 	require.NoError(t, RebuildDocumentEvents(ctx, catalog))
+	input, err := catalog.PrepareDocumentPeopleInputs(ctx, o.VersionID)
+	require.NoError(t, err)
+	_, report := resolveDocumentPeopleWithEdgeLimit(input, 2)
+	require.False(t, report.OverLimit)
 	before := catalog.WriteRevision()
 	require.NoError(t, RebuildDocumentPeople(ctx, catalog))
 	require.Equal(t, before+1, catalog.WriteRevision(), "publish the page without a per-file retry")
@@ -295,7 +300,7 @@ func TestRebuildDocumentPeopleCountsMirroredMessages(t *testing.T) {
 	for _, edge := range edges {
 		counts[edge.PersonID] = edge.ClaimCount
 	}
-	require.Equal(t, map[string]int{sender.PersonID: document.MaxPersonEdgesPerVersion + 1, author.PersonID: 1}, counts)
+	require.Equal(t, map[string]int{sender.PersonID: messages, author.PersonID: 1}, counts)
 }
 
 func TestRebuildDocumentPeopleMirroredSenderOrder(t *testing.T) {
