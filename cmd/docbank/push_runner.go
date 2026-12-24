@@ -5,9 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
-	"os"
 	"path"
 	"sync"
 	"time"
@@ -17,7 +15,6 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -64,10 +61,10 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	}
 	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
-	if err != nil {
-		return report, err
+	if err == nil {
+		err = leaveOutLocalVault(scanner, opts.Folder.Source)
 	}
-	if scanner.SkipDir, err = localVault(opts.Folder.Source); err != nil {
+	if err != nil {
 		return report, err
 	}
 	p.cursors, err = connection.PushCursors(ctx, opts.Folder.Name)
@@ -83,31 +80,6 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 		err = errors.Join(err, fmt.Errorf("%w: %d failed", errPushFilesFailed, report.Failed))
 	}
 	return report, err
-}
-
-// localVault finds the vault on this computer, which a push leaves out because
-// it holds the vault's API key. A push from inside the vault is refused. It
-// returns nil when this computer has no vault.
-func localVault(source string) (fs.FileInfo, error) {
-	layout, err := home.Resolve()
-	if err != nil {
-		return nil, fmt.Errorf("finding the local vault: %w", err)
-	}
-	info, err := os.Stat(layout.Root)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("checking the local vault: %w", err)
-	}
-	inside, err := layout.ContainsDirectory(source)
-	if err != nil {
-		return nil, fmt.Errorf("checking push folder: %w", err)
-	}
-	if inside {
-		return nil, fmt.Errorf("push folder %s is inside the local vault %s", source, layout.Root)
-	}
-	return info, nil
 }
 
 // pusher holds a copy of the daemon's cursors and updates it from its own
