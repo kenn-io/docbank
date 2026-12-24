@@ -236,10 +236,23 @@ func TestValidateVendorFileColumns(t *testing.T) {
 	})
 }
 
+func TestValidateRootedPathsWithColonInVolumeName(t *testing.T) {
+	resolver := mustResolver(t, syntheticRoot(t))
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "Case:1", DeclaredRoot: "VOL001"}}
+	records := []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "native", RelPath: `\Case:1\NATIVES\DOC-A.pdf`}}}}
+	NormalizeFileReferences(records, volumes)
+	images := []ImageRef{{ImageKey: "DOC-A", Volume: "Case:1", DocumentBreak: true, RelPath: "/Case:1/IMAGES/001/DOC-A-1.tif"}}
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+	require.NoError(t, err)
+	require.Empty(t, diagnostics)
+	require.Len(t, files, 2)
+}
+
 func TestValidateRejectsRootedPathsWithInvalidPrefix(t *testing.T) {
 	resolver := mustResolver(t, syntheticRoot(t))
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
-	for prefix, volume := range map[string]string{"/": "VOL001", "//VOL001/": "VOL001", "/C:/": "C:"} {
+	for prefix, volume := range map[string]string{"/": "VOL001", "//VOL001/": "VOL001"} {
 		volumes := []Volume{{Name: volume, DeclaredRoot: "VOL001"}}
 		records := []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "native", RelPath: prefix + "NATIVES/DOC-A.pdf"}}}}
 		NormalizeFileReferences(records, volumes)
