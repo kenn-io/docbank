@@ -155,6 +155,17 @@ same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
 
+Not in the latest release yet
+
+```text
+docbank email mailbox discard <upload-id>
+```
+
+`discard` deletes an unfinished upload, including its progress, and prints
+nothing. The upload ID is the `--id` you passed, or the `Mailbox source` ID that
+`import` printed to stderr. Once an upload is complete and sealed, `discard`
+refuses it.
+
 See [Mailbox archives](usage/importing.md#mailbox-archives) for retention,
 limits, explicit continuation, and the EML transfer retry contract.
 

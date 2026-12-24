@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -125,6 +127,59 @@ func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	require.NoError(t, err)
 	_, err = c.MailboxContainer(t.Context(), "source")
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxDiscardRemovesUnfinishedUpload(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "stuck", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err)
+
+	out, err := runCLI(t, "email", "mailbox", "discard", "stuck")
+	require.NoError(t, err)
+	require.Empty(t, out)
+	_, err = c.MailboxContainer(t.Context(), "stuck")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxDiscardRemovesUploadWithReservedCharactersInID(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	const id = "mail/2024 %41?#"
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err)
+
+	_, err = runCLI(t, "email", "mailbox", "discard", id)
+	require.NoError(t, err)
+	next, err := c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: strings.Repeat("b", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err, "the discarded ID is free again")
+	require.Equal(t, strings.Repeat("b", 64), next.SHA256)
+}
+
+func TestMailboxUploadCallsAcceptReservedCharactersInID(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	raw := []byte("From synthetic@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nBody\n")
+	sum := sha256.Sum256(raw)
+	hash := hex.EncodeToString(sum[:])
+	const id = "mail/2024 %41?#"
+	size := int64(len(raw))
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: id, SHA256: hash, Size: size, Format: "mbox"})
+	require.NoError(t, err)
+
+	got, err := c.MailboxContainer(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, id, got.ID)
+	require.NoError(t, c.UploadMailboxChunk(t.Context(), id, 0, hash, size, bytes.NewReader(raw)))
+	sealed, err := c.SealMailboxContainer(t.Context(), id)
+	require.NoError(t, err)
+	require.Equal(t, "sealed", sealed.State)
+	preview, err := c.PreviewMailbox(t.Context(), id, "mboxrd")
+	require.NoError(t, err)
+	require.Len(t, preview.Samples, 1)
 }
 
 func TestMailboxDestinationsShareNewParent(t *testing.T) {

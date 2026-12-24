@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 
@@ -33,7 +34,7 @@ func (c *Connection) BeginMailboxContainer(ctx context.Context, r store.MailboxC
 func (c *Connection) MailboxContainer(ctx context.Context, id string) (store.MailboxContainer, error) {
 	var out store.MailboxContainer
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).GetMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.GetMailboxContainerRequestOptions{PathParams: &apiclient.GetMailboxContainerPath{ID: id}})
+	_, err := c.apiWithResponse(&response).GetMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.GetMailboxContainerRequestOptions{PathParams: &apiclient.GetMailboxContainerPath{ID: url.PathEscape(id)}})
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
@@ -48,7 +49,7 @@ func (c *Connection) UploadMailboxChunk(ctx context.Context, id string, index in
 	}
 	var response *http.Response
 	_, err := c.apiWithResponse(&response).UploadMailboxChunk(runtime.WithStreamingResponse(ctx), &apiclient.UploadMailboxChunkRequestOptions{
-		PathParams: &apiclient.UploadMailboxChunkPath{ID: id, Index: index},
+		PathParams: &apiclient.UploadMailboxChunkPath{ID: url.PathEscape(id), Index: index},
 		Header:     &apiclient.UploadMailboxChunkHeaders{XDocbankBlobHash: hash, XDocbankBlobSize: size},
 	}, func(_ context.Context, request *http.Request) error {
 		request.Body = io.NopCloser(io.LimitReader(r, size+1))
@@ -69,7 +70,7 @@ func (c *Connection) UploadMailboxChunk(ctx context.Context, id string, index in
 func (c *Connection) SealMailboxContainer(ctx context.Context, id string) (store.MailboxContainer, error) {
 	var out store.MailboxContainer
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).SealMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.SealMailboxContainerRequestOptions{PathParams: &apiclient.SealMailboxContainerPath{ID: id}})
+	_, err := c.apiWithResponse(&response).SealMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.SealMailboxContainerRequestOptions{PathParams: &apiclient.SealMailboxContainerPath{ID: url.PathEscape(id)}})
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
@@ -79,13 +80,13 @@ func (c *Connection) SealMailboxContainer(ctx context.Context, id string) (store
 	return out, err
 }
 func (c *Connection) AbortMailboxContainer(ctx context.Context, id string) error {
-	_, err := c.API().AbortMailboxContainer(ctx, &apiclient.AbortMailboxContainerRequestOptions{PathParams: &apiclient.AbortMailboxContainerPath{ID: id}})
+	_, err := c.API().AbortMailboxContainer(ctx, &apiclient.AbortMailboxContainerRequestOptions{PathParams: &apiclient.AbortMailboxContainerPath{ID: url.PathEscape(id)}})
 	return err
 }
 func (c *Connection) PreviewMailbox(ctx context.Context, id, dialect string) (mailbox.Preview, error) {
 	var out mailbox.Preview
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).PreviewMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.PreviewMailboxContainerRequestOptions{PathParams: &apiclient.PreviewMailboxContainerPath{ID: id}, Body: &apiclient.PreviewMailboxContainerBody{Dialect: &dialect}}, limitMailboxRequest)
+	_, err := c.apiWithResponse(&response).PreviewMailboxContainer(runtime.WithStreamingResponse(ctx), &apiclient.PreviewMailboxContainerRequestOptions{PathParams: &apiclient.PreviewMailboxContainerPath{ID: url.PathEscape(id)}, Body: &apiclient.PreviewMailboxContainerBody{Dialect: &dialect}}, limitMailboxRequest)
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}

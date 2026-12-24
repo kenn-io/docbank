@@ -7,10 +7,15 @@
   import DrawerShell from "./DrawerShell.svelte";
   import FileChooser from "./FileChooser.svelte";
   import "./toolForm.css";
-  import { APIError, sessionEmpty } from "./api-transport.js";
+  import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
-  import type { Node } from "./generated/docbank.js";
-  import { formatBytes } from "./format.js";
+  import {
+    abortMailboxContainer,
+    listUnfinishedMailboxContainers,
+    type MailboxContainer as UnfinishedUpload,
+    type Node,
+  } from "./generated/docbank.js";
+  import { formatBytes, formatDate } from "./format.js";
   import {
     mailboxJSON,
     uploadMailboxArchive,
@@ -56,15 +61,23 @@
   let container = $state<MailboxContainer | null>(null),
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
-    prior = $state<MailboxJob[]>([]);
+    prior = $state<MailboxJob[]>([]),
+    unfinished = $state<UnfinishedUpload[]>([]);
   let controller: AbortController | null = null;
   const lifecycle = new AbortController();
   let refreshing = false;
   onMount(() => {
     void refreshJobs();
+    void refreshUnfinished();
   });
   const active = $derived(
     [job, ...prior].some((item) => item && ["running", "queued"].includes(item.state)),
+  );
+  // The server names upload IDs for the command line; here the list identifies them.
+  const shownError = $derived(
+    unfinished.length && /unfinished uploads:/.test(error)
+      ? "Finish or discard an unfinished upload below, then try again."
+      : error,
   );
   $effect(() => {
     if (!active) return;
@@ -111,6 +124,40 @@
       refreshing = false;
     }
   }
+  async function refreshUnfinished(): Promise<void> {
+    try {
+      const items = await listUnfinishedMailboxContainers({ session, signal: lifecycle.signal });
+      if (!lifecycle.signal.aborted) unfinished = items;
+    } catch {
+      // Keep the last list, and any error from the user's own action.
+    }
+  }
+  function uploadedBytes(item: UnfinishedUpload): number {
+    return item.chunks.reduce((sum, chunk) => sum + chunk.size, 0);
+  }
+  async function deleteUpload(id: string): Promise<void> {
+    await abortMailboxContainer(id, { session }).catch((cause: unknown) => {
+      // Already gone, or a canceled create request never reached the server.
+      if (!(cause instanceof APIError && cause.status === 404)) throw cause;
+    });
+  }
+  async function discard(row: UnfinishedUpload): Promise<void> {
+    error = "";
+    try {
+      // The row may be stale: its ID can be discarded elsewhere and reused for another file.
+      const items = await listUnfinishedMailboxContainers({ session });
+      if (
+        items.some(
+          (item) =>
+            item.id === row.id && item.sha256 === row.sha256 && item.created_at === row.created_at,
+        )
+      )
+        await deleteUpload(row.id);
+    } catch (cause) {
+      fail(cause);
+    }
+    await refreshUnfinished();
+  }
   function choose(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
     container = null;
@@ -125,7 +172,6 @@
     busy = true;
     error = "";
     controller = new AbortController();
-    if (!containerID) containerID = randomUUID();
     try {
       container = await uploadMailboxArchive(
         session,
@@ -138,6 +184,9 @@
           processed = p.processed;
           total = p.total;
         },
+        (id) => {
+          containerID = id;
+        },
       );
       stage = "Previewing messages";
       preview = await mailboxJSON<MailboxPreview>(
@@ -147,8 +196,11 @@
         controller.signal,
       );
       stage = "Source verified";
+      void refreshUnfinished();
     } catch (cause) {
       fail(cause);
+      // A canceled upload is reloaded by cancel(), after its DELETE.
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) void refreshUnfinished();
     } finally {
       busy = false;
       controller = null;
@@ -211,16 +263,17 @@
           lifecycle.signal,
         );
         await refreshJobs();
-      } else if (containerID && !container) {
-        await sessionEmpty(`/api/v1/mailbox/containers/${encodeURIComponent(containerID)}`, {
-          session,
-          method: "DELETE",
-        });
-        containerID = "";
-        stage = "Upload canceled";
+      } else {
+        if (containerID && !container) {
+          await deleteUpload(containerID);
+          containerID = "";
+          stage = "Upload canceled";
+        }
+        await refreshUnfinished();
       }
     } catch (cause) {
       fail(cause);
+      await refreshUnfinished();
     }
   }
 </script>
@@ -267,7 +320,7 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
+      {#if error}<p role="alert" class="tool-error">{shownError}</p>{/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
@@ -359,6 +412,33 @@
               onclick={() => void resume(false)}>Resume import</Button
             >{/if}
         </div>
+      </section>
+    {/if}
+    {#if unfinished.length && !busy}
+      <section class="tool-section" aria-labelledby="mailbox-unfinished-heading">
+        <h3 id="mailbox-unfinished-heading">Unfinished uploads</h3>
+        <p class="tool-muted">Choose the same file again to finish its upload.</p>
+        <ul class="tool-list">
+          {#each unfinished as item (item.id)}
+            {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
+            {@const source = item.sha256.slice(0, 8)}
+            <li>
+              <span class="tool-row-main">
+                <strong>{item.format.toUpperCase()} · {source}</strong>
+                <span>{size}</span>
+                <small>Started {formatDate(item.created_at)}</small>
+              </span>
+              <div class="tool-row-actions">
+                <Button
+                  size="sm"
+                  ariaLabel={`Discard upload ${source}, ${size}, started ${formatDate(item.created_at)}`}
+                  disabled={Boolean(disabledReason)}
+                  onclick={() => void discard(item)}>Discard</Button
+                >
+              </div>
+            </li>
+          {/each}
+        </ul>
       </section>
     {/if}
     {#if prior.length > 1}

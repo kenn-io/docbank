@@ -33,6 +33,14 @@ settings. Docbank checks verified chunks locally and skips them. By default,
 the import job uses `--id`. If you want to import the same source into another
 destination without uploading it again, pass a different `--job-id`.
 
+In the web app, retry by choosing the same file again, then **Upload and
+preview**.
+
+You can have two unfinished uploads at a time. Docbank refuses a third and names
+the two in the error. To make room, finish one by importing its file with that
+`--id`, or [discard it](../cli-reference.md#docbank-email-mailbox). An
+unfinished upload expires 24 hours after it starts.
+
 Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 `--dialect mboxo`. Preview mode samples up to three messages, reads at most
 16 MiB of expanded message data, and does not guess the dialect.

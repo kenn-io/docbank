@@ -15058,6 +15058,30 @@ return sessionJSON<MailboxArchive>(getRegisterMailboxArchiveUrl(),
 
 
 
+export const getListUnfinishedMailboxContainersUrl = () => {
+
+
+
+
+  return `/api/v1/mailbox/containers`
+}
+
+/**
+ * @summary List owned uploads that can still be finished
+ */
+export const listUnfinishedMailboxContainers = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer[]> => {
+
+  return sessionJSON<MailboxContainer[]>(getListUnfinishedMailboxContainersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getBeginMailboxContainerUrl = () => {
 
 

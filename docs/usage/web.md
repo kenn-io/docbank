@@ -716,9 +716,22 @@ own computer.
 
 Each message occurrence becomes its own email document. Repeated messages stay
 as separate occurrences, and attachments become child documents. An interrupted
-import resumes after its last saved message. See
-[mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status and
-receipts.
+import resumes after its last saved message.
+
+If an upload stops before it finishes, for example because you reload the page,
+choose the same file again, then **Upload and preview**. Docbank skips the parts
+it already saved.
+
+You can have two unfinished uploads at a time. The drawer lists them under
+**Unfinished uploads** until they expire, 24 hours after they start. To make room
+sooner, choose **Discard** beside one.
+
+The list also includes uploads still running in another tab or terminal, and
+load-file uploads made with an API key, shown as ZIP. Discarding one, or cancelling it from a second
+tab, makes that import fail until you run it again.
+
+See [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status
+and receipts.
 
 ![A completed Takeout import with three separate message occurrences](https://docbank.ai/assets/generated/web-mailbox-import.png)
 

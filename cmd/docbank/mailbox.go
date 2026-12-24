@@ -23,9 +23,10 @@ func newMailboxCommand() *cobra.Command {
 	root := &cobra.Command{
 		Long: `Import MBOX or Takeout ZIP asynchronously. import prints a job ID; follow with
 status or watch (NDJSON until terminal). resume restarts an interrupted job;
-continue advances a partially imported source. After --preview, rerun import
-without --preview, reusing its --id. EML uses register and then transfer.
-Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
+continue advances a partially imported source. discard deletes an unfinished
+upload. After --preview, rerun import without --preview, reusing its --id.
+EML uses register and then transfer.
+Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		GroupID: groupSources,
 		Use:     "mailbox",
 		Short:   "Import verified MBOX, Takeout ZIP, or explicitly identified EML"}
@@ -174,6 +175,18 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 		}
 		root.AddCommand(command)
 	}
+	root.AddCommand(&cobra.Command{
+		Use:     "discard <upload-id>",
+		Short:   "Discard an unfinished mailbox upload",
+		Example: "  docbank email mailbox discard <upload-id>",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := daemonconn.Ensure(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return c.AbortMailboxContainer(cmd.Context(), args[0])
+		}})
 	root.AddCommand(newMailboxArchiveCommand(), newMailboxTransferCommand())
 	return root
 }
