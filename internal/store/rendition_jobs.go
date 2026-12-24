@@ -655,13 +655,13 @@ func (s *Store) ClaimRenditionJob(
 				return ErrRenditionJobLeaseHeld
 			}
 			if renditionJobProviderBoundaryAmbiguous(phase, providerStarted, resume.Valid) {
-				// Photo descriptions, synchronous readers, and durable worker jobs can run again without a resume handle.
+				// Photo descriptions, Docling conversions, synchronous readers, and durable worker jobs can run again without a resume handle.
 				var repeatable bool
 				dialect := metadataJSONDialect{s.postgresSchema != ""}
 				if err := tx.QueryRowContext(ctx, `SELECT `+dialect.text("execution_identity_json", "upload.input_kind")+`='derived_upload'
-					OR `+dialect.text("execution_identity_json", "authorization.provider_id")+` IN ($1,$2,$3,$4,$5)
-					FROM rendition_jobs WHERE job_id=$6`, document.PDFTextProviderID, document.WorkerProviderID,
-					document.MistralOCRProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID, jobID).Scan(&repeatable); err != nil {
+					OR `+dialect.text("execution_identity_json", "authorization.provider_id")+` IN ($1,$2,$3,$4,$5,$6)
+					FROM rendition_jobs WHERE job_id=$7`, document.PDFTextProviderID, document.WorkerProviderID,
+					document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID, jobID).Scan(&repeatable); err != nil {
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {

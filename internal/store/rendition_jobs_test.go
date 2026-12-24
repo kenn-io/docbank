@@ -552,6 +552,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 	}{
 		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID}, {"worker", false, document.WorkerProviderID},
 		{"Mistral OCR", false, document.MistralOCRProviderID},
+		{"Docling", false, document.DoclingProviderID},
 		{"PDF pages", false, document.PDFPagesProviderID},
 		{"image understanding", false, document.ImageUnderstandingProviderID},
 	} {
