@@ -65,9 +65,17 @@ Docbank marks GPS coordinate fields, `image.exif.body_serial_number`, and
 trusted application code, while browser-session reads remove sensitive fields.
 Other callers must enforce their own disclosure boundary.
 
+For files with ID3v2.3 tags, Docbank reads the recording year from `TYER`, the
+day and month from `TDAT`, and the hour and minute from `TIME`. If only the year
+is present, Docbank records the year alone.
+
+Docbank stores up to 512 metadata fields per document and leaves out calendar
+dates past that. Search results do not show that dates are missing, but
+`docbank document dates` prints a diagnostic when they are.
+
 ## PDF evidence
 
-The v24 extractor fingerprint queues retained originals of every format,
+The v26 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 
