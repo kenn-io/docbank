@@ -3665,6 +3665,8 @@ export interface GCReport {
   removed: number;
   removed_blobs: number;
   run: boolean;
+  /** Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes */
+  unattached_texts: number;
   untracked_files: number;
 }
 

@@ -310,11 +310,25 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}) (*gcOutput, error) {
 		out := &gcOutput{}
 		err := g.maintainContext(ctx, func() error {
+			// Text extracted from a deleted document still names the document's
+			// bytes, so it has to go before those bytes count as unreachable.
+			texts, removed, err := collectUnattachedTexts(ctx, d, in.Body.Run)
+			if err != nil {
+				return err
+			}
 			return d.Blobs.WithMutation(ctx, func() error {
 				rep, err := runGC(ctx, d, in.Body.Run)
 				if err != nil {
 					return err
 				}
+				rep.UnattachedTexts = texts
+				rep.CandidateBlobs += removed.CandidateBlobs
+				rep.ReclaimableBytes += removed.ReclaimableBytes
+				rep.PendingPackedBlobs += removed.PendingPackedBlobs
+				rep.PendingPackedBytes += removed.PendingPackedBytes
+				rep.ReclaimedFiles += removed.ReclaimedFiles
+				rep.RemovedBlobs += removed.RemovedBlobs
+				rep.Removed += removed.Removed
 				out.Body = rep
 				return nil
 			})
@@ -527,6 +541,28 @@ func addRepackReport(total *processing.RepackReport, page processing.RepackRepor
 	total.BlobsRepacked += page.BlobsRepacked
 	total.BytesRepacked += page.BytesRepacked
 	total.BudgetExhausted = total.BudgetExhausted || page.BudgetExhausted
+}
+
+// collectUnattachedTexts counts, and with run removes, extracted text that no
+// document uses any more. It returns the number found and the files it removed.
+func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, processing.GCReport, error) {
+	if !run {
+		count, err := d.Store.UnattachedRenditionBuilds(ctx)
+		if err != nil {
+			return 0, processing.GCReport{}, FromStoreError(err)
+		}
+		return count, processing.GCReport{}, nil
+	}
+	report, err := processing.PurgeDerivatives(ctx, d.Store, d.Blobs, store.PurgeRequest{KeepStaged: true})
+	if err != nil {
+		if !report.CatalogCommitted || ctx.Err() != nil {
+			return 0, processing.GCReport{}, FromStoreError(err)
+		}
+		// The texts are gone from the catalog. Their own files can wait, for
+		// example while a reader or a second store still holds a pack.
+		d.Logger.WarnContext(ctx, "some files of removed texts remain for a later gc", "error", err)
+	}
+	return report.Purge.RemovedBuilds, report.Physical, nil
 }
 
 // runGC ports cmd/gc.go's semantics: candidates from row reachability,

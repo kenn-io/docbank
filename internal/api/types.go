@@ -1150,6 +1150,7 @@ type GCReport struct {
 	ReclaimedFiles     int   `json:"reclaimed_files"`
 	RemovedBlobs       int   `json:"removed_blobs"`
 	Removed            int   `json:"removed"` // total removed records/files; retained for wire compatibility
+	UnattachedTexts    int   `json:"unattached_texts" doc:"Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes"`
 	Run                bool  `json:"run"`
 }
 
