@@ -34,8 +34,9 @@ function stop(server: Server): Promise<void> {
 
 test("the upgrade page outlasts a stopped daemon and opens the app", async ({ page }) => {
   const upgradingPage = await readUpgradingPage();
+  const upgradingHeaders = { "Retry-After": "2", "Docbank-Upgrading": "true" };
   let status = 503;
-  let headers: Record<string, string> = { "Retry-After": "2" };
+  let headers: Record<string, string> = upgradingHeaders;
   let body = upgradingPage;
   let location = "";
   let hang = false;
@@ -70,6 +71,12 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     server = await serve(address.port, respond);
     await expect(upgrading).toBeVisible();
 
+    // A reverse proxy answering for a stopped Docbank may also send Retry-After.
+    headers = { "Retry-After": "120" };
+    await expect(stopped).toBeVisible();
+    headers = upgradingHeaders;
+    await expect(upgrading).toBeVisible();
+
     // No response headers: the page has to give up on the request itself.
     hang = true;
     await expect(stopped).toBeVisible({ timeout: 20_000 });
@@ -84,7 +91,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
 
     // Another origin's sign-in page, as behind a login proxy.
     status = 503;
-    headers = { "Retry-After": "2" };
+    headers = upgradingHeaders;
     body = upgradingPage;
     await page.reload();
     await expect(upgrading).toBeVisible();

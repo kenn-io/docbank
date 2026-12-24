@@ -78,8 +78,8 @@ const upgradingPage = `<!doctype html>
       const answer = await fetch(location.href, { redirect: "manual", signal: AbortSignal.timeout(10000) }).catch(() => null);
       // A Refresh header only jumps within the page when the address has a fragment.
       if (answer?.ok || answer?.type === "opaqueredirect") return location.reload();
-      // Retry-After means upgrading.
-      const shown = answer?.headers.has("Retry-After") ? 0 : 1;
+      // A reverse proxy's own 503 may carry Retry-After, so look for Docbank's header.
+      const shown = answer?.headers.has("Docbank-Upgrading") ? 0 : 1;
       sections.forEach((section, i) => (section.hidden = i !== shown));
       setTimeout(check, 2000);
     }
@@ -191,6 +191,7 @@ func NewStartupServer(d StartupDeps) *Server {
 			}
 			w.Header().Set("Retry-After", "2")
 			if page {
+				w.Header().Set("Docbank-Upgrading", "true")
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)

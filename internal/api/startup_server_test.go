@@ -106,6 +106,7 @@ func TestStartupServerShowsUpgradePageAtWebAddresses(t *testing.T) {
 		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
 		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"), path)
 		assert.Equal(t, "2", resp.Header.Get("Retry-After"), path)
+		assert.Equal(t, "true", resp.Header.Get("Docbank-Upgrading"), path)
 		assert.Contains(t, body, "Upgrading your vault", path)
 	}
 
