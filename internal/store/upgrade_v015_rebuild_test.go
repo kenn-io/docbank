@@ -97,7 +97,7 @@ func TestUpgradeReleasedV0150KeepsRebuildReceipts(t *testing.T) {
 			// v0.15 had no mirrored senders. Let today's worker read an empty
 			// revision source only while seeding the legacy receipt. The view
 			// disappears on close, leaving the exact released schema on disk.
-			_, err = db.ExecContext(ctx, `CREATE TEMP VIEW msgvault_senders(content_version_id, revision) AS SELECT NULL, 0 WHERE 0`)
+			_, err = db.ExecContext(ctx, `CREATE TEMP VIEW msgvault_senders(content_version_id, sender_kind, sender_value, revision) AS SELECT NULL, '', '', 0 WHERE 0`)
 			require.NoError(t, err)
 			driveDocumentPeopleWorker(t, legacy)
 			_, err = legacy.StartDocumentEventRebuild(ctx, eventRunning, DocumentEventRebuildRequestSHA256)

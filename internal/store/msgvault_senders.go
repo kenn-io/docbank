@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
@@ -39,6 +40,12 @@ type metadataMsgvaultSender struct {
 var msgvaultSenderMetadata = newMetadataTable(metadataTable[metadataMsgvaultSender]{
 	record: metadataMsgvaultSender{Type: "msgvault_sender"}, table: "msgvault_senders",
 	suffix: "ORDER BY content_version_id,archive_id,message_ref", checkExport: true,
+	decode: func(raw jsontext.Value, r *metadataMsgvaultSender) error {
+		if err := decodeMetadataRecord(raw, r); err != nil {
+			return err
+		}
+		return r.normalizeAddress()
+	},
 	validate: func(r metadataMsgvaultSender) error {
 		if validateUUIDv4(r.VersionID) != nil || validateCatalogSHA256(r.ArchiveID, "archive") != nil || validateCatalogSHA256(r.MessageRef, "message") != nil || r.Revision < 1 {
 			return ErrInvalidPerson
@@ -47,6 +54,26 @@ var msgvaultSenderMetadata = newMetadataTable(metadataTable[metadataMsgvaultSend
 		return err
 	},
 })
+
+func (r *metadataMsgvaultSender) validateForWrite() error {
+	if err := r.normalizeAddress(); err != nil {
+		return err
+	}
+	_, err := r.actor()
+	return err
+}
+
+func (r *metadataMsgvaultSender) normalizeAddress() error {
+	if r.Kind != "email" && r.Kind != "phone" {
+		return nil
+	}
+	identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(r.Kind), r.Value)
+	if err != nil {
+		return ErrInvalidPerson
+	}
+	r.Value = identity.ValueNormalized
+	return nil
+}
 
 func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	a := DocumentPeopleActor{Role: "sender", EvidenceKind: "msgvault_sender", DisplayName: "Msgvault sender"}
@@ -131,10 +158,10 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		}
 		claim := metadataMsgvaultSender{Type: "msgvault_sender", VersionID: o.VersionID, ArchiveID: o.ArchiveID, MessageRef: o.MessageRef,
 			SentAt: sender.SentAt, Kind: sender.Kind, Value: sender.Value, Revision: rev + 1}
-		if _, err := claim.actor(); err != nil {
+		if err := claim.validateForWrite(); err != nil {
 			return err
 		}
-		if previous.Kind == sender.Kind && previous.Value == sender.Value && previous.SentAt == sender.SentAt {
+		if previous.Kind == sender.Kind && previous.Value == claim.Value && previous.SentAt == sender.SentAt {
 			return nil
 		}
 		if sender.Revision != rev {
@@ -222,35 +249,27 @@ func msgvaultSenderClaimsTx(ctx context.Context, tx *sql.Tx, versionID string) (
 }
 
 // Mirrored senders can publish unresolved before an import creates their person.
-// Compare normalized identities because the archive retains the original spelling.
 func invalidateMirroredSendersTx(ctx context.Context, tx *sql.Tx, provisioned map[string]bool) error {
-	rows, err := tx.QueryContext(ctx, `SELECT m.content_version_id,m.sender_kind,m.sender_value
-		FROM msgvault_senders m JOIN document_people_heads h ON h.content_version_id=m.content_version_id
-		WHERE m.sender_kind IN ('email','phone')`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
 	var versions []string
-	for rows.Next() {
-		var version, kind, value string
-		if err := rows.Scan(&version, &kind, &value); err != nil {
-			return err
-		}
-		identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(kind), value)
+	for key := range provisioned {
+		kind, value, _ := strings.Cut(key, ":")
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT m.content_version_id
+			FROM msgvault_senders m JOIN document_people_heads h ON h.content_version_id=m.content_version_id
+			WHERE m.sender_kind=$1 AND m.sender_value=$2`, kind, value)
 		if err != nil {
 			return err
 		}
-		key, err := document.ActorKey(identity)
-		if err != nil {
-			return err
-		}
-		if provisioned[key] {
+		for rows.Next() {
+			var version string
+			if err := rows.Scan(&version); err != nil {
+				_ = rows.Close()
+				return err
+			}
 			versions = append(versions, version)
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
+		if err := rows.Err(); err != nil {
+			return err
+		}
 	}
 	return invalidateDocumentPeopleForVersionsTx(ctx, tx, versions)
 }

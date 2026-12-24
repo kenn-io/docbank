@@ -297,3 +297,35 @@ func TestRebuildDocumentPeopleCountsMirroredMessages(t *testing.T) {
 	}
 	require.Equal(t, map[string]int{sender.PersonID: document.MaxPersonEdgesPerVersion + 1, author.PersonID: 1}, counts)
 }
+
+func TestRebuildDocumentPeopleMirroredSenderOrder(t *testing.T) {
+	t.Parallel()
+	for _, mirrorFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("mirrorFirst=%t", mirrorFirst), func(t *testing.T) {
+			ctx := t.Context()
+			catalog := openDocumentEventTestStore(t)
+			mirror, err := catalog.CreateFile(ctx, catalog.RootID(), "one.eml", testDigest("one"), 8, "message/rfc822")
+			require.NoError(t, err)
+			mail, err := catalog.CreateFile(ctx, catalog.RootID(), "two.eml", testDigest("two"), 8, "message/rfc822")
+			require.NoError(t, err)
+			if (mirror.CurrentVersionID < mail.CurrentVersionID) != mirrorFirst {
+				mirror, mail = mail, mirror
+			}
+			publishDocumentEventTestMetadata(t, catalog, mail.BlobHash, "email-metadata", []document.SourceMetadataFieldV1{
+				stringField("email.from", "From", false, "sender@example.test"),
+			})
+			o := store.MsgvaultOccurrence{NodeID: mirror.ID, VersionID: mirror.CurrentVersionID, ArchiveID: testDigest("archive"), MessageRef: testDigest("message")}
+			_, err = catalog.MsgvaultSenderRevision(ctx, o, &store.MsgvaultSender{Kind: "email", Value: "sender@example.test"})
+			require.NoError(t, err)
+			require.NoError(t, RebuildDocumentEvents(ctx, catalog))
+			require.NoError(t, RebuildDocumentPeople(ctx, catalog))
+			edges, _, err := catalog.DocumentPeopleForVersion(ctx, mail.CurrentVersionID)
+			require.NoError(t, err)
+			require.Len(t, edges, 1)
+			mirrored, _, err := catalog.DocumentPeopleForVersion(ctx, mirror.CurrentVersionID)
+			require.NoError(t, err)
+			require.Len(t, mirrored, 1)
+			require.Equal(t, edges[0].PersonID, mirrored[0].PersonID)
+		})
+	}
+}

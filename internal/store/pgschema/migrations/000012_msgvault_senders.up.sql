@@ -8,3 +8,4 @@ CREATE TABLE {{schema}}.msgvault_senders (
     revision BIGINT NOT NULL,
     PRIMARY KEY (content_version_id, archive_id, message_ref)
 );
+CREATE INDEX msgvault_senders_address ON {{schema}}.msgvault_senders(sender_kind, sender_value);

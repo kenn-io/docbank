@@ -2901,6 +2901,7 @@ CREATE TABLE IF NOT EXISTS msgvault_senders (
     revision INTEGER NOT NULL,
     PRIMARY KEY (content_version_id, archive_id, message_ref)
 );
+CREATE INDEX IF NOT EXISTS msgvault_senders_address ON msgvault_senders(sender_kind, sender_value);
 
 CREATE TABLE IF NOT EXISTS person_document_assertions (
 	photo_mark INTEGER NOT NULL DEFAULT 0 CHECK (photo_mark IN (0,1)),
