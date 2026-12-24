@@ -627,6 +627,25 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 	}
 }
 
+func TestRenditionJobsRestartAfterThirdOCRAttempt(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Descriptor.ID = document.MistralOCRProviderID
+	})
+	request := renditionJobTestRequest(versions[0], profile)
+	request.ExecutionIdentity.Authorization.ProviderID = document.MistralOCRProviderID
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker-a")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	mustExec(t, s.db, `UPDATE rendition_jobs SET provider_attempts=3 WHERE job_id=?`, job.ID)
+
+	restart := now.Add(2 * time.Second)
+	require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
+	_, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", restart, time.Minute)
+	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
+}
+
 func TestRenditionJobsQuarantineProviderStartedWorkInQueuedPhase(t *testing.T) {
 	t.Parallel()
 	s, versions := newRenditionCatalogFixture(t)

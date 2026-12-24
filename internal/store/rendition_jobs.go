@@ -21,6 +21,9 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
+// RenditionProviderAttemptLimit includes the initial submission.
+const RenditionProviderAttemptLimit = 3
+
 // RenditionJobState is the bounded durable execution state exposed to
 // aggregate status. Provider bodies and source data are never job status.
 type RenditionJobState string
@@ -604,9 +607,9 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
 			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
-			  AND phase NOT IN ('build_staged','generation_staged')
+			  AND provider_attempts < $6 AND phase NOT IN ('build_staged','generation_staged')
 			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($2,$3,$4,$5)`,
-			now, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
+			now, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID, RenditionProviderAttemptLimit); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
