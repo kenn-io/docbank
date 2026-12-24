@@ -215,3 +215,27 @@ it("cancels a resumed upload under its original ID", async () => {
     }),
   );
 });
+it.each([
+  [
+    'you already have 2 unfinished uploads: "a", "b"; finish or discard one',
+    "Finish or discard an unfinished upload below, then try again.",
+  ],
+  [
+    "2 mailbox imports are already queued or running; try again when one finishes",
+    "2 mailbox imports are already queued or running; try again when one finishes",
+  ],
+])("shows a refused upload as: %s", async (refusal, shown) => {
+  mockUnfinished(unfinished);
+  vi.spyOn(mailbox, "uploadMailboxArchive").mockRejectedValue(new Error(refusal));
+  render(MailboxImportDrawer, props);
+  await screen.findByText("Unfinished uploads");
+  await chooseAndUpload(new File(["abc"], "mail.mbox"));
+  await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
+});
+it("lists unfinished uploads below the current preview", async () => {
+  vi.spyOn(mailbox, "unfinishedMailboxUploads").mockResolvedValue([unfinished]);
+  await previewMailbox(1);
+  const preview = await screen.findByRole("region", { name: "Import preview" });
+  const list = await screen.findByRole("region", { name: "Unfinished uploads" });
+  expect(preview.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+});

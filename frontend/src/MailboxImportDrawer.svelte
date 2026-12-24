@@ -69,6 +69,12 @@
   const active = $derived(
     [job, ...prior].some((item) => item && ["running", "queued"].includes(item.state)),
   );
+  // The server names upload IDs for the command line; here the list identifies them.
+  const shownError = $derived(
+    unfinished.length && /unfinished uploads:/.test(error)
+      ? "Finish or discard an unfinished upload below, then try again."
+      : error,
+  );
   $effect(() => {
     if (!active) return;
     const timer = setInterval(() => void refreshJobs(), 1000);
@@ -302,7 +308,7 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
+      {#if error}<p role="alert" class="tool-error">{shownError}</p>{/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
@@ -322,31 +328,6 @@
         </div>
       {/if}
     </section>
-    {#if unfinished.length && !busy}
-      <section class="tool-section" aria-labelledby="mailbox-unfinished-heading">
-        <h3 id="mailbox-unfinished-heading">Unfinished uploads</h3>
-        <p class="tool-muted">Choose the same file again to finish its upload.</p>
-        <ul class="tool-list">
-          {#each unfinished as item (item.id)}
-            {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
-            <li>
-              <span class="tool-row-main">
-                <span class="tool-row-wrap">{item.format.toUpperCase()} · {size} uploaded</span>
-                <small>Started {formatDate(item.created_at)}</small>
-              </span>
-              <div class="tool-row-actions">
-                <Button
-                  size="sm"
-                  ariaLabel={`Discard upload, ${size}, started ${formatDate(item.created_at)}`}
-                  disabled={Boolean(disabledReason)}
-                  onclick={() => void discard(item.id)}>Discard</Button
-                >
-              </div>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
     {#if preview && container && !job}
       <section class="tool-section" aria-label="Import preview">
         <div class="tool-heading">
@@ -419,6 +400,31 @@
               onclick={() => void resume(false)}>Resume import</Button
             >{/if}
         </div>
+      </section>
+    {/if}
+    {#if unfinished.length && !busy}
+      <section class="tool-section" aria-labelledby="mailbox-unfinished-heading">
+        <h3 id="mailbox-unfinished-heading">Unfinished uploads</h3>
+        <p class="tool-muted">Choose the same file again to finish its upload.</p>
+        <ul class="tool-list">
+          {#each unfinished as item (item.id)}
+            {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
+            <li>
+              <span class="tool-row-main">
+                <span class="tool-row-wrap">{item.format.toUpperCase()} · {size}</span>
+                <small>Started {formatDate(item.created_at)}</small>
+              </span>
+              <div class="tool-row-actions">
+                <Button
+                  size="sm"
+                  ariaLabel={`Discard upload, ${size}, started ${formatDate(item.created_at)}`}
+                  disabled={Boolean(disabledReason)}
+                  onclick={() => void discard(item.id)}>Discard</Button
+                >
+              </div>
+            </li>
+          {/each}
+        </ul>
       </section>
     {/if}
     {#if prior.length > 1}
