@@ -8,6 +8,7 @@ import type { SelectedSource } from "./selectedSource.js";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -125,6 +126,7 @@ function mount(overrides: Partial<{ source: SelectedSource; onauthfailure: () =>
 }
 
 it("lists a page with sizes and marks entries that cannot be opened", async () => {
+  vi.stubEnv("TZ", "America/Denver");
   const server = serve({
     pages: {
       0: {

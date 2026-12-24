@@ -40,13 +40,19 @@ func TestArchiveDOSTime(t *testing.T) {
 	w := zip.NewWriter(&b)
 	_, err := w.CreateHeader(&zip.FileHeader{Name: "dos.txt", ModifiedDate: 46<<9 | 7<<5 | 1, ModifiedTime: 9 << 11})
 	require.NoError(t, err)
+	// Extended timestamp field (0x5455) with a Unix modification time and no DOS date.
+	extra := binary.LittleEndian.AppendUint32([]byte{0x55, 0x54, 5, 0, 1}, 1800000000)
+	_, err = w.CreateHeader(&zip.FileHeader{Name: "extended.txt", Extra: extra})
+	require.NoError(t, err)
 	require.NoError(t, w.Close())
 
 	entries, err := ListArchive(t.Context(), bytes.NewReader(b.Bytes()), int64(b.Len()))
 	require.NoError(t, err)
-	require.Len(t, entries, 1)
+	require.Len(t, entries, 2)
 	require.True(t, entries[0].ModifiedIsLocal)
 	require.Equal(t, "2026-07-01 09:00:00", entries[0].Modified.Format(time.DateTime))
+	require.False(t, entries[1].ModifiedIsLocal)
+	require.Equal(t, int64(1800000000), entries[1].Modified.Unix())
 }
 
 func TestArchiveDirectoryBounds(t *testing.T) {
