@@ -413,6 +413,7 @@ type Model struct {
 	err                      error
 	quitting                 bool
 	helpOpen                 bool
+	helpOffset               int
 	detailOpen               bool
 	detailOffset             int
 	detailNode               row
@@ -593,6 +594,7 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		m.clampTrashSelection()
 		m.clampHistorySelection()
 		m.clampHistoryDetailOffset()
+		m.clampHelpOffset()
 		return m, nil
 	case tea.BackgroundColorMsg:
 		m.styles = newStyles(msg.IsDark())
@@ -954,8 +956,7 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, spinnerTick()
 	case tea.KeyPressMsg:
 		if m.helpOpen {
-			m.helpOpen = false
-			return m, nil
+			return m.updateHelpKeys(msg), nil
 		}
 		if m.processingConfirmation != nil {
 			return m.updateProcessingConfirmationKeys(msg)
@@ -997,6 +998,41 @@ func (m Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	default:
 		return m, nil
 	}
+}
+
+// updateHelpKeys scrolls help that does not fit the terminal. Every other key
+// closes it, as does any key when the whole list shows.
+func (m Model) updateHelpKeys(msg tea.KeyPressMsg) Model {
+	_, viewport, maximum := m.helpViewport()
+	if maximum > 0 {
+		switch msg.String() {
+		case "up", "k":
+			m.helpOffset--
+			m.clampHelpOffset()
+			return m
+		case keyDown, "j":
+			m.helpOffset++
+			m.clampHelpOffset()
+			return m
+		case keyPageUp:
+			m.helpOffset -= viewport
+			m.clampHelpOffset()
+			return m
+		case keyPageDown:
+			m.helpOffset += viewport
+			m.clampHelpOffset()
+			return m
+		case keyHome, "g":
+			m.helpOffset = 0
+			return m
+		case keyEnd, "G":
+			m.helpOffset = maximum
+			return m
+		}
+	}
+	m.helpOpen = false
+	m.helpOffset = 0
+	return m
 }
 
 func (m Model) updateSearchInput(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {

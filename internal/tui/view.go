@@ -1652,24 +1652,41 @@ func (m Model) spinnerIndicator() string {
 }
 
 func (m Model) renderHelp(background string) string {
-	lines := m.helpLines()
+	lines, viewport, maximum := m.helpViewport()
 	contentWidth := min(max(m.width-8, 1), 54)
-	maxLines := max(m.height-4, 1)
-	if len(lines) > maxLines {
-		if maxLines >= 2 {
-			lines = append(lines[:maxLines-1], lines[len(lines)-1])
-		} else {
-			lines = lines[:maxLines]
-		}
+	offset := min(m.helpOffset, maximum)
+	if maximum > 0 {
+		position := fmt.Sprintf("↑/↓ scroll · %d-%d/%d · other keys close",
+			offset+1, offset+viewport, maximum+viewport)
+		lines = append(lines[offset:offset+viewport], "", position)
 	}
 	for index := range lines {
 		lines[index] = fit(lines[index], contentWidth)
 	}
-	if len(lines) > 0 {
+	if offset == 0 {
 		lines[0] = m.styles.modalTitle.Render(lines[0])
 	}
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))
 	return m.overlayModal(background, modal)
+}
+
+// helpViewport returns the help for the current view, the number of its lines
+// that scroll, and the largest scroll offset, which is zero when it all fits.
+// Scrolling help replaces the last two lines, a blank and the closing hint,
+// with its own.
+func (m Model) helpViewport() (lines []string, viewport, maximum int) {
+	lines = m.helpLines()
+	maxLines := max(m.height-4, 1)
+	if len(lines) <= maxLines {
+		return lines, len(lines), 0
+	}
+	viewport = max(maxLines-2, 1)
+	return lines, viewport, len(lines) - 2 - viewport
+}
+
+func (m *Model) clampHelpOffset() {
+	_, _, maximum := m.helpViewport()
+	m.helpOffset = min(max(m.helpOffset, 0), maximum)
 }
 
 func (m Model) renderConfirmation(background string) string {
@@ -1949,12 +1966,14 @@ func (m Model) helpLines() []string {
 		"T              Browse and restore recoverable trash",
 		"a              Browse permanent audited history",
 		"J              Inspect daemon background jobs",
+		"O              Inspect storage and backups",
+		"K              Browse load-file packages",
 		"P              Inspect document processing and coverage",
 		"S              Find documents similar to the selected file in this view",
 		"Esc/←/h        Return to the previous view",
 		"/              Search names and extracted text",
-		"Tab             Cycle Names and text, Auto, Lexical, Semantic, and Hybrid",
-		"Ctrl+R          Request optional reranking when available",
+		"Tab            Cycle Names and text, Auto, Lexical, Semantic, and Hybrid",
+		"Ctrl+R         Request optional reranking when available",
 		"s              Cycle the sort column",
 		"v              Reverse the sort direction",
 		"r              Refresh the current view",

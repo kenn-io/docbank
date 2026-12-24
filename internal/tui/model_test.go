@@ -2459,7 +2459,7 @@ func TestHelpAndSpinnerAreVisible(t *testing.T) {
 	model, _ = updateModel(t, model, runeKey('?'))
 	assert.True(t, model.helpOpen)
 	assert.Contains(t, model.View().Content, "Keyboard shortcuts")
-	assert.Contains(t, model.View().Content, "Press any key to close")
+	assert.Contains(t, model.View().Content, "other keys close")
 	for line := range strings.SplitSeq(model.View().Content, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), model.width)
 	}
@@ -2560,6 +2560,57 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	require.Error(t, err)
 	_, err = New(t.Context(), nil)
 	require.Error(t, err)
+}
+
+func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 100, Height: 20}} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
+			model, _ = updateModel(t, model, runeKey('?'))
+			shown := func() string { return ansi.Strip(model.View().Content) }
+			top := shown()
+			assert.Contains(t, top, "↑/↓ scroll · 1-")
+			assert.NotContains(t, top, "Open this help")
+
+			seen := top
+			var seenSb2576 strings.Builder
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				require.True(t, model.helpOpen)
+				seenSb2576.WriteString(shown())
+			}
+			seen += seenSb2576.String()
+			for _, row := range []string{
+				"J              Inspect daemon background jobs",
+				"O              Inspect storage and backups",
+				"K              Browse load-file packages",
+				"Tab            Cycle Names and text",
+				"Ctrl+R         Request optional reranking",
+				"v              Reverse the sort direction",
+				"?              Open this help",
+				"q              Quit",
+			} {
+				assert.Contains(t, seen, row)
+			}
+
+			bottom := shown()
+			for _, code := range []rune{tea.KeyHome, tea.KeyEnd} {
+				model, _ = updateModel(t, model, key(code))
+			}
+			assert.Equal(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgUp))
+			assert.NotEqual(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyHome))
+			assert.Equal(t, top, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgDown))
+			assert.NotEqual(t, top, shown())
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			require.False(t, model.helpOpen)
+			model, _ = updateModel(t, model, runeKey('?'))
+			assert.Equal(t, top, shown(), "reopened help starts at the top")
+		})
+	}
 }
 
 // newTestModel returns a model that has not loaded anything yet.
