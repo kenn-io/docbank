@@ -518,6 +518,10 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	facts, ok := toolProblemFacts(err)
+	if ok && facts.BatesRefusal != "" {
+		return toolErrorResultWithLimit(toolErrorOutput{Code: facts.Code, Message: facts.BatesRefusal}, maxToolResponseBytes/4)
+	}
 	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
 	}
@@ -536,7 +540,7 @@ func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
 	if guidance, ok := errors.AsType[*searchProfileError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: guidance.code, Message: guidance.message})
 	}
-	code, observed := stableDomainError(err)
+	code, observed := stableDomainErrorWithFacts(err, facts, ok)
 	return domainToolErrorResult(code, observed)
 }
 
@@ -576,6 +580,11 @@ func toolProblemFacts(err error) (daemonconn.ProblemFacts, bool) {
 }
 
 func stableDomainError(err error) (string, int) {
+	facts, ok := toolProblemFacts(err)
+	return stableDomainErrorWithFacts(err, facts, ok)
+}
+
+func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok bool) (string, int) {
 	if err == nil {
 		return "", 0
 	}
@@ -667,7 +676,6 @@ func stableDomainError(err error) (string, int) {
 	case errors.Is(err, store.ErrInvalidBatesSelector):
 		return "invalid_bates_selector", 0
 	}
-	facts, ok := toolProblemFacts(err)
 	if !ok {
 		return "", 0
 	}
@@ -917,7 +925,7 @@ func domainErrorMessage(code string) string {
 	case "bates_source_too_large":
 		return "A source PDF in this snapshot is too large to stamp; seal a snapshot without it."
 	case "bates_source_unstampable":
-		return "A source PDF cannot be Bates-stamped (for example it is tagged, has annotations, or is already watermarked); fix the source and seal a new snapshot."
+		return "A PDF in this package cannot be Bates-stamped (for example it has annotations, accessibility tags, or an existing watermark or stamp); replace it in the package files and import the package again under a new package name."
 	case "bates_label_collision":
 		return "A label in this range is already allocated by another namespace; preview a later start_at."
 	case "invalid_bates_request":
