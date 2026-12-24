@@ -229,7 +229,7 @@ func TestWatcherRetriesFileDeniedAtImport(t *testing.T) {
 		}
 		return state, err
 	}
-	require.NoError(t, watcher.scan(t.Context(), root))
+	require.ErrorContains(t, watcher.scan(t.Context(), root), `can't open the file "blocked.md"`)
 	mustNodeAt(t, ing.Store, "/archive/later.md")
 	_, err := ing.Store.NodeByPath(t.Context(), "/archive/blocked.md")
 	require.ErrorIs(t, err, store.ErrNotFound)

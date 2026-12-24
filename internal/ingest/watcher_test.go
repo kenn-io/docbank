@@ -878,7 +878,7 @@ func checkWatchedSourceChanged(t *testing.T, ing *Ingester, source string, expec
 		source: watchSource{root: openWatcherRoot(t, watcher), ref: "document.txt"},
 		state:  watchFileState{fingerprint: expected},
 	}}
-	require.ErrorIs(t, watcher.flushWatch(t.Context(), batch, make(map[string]struct{})), ErrSourceChanged)
+	require.ErrorIs(t, watcher.flushWatch(t.Context(), batch, make(map[string]struct{}), nil), ErrSourceChanged)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }

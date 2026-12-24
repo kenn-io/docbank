@@ -1307,7 +1307,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 				pending = append(pending, pendingWatch{source: source, state: entry.state, observation: observation})
 			}
 			if len(pending) == localBatchSize || err != nil {
-				if flushErr := w.flushWatch(ctx, pending, seen); flushErr != nil {
+				if flushErr := w.flushWatch(ctx, pending, seen, inventory); flushErr != nil {
 					return false, flushErr
 				}
 				pending = pending[:0]
@@ -1318,7 +1318,7 @@ func (w *Watcher) scanWithHints(ctx context.Context, root *watchRoot, hints watc
 				}
 			}
 		}
-		if err := w.flushWatch(ctx, pending, seen); err != nil {
+		if err := w.flushWatch(ctx, pending, seen, inventory); err != nil {
 			return false, err
 		}
 		if !inventory.complete {
@@ -1410,6 +1410,14 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 var errWatchBlocked = errors.New("other files are still imported, but renames and deletions wait until this is fixed")
 
 const watchBlockedFilesSummary = "Docbank can't read one or more files. Other files are still imported. Give Docbank read access, or rename files or folders whose names it can't read, and it will retry automatically. Run docbank watch list to see them; a long list is cut off."
+
+func (inventory *watchInventory) blockDeniedFile(rel string, err error) bool {
+	if inventory == nil || !errors.Is(err, errWatchFileDenied) {
+		return false
+	}
+	inventory.blockFile(rel, "can't open the file", "Give Docbank read access, and it will retry automatically.")
+	return true
+}
 
 func (inventory *watchInventory) blockFile(rel, problem, fix string) {
 	inventory.complete = false
@@ -1712,9 +1720,7 @@ func (w *Watcher) scanDirectory(
 			observe = func(withChange bool) (watchFileState, error) { return w.observeFile(source, withChange) }
 		}
 		state, err := observe(w.process == nil || !w.immediate)
-		if inventory != nil && errors.Is(err, errWatchFileDenied) {
-			inventory.blockFile(rel, "can't open the file",
-				"Give Docbank read access, and it will retry automatically.")
+		if inventory.blockDeniedFile(rel, err) {
 			continue
 		}
 		if err != nil {
@@ -1843,7 +1849,7 @@ type pendingWatch struct {
 	result      WatchResult
 }
 
-func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map[string]struct{}) error {
+func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map[string]struct{}, inventory *watchInventory) error {
 	if len(batch) == 0 {
 		return nil
 	}
@@ -1882,24 +1888,24 @@ func (w *Watcher) flushWatch(ctx context.Context, batch []pendingWatch, seen map
 		batch = batch[:1]
 		pending[0].err = err
 	}
-	if firstErr := w.finishBatch(ctx, batch, pending, seen); firstErr != nil || !recorded {
+	if firstErr := w.finishBatch(ctx, batch, pending, seen, inventory); firstErr != nil || !recorded {
 		return firstErr
 	}
 	return err
 }
 
-func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending []pendingLocalFile, seen map[string]struct{}) error {
+func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending []pendingLocalFile, seen map[string]struct{}, inventory *watchInventory) error {
 	// Give all committed files one drain window after releasing the mutation gate.
 	admission, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobs.DrainTimeout)
 	defer cancel()
 	var settled []store.Node
 	var firstErr error
 	for i, f := range batch {
-		finishCtx := ctx
-		if pending[i].err == nil {
+		finishCtx, fileErr := ctx, pending[i].err
+		inventory.blockDeniedFile(f.source.ref, fileErr)
+		if fileErr == nil {
 			finishCtx = admission
 		}
-		fileErr := pending[i].err
 		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
