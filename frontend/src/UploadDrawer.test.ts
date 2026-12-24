@@ -471,8 +471,8 @@ it("starts nothing new while a stopped upload is closing", async () => {
   vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
   vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
   const channel: upload.UploadTransport = {
-    uploadFile: vi.fn(
-      async (_parentID: number, _file: File, _hash: string, active: AbortSignal, onprogress) => {
+    uploadFile: vi.fn<upload.UploadTransport["uploadFile"]>(
+      async (_parentID, _file, _hash, active, onprogress) => {
         onprogress({ processed: 0, total: 1 });
         return await new Promise<never>((_resolve, reject) =>
           active.addEventListener("abort", () =>
