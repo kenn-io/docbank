@@ -398,7 +398,8 @@ func TestCacheRecordListsEachDateChoiceOnce(t *testing.T) {
 	members[1].Identity.NodeID = 2
 	members[1].Identity.VersionID = "20000000-0000-4000-8000-000000000002"
 	for i := range members {
-		members[i].RecordID = members[0].Identity.VersionID
+		// The main file sorts after the other, and each file has its own import time.
+		members[i].RecordID = members[1].Identity.VersionID
 		members[i].FamilyID = members[0].Identity.VersionID
 		add := func(id, role, class, raw, value, rendition string) {
 			members[i].Candidates = append(members[i].Candidates, report.DateCandidate{
@@ -434,7 +435,7 @@ func TestCacheRecordListsEachDateChoiceOnce(t *testing.T) {
 	}
 	first, err := cache.Create(t.Context(), "owner", svc, testRequest())
 	require.NoError(t, err)
-	require.Equal(t, []string{"first-0", "second-0", "imported-0", "imported-1"}, listed(first.ID))
+	require.Equal(t, []string{"first-0", "second-0", "imported-1"}, listed(first.ID))
 
 	// A reviewed duplicate stays listed, so the choice still names a listed date.
 	chosen := members[1].Candidates[1]
@@ -442,5 +443,12 @@ func TestCacheRecordListsEachDateChoiceOnce(t *testing.T) {
 		Document: chosen.Document, CandidateID: chosen.ID, EvidenceSHA256: chosen.Locator.EvidenceSHA256,
 		Reason: "Reviewed source", Action: "select"}})
 	require.NoError(t, err)
-	require.Equal(t, []string{"first-0", "second-1", "imported-0", "imported-1"}, listed(revised.ID))
+	require.Equal(t, []string{"first-0", "second-1", "imported-1"}, listed(revised.ID))
+
+	chosen = members[0].Candidates[2]
+	revised, err = cache.Revise(t.Context(), "owner", first.ID, svc, []report.DateChoice{{
+		Document: chosen.Document, CandidateID: chosen.ID, EvidenceSHA256: chosen.Locator.EvidenceSHA256,
+		Reason: "Reviewed source", Action: "select"}})
+	require.NoError(t, err)
+	require.Equal(t, []string{"first-0", "second-0", "imported-0"}, listed(revised.ID))
 }

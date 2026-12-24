@@ -659,29 +659,40 @@ func dateReviewRow(entry *cacheEntry, files []int, choices map[report.Identity]*
 		}
 		item.Candidates = append(item.Candidates, members[file].Candidates...)
 	}
-	item.Candidates = distinctDateCandidates(item.Candidates, item.Selection.CandidateID)
+	item.Candidates = distinctDateCandidates(item.Candidates, item.Selection.CandidateID, members[files[0]].RecordID)
 	return item
 }
 
 // The review screen shows these characters without their Markdown escapes.
 var markdownDateEscapes = strings.NewReplacer(`\-`, "-", `\/`, "/", `\,`, ",")
 
-// distinctDateCandidates lists once the dates that look alike to a reviewer and
-// give the same result, keeping the selected one.
-func distinctDateCandidates(candidates []report.DateCandidate, selected string) []report.DateCandidate {
-	type choice struct{ role, source, rejection, shown, value, precision, timezone string }
-	listed := make(map[choice]int, len(candidates))
+type dateCandidateKey struct{ role, source, rejection, shown, value, precision, timezone string }
+
+// reviewKey matches dates that look alike to a reviewer and give the same
+// result. A record was imported once, though each of its files has its own time.
+func reviewKey(c report.DateCandidate) dateCandidateKey {
+	if c.SourceClass == "vault_addition" {
+		return dateCandidateKey{role: c.Role, source: c.SourceClass}
+	}
+	shown := c.Raw
+	if c.SourceClass == "content" && c.Locator.RenditionID != "" {
+		shown = markdownDateEscapes.Replace(shown)
+	}
+	return dateCandidateKey{c.Role, c.SourceClass, c.Rejection, shown, c.Value, c.Precision, c.Timezone}
+}
+
+// distinctDateCandidates lists each date choice once, keeping the selected one,
+// and otherwise the main file's import time.
+func distinctDateCandidates(candidates []report.DateCandidate, selected, main string) []report.DateCandidate {
+	listed := make(map[dateCandidateKey]int, len(candidates))
 	result := make([]report.DateCandidate, 0, len(candidates))
 	for _, c := range candidates {
-		shown := c.Raw
-		if c.SourceClass == "content" && c.Locator.RenditionID != "" {
-			shown = markdownDateEscapes.Replace(shown)
-		}
-		key := choice{c.Role, c.SourceClass, c.Rejection, shown, c.Value, c.Precision, c.Timezone}
+		key := reviewKey(c)
+		mainImport := c.SourceClass == "vault_addition" && c.Document.VersionID == main
 		if at, found := listed[key]; !found {
 			listed[key] = len(result)
 			result = append(result, c)
-		} else if c.ID == selected {
+		} else if c.ID == selected || mainImport && result[at].ID != selected {
 			result[at] = c
 		}
 	}
