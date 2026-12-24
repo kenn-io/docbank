@@ -105,7 +105,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 	case encoding == "", encoding == "br" && ext == ".br", encoding == "zstd" && ext == ".zst":
 	case encoding == "gzip" || encoding == "x-gzip":
 		if ext != ".gz" && ext != ".tgz" && ext != ".svgz" {
-			reader, err := gzip.NewReader(resp.Body)
+			reader, err := gzip.NewReader(http.MaxBytesReader(nil, resp.Body, maxBytes))
 			if err != nil {
 				return nil, fmt.Errorf("downloading: server marked the response as gzip, but it could not be decompressed: %w", err)
 			}

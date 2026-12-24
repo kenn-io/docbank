@@ -253,6 +253,10 @@ func TestFetchURLContentEncoding(t *testing.T) {
 	compressed := buf.Bytes()
 	limit := int64(len(plain))
 	require.Less(t, int64(len(compressed)), limit)
+	var empty bytes.Buffer
+	writer.Reset(&empty)
+	require.NoError(t, writer.Close())
+	emptyMember := empty.Bytes()
 
 	for _, tc := range []struct {
 		name, filename string
@@ -271,6 +275,7 @@ func TestFetchURLContentEncoding(t *testing.T) {
 		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
 		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "could not be decompressed"},
 		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
+		{"compressed size", "data.csv", []string{"gzip"}, bytes.Repeat(emptyMember, 2), int64(len(emptyMember)), nil, "request body too large"},
 		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
 		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},
 		{"bad header", "data.csv", []string{"gzip"}, plain, limit, nil, "downloading:"},
