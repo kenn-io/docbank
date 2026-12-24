@@ -304,8 +304,6 @@ func RecordIndexes(members []Member) ([]int, error) {
 				return nil, errors.New("missing report record representative")
 			}
 			reps[i] = rep
-		} else if m.RequiredText {
-			return nil, errors.New("required text lacks a report record")
 		}
 	}
 	return reps, nil

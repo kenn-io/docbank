@@ -622,8 +622,8 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 	return result, nil
 }
 
-// dateReviewRows lists the member indexes behind each review row, main file
-// first. Selected documents review each file alone.
+// dateReviewRows lists the member indexes behind each review row. Selected
+// documents review each file alone.
 func dateReviewRows(frame report.Frame) ([][]int, error) {
 	reps, err := report.RecordIndexes(frame.Members)
 	if err != nil {
@@ -634,11 +634,7 @@ func dateReviewRows(frame report.Frame) ([][]int, error) {
 		if frame.Request.SelectedDocuments != nil {
 			rep = i
 		}
-		if rep == i {
-			rows[i] = slices.Insert(rows[i], 0, i)
-		} else {
-			rows[rep] = append(rows[rep], i)
-		}
+		rows[rep] = append(rows[rep], i)
 	}
 	return slices.DeleteFunc(rows, func(files []int) bool { return len(files) == 0 }), nil
 }

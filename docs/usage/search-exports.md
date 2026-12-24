@@ -315,8 +315,8 @@ another contains beta. A file edited after import counts separately.
 With **Selected documents**, each file you pick counts separately.
 
 Email attachments and parent links in a production's load file form families.
-Selected files from the same record also belong to one family. A family label
-alone doesn't link records. A record without links counts as its own family.
+Selected files from the same record also belong to one family. A record without
+links counts as its own family.
 Family expansion stays within your selected source scope and each row's date
 range. If all files of a linked parent or attachment are trashed or replaced,
 the surviving family has incomplete coverage.
