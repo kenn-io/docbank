@@ -57,6 +57,9 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 		Scan(&s.rootID, &s.vaultID, &s.primaryStoreID, &s.postgresPrimaryBound); err != nil {
 		return nil, fmt.Errorf("reading postgres vault roots: %w", err)
 	}
+	if err := s.refreshPhotoDisplays(ctx); err != nil {
+		return nil, err
+	}
 	return s, nil
 }
 

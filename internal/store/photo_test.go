@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"go.kenn.io/docbank/internal/pgstoretest"
 )
 
 func authoredPair(t *testing.T, s *Store) PhotoAsset {
@@ -772,4 +774,85 @@ func TestPhotoMetadataSourceProvenanceRoundTrip(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestPhotoPreviewDisplayPreference(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	asset := importDisplayPhoto(t, s, "capture", ".CR3", ".jpg")
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("raw")})
+	asset = mustAsset(t, s, asset.ID)
+	require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *asset.DisplayFileID)
+	raw := fileByRole(asset.Files, PhotoRoleRAW)
+	asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &raw.ID)
+	require.Equal(t, raw.ID, *asset.DisplayFileID)
+	mixed := importDisplayPhoto(t, s, "mixed", ".CR3", ".jpg")
+	dng := importDisplayPhoto(t, s, "second", ".DNG")
+	mustDetach(t, s, dng.ID, dng.Revision, dng.Files[0].ID, PhotoDetachOptions{})
+	mixed = mustAttach(t, s, mixed.ID, mixed.Revision, dng.Files[0].NodeID, PhotoRoleRAW, nil)
+	node, err := s.NodeByID(t.Context(), fileByID(mixed.Files, *mixed.DisplayFileID).NodeID)
+	require.NoError(t, err)
+	require.Equal(t, "image/x-adobe-dng", node.MimeType)
+}
+
+func TestPhotoPreviewDisplayReopen(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			open := func() (*Store, error) {
+				return OpenWithOptions(ctx, path, OpenOptions{DeferBackgroundMaintenance: true})
+			}
+			if backend == "postgres" {
+				_, cfg, login := pgstoretest.NewDatabase(t)
+				open = func() (*Store, error) { return OpenPostgres(ctx, login, cfg, filepath.Dir(path)) }
+			}
+			s, err := open()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := importDisplayPhoto(t, s, "auto", ".CR3", ".jpg")
+			picked := importDisplayPhoto(t, s, "picked", ".CR3", ".jpg")
+			raw := fileByRole(picked.Files, PhotoRoleRAW)
+			picked = mustSetDisplay(t, s, picked.ID, picked.Revision, &raw.ID)
+			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(asset.Files, PhotoRoleRAW).ID, asset.ID)
+			require.NoError(t, err)
+			require.NoError(t, s.Close())
+			reopened, err := open()
+			require.NoError(t, err)
+			s = reopened
+			got := mustAsset(t, s, asset.ID)
+			require.Equal(t, asset.Revision, got.Revision)
+			require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *got.DisplayFileID)
+			require.Equal(t, raw.ID, *mustAsset(t, s, picked.ID).DisplayFileID)
+		})
+	}
+}
+
+func TestPhotoPreviewDisplayRestore(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	asset := importDisplayPhoto(t, s, "capture", ".CR3", ".jpg")
+	var data bytes.Buffer
+	require.NoError(t, s.ExportMetadata(t.Context(), &data))
+	raw := fileByRole(asset.Files, PhotoRoleRAW)
+	old := strings.Replace(data.String(), `"display_file_id":"`+*asset.DisplayFileID+`"`, `"display_file_id":"`+raw.ID+`"`, 1)
+	require.NotEqual(t, data.String(), old)
+	target := newTestStore(t)
+	require.NoError(t, target.ImportMetadata(t.Context(), strings.NewReader(old)))
+	require.Equal(t, asset.DisplayFileID, mustAsset(t, target, asset.ID).DisplayFileID)
+}
+
+func TestPhotoPreviewDisplayVersion(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	asset := importDisplayPhoto(t, s, "capture", ".ARW", ".jpg")
+	raw := fileByRole(asset.Files, PhotoRoleRAW)
+	n, err := s.NodeByID(t.Context(), raw.NodeID)
+	require.NoError(t, err)
+	updated, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("cr3"), 4, "image/x-canon-cr3")
+	require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+	_, _, _, err = s.RevertContent(t.Context(), n.ID, updated.Revision, n.CurrentVersionID)
+	require.NoError(t, err)
+	require.Equal(t, raw.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
 }

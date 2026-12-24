@@ -46,6 +46,7 @@ const (
 
 // PhotoSource describes the stable policy for one source filename.
 type PhotoSource struct {
+	NoPreview bool
 	Kind      PhotoSourceKind
 	MediaType string
 	Role      string
@@ -58,15 +59,15 @@ var photoSourceExtensions = map[string]PhotoSource{
 	".dng":  {Kind: PhotoSourceRAW, MediaType: "image/x-adobe-dng", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
 	".cr2":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
 	".nef":  {Kind: PhotoSourceRAW, MediaType: "image/x-nikon-nef", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".cr3":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr3", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".orf":  {Kind: PhotoSourceRAW, MediaType: "image/x-olympus-orf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".rw2":  {Kind: PhotoSourceRAW, MediaType: "image/x-panasonic-rw2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".cr3":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr3", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
+	".orf":  {Kind: PhotoSourceRAW, MediaType: "image/x-olympus-orf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
+	".rw2":  {Kind: PhotoSourceRAW, MediaType: "image/x-panasonic-rw2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
 	".jpg":  {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".jpeg": {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".png":  {Kind: PhotoSourceImage, MediaType: "image/png", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".gif":  {Kind: PhotoSourceImage, MediaType: "image/gif", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".webp": {Kind: PhotoSourceImage, MediaType: "image/webp", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".heic": {Kind: PhotoSourceImage, MediaType: "image/heic", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".heic": {Kind: PhotoSourceImage, MediaType: "image/heic", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto, NoPreview: true},
 	".mp4":  {Kind: PhotoSourceVideo, MediaType: "video/mp4", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
 	".mov":  {Kind: PhotoSourceVideo, MediaType: "video/quicktime", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
 	".m4v":  {Kind: PhotoSourceVideo, MediaType: "video/x-m4v", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
@@ -104,6 +105,7 @@ type PhotoNodeFacts struct {
 
 // PhotoFile is one role-bearing reference to an ordinary Docbank file node.
 type PhotoFile struct {
+	noPreview bool
 	flagOwner string
 	Confirmed PhotoAuthoredFields `json:"confirmed_fields"`
 	Revision  int64               `json:"revision"`
@@ -273,6 +275,16 @@ func validatePhotoRoleForAsset(kind, role string) error {
 	return nil
 }
 
+func photoHasNoPreview(mediaType string) bool {
+	normalized := query.NormalizeMediaType(mediaType)
+	for _, source := range photoSourceExtensions {
+		if source.NoPreview && source.MediaType == normalized {
+			return true
+		}
+	}
+	return false
+}
+
 func selectPhotoDisplay(files []PhotoFile, preference *string, override *string) photoDisplayChoice {
 	if override != nil {
 		for _, file := range files {
@@ -290,28 +302,37 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
-	for _, role := range roles {
-		var best *PhotoFile
-		for index := range files {
-			file := &files[index]
-			if file.Role != role {
-				continue
+	preferPreview := roles[0] == PhotoRoleRAW && slices.ContainsFunc(files, func(f PhotoFile) bool {
+		return f.Role == PhotoRoleRAW && f.noPreview
+	})
+	for {
+		for _, role := range roles {
+			var best *PhotoFile
+			for index := range files {
+				file := &files[index]
+				if file.Role != role || preferPreview && file.noPreview {
+					continue
+				}
+				if best == nil || file.ID < best.ID {
+					best = file
+				}
 			}
-			if best == nil || file.ID < best.ID {
-				best = file
+			if best != nil {
+				id := best.ID
+				return photoDisplayChoice{FileID: &id, Source: source}
 			}
 		}
-		if best != nil {
-			id := best.ID
-			return photoDisplayChoice{FileID: &id, Source: source}
+		if !preferPreview {
+			return photoDisplayChoice{Source: PhotoDisplayNone}
 		}
+		// No supported member: keep the original role and file ID ordering.
+		preferPreview = false
 	}
-	return photoDisplayChoice{Source: PhotoDisplayNone}
 }
 
 // validatePhotoGraph checks every asset. Import and settings fan-out use it;
 // single-asset mutations use validatePhotoAssetGraph.
-func validatePhotoGraph(ctx context.Context, q metadataQuerier) error {
+func validatePhotoGraph(ctx context.Context, q metadataQuerier, version int) error {
 	var invalid int
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_files f LEFT JOIN nodes n ON n.id=f.node_id WHERE f.asset_id IS NULL AND (f.sidecar_of_file_id IS NOT NULL OR n.kind IS DISTINCT FROM 'file' OR n.current_version_id IS NULL)`).Scan(&invalid); err != nil {
 		return err
@@ -319,14 +340,14 @@ func validatePhotoGraph(ctx context.Context, q metadataQuerier) error {
 	if invalid != 0 {
 		return ErrInvalidPhotoAsset
 	}
-	return validatePhotoGraphWhere(ctx, q, "")
+	return validatePhotoGraphWhere(ctx, q, version, "")
 }
 
 func validatePhotoAssetGraph(ctx context.Context, q metadataQuerier, assetID string) error {
-	return validatePhotoGraphWhere(ctx, q, "WHERE a.asset_id=$1", assetID)
+	return validatePhotoGraphWhere(ctx, q, currentStorageSchemaVersion, "WHERE a.asset_id=$1", assetID)
 }
 
-func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where string, args ...any) error {
+func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int, where string, args ...any) error {
 	rows, err := q.QueryContext(ctx, `
 		SELECT a.asset_id, a.kind, a.revision, a.display_file_id,
 		       a.display_override_file_id, f.file_id, f.asset_id, f.node_id,
@@ -390,7 +411,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where strin
 		if err := validatePhotoRoleForAsset(kind, role); err != nil {
 			return fmt.Errorf("member %s: %w", fileID, err)
 		}
-		file := PhotoFile{ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
+		file := PhotoFile{noPreview: photoHasNoPreview(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
 		if sidecar.Valid {
 			if validateUUIDv4(sidecar.String) != nil {
 				return fmt.Errorf("%w: malformed sidecar pointer %s", ErrInvalidPhotoAsset, fileID)
@@ -421,7 +442,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where strin
 			return fmt.Errorf("%w: asset %s", ErrInvalidPhotoAsset, assetID)
 		}
 		choice := selectPhotoDisplay(entry.files, preference, entry.asset.DisplayOverrideFileID)
-		if !equalPhotoOptional(entry.asset.DisplayFileID, choice.FileID) {
+		if version >= currentStorageSchemaVersion && !equalPhotoOptional(entry.asset.DisplayFileID, choice.FileID) {
 			return fmt.Errorf("%w: asset %s has a stale display pointer", ErrInvalidPhotoAsset, assetID)
 		}
 		if err := validatePhotoAssetPointers(entry.asset, entry.files); err != nil {
