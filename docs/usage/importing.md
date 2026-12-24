@@ -38,8 +38,10 @@ In the web app, retry by choosing the same file again, then **Upload and
 preview**.
 
 Importing a mailbox again adds another copy of every message and attachment.
-Docbank checks for a completed import of the same file, with the same dialect,
-into the same folder:
+Docbank checks for an earlier import of the same file, with the same dialect,
+into the same folder, that added at least one message and is `complete` or
+`partial`. A `partial` import rejected some messages or stopped before scanning
+the whole file.
 
 - On the command line, `mailbox import` stops before uploading and names the
   earlier job. To import another copy, pass a new `--job-id`. If you repeat the
@@ -48,10 +50,13 @@ into the same folder:
 - In the web app, Docbank asks when you select **Import messages**. Select
   **Import again** to add another copy, or **Cancel** to add nothing.
 
-An import that has not finished, or that rejected any messages, does not count
-as completed. Docbank starts a new import of that file without stopping or
-asking, and messages the earlier import already added appear twice. To finish a
-stopped import instead, resume or continue its job.
+If an import stopped at the segment limit, finish it with `mailbox continue
+<id>`, or **Continue import** in the web app, instead of importing the file
+again.
+
+Docbank does not check queued, running, failed, or canceled imports. It starts a
+new import of that file without stopping or asking, and any messages the earlier
+import added appear twice. To finish a failed or canceled import, resume its job.
 
 You can have two unfinished uploads at a time. Docbank refuses a third and names
 the two in the error. To make room, finish one by importing its file with that

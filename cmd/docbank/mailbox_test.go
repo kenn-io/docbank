@@ -221,6 +221,20 @@ func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	require.NoError(t, run("import", source, "--id", "first"))
 	require.NoError(t, run("import", source, "--id", "other", "--dest", "/other"))
 	require.NoError(t, run("watch", "other"))
+
+	// The empty second message is rejected, which leaves the import partial.
+	rejecting := writeSourceFile(t, "rejecting.mbox", "From a@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n\nFrom b@example.test Sat Sep 12 10:00:01 2026\n")
+	require.NoError(t, run("import", rejecting, "--id", "rejecting"))
+	require.NoError(t, run("watch", "rejecting"))
+	var status bytes.Buffer
+	cmd := newMailboxCommand()
+	cmd.SetOut(&status)
+	cmd.SetArgs([]string{"status", "rejecting"})
+	require.NoError(t, cmd.ExecuteContext(t.Context()))
+	require.Contains(t, status.String(), `"partial"`)
+	require.ErrorContains(t, run("import", rejecting, "--id", "rejecting-again"), "--job-id")
+
+	// Another dialect and a new job ID import again; both jobs stay queued.
 	require.NoError(t, run("import", source, "--dialect", "mboxo"))
 	require.NoError(t, run("import", source, "--job-id", "second"))
 }

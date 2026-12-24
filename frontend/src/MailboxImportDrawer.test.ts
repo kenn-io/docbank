@@ -167,9 +167,20 @@ it("asks before importing a completed mailbox again, including one on a later pa
   await fireEvent.click(await screen.findByRole("button", { name: "Import again" }));
   await vi.waitFor(() => expect(requests).toHaveLength(1));
 });
+it("asks after an import that rejected some messages", async () => {
+  const requests = await previewMailbox(1, [], () => [
+    { ...completed, state: "partial", rejected: 1 },
+  ]);
+  await startImport();
+  await screen.findByRole("button", { name: "Import again" });
+  expect(requests).toHaveLength(0);
+});
 it.each([
-  ["an interrupted", { state: "partial" }],
+  ["a queued", { state: "queued" }],
+  ["a running", { state: "running" }],
   ["a failed", { state: "failed" }],
+  ["a canceled", { state: "canceled" }],
+  ["an empty-handed partial", { state: "partial", imported: 0 }],
   ["another file's", { container_sha256: "c".repeat(64) }],
   ["another format's", { settings: { ...job.settings, dialect: "mboxo" } }],
   ["another folder's", { settings: { ...job.settings, destination_id: 2 } }],

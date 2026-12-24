@@ -208,8 +208,8 @@
       controller = null;
     }
   }
-  // The completed import that starting this one would copy again, if any.
-  async function completedImport(sha256: string): Promise<MailboxJob | undefined> {
+  // An earlier import whose messages starting this one would copy again, if any.
+  async function earlierImport(sha256: string): Promise<MailboxJob | undefined> {
     for (let after = ""; ;) {
       const items = await mailboxJSON<MailboxJob[]>(
         session,
@@ -221,7 +221,9 @@
       if (items.some((item) => item.id === jobID)) return;
       const match = items.find(
         (item) =>
-          item.state === "complete" &&
+          // "partial" stopped or rejected messages after adding the others.
+          (item.state === "complete" || item.state === "partial") &&
+          item.imported > 0 &&
           item.container_sha256 === sha256 &&
           item.settings.dialect === dialect &&
           item.settings.destination_id === directory.id,
@@ -235,14 +237,14 @@
     busy = true;
     error = "";
     try {
-      const earlier = await completedImport(container.sha256);
+      const earlier = await earlierImport(container.sha256);
       if (earlier) {
         // Nothing is running while the question is open.
         busy = false;
         const again = await confirmation?.confirm(
           "Import this mailbox again?",
           "Import again",
-          `This mailbox was already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds another copy of every message and attachment.`,
+          `Messages from this mailbox were already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds another copy of those messages and their attachments.`,
         );
         if (!again) return;
         busy = true;

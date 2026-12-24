@@ -238,7 +238,7 @@ func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source i
 
 func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash, dialect string, destinationID int64) error {
 	const limit = 20
-	var completed string
+	var earlier string
 	for after := ""; ; {
 		jobs, err := c.MailboxJobs(ctx, after, limit)
 		if err != nil {
@@ -249,13 +249,14 @@ func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash,
 			if job.ID == id {
 				return nil
 			}
-			if job.State == "complete" && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
-				completed = job.ID
+			// "partial" stopped or rejected messages after adding the others.
+			if (job.State == "complete" || job.State == "partial") && job.Imported > 0 && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
+				earlier = job.ID
 			}
 		}
-		if len(jobs) < limit || (completed != "" && id == "") {
-			if completed != "" {
-				return fmt.Errorf("mailbox was already imported into the --dest folder by job %s; pass a new --job-id to import another copy", completed)
+		if len(jobs) < limit || (earlier != "" && id == "") {
+			if earlier != "" {
+				return fmt.Errorf("job %s already imported messages from this mailbox into the --dest folder; pass a new --job-id to import another copy", earlier)
 			}
 			return nil
 		}
