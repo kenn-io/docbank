@@ -27,8 +27,6 @@ func TestListedTextRendition(t *testing.T) {
 			require.NoError(t, err)
 			_, err = worker.ScanOnce(t.Context())
 			require.NoError(t, err)
-			_, err = f.catalog.MigrateLegacyPlainText(t.Context())
-			require.NoError(t, err)
 
 			page := exportCall(t, server, "list_documents", map[string]any{"path_prefix": "/" + tc.name})
 			items := mustSliceValue(t, page["items"])

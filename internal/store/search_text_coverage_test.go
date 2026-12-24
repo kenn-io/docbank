@@ -137,8 +137,12 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 				collectionCoveragePublish(t, s, pdfs[0], profile, "complete")
 			}
 			text := mustFile(t, s, s.RootID(), "notes.txt", testSHA256([]byte("notes")), 5, "text/plain")
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: text.BlobHash,
-				Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "lease renewal"}))
+			if tc.active {
+				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: text.BlobHash,
+					Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "lease renewal"}))
+			} else {
+				seedCachedPlainText(t, s, text.BlobHash, "lease renewal")
+			}
 			mustFile(t, s, s.RootID(), "copy.txt", text.BlobHash, 5, "text/plain")
 			got, err := s.SearchTextCoverage(t.Context(), SearchOptions{MIMEType: "text/plain"}, "", "", nil, nil, nil)
 			require.NoError(t, err)

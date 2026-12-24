@@ -819,10 +819,7 @@ func TestPurgeUnmigratedLegacyExtractionScopesSharedBlobByVersion(t *testing.T) 
 	hash := fakeHash("1c")
 	first := mustFile(t, s, s.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
 	second := mustFile(t, s, s.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, hash, text)
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
@@ -857,10 +854,7 @@ func TestPurgeHistoricalLegacyExtractionRemovesCacheWithoutCurrentConsumers(t *t
 	const text = "historical orphan sensitive derivative"
 	hash := fakeHash("1d")
 	node := mustFile(t, s, s.RootID(), "historical.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, hash, text)
 	mustReplace(t, s, node.ID, node.Revision, fakeHash("1e"), 12, "text/plain")
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
@@ -881,10 +875,7 @@ func TestLegacyCacheRemainsUntilHistoricalAndCurrentSharedBlobScopesArePurged(t 
 	historicalVersion := node.CurrentVersionID
 	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("21"), 12, "text/plain")
 	node, _ = mustReplace(t, s, node.ID, node.Revision, hash, int64(len(text)), "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: hash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, hash, text)
 
 	report, err := s.PurgeDerivatives(ctx, PurgeRequest{
 		ContentVersionIDs: []string{node.CurrentVersionID},
