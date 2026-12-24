@@ -825,7 +825,11 @@ func backupRepoPath(ctx context.Context, d Deps, requested string) (string, erro
 		return "", NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("backup repository %q must be an absolute server path", repo))
 	}
-	return filepath.Clean(repo), nil
+	repo, err := home.AbsolutePath(repo)
+	if err != nil {
+		return "", NewError(http.StatusUnprocessableEntity, "backup_repository", err.Error())
+	}
+	return repo, nil
 }
 
 func backupSnapshot(manifest *backup.Manifest) (BackupSnapshot, error) {

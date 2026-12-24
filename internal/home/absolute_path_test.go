@@ -35,4 +35,7 @@ func TestAbsolutePathFollowsLinksBeforeParent(t *testing.T) {
 	}
 	_, err = AbsolutePath("dangling/../recovery")
 	require.ErrorIs(t, err, os.ErrNotExist)
+	require.NoError(t, os.WriteFile("file", nil, 0o600))
+	_, err = AbsolutePath("file/../recovery")
+	require.ErrorContains(t, err, "not a folder")
 }

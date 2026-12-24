@@ -831,12 +831,7 @@ func resolveWatches(c *Config) error {
 				watch.Name, watch.Source)
 		}
 		if watch.Source != "" {
-			abs, err := home.AbsolutePath(watch.Source)
-			if err != nil {
-				return fmt.Errorf("resolving [[watch]] %q source %q: %w",
-					watch.Name, watch.Source, err)
-			}
-			watch.Source = filepath.Clean(abs)
+			watch.Source = absoluteOrAsWritten(watch.Source)
 			if prior, exists := sources[watch.Source]; exists {
 				return fmt.Errorf("[[watch]] %q and %q use the same source %q",
 					prior, watch.Name, watch.Source)
@@ -872,12 +867,19 @@ func resolveBackupRepo(root string, backup *BackupConfig) error {
 	if !filepath.IsAbs(repo) {
 		repo = root + string(filepath.Separator) + repo
 	}
-	abs, err := home.AbsolutePath(repo)
-	if err != nil {
-		return fmt.Errorf("resolving [backup] repo %q: %w", backup.Repo, err)
-	}
-	backup.Repo = filepath.Clean(abs)
+	backup.Repo = absoluteOrAsWritten(repo)
 	return nil
+}
+
+// absoluteOrAsWritten keeps a path that can't be followed now, for example on a
+// drive that isn't connected, so that Docbank still starts. The watch or backup
+// that uses the path follows it again and reports the problem.
+func absoluteOrAsWritten(path string) string {
+	absolute, err := home.AbsolutePath(path)
+	if err != nil {
+		return path
+	}
+	return absolute
 }
 
 // Validate requires an explicit key for opt-in non-loopback binds. Plain HTTP

@@ -38,6 +38,9 @@ func AbsolutePath(path string) (string, error) {
 				if err != nil {
 					return "", fmt.Errorf("following %q before \"..\": %w", current, err)
 				}
+				if info, err := os.Stat(resolved); err != nil || !info.IsDir() {
+					return "", fmt.Errorf("following %q before \"..\": not a folder", current)
+				}
 				current = resolved
 			}
 			current = filepath.Dir(current)
