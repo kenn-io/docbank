@@ -112,9 +112,10 @@ type PhotoCaptureIdentity struct {
 	BodySerial     string
 }
 
-// Complete reports whether both capture time and camera identity are present.
+// Complete reports whether the capture time and the camera are known. A maker
+// alone does not tell two cameras apart.
 func (id PhotoCaptureIdentity) Complete() bool {
-	return id.CaptureSortKey != "" && (id.CameraMake != "" || id.CameraModel != "" || id.BodySerial != "")
+	return id.CaptureSortKey != "" && (id.CameraModel != "" || id.BodySerial != "")
 }
 
 func photoCaptureIdentityFromFields(fields PhotoTechnicalFields) PhotoCaptureIdentity {

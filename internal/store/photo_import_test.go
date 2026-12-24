@@ -644,6 +644,10 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		}
 	})
 
+	t.Run("maker_alone_is_not_a_camera", func(t *testing.T) {
+		assert.False(t, PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraMake: "canon"}.Complete())
+	})
+
 	t.Run("paired_raw_jpeg_xmp_reuse", func(t *testing.T) {
 		s := open(t)
 		ctx := t.Context()
@@ -712,6 +716,13 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		shot1Sidecar, err = s.NodeByID(ctx, shot1.Nodes[2].ID)
 		require.NoError(t, err)
 		assert.Equal(t, shot1XMP.BlobHash, shot1Sidecar.BlobHash)
+
+		// So does an edit that gives shot 2's XMP the same bytes as shot 1's.
+		equal, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(shot2RAW, shot2JPG, shot1XMP))
+		require.NoError(t, err)
+		assert.Nil(t, equal.Ambiguity)
+		assert.Equal(t, shot2.Nodes[2].ID, equal.Nodes[2].ID)
+		assert.Equal(t, shot1XMP.BlobHash, equal.Nodes[2].BlobHash)
 	})
 
 	t.Run("multi_photo_group_keeps_sidecar", func(t *testing.T) {

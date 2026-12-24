@@ -370,7 +370,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 	source := photoImportSourcePath(member.OriginalPath)
 	found, takeover, content, elsewhere := false, false, Node{}, Node{}
 	var fallbackNode Node
-	fallbackChanged, ambiguous := false, false
+	fallbackChanged, ambiguous, ownChanged := false, false, false
 	for rows.Next() {
 		var sourcePath, accepted, ownerAssetID string
 		row, err := scanNode(rows, &sourcePath, &accepted, &ownerAssetID)
@@ -381,6 +381,10 @@ func (s *Store) photoImportCurrentDuplicateTx(
 			continue
 		}
 		changed := row.BlobHash != member.BlobHash && accepted != member.BlobHash
+		if changed && !createOnly && groupAssets[ownerAssetID] && sourcePath != "" && photoImportSourcePath(sourcePath) == source {
+			// This photo's own sidecar changed, so equal bytes elsewhere don't matter.
+			ownChanged = true
+		}
 		if changed && (role != PhotoRoleSidecar || sourcePath != "" || !fallback || target == "") {
 			continue
 		}
@@ -418,7 +422,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		return Node{}, false, fmt.Errorf("reading duplicate photo members: %w", err)
 	}
 	_ = rows.Close()
-	if !found && elsewhere.ID != 0 {
+	if !found && elsewhere.ID != 0 && !ownChanged {
 		node, found = elsewhere, true
 	}
 	if !found && fallbackNode.ID != 0 && !ambiguous {
