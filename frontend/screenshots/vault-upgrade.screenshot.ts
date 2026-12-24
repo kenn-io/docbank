@@ -51,7 +51,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     response.end(body);
   };
   const upgrading = page.getByRole("heading", { name: "Upgrading your vault" });
-  const stopped = page.getByRole("heading", { name: "Can't reach Docbank" });
+  const stopped = page.getByRole("heading", { name: "Docbank stopped answering" });
   const signIn = page.getByRole("heading", { name: "Sign in" });
   const login = await serve(0, (_, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -67,41 +67,47 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await stop(server);
     await expect(stopped).toBeVisible();
     const advice = page.getByRole("paragraph").filter({ visible: true });
-    await expect(advice).toContainText(
-      "Docbank may have stopped during the upgrade, or the connection may be lost.",
-    );
+    await expect(advice).toContainText("The upgrade may have failed.");
     await expect(advice).toContainText("The daemon logs may say why.");
-    await expect(advice).toContainText("To try again, run docbank web on the computer it runs on");
+    await expect(advice).toContainText("run docbank web on the computer it runs on");
 
+    // A restarting container answers as an upgrade before it fails again.
     server = await serve(port, respond);
-    await expect(upgrading).toBeVisible();
-
-    // A reverse proxy answering for a stopped Docbank may also send Retry-After,
-    // and let the browser cache its 503.
-    headers = { "Retry-After": "120", "Cache-Control": "max-age=120" };
+    const answered = () => page.waitForResponse((r) => r.status() === 503);
+    for (let i = 0; i < 2; i++) await (await answered()).finished();
     await expect(stopped).toBeVisible();
-    headers = upgradingHeaders;
-    await expect(upgrading).toBeVisible();
+    await expect(upgrading).toBeHidden();
 
-    // No response headers: the page has to give up on the request itself.
-    hang = true;
-    await expect(stopped).toBeVisible({ timeout: 20_000 });
-    hang = false;
-    await expect(upgrading).toBeVisible();
-
+    // A later upgrade that finishes still opens the app.
     status = 200;
     headers = {};
     body = "<!doctype html><h1>Sign in</h1>";
     await expect(signIn).toBeVisible();
     expect(new URL(page.url()).hash).toBe("#view=trash");
 
-    // A sign-in proxy that refuses the check instead of redirecting it.
-    for (const refusal of [401, 403]) {
+    const showUpgrading = async () => {
       status = 503;
       headers = upgradingHeaders;
       body = upgradingPage;
       await page.reload();
       await expect(upgrading).toBeVisible();
+    };
+
+    // A reverse proxy answering for a stopped Docbank may also send Retry-After,
+    // and let the browser cache its 503.
+    await showUpgrading();
+    headers = { "Retry-After": "120", "Cache-Control": "max-age=120" };
+    await expect(stopped).toBeVisible();
+
+    // No response headers: the page has to give up on the request itself.
+    await showUpgrading();
+    hang = true;
+    await expect(stopped).toBeVisible({ timeout: 20_000 });
+    hang = false;
+
+    // A sign-in proxy that refuses the check instead of redirecting it.
+    for (const refusal of [401, 403]) {
+      await showUpgrading();
       status = refusal;
       headers = {};
       body = "<!doctype html><h1>Sign in</h1>";
@@ -109,11 +115,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     }
 
     // Another origin's sign-in page, as behind a login proxy.
-    status = 503;
-    headers = upgradingHeaders;
-    body = upgradingPage;
-    await page.reload();
-    await expect(upgrading).toBeVisible();
+    await showUpgrading();
     location = `http://127.0.0.1:${listenerPort(login)}`;
     await expect(signIn).toBeVisible();
   } finally {
