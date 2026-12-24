@@ -501,9 +501,10 @@ highlights, or return result counts. To execute a saved query, use the
 saved-query run endpoint.
 
 After permanent audit history is enabled anywhere in the vault, create, update,
-and delete return `409 audit_mutation_unsupported`, while listing and reading
-still work. Review [Permanent audited history](audited-history.md) before
-enabling it in a vault that needs editable saved definitions.
+and delete return `409 audit_mutation_unsupported`, and running a saved query
+through the API or exporting it is refused too. Listing and reading still work.
+Review [Permanent audited history](audited-history.md) before enabling it in a
+vault that needs to edit, run, or export saved definitions.
 
 ## Run an exact query over HTTP
 
