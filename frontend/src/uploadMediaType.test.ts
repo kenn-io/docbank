@@ -153,7 +153,9 @@ describe("detectUploadMediaType", () => {
     await expect(detectUploadMediaType(new File([data], "report.PDF"))).resolves.toBe(
       "application/pdf",
     );
-    await expect(detectUploadMediaType(new File([data], "notes.txt"))).resolves.toBe("text/plain");
+    await expect(detectUploadMediaType(new File(["see %PDF-1.7\n"], "notes.txt"))).resolves.toBe(
+      "text/plain",
+    );
   });
 
   it("sniffs a File without a browser type, including files larger than the sniff window", async () => {
