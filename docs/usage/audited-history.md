@@ -58,10 +58,12 @@ reachable permanently, so garbage collection cannot remove that content.
       can't reset it or open **Hidden** again.
     - **People:** create, rename, merge, split, or retire a person, draw, name,
       or remove a face, or mark a person in a photo.
-    - **Photo files:** exclude a photo from Photos, choose which of its files to
-      show, attach or detach a file, or create writable copies.
+    - **Photo files:** add an existing file to Photos, exclude a photo or add an
+      excluded one back, choose which of its files to show, attach or detach a
+      file, or create writable copies.
     - **Saved searches:** save, change, or delete a search, including a Smart
-      set, or freeze a Smart set's results. Existing ones still open and run.
+      set, or freeze a Smart set's results. Existing ones still open in the web
+      app, but API and agent requests to run or export them fail.
 
     You can still browse albums and people. Inside audited folders, you can
     still tag, rate, flag, label, caption, and rotate photos, pick frames from a
@@ -315,7 +317,6 @@ Scopes cannot overlap or nest, and there is no command to disable a scope or
 erase its protected history. Documents outside every scope can't be added,
 changed, moved or removed. Photos can't take new pictures anywhere in the
 vault, and albums, hidden photos, people, and saved searches can't be changed,
-including inside a scope. Existing saved searches still open and run. The
-vault-wide execution restrictions on
+including inside a scope. The vault-wide execution restrictions on
 `trash empty` and `versions prune` apply once audit records exist, including
 outside a selected scope.

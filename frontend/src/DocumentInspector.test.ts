@@ -72,13 +72,13 @@ it("opens folder protection from its actions and copies the command", async () =
   const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
   const warning = dialog.textContent?.replace(/\s+/g, " ");
   expect(warning).toContain(
-    "you can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault",
+    "Afterward, anywhere in the vault, even inside protected folders, Photos takes no new pictures and you can't create or change albums, hide or unhide photos, add or change people and face names, add files to Photos, exclude photos or add them back, attach or detach a photo's files, choose which one it shows, or make writable copies.",
   );
   expect(warning).toContain(
-    "You also can't exclude photos, attach or detach their files, choose which file a photo shows, or make writable copies.",
+    "The Hidden passcode can't be set, changed, removed, or reset. If you forget it, Hidden can never be opened again.",
   );
   expect(warning).toContain(
-    "Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing ones still open and run, but you can't freeze their results.",
+    "Saved searches, including Smart sets, can't be saved, changed, deleted, or frozen, or be run or exported through the API or by agents. Existing ones still open in the web app.",
   );
   await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");

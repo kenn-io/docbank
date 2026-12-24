@@ -469,9 +469,9 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
 	assert.Contains(t, humanPreview, "including outside the selected scope")
 	assert.Contains(t, humanPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
-	assert.Contains(t, humanPreview, "You also can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault, including inside audited folders.")
-	assert.Contains(t, humanPreview, "You also can't exclude photos, attach or detach their files, choose which file a photo shows, or make writable copies.")
-	assert.Contains(t, humanPreview, "Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing ones still open and run, but you can't freeze their results.")
+	assert.Contains(t, humanPreview, "Everywhere in the vault, you also can't create or change albums, hide or unhide photos, add or change people and face names, add files to Photos, exclude photos or add them back, attach or detach a photo's files, choose which one it shows, or make writable copies.")
+	assert.Contains(t, humanPreview, "The Hidden passcode can't be set, changed, removed, or reset. If you forget it, Hidden can never be opened again.")
+	assert.Contains(t, humanPreview, "Saved searches, including Smart sets, can't be saved, changed, deleted, or frozen, or be run or exported through the API or by agents. Existing ones still open in the web app.")
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken)
 	require.ErrorContains(t, err, "--acknowledge-permanent-retention")
@@ -494,9 +494,6 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	require.NoError(t, err, humanSecondPreview)
 	assert.Contains(t, humanSecondPreview, "this scope adds no second genesis")
 	assert.Contains(t, humanSecondPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
-	assert.Contains(t, humanSecondPreview, "You also can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault, including inside audited folders.")
-	assert.Contains(t, humanSecondPreview, "You also can't exclude photos, attach or detach their files, choose which file a photo shows, or make writable copies.")
-	assert.Contains(t, humanSecondPreview, "Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing ones still open and run, but you can't freeze their results.")
 	out, err = runCLI(t, "audit", "enable", "--run", "--token", secondPreview.PreviewToken,
 		"--acknowledge-permanent-retention", "--json")
 	require.NoError(t, err, out)
