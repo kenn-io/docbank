@@ -56,9 +56,6 @@ var (
 	// ErrRenditionUploadInvalid means the upload metadata can never be sent
 	// to a provider.
 	ErrRenditionUploadInvalid = errors.New("rendition upload is invalid")
-	// ErrRenditionTaskOverdue means a saved provider task stayed unfinished too
-	// long to keep resuming, so an operator must resolve it.
-	ErrRenditionTaskOverdue = errors.New("rendition provider task is overdue")
 )
 
 var errRenditionAuthorizationPolicyMismatch = fmt.Errorf(

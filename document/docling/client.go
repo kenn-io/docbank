@@ -8,7 +8,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"fmt"
 	"mime"
 	"net/http"
 	"slices"
@@ -39,11 +38,7 @@ const (
 	defaultMaxResponseBytes = int64(512 << 20)
 	defaultMaxDocumentBytes = int64(64 << 20)
 	maxTimeout              = 24 * time.Hour
-	// resumeLimit is how long after acceptance a saved task may stay unfinished.
-	// It equals the longest total_timeout, so a younger task may still be
-	// converting within one permitted wait.
-	resumeLimit     = maxTimeout
-	maxPollAttempts = 10_000
+	maxPollAttempts         = 10_000
 	// MaxResponseBytes is the largest response body accepted by Docling clients.
 	MaxResponseBytes = int64(512 << 20)
 	// MaxDocumentBytes is the largest document upload accepted by Docling clients.
@@ -173,7 +168,7 @@ func (client *Client) RenderResumable(ctx context.Context, upload document.Autho
 	return client.resume(ctx, upload, authorization, resume)
 }
 
-// resume collects a saved task's result, or gives up on an overdue one.
+// resume collects a saved task's result without another upload.
 func (client *Client) resume(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle) (document.RenditionResult, error) {
 	fingerprint, err := authorization.Fingerprint()
 	if err != nil {
@@ -183,25 +178,13 @@ func (client *Client) resume(ctx context.Context, upload document.AuthorizedUplo
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
+	bounded := client.boundResume(ctx, run, saved.accepted)
 	defer run.operation.Cancel()
-	task, result, err := client.finish(run, taskResponse{id: saved.id, status: "pending"})
+	task, result, err := bounded.finish(run, taskResponse{id: saved.id, status: "pending"})
 	if err != nil {
-		return document.RenditionResult{}, overdueError(ctx, saved.accepted, err)
+		return document.RenditionResult{}, err
 	}
 	return client.buildResult(run, task, result, 1, false)
-}
-
-// overdueError ends the wait for a task past resumeLimit that would otherwise be
-// resumed again. It runs after a poll, so a finished result is still collected.
-func overdueError(ctx context.Context, accepted time.Time, err error) error {
-	if ctx.Err() != nil || recordtime.Now().Sub(accepted) < resumeLimit {
-		return err
-	}
-	failure, classified := err.(*document.RenditionProviderError) //nolint:errorlint // only the top-level safe error decides retries
-	if classified && failure.Code() != document.RenditionErrorAmbiguousSubmission && !document.IsRenditionProviderErrorRetryable(err) {
-		return err
-	}
-	return provider.AmbiguousJob(fmt.Errorf("%w: %w", document.ErrRenditionTaskOverdue, err))
 }
 
 // PageRange selects inclusive, one-based PDF pages. Last must not exceed the

@@ -1833,6 +1833,7 @@ func TestClientResumesSavedTask(t *testing.T) {
 		_, err := fresh().RenderResumable(t.Context(), fixture.upload(), fixture.authorization, nil, func(h document.RenditionResumeHandle) error { handle = h; return stopped })
 		require.ErrorIs(t, err, stopped)
 		require.Zero(t, polls.Load())
+		time.Sleep(time.Hour) // overdue, but finished: one check still collects it
 		result, err := fresh().RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
 		require.NoError(t, err)
 		require.Len(t, result.Evidence.Units, 2)

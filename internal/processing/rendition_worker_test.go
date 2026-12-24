@@ -1363,6 +1363,7 @@ type resumableWorkerProvider struct {
 
 	resumes       []string
 	sourceUploads int
+	interrupt     context.CancelFunc // stops the daemon after the checkpoint
 }
 
 func (provider *resumableWorkerProvider) RenderResumable(
@@ -1380,6 +1381,10 @@ func (provider *resumableWorkerProvider) RenderResumable(
 		}
 	} else {
 		provider.resumes = append(provider.resumes, resume.Value)
+	}
+	if provider.interrupt != nil {
+		provider.interrupt()
+		return document.RenditionResult{}, ctx.Err()
 	}
 	return provider.Render(ctx, upload, authorization)
 }
@@ -1979,18 +1984,22 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	provider.descriptor.Fingerprint = ""
 	provider.descriptor = mustRenditionDescriptor(t, provider.descriptor)
 	job := fixture.queueRendition(t, provider.Descriptor())
-	now := time.Now().UTC()
-	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: resumableWorkerRuntime{provider: provider}, Clock: func() time.Time { return now }})
-	interrupted, err := document.NewRenditionProviderError(document.RenditionErrorAmbiguousSubmission, time.Nanosecond, errors.New("interrupted"))
-	require.NoError(t, err)
+	now := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		// Queued work keeps the timestamps assigned by the real fixture.
+		time.Sleep(time.Until(now))
+		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: resumableWorkerRuntime{provider: provider}})
 	forgotten, err := document.NewRenditionProviderError(document.RenditionErrorUnknownJob, 0, errors.New("task gone"))
 	require.NoError(t, err)
 	for attempt := 1; attempt <= store.RenditionProviderAttemptLimit; attempt++ {
 		if resume {
-			provider.renderErr = interrupted
-			require.True(t, mustRunRendition(t, worker))
+			stopped, stop := context.WithCancel(t.Context())
+			provider.interrupt = stop
+			_, err := worker.runOne(stopped)
+			require.ErrorIs(t, err, context.Canceled)
+			provider.interrupt = nil
 			require.Equal(t, attempt, provider.sourceUploads)
-			now = now.Add(time.Nanosecond)
+			time.Sleep(2 * time.Minute) // the stopped daemon's claim expires
 		}
 		provider.renderErr = forgotten
 		require.True(t, mustRunRendition(t, worker))
@@ -2001,6 +2010,7 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	}
 	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, store.RenditionFailureTerminal)
 	require.False(t, mustRunRendition(t, worker))
+	})
 }
 
 // doclingWorkerRuntime runs the real direct Docling client over the synthetic source.
@@ -2027,13 +2037,25 @@ func (roundTrip roundTripFunc) RoundTrip(request *http.Request) (*http.Response,
 	return roundTrip(request)
 }
 
-func TestRenditionWorkerStopsResumingUnfinishedDoclingTask(t *testing.T) {
+// A task that never finishes gets one bounded wait, then waits for an operator.
+func TestRenditionWorkerStopsWaitingForUnfinishedDoclingTask(t *testing.T) {
 	t.Parallel()
-	t.Run("still converting", func(t *testing.T) { testUnfinishedDoclingTask(t, http.StatusOK) })
-	t.Run("still failing", func(t *testing.T) { testUnfinishedDoclingTask(t, http.StatusServiceUnavailable) })
+	for name, profile := range map[string]docling.Profile{
+		"poll limit":    {MaxPollAttempts: 2},
+		"total timeout": {TotalTimeout: time.Minute, MaxPollAttempts: 10_000},
+		"upload window": {TotalTimeout: 24 * time.Hour, MaxPollAttempts: 10_000},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			t.Run("first run", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 0) })
+			t.Run("restart soon", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 4*time.Minute) })
+			t.Run("restart overdue", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, time.Hour) })
+		})
+	}
 }
 
-func testUnfinishedDoclingTask(t *testing.T, pollStatus int) {
+// away is how long the daemon stays stopped during the first wait; zero keeps it running.
+func testUnfinishedDoclingTask(t *testing.T, profile docling.Profile, away time.Duration) {
 	t.Helper()
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -2047,34 +2069,43 @@ func testUnfinishedDoclingTask(t *testing.T, pollStatus int) {
 	synctest.Test(t, func(t *testing.T) {
 		// Queued work keeps the timestamps assigned by the real fixture.
 		time.Sleep(time.Until(now))
-		var uploads int
-		client, err := docling.New(docling.Profile{
-			Origin: "http://127.0.0.1:5001", Descriptor: descriptor, MaxPollAttempts: 2,
-		}, nil, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			status := pollStatus
+		uploads, polls, restart := 0, 0, away > 0
+		var accepted time.Time
+		first, stop := context.WithCancel(t.Context())
+		defer stop()
+		profile.Origin, profile.Descriptor = "http://127.0.0.1:5001", descriptor
+		client, err := docling.New(profile, nil, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
 			if request.URL.Path == "/v1/convert/file/async" {
 				uploads++
-				status = http.StatusOK
+				accepted = time.Now()
 				_, err := io.Copy(io.Discard, request.Body)
 				if err := errors.Join(err, request.Body.Close()); err != nil {
 					return nil, err
 				}
+			} else if restart {
+				stop()
+			} else {
+				polls++
 			}
 			return &http.Response{
-				StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
 				Body: io.NopCloser(strings.NewReader(`{"task_id":"task-1","task_type":"convert","task_status":"started"}`)),
 			}, nil
 		})})
 		require.NoError(t, err)
 		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: doclingWorkerRuntime{client: client}})
-		accepted := time.Now()
-		for time.Since(accepted) < 23*time.Hour {
-			require.True(t, mustRunRendition(t, worker))
-			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobRetryWait, store.RenditionFailureTransient)
-			time.Sleep(time.Hour)
+		if restart {
+			_, err := worker.runOne(first)
+			require.ErrorIs(t, err, context.Canceled)
+			restart, polls = false, 0
+			time.Sleep(away)
 		}
-		time.Sleep(time.Hour)
 		require.True(t, mustRunRendition(t, worker))
+		// The bound counts from acceptance; an overdue task gets one more check.
+		assert.LessOrEqual(t, time.Since(accepted), max(10*time.Minute, away+2*time.Second))
+		if away == time.Hour {
+			assert.Equal(t, 1, polls)
+		}
 		assert.Equal(t, store.RenditionJobOperatorRequired, mustRenditionJob(t, fixture.catalog, job.ID).State)
 		assert.Equal(t, 1, uploads)
 	})

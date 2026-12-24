@@ -956,8 +956,10 @@ PDFs, or an image reader is reading a document or image, the daemon retries
 the job at startup if it has made fewer than three attempts. A retry may send
 the file or its pages again, so a hosted service may bill you again. After
 three attempts, you must resolve the interrupted job. A Docling job with a
-saved task handle resumes instead. If that task is still unfinished 24 hours after
-Docling accepted it, Docbank stops waiting and you must resolve the job. If
+saved task handle resumes instead, without sending the file again. Docbank waits
+for that task until `total_timeout` or 10 minutes, whichever is shorter, after
+Docling accepted it. If more time has already passed, it checks once for a
+finished result. If the task is still unfinished, you must resolve the job. If
 Docling no longer has the task, Docbank
 sends the file again only if it has made fewer than three attempts.
 
