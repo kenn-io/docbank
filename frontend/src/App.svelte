@@ -213,7 +213,11 @@
     selectedSourceFromSnapshot,
     type SelectedSource,
   } from "./selectedSource.js";
-  import { listSavedQueries, refreshDefinitionViews } from "./savedQueries.js";
+  import {
+    listSavedQueries,
+    refreshDefinitionViews,
+    subscribeSavedQueries,
+  } from "./savedQueries.js";
   import type { RenditionObservation } from "./renditionText.js";
   import {
     clearSelection,
@@ -2026,26 +2030,30 @@
 
   $effect(() => {
     const session = webSession;
-    const controller = new AbortController();
-    let current = true;
     inspectorHighlightSets = [];
-    if (!session || hostedRoute) return () => controller.abort();
-    void listSavedQueries(session, "highlight_set", 0, 1000)
-      .then((page) => {
-        if (!current) return;
+    if (!session || hostedRoute) return;
+    let generation = 0;
+    async function refresh(changed: string) {
+      if (changed !== session) return;
+      const request = ++generation;
+      try {
+        const page = await listSavedQueries(changed, "highlight_set", 0, 1000);
+        if (request !== generation) return;
         inspectorHighlightSets = page.items.flatMap((item) =>
           item.kind === "highlight_set"
             ? [{ id: item.id, name: item.name, terms: item.payload.terms }]
             : [],
         );
-      })
-      .catch((cause: unknown) => {
-        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+      } catch (cause) {
+        if (request !== generation) return;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-      });
+      }
+    }
+    void refresh(session);
+    const unsubscribe = subscribeSavedQueries(refresh);
     return () => {
-      current = false;
-      controller.abort();
+      generation++;
+      unsubscribe();
     };
   });
 

@@ -1727,7 +1727,7 @@ func checkRenditionPublicationPreservesLegacyText(t *testing.T, open func(*testi
 	versions := seedRenditionCatalogVersions(t, s)
 	legacyHash := testSHA256([]byte("before PDF"))
 	legacy := mustFile(t, s, s.RootID(), "before.txt", legacyHash, 10, "text/plain")
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: legacyHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "beforequartz"}))
+	seedCachedPlainText(t, s, legacyHash, "beforequartz")
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
 	job, waiter := queueRendition(t, s, request)

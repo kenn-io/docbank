@@ -178,10 +178,7 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	plainHash := testSHA256([]byte(text))
 	note, err := s.CreateFile(ctx, s.RootID(), "report.txt", plainHash, int64(len(text)), "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: plainHash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, plainHash, text)
 	migration, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, migration.LexicalGenerationID)

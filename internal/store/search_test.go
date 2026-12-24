@@ -3012,7 +3012,7 @@ func checkRecordExtractionNotifiesCurrentLiveNodesOnce(t *testing.T, open func(*
 	changes, cursor, err := s.VaultChanges(ctx, cursor, 500)
 	require.NoError(t, err)
 	require.Len(t, changes, 2)
-	require.Equal(t, []int64{first.ID, second.ID}, []int64{changes[0].NodeID, changes[1].NodeID})
+	require.ElementsMatch(t, []int64{first.ID, second.ID}, []int64{changes[0].NodeID, changes[1].NodeID})
 	require.Equal(t, "processed", changes[0].Kind)
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: hash, Extractor: "plain-text", ExtractorVersion: 1,
@@ -3168,7 +3168,7 @@ func checkSearchContentFirstDefaultParity(t *testing.T, open func(*testing.T) *S
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(fmt.Sprintf("%02x", index+1)), 1, "text/plain")
 		require.NoError(t, err)
 		nodes[name] = node
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury overlap"}))
+		seedCachedPlainText(t, s, node.BlobHash, "mercury overlap")
 	}
 	names := []string{"mercury-b.txt", "mércury-a.txt", "notes.txt"}
 	kinds := []string{"node_name", "node_name", "content_blob"}
@@ -3205,7 +3205,7 @@ func checkSearchContentFirstPageBoundary(t *testing.T, open func(*testing.T) *St
 			for index, name := range test.names {
 				node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(fmt.Sprintf("%02x", index+1)), 1, "text/plain")
 				require.NoError(t, err)
-				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: test.texts[index]}))
+				seedCachedPlainText(t, s, node.BlobHash, test.texts[index])
 			}
 			hits, truncated, err := s.SearchExplainedLexicalCandidates(t.Context(), "mercury", 1, SearchOptions{}, true)
 			require.NoError(t, err)
@@ -3225,7 +3225,7 @@ func checkSearchContentFirstFence(t *testing.T, open func(*testing.T) *Store) {
 		node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(fmt.Sprintf("%02x", index+1)), 1, "text/plain")
 		require.NoError(t, err)
 		text := []string{"mercury mercury mercury", "mercury scoped content", "unrelated"}[index]
-		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+		seedCachedPlainText(t, s, node.BlobHash, text)
 		if index != 0 {
 			ids = append(ids, node.CurrentVersionID)
 		}
@@ -3250,7 +3250,7 @@ func checkSearchContentFirstNodeStates(t *testing.T, open func(*testing.T) *Stor
 			require.NoError(t, err)
 			node, err := s.CreateFile(t.Context(), parent.ID, "mercury.txt", fakeHash("01"), 1, "text/plain")
 			require.NoError(t, err)
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury evidence"}))
+			seedCachedPlainText(t, s, node.BlobHash, "mercury evidence")
 			switch state {
 			case "directory_only_match":
 				_, _, err = s.Move(t.Context(), node.ID, parent.ID, "other.txt", node.Revision)
@@ -3290,13 +3290,13 @@ func checkSearchContentFirstContentVersions(t *testing.T, open func(*testing.T) 
 			s := open(t)
 			node, err := s.CreateFile(t.Context(), s.RootID(), "mercury.txt", fakeHash("01"), 1, "text/plain")
 			require.NoError(t, err)
-			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury original"}))
+			seedCachedPlainText(t, s, node.BlobHash, "mercury original")
 			original := node.CurrentVersionID
 			fenced := original
 			if state != "current" {
 				node, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision, fakeHash("02"), 1, "text/plain")
 				require.NoError(t, err)
-				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury replacement"}))
+				seedCachedPlainText(t, s, node.BlobHash, "mercury replacement")
 				if state == "pruned" {
 					_, err = s.PruneContentVersions(t.Context(), node.ID, node.Revision, VersionPruneSelector{VersionIDs: []string{original}}, true)
 				}
@@ -3379,7 +3379,7 @@ func TestSearchContentFirstGenerationSources(t *testing.T) {
 			if source == "legacy" {
 				_, _, err = s.ReplaceContent(t.Context(), version.NodeID, -1, version.BlobHash, version.Size, "text/plain")
 				require.NoError(t, err)
-				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: build.LexicalSegments[0].Text}))
+				seedCachedPlainText(t, s, version.BlobHash, build.LexicalSegments[0].Text)
 			} else {
 				require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 				attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}

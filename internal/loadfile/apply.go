@@ -27,14 +27,21 @@ func ApplyMapping(records []Record, mapping Mapping, profile Profile, reserve fu
 		recordDiagnosticStart := len(diagnostics)
 		singleValueTargets := make(map[string]bool)
 		rawByOrdinal := make(map[int]string, len(record.Fields))
+		hasID := false
 		for _, field := range record.Fields {
 			rawByOrdinal[field.Ordinal] = field.Raw
+			if strings.EqualFold(field.Column, "DOCID") || strings.EqualFold(field.Column, "BEGDOC") {
+				hasID = true
+			}
 		}
 		for fieldIndex := range record.Fields {
 			field := &record.Fields[fieldIndex]
 			column, ok := byOrdinal[field.Ordinal]
 			if len(mapping.Columns) == 0 {
 				canonical := conventionalField(field.Column)
+				if !hasID && strings.EqualFold(field.Column, "BEGBATES") {
+					canonical = "loadfile.document.id"
+				}
 				column, ok = MappingColumn{Canonical: &canonical}, canonical != ""
 			}
 			if !ok || column.Canonical == nil {
@@ -201,32 +208,40 @@ func appendMappedFile(record *Record, role, declared string) {
 	if declared == "" {
 		return
 	}
-	clean := strings.ReplaceAll(declared, `\`, "/")
-	record.Files = append(record.Files, FileRef{Role: role, RelPath: clean, Declared: declared, Status: "available"})
+	record.Files = append(record.Files, FileRef{Role: role, RelPath: declared, Declared: declared, Status: "available"})
 }
 
 // NormalizeFileReferences binds declared paths to the actual volume catalog.
 // Volume names are data, so callers must not infer them from a VOL prefix.
 func NormalizeFileReferences(records []Record, volumes []Volume) {
-	byName := make(map[string]bool, len(volumes))
+	byName := make(map[string]Volume, len(volumes))
 	for _, volume := range volumes {
-		byName[volume.Name] = true
+		byName[volume.Name] = volume
 	}
 	for recordIndex := range records {
 		record := &records[recordIndex]
-		for fileIndex := range record.Files {
-			ref := &record.Files[fileIndex]
-			clean := slashPath(ref.RelPath)
-			first, rest, found := strings.Cut(clean, "/")
-			if found && byName[first] {
-				ref.Volume, ref.RelPath = first, rest
-				continue
+		files := record.Files[:0]
+	refs:
+		for _, ref := range record.Files {
+			normalizeReference(&ref, volumes, byName)
+			for _, file := range files {
+				if file.Role == ref.Role && file.Volume == ref.Volume && file.RelPath == ref.RelPath {
+					continue refs
+				}
 			}
-			ref.RelPath = clean
-			if ref.Volume == "" && len(volumes) == 1 {
-				ref.Volume = volumes[0].Name
-			}
+			files = append(files, ref)
 		}
+		record.Files = files
+	}
+}
+
+func normalizeReference(ref *FileRef, volumes []Volume, byName map[string]Volume) {
+	ref.RelPath = slashPath(ref.RelPath)
+	first, rest, found := strings.Cut(ref.RelPath, "/")
+	if _, known := byName[first]; found && known {
+		ref.Volume, ref.RelPath = first, rest
+	} else if ref.Volume == "" && len(volumes) == 1 {
+		ref.Volume = volumes[0].Name
 	}
 }
 
@@ -236,9 +251,9 @@ func conventionalField(column string) string {
 		return "loadfile.document.id"
 	case "PARENT", "PARENTID":
 		return "loadfile.family.parent"
-	case "NATIVE", "NATIVEFILE", "NATIVEPATH":
+	case "NATIVE", "NATIVEFILE", "NATIVEPATH", "NATIVELINK", "NATIVE LINK":
 		return "loadfile.file.native"
-	case "TEXT", "TEXTPATH":
+	case "TEXT", "TEXTPATH", "TEXTLINK", "TEXT LINK":
 		return "loadfile.file.supplied_text"
 	}
 	return ""
