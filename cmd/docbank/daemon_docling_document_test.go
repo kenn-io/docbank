@@ -90,7 +90,7 @@ func doclingTestZIP(t *testing.T, entries []doclingTestZIPEntry) []byte {
 	var data bytes.Buffer
 	archive := zip.NewWriter(&data)
 	for _, entry := range entries {
-		method := uint16(zip.Deflate)
+		method := zip.Deflate
 		if entry.name == "mimetype" {
 			// ODF puts the uncompressed type first so ingest can sniff it on any host.
 			method = zip.Store
