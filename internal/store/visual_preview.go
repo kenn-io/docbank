@@ -8,7 +8,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
+
+	"go.kenn.io/kit/atomicfile"
 
 	"go.kenn.io/docbank/document"
 )
@@ -564,23 +568,45 @@ func photoPreviewGenerations(ctx context.Context, q metadataQuerier, versions []
 	return result, rows.Err()
 }
 
+const cr2RefreshFile = "cr2-preview-refresh"
+
 // RefreshCR2Previews drops results from the old picker, which found only
-// the camera's 160x120 thumbnail. Rotation can swap the two dimensions.
+// the camera's thumbnail or failed to find a preview. A restored vault
+// gets a new processing incarnation, so an old marker won't hide stale results.
 func (s *Store) RefreshCR2Previews(ctx context.Context) error {
+	incarnation, err := s.CurrentProcessingIncarnation(ctx)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.vaultDir, cr2RefreshFile)
+	marker, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("reading CR2 refresh marker: %w", err)
+	}
+	if string(marker) == incarnation.ID {
+		return nil
+	}
 	postgres := s.postgresSchema != ""
-	stale := `state='ready' AND output_width<=160 AND output_height<=160
+	stale := `(state<>'ready' OR (output_width<=160 AND output_height<=160))
 		AND content_version_id IN (SELECT v.version_id FROM content_versions v WHERE ` + mimeBaseSQL(postgres, "v.mime_type") + `='image/x-canon-cr2')`
 	versions := `SELECT content_version_id FROM visual_preview_generations WHERE ` + stale
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := invalidateVectorMembershipTx(ctx, tx, postgres, `SELECT vector_space_id FROM embedding_heads WHERE content_version_id IN (`+versions+`)`); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM photo_quality_signals WHERE content_version_id IN (`+versions+`)`); err != nil {
 			return fmt.Errorf("clearing CR2 thumbnail quality scores: %w", err)
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM photo_face_scans WHERE content_version_id IN (`+versions+`)`); err != nil {
+			return fmt.Errorf("clearing CR2 thumbnail face scans: %w", err)
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM visual_preview_generations WHERE `+stale); err != nil {
 			return fmt.Errorf("clearing CR2 thumbnail previews: %w", err)
 		}
 		return nil
 	})
+	if err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(path, []byte(incarnation.ID))
 }

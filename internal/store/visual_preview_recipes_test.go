@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -405,6 +406,9 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
+	if s.postgresSchema == "" {
+		require.NoError(t, os.Remove(filepath.Join(s.vaultDir, cr2RefreshFile)))
+	}
 	old := browsePhotoNode(t, s, "old.cr2", browseHash("old"), "image/x-canon-cr2")
 	full := browsePhotoNode(t, s, "full.cr2", browseHash("full"), "image/x-canon-cr2")
 	jpeg := browsePhotoNode(t, s, "small.jpg", browseHash("small"), "image/jpeg")
@@ -417,7 +421,20 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	for _, node := range []Node{old, full, jpeg} {
 		require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(node), document.PhotoQualitySignals{Focus: .7, FaceReports: []document.PhotoFaceReport{}}, ""))
 	}
+	_, err := s.writeDB.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES($1,'detector'),($2,'detector')`, old.CurrentVersionID, full.CurrentVersionID)
+	require.NoError(t, err)
+	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	for _, state := range []document.VisualPreviewState{document.VisualPreviewUnsupported, document.VisualPreviewFailed} {
+		node := browsePhotoNode(t, s, string(state)+".cr2", browseHash(string(state)), "image/x-canon-cr2")
+		canonical := terminalVisualPreviewWithRecipe(t, node.BlobHash, recipe, state, "decode_failed")
+		_, err := s.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, nil)
+		require.NoError(t, err)
+	}
 	require.NoError(t, s.RefreshCR2Previews(ctx))
+	var scanned string
+	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT MIN(content_version_id) FROM photo_face_scans HAVING COUNT(*)=1`).Scan(&scanned))
+	require.Equal(t, full.CurrentVersionID, scanned)
 	for _, g := range []VisualPreviewGeneration{grid, large} {
 		_, err := s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, g.RecipeFingerprint)
 		require.ErrorIs(t, err, ErrNotFound)
@@ -434,22 +451,33 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	require.Contains(t, scores.signals, jpeg.CurrentVersionID)
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(ctx, grid.RecipeFingerprint, "", 100)
 	require.NoError(t, err)
-	require.Len(t, targets, 1)
-	require.Equal(t, old.CurrentVersionID, targets[0].VersionID)
+	require.Len(t, targets, 3)
+	rebuilt := seedPreviewSize(t, s, old, "grid", 160, 120)
+	require.NoError(t, s.RefreshCR2Previews(ctx))
+	got, err := s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, grid.RecipeFingerprint)
+	require.NoError(t, err)
+	require.Equal(t, rebuilt.GenerationID, got.GenerationID)
 }
 
 func TestRefreshCR2PreviewsOnDeferredOpen(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "docbank.db")
-	s, err := Open(ctx, path)
+	s, err := OpenForRestore(ctx, path, DefaultSQLiteDriver())
 	require.NoError(t, err)
 	node := browsePhotoNode(t, s, "portrait.cr2", browseHash("portrait"), "image/x-canon-cr2")
 	grid := seedPreviewSize(t, s, node, "grid", 120, 160)
 	require.NoError(t, s.Close())
 	reopened, err := OpenWithOptions(ctx, path, OpenOptions{DeferBackgroundMaintenance: true})
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, reopened.Close()) })
 	_, err = reopened.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, grid.RecipeFingerprint)
 	require.ErrorIs(t, err, ErrNotFound)
+	rebuilt := seedPreviewSize(t, reopened, node, "grid", 120, 160)
+	require.NoError(t, reopened.Close())
+	again, err := Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, again.Close()) })
+	got, err := again.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, grid.RecipeFingerprint)
+	require.NoError(t, err)
+	require.Equal(t, rebuilt.GenerationID, got.GenerationID)
 }

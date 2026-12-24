@@ -34,9 +34,9 @@ change any of these choices, Docbank creates a new immutable generation instead
 of rewriting an earlier result. The processor fingerprint is a maintained
 descriptor that does not depend on the Go runtime, and changing a
 byte-producing implementation or policy requires a descriptor revision. The
-Canon CR2 preview fix is an exception: when a vault opens, Docbank discards CR2
-previews no larger than the camera's 160x120 thumbnail, so only those previews
-are rebuilt.
+Canon CR2 preview fix is an exception: once per vault, Docbank retries failed and
+unsupported CR2 previews, rebuilds CR2 previews up to 160 pixels on each side,
+and clears the affected quality scores and face scans for recomputation.
 
 Upgrading Go alone does not invalidate existing previews. If a standard-library
 decoder or encoder change alters preview output, maintainers must revise the
