@@ -29,13 +29,14 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/media/mediatest"
-	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -196,11 +197,11 @@ func TestDaemonDoclingASRMP4Import(t *testing.T) {
 func TestDaemonDoclingASRQuickTimeWatch(t *testing.T) {
 	provider := newDaemonDoclingServer(t)
 	provider.allowVideo = true
-	cfg, _ := doclingASRProcessingConfig(t, provider.URL())
+	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
 	profile := cfg.RenditionProfiles["asr"]
 	profile.AdapterContract = config.DoclingASRQuickTimeAdapterContract
 	profile.DiscloseFilename = false
-	resolved, err := configuredDoclingASRProfile(profile)
+	resolved, err := modelruntime.ConfiguredDoclingASRProfile(profile)
 	require.NoError(t, err)
 	profile.DescriptorFingerprint = resolved.Descriptor.Fingerprint
 	profile.DisclosureFingerprint = docling.ASRQuickTimeDisclosureFingerprint(resolved.Descriptor, profile.Runtime.Endpoint, profile.DeploymentFingerprint)
@@ -211,7 +212,7 @@ func TestDaemonDoclingASRQuickTimeWatch(t *testing.T) {
 		Profile: "asr", CaptureOnChange: true, SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Hour)}}
 	cfg.Server.APIKey = daemonASRAPIKey
 	require.NoError(t, cfg.Validate())
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
 	t.Setenv("DOCBANK_HOME", root)
 	startServe(t)
@@ -255,9 +256,9 @@ func TestDaemonDoclingASRQuickTimeWatch(t *testing.T) {
 func TestDaemonDoclingASRFailures(t *testing.T) {
 	t.Run("boundary value 0.0 for poll interval is rejected", func(t *testing.T) {
 		provider := newDaemonDoclingServer(t)
-		cfg, _ := doclingASRProcessingConfig(t, provider.URL())
+		cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
 		profile := cfg.RenditionProfiles["asr"]
-		profile.Runtime = cloneRenditionRuntime(profile.Runtime)
+		profile.Runtime = modelruntimetest.CloneRenditionRuntime(profile.Runtime)
 		profile.Runtime.PollInterval = 0
 		cfg.RenditionProfiles["asr"] = profile
 		require.ErrorContains(t, cfg.Validate(), "request and poll bounds")
@@ -337,9 +338,9 @@ func TestDaemonDoclingASRFailures(t *testing.T) {
 
 	t.Run("rejected consent and endpoint changes stop before provider work", func(t *testing.T) {
 		provider := newDaemonDoclingServer(t)
-		cfg, _ := doclingASRProcessingConfig(t, provider.URL())
+		cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
 		endpointProfile := cfg.RenditionProfiles["asr"]
-		endpointProfile.Runtime = cloneRenditionRuntime(endpointProfile.Runtime)
+		endpointProfile.Runtime = modelruntimetest.CloneRenditionRuntime(endpointProfile.Runtime)
 		endpointProfile.Runtime.Endpoint = provider.URL() + "/v1"
 		cfg.RenditionProfiles["asr"] = endpointProfile
 		require.ErrorContains(t, cfg.Validate(), "absolute root origin")
@@ -543,7 +544,7 @@ func TestDaemonDoclingASRQueuedWorkAfterProfileChange(t *testing.T) {
 			profile := cfg.RenditionProfiles["asr"]
 			wantFailure := "terminal"
 			if change == "transcript policy" {
-				configured, err := configuredDoclingASRProfile(profile)
+				configured, err := modelruntime.ConfiguredDoclingASRProfile(profile)
 				require.NoError(t, err)
 				profile.MaxTranscriptChars++
 				descriptor := configured.Descriptor
@@ -561,7 +562,7 @@ func TestDaemonDoclingASRQueuedWorkAfterProfileChange(t *testing.T) {
 			}
 			cfg.RenditionProfiles["asr"] = profile
 			require.NoError(t, cfg.Validate())
-			require.NoError(t, writeDaemonASRConfig(root, cfg))
+			require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 			startServe(t)
 			record := waitForDaemon(t, root)
 			restarted := daemonconn.New("http://"+record.Address, cfg.Server.APIKey)
@@ -1100,20 +1101,20 @@ func startDaemonASRTest(t *testing.T, provider *daemonDoclingServer, secret stri
 	if len(existingRoot) != 0 {
 		root = existingRoot[0]
 	}
-	cfg, _ := doclingASRProcessingConfig(t, provider.URL())
+	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
 	if provider.allowM4A {
-		enableDaemonASRM4A(t, &cfg)
+		modelruntimetest.EnableDaemonASRM4A(t, &cfg)
 	}
 	if provider.allowVideo {
-		enableDaemonASRVideo(t, &cfg)
+		modelruntimetest.EnableDaemonASRVideo(t, &cfg)
 	}
 	cfg.Server.APIKey = daemonASRAPIKey
 	asrProfile := cfg.RenditionProfiles["asr"]
 	asrProfile.DiscloseFilename = true
 	cfg.RenditionProfiles["asr"] = asrProfile
 	if withPlaintext {
-		plain := plaintextProcessingConfig(strings.Repeat("0", 64))
-		plaintextFingerprint, err := plaintextProviderForDaemonTest()
+		plain := modelruntimetest.PlaintextProcessingConfig(strings.Repeat("0", 64))
+		plaintextFingerprint, err := modelruntimetest.PlaintextFingerprint()
 		require.NoError(t, err)
 		plaintextProfile := plain.RenditionProfiles["plaintext"]
 		plaintextProfile.DescriptorFingerprint = plaintextFingerprint
@@ -1121,7 +1122,7 @@ func startDaemonASRTest(t *testing.T, provider *daemonDoclingServer, secret stri
 		cfg.ProcessingProfiles["private-text"] = plain.ProcessingProfiles["private-text"]
 	}
 	require.NoError(t, cfg.Validate())
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", secret)
 	t.Setenv("DOCBANK_HOME", root)
 	stop := startServe(t)
@@ -1129,59 +1130,6 @@ func startDaemonASRTest(t *testing.T, provider *daemonDoclingServer, secret stri
 	daemon := daemonconn.New("http://"+record.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	return root, daemon, stop
-}
-
-func plaintextProviderForDaemonTest() (string, error) {
-	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
-	if err != nil {
-		return "", err
-	}
-	return provider.Descriptor().Fingerprint, nil
-}
-
-func writeDaemonASRConfig(root string, cfg config.Config) error {
-	var encoded bytes.Buffer
-	renditionProfiles := make(map[string]any, len(cfg.RenditionProfiles))
-	for name, profile := range cfg.RenditionProfiles {
-		value := map[string]any{
-			"model":            profile.Model,
-			"adapter_contract": profile.AdapterContract, "authorization_fingerprint": profile.AuthorizationFingerprint,
-			"credential_binding": profile.CredentialBinding, "deployment_fingerprint": profile.DeploymentFingerprint,
-			"descriptor_id": profile.DescriptorID, "descriptor_fingerprint": profile.DescriptorFingerprint,
-			"disclose_filename": profile.DiscloseFilename, "disclosure_fingerprint": profile.DisclosureFingerprint,
-			"max_document_bytes": profile.MaxDocumentBytes, "max_response_bytes": profile.MaxResponseBytes,
-			"max_units": profile.MaxUnits, "max_transcript_chars": profile.MaxTranscriptChars,
-			"requested_artifacts": profile.RequestedArtifacts,
-			"trust_boundary":      profile.TrustBoundary, "upload_options_fingerprint": profile.UploadOptionsFingerprint,
-		}
-		if runtime := profile.Runtime; runtime != nil {
-			value["runtime"] = map[string]any{
-				"endpoint": runtime.Endpoint, "request_timeout": runtime.RequestTimeout.Std().String(),
-				"capability_manifest": runtime.CapabilityManifest,
-				"total_timeout":       runtime.TotalTimeout.Std().String(), "poll_interval": runtime.PollInterval.Std().String(),
-				"max_poll_attempts": runtime.MaxPollAttempts, "allowed_cidrs": runtime.AllowedCIDRs,
-				"spki_sha256": runtime.SPKISHA256, "proxy_mode": runtime.ProxyMode,
-				"connect_timeout": runtime.ConnectTimeout.Std().String(), "keep_alive": runtime.KeepAlive.Std().String(),
-				"tls_handshake_timeout": runtime.TLSHandshakeTimeout.Std().String(),
-			}
-		}
-		renditionProfiles[name] = value
-	}
-	watches := make([]map[string]any, 0, len(cfg.Watches))
-	for _, watch := range cfg.Watches {
-		watches = append(watches, map[string]any{"name": watch.Name, "source": watch.Source, "destination": watch.Destination, "profile": watch.Profile, "profiles": watch.Profiles, "capture_on_change": watch.CaptureOnChange, "scan_interval": watch.ScanInterval.Std().String()})
-	}
-	if err := toml.NewEncoder(&encoded).Encode(map[string]any{
-		"server":              map[string]string{"api_key": cfg.Server.APIKey},
-		"credential_bindings": cfg.CredentialBindings,
-		"rendition_profiles":  renditionProfiles,
-		"retrieval_profiles":  cfg.RetrievalProfiles,
-		"processing_profiles": cfg.ProcessingProfiles,
-		"watch":               watches,
-	}); err != nil {
-		return fmt.Errorf("encoding daemon configuration: %w", err)
-	}
-	return os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0o600)
 }
 
 func daemonASRSourceAndPlan(t *testing.T, daemon *daemonconn.Connection, filename string, content []byte) (api.MediaReceipt, api.ProcessingSelector, api.ProcessingPlan) {
@@ -1247,26 +1195,4 @@ func closeProviderResultGate(provider *daemonDoclingServer) {
 			close(provider.resultGate)
 		}
 	}
-}
-
-func enableDaemonASRM4A(t *testing.T, cfg *config.Config) {
-	t.Helper()
-	profile := cfg.RenditionProfiles["asr"]
-	profile.AdapterContract = config.DoclingASRM4AAdapterContract
-	resolved, err := configuredDoclingASRProfile(profile)
-	require.NoError(t, err)
-	profile.DescriptorFingerprint = resolved.Descriptor.Fingerprint
-	profile.DisclosureFingerprint = docling.ASRM4ADisclosureFingerprint(resolved.Descriptor, profile.Runtime.Endpoint, profile.DeploymentFingerprint)
-	cfg.RenditionProfiles["asr"] = profile
-}
-
-func enableDaemonASRVideo(t *testing.T, cfg *config.Config) {
-	t.Helper()
-	profile := cfg.RenditionProfiles["asr"]
-	profile.AdapterContract = config.DoclingASRVideoAdapterContract
-	resolved, err := configuredDoclingASRProfile(profile)
-	require.NoError(t, err)
-	profile.DescriptorFingerprint = resolved.Descriptor.Fingerprint
-	profile.DisclosureFingerprint = docling.ASRVideoDisclosureFingerprint(resolved.Descriptor, profile.Runtime.Endpoint, profile.DeploymentFingerprint)
-	cfg.RenditionProfiles["asr"] = profile
 }

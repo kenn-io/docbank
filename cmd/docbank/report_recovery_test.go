@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -51,7 +52,7 @@ func TestReportCLIDownloadByID(t *testing.T) {
 }
 
 func TestReportCLIDownloadAfterRestart(t *testing.T) {
-	isolateUserHome(t)
+	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

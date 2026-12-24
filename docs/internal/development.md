@@ -22,11 +22,17 @@ lists the checks contributors must preserve.
 
 The root also holds project entry points, legal notices, module metadata, and
 configuration discovered there by development tools. Go code lives in
-packages under directories, never at the root. Keep the Go package tree flat:
-add new code to an existing owning package by default (packages with many files
-are normal and preferred), and create a new package only when an import cycle,
-binary/visibility boundary, heavy dependency boundary, or explicit public API
-requires one. Keep tests beside the package they exercise.
+packages under directories, never at the root. Put new code in the package that
+owns its area. Give an area its own package when it can be built and tested
+without the rest of the package it is in: Go compiles, tests, and lints a
+package as a whole, so an edit then repeats that work only for its own area.
+Keep the tree flat, with packages directly under `internal/`. Keep tests beside
+the package they exercise, and shared fixtures in a `<package>test` package.
+
+Lint reports a package with more than 30,000 lines of Go, tests included.
+Packages that were larger when the check arrived have a ceiling in
+`.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
+30,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -115,6 +121,8 @@ Debuggers need a source mapping for trimmed binaries:
 | `internal/home` | vault layout, privacy, and portable vault/tree locking | data operations |
 | `internal/config` | strict config parsing and security validation | runtime discovery |
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
+| `internal/modelruntime` | rendition, embedding, and reranking providers built from the vault configuration, with their credentials and egress rules | CLI output, consent, or publication state |
+| `internal/localmodels` | setup of the text, photo, and face models on this machine, and the saved text model choice | provider construction |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 
@@ -142,7 +150,7 @@ and virtual usage. It consumes the shared utility and the bounded
 Markdown writer with explicit XML token handling. Existing Markdown input
 keeps its own token semantics. Provider libraries own no vault, consent, or
 publication state. See [local EPUB extraction][epub-local] for limits and the
-embedded and daemon routes. `cmd/docbank/rendition_runtime.go` selects the EPUB
+embedded and daemon routes. `internal/modelruntime/rendition.go` selects the EPUB
 provider using the existing generic profile limits and descriptor guard.
 Keep virtual-unit counting in `document/epub`. Daemon coverage uses the public
 planning, consent, retained-read, and lexical-search path with exact source

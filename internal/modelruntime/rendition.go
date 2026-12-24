@@ -1,4 +1,4 @@
-package main
+package modelruntime
 
 import (
 	"context"
@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	plaintextRenditionAdapter = "docbank-plaintext-rendition/v1"
-	epubRenditionAdapter      = "docbank-epub-rendition/v1"
+	PlaintextRenditionAdapter = "docbank-plaintext-rendition/v1"
+	EPUBRenditionAdapter      = "docbank-epub-rendition/v1"
 )
 
 type renditionProviderInputs struct {
@@ -43,41 +43,41 @@ type registeredRenditionProvider struct {
 	inputs   renditionProviderInputs
 }
 
-type configuredRenditionProvider struct {
+type ConfiguredRenditionProvider struct {
 	document.RenditionProvider
 
-	allowedRenditionRequests map[string]struct{}
+	AllowedRenditionRequests map[string]struct{}
 	pdfPasswordsFile         string
 	pdfPasswords             bool
 }
 
-type pdfTextPasswordsProvider struct {
+type PDFTextPasswordsProvider struct {
 	document.RenditionProvider
 
-	passwordFile string
+	PasswordFile string
 }
 
-func (provider *configuredRenditionProvider) SupportsPDFPasswords() bool {
+func (provider *ConfiguredRenditionProvider) SupportsPDFPasswords() bool {
 	return provider.pdfPasswords
 }
 
-func (provider *pdfTextPasswordsProvider) PDFPasswords() ([]string, bool, error) {
-	passwords, supported, err := readPDFPasswords(provider.passwordFile)
+func (provider *PDFTextPasswordsProvider) PDFPasswords() ([]string, bool, error) {
+	passwords, supported, err := readPDFPasswords(provider.PasswordFile)
 	if passwords == nil {
 		passwords = []string{}
 	}
 	return passwords, supported, err
 }
 
-func (provider *pdfTextPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, error) {
-	if provider.passwordFile == "" {
+func (provider *PDFTextPasswordsProvider) PDFPasswordsRevision() (os.FileInfo, error) {
+	if provider.PasswordFile == "" {
 		return nil, nil //nolint:nilnil // No configured file has no revision or error.
 	}
 	// Repairing a parent folder leaves the file unchanged, so a refusal is part of the revision.
-	if _, err := config.ReadPDFPasswords(provider.passwordFile); err != nil {
+	if _, err := config.ReadPDFPasswords(provider.PasswordFile); err != nil {
 		return nil, err
 	}
-	return os.Stat(provider.passwordFile)
+	return os.Stat(provider.PasswordFile)
 }
 
 func readPDFPasswords(path string) ([]string, bool, error) {
@@ -88,18 +88,18 @@ func readPDFPasswords(path string) ([]string, bool, error) {
 	return passwords, true, err
 }
 
-func (provider *configuredRenditionProvider) PDFPasswords() ([]string, bool, error) {
+func (provider *ConfiguredRenditionProvider) PDFPasswords() ([]string, bool, error) {
 	if !provider.pdfPasswords {
 		return nil, false, nil
 	}
 	return readPDFPasswords(provider.pdfPasswordsFile)
 }
 
-func (provider *configuredRenditionProvider) Render(
+func (provider *ConfiguredRenditionProvider) Render(
 	ctx context.Context, upload document.AuthorizedUpload,
 	authorization document.RenditionAuthorization,
 ) (document.RenditionResult, error) {
-	if _, ok := provider.allowedRenditionRequests[authorization.RenditionRequestFingerprint]; !ok {
+	if _, ok := provider.AllowedRenditionRequests[authorization.RenditionRequestFingerprint]; !ok {
 		failure, err := document.NewRenditionProviderError(document.RenditionErrorPolicyRejected, 0,
 			document.ErrRenditionAuthorizationInvalid)
 		if err != nil {
@@ -110,26 +110,27 @@ func (provider *configuredRenditionProvider) Render(
 	return provider.RenditionProvider.Render(ctx, upload, authorization)
 }
 
+// ConfiguredResumableRenditionProvider adds resume to a configured provider.
 // Only providers implementing the qualified resume contract expose it through
 // configuration. The base wrapper deliberately does not advertise resumability.
-type configuredResumableRenditionProvider struct {
-	*configuredRenditionProvider
+type ConfiguredResumableRenditionProvider struct {
+	*ConfiguredRenditionProvider
 
-	resumable document.ResumableRenditionProvider
+	Resumable document.ResumableRenditionProvider
 }
 
-func (provider *configuredResumableRenditionProvider) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
-	if _, ok := provider.allowedRenditionRequests[authorization.RenditionRequestFingerprint]; !ok {
+func (provider *ConfiguredResumableRenditionProvider) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
+	if _, ok := provider.AllowedRenditionRequests[authorization.RenditionRequestFingerprint]; !ok {
 		failure, err := document.NewRenditionProviderError(document.RenditionErrorPolicyRejected, 0, document.ErrRenditionAuthorizationInvalid)
 		if err != nil {
 			return document.RenditionResult{}, err
 		}
 		return document.RenditionResult{}, failure
 	}
-	return provider.resumable.RenderResumable(ctx, upload, authorization, resume, checkpoint)
+	return provider.Resumable.RenderResumable(ctx, upload, authorization, resume, checkpoint)
 }
 
-func (provider *configuredRenditionProvider) Probe(ctx context.Context) error {
+func (provider *ConfiguredRenditionProvider) Probe(ctx context.Context) error {
 	probe, ok := provider.RenditionProvider.(interface {
 		Probe(ctx context.Context) error
 	})
@@ -139,7 +140,7 @@ func (provider *configuredRenditionProvider) Probe(ctx context.Context) error {
 	return probe.Probe(ctx)
 }
 
-func configureRenditionProviders(cfg config.Config) (
+func ConfigureRenditionProviders(cfg config.Config) (
 	map[string]document.RenditionProvider, map[string]processing.RuntimeDisclosure, error,
 ) {
 	providers := make(map[string]document.RenditionProvider)
@@ -155,11 +156,11 @@ func configureRenditionProviders(cfg config.Config) (
 		var provider document.RenditionProvider
 		var err error
 		switch configured.AdapterContract {
-		case plaintextRenditionAdapter:
+		case PlaintextRenditionAdapter:
 			provider, err = plaintext.New(plaintext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes})
 		case pdftext.AdapterContract:
 			provider, err = pdftext.New(pdftext.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxPages: int64(configured.MaxUnits)})
-		case epubRenditionAdapter:
+		case EPUBRenditionAdapter:
 			provider, err = epub.New(epub.Profile{MaxDocumentBytes: configured.MaxDocumentBytes, MaxUnits: int64(configured.MaxUnits)})
 		case vision.AdapterContract, vision.UnderstandingAdapterContract, document.PDFPagesAdapterContract:
 			provider, disclosures[name], err = configureVision(cfg, name, registered)
@@ -175,9 +176,9 @@ func configureRenditionProviders(cfg config.Config) (
 			continue
 		}
 		if configured.AdapterContract == pdftext.AdapterContract || configured.AdapterContract == document.PDFPagesAdapterContract {
-			provider = &pdfTextPasswordsProvider{RenditionProvider: provider, passwordFile: cfg.Media.PDFPasswordsFile}
+			provider = &PDFTextPasswordsProvider{RenditionProvider: provider, PasswordFile: cfg.Media.PDFPasswordsFile}
 		}
-		if configured.AdapterContract == plaintextRenditionAdapter || configured.AdapterContract == epubRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
+		if configured.AdapterContract == PlaintextRenditionAdapter || configured.AdapterContract == EPUBRenditionAdapter || configured.AdapterContract == pdftext.AdapterContract {
 			if err := validateRenditionBinding(configured, provider.Descriptor()); err != nil {
 				return nil, nil, fmt.Errorf("configuring rendition runtime %q: %w", name, err)
 			}
@@ -200,18 +201,18 @@ func validateRenditionBinding(configured config.RenditionProfileConfig, descript
 	return nil
 }
 
-func renditionProviderClient(cfg config.Config, egress config.ProviderEgressConfig) (environmentCredentialSecrets, *http.Client, error) {
-	secrets := environmentCredentialSecrets{variables: make(map[string]string)}
+func RenditionProviderClient(cfg config.Config, egress config.ProviderEgressConfig) (EnvironmentCredentialSecrets, *http.Client, error) {
+	secrets := EnvironmentCredentialSecrets{Variables: make(map[string]string)}
 	for name, binding := range cfg.CredentialBindings {
-		secrets.variables[name] = binding.EnvironmentVariable
+		secrets.Variables[name] = binding.EnvironmentVariable
 		if binding.File != "" {
-			if secrets.files == nil {
-				secrets.files = make(map[string]string)
+			if secrets.Files == nil {
+				secrets.Files = make(map[string]string)
 			}
-			secrets.files[name] = binding.File
+			secrets.Files[name] = binding.File
 		}
 	}
-	transport, err := providerhttp.NewTransport(providerEgressPolicy(egress), nil)
+	transport, err := providerhttp.NewTransport(ProviderEgressPolicy(egress), nil)
 	return secrets, &http.Client{Transport: transport}, err
 }
 
@@ -227,7 +228,7 @@ func configureExternalRendition(cfg config.Config, name string,
 	if err != nil || len(requestFingerprints) == 0 {
 		return nil, disclosure, err
 	}
-	adapter, err := resolveRenditionAdapter(configured)
+	adapter, err := ResolveRenditionAdapter(configured)
 	if err != nil {
 		return nil, disclosure, err
 	}
@@ -242,7 +243,7 @@ func configureExternalRendition(cfg config.Config, name string,
 	if !ok {
 		return nil, disclosure, errors.New("rendition credential binding is not configured")
 	}
-	egress := providerEgressPolicy(configured.Runtime.ProviderEgressConfig)
+	egress := ProviderEgressPolicy(configured.Runtime.ProviderEgressConfig)
 	runtime := *configured.Runtime
 	runtime.CapabilityManifest = "" // Descriptor identity covers the manifest contents.
 	runtime.ProviderEgressConfig = config.ProviderEgressConfig{}
@@ -261,77 +262,77 @@ func configureExternalRendition(cfg config.Config, name string,
 		}
 		return existing.provider, disclosure, nil
 	}
-	secrets, client, err := renditionProviderClient(cfg, configured.Runtime.ProviderEgressConfig)
+	secrets, client, err := RenditionProviderClient(cfg, configured.Runtime.ProviderEgressConfig)
 	if err != nil {
 		return nil, disclosure, err
 	}
-	if configured.AdapterContract == config.MistralOCRAdapterContract && mistralOCRTestClient != nil {
-		client = mistralOCRTestClient(client)
+	if configured.AdapterContract == config.MistralOCRAdapterContract && MistralOCRTestClient != nil {
+		client = MistralOCRTestClient(client)
 	}
-	provider, err := adapter.newProvider(secrets, client)
+	provider, err := adapter.NewProvider(secrets, client)
 	if err != nil {
 		return nil, disclosure, err
 	}
-	bound := &configuredRenditionProvider{RenditionProvider: provider,
-		allowedRenditionRequests: requestFingerprints, pdfPasswordsFile: cfg.Media.PDFPasswordsFile, pdfPasswords: adapter.pdfPasswords}
+	bound := &ConfiguredRenditionProvider{RenditionProvider: provider,
+		AllowedRenditionRequests: requestFingerprints, pdfPasswordsFile: cfg.Media.PDFPasswordsFile, pdfPasswords: adapter.pdfPasswords}
 	var exposed document.RenditionProvider = bound
 	if resumable, ok := provider.(document.ResumableRenditionProvider); ok {
-		exposed = &configuredResumableRenditionProvider{configuredRenditionProvider: bound, resumable: resumable}
+		exposed = &ConfiguredResumableRenditionProvider{ConfiguredRenditionProvider: bound, Resumable: resumable}
 	}
 	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: exposed, allowed: requestFingerprints, inputs: inputs}
 	return exposed, disclosure, nil
 }
 
-type resolvedRenditionAdapter struct {
+type ResolvedRenditionAdapter struct {
 	pdfPasswords          bool
 	descriptor            document.RenditionDescriptor
 	secretBinding         string
 	model                 string
 	disclosureFingerprint string
-	newProvider           func(environmentCredentialSecrets, *http.Client) (document.RenditionProvider, error)
+	NewProvider           func(EnvironmentCredentialSecrets, *http.Client) (document.RenditionProvider, error)
 }
 
-func resolveRenditionAdapter(configured config.RenditionProfileConfig) (resolvedRenditionAdapter, error) {
+func ResolveRenditionAdapter(configured config.RenditionProfileConfig) (ResolvedRenditionAdapter, error) {
 	runtime := configured.Runtime
 	switch configured.AdapterContract {
 	case document.WorkerDocumentAdapter:
 		descriptor, err := docling.WorkerDocumentDescriptor()
 		if err != nil {
-			return resolvedRenditionAdapter{}, err
+			return ResolvedRenditionAdapter{}, err
 		}
 		profile := configuredDoclingTransportProfile(configured, descriptor)
-		return resolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
+		return ResolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
 			disclosureFingerprint: docling.WorkerDisclosureFingerprint(configured.AdapterContract, descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
-			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+			NewProvider: func(secrets EnvironmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return docling.NewWorker(profile, secrets, client)
 			}}, nil
 	case document.WorkerASRAdapter:
 		descriptor, err := docling.WorkerASRDescriptor(configured.MaxTranscriptChars)
 		if err != nil {
-			return resolvedRenditionAdapter{}, err
+			return ResolvedRenditionAdapter{}, err
 		}
 		profile := docling.ASRProfile{Profile: configuredDoclingTransportProfile(configured, descriptor), MaxTranscriptChars: configured.MaxTranscriptChars}
-		return resolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
+		return ResolvedRenditionAdapter{descriptor: descriptor, secretBinding: profile.SecretBinding,
 			disclosureFingerprint: docling.WorkerDisclosureFingerprint(configured.AdapterContract, descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
-			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+			NewProvider: func(secrets EnvironmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return docling.NewWorkerASR(profile, secrets, client)
 			}}, nil
 	case config.MistralOCRAdapterContract:
 		profile, err := configuredMistralProfile(configured)
 		if err != nil {
-			return resolvedRenditionAdapter{}, err
+			return ResolvedRenditionAdapter{}, err
 		}
-		return resolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
+		return ResolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
 			model:                 mistral.DefaultModel,
 			pdfPasswords:          true,
 			disclosureFingerprint: mistral.DisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
-			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+			NewProvider: func(secrets EnvironmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return mistral.NewRenditionProvider(profile, secrets, client)
 			}}, nil
 	case config.DoclingASRAdapterContract, config.DoclingASRM4AAdapterContract, config.DoclingASRVideoAdapterContract, config.DoclingASRQuickTimeAdapterContract:
-		profile, err := configuredDoclingASRProfile(configured)
+		profile, err := ConfiguredDoclingASRProfile(configured)
 		if err != nil {
-			return resolvedRenditionAdapter{}, err
+			return ResolvedRenditionAdapter{}, err
 		}
 		disclosure := docling.ASRDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint)
 		switch configured.AdapterContract {
@@ -342,20 +343,20 @@ func resolveRenditionAdapter(configured config.RenditionProfileConfig) (resolved
 		case config.DoclingASRQuickTimeAdapterContract:
 			disclosure = docling.ASRQuickTimeDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint)
 		}
-		return resolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
+		return ResolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
 			disclosureFingerprint: disclosure,
-			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+			NewProvider: func(secrets EnvironmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return docling.NewASR(profile, secrets, client)
 			}}, nil
 	default:
 		profile, err := configuredDoclingProfile(configured)
 		if err != nil {
-			return resolvedRenditionAdapter{}, err
+			return ResolvedRenditionAdapter{}, err
 		}
-		return resolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
+		return ResolvedRenditionAdapter{descriptor: profile.Descriptor, secretBinding: profile.SecretBinding,
 			pdfPasswords:          true,
 			disclosureFingerprint: docling.DocumentDisclosureFingerprint(profile.Descriptor, runtime.Endpoint, configured.DeploymentFingerprint),
-			newProvider: func(secrets environmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
+			NewProvider: func(secrets EnvironmentCredentialSecrets, client *http.Client) (document.RenditionProvider, error) {
 				return docling.New(profile, secrets, client)
 			}}, nil
 	}
@@ -380,7 +381,7 @@ func configuredDoclingTransportProfile(configured config.RenditionProfileConfig,
 	}
 }
 
-func configuredDoclingASRProfile(configured config.RenditionProfileConfig) (docling.ASRProfile, error) {
+func ConfiguredDoclingASRProfile(configured config.RenditionProfileConfig) (docling.ASRProfile, error) {
 	allowMOV := configured.AdapterContract == config.DoclingASRQuickTimeAdapterContract
 	allowMP4 := configured.AdapterContract == config.DoclingASRVideoAdapterContract || allowMOV
 	allowM4A := configured.AdapterContract == config.DoclingASRM4AAdapterContract || allowMP4
@@ -460,17 +461,17 @@ func configuredMistralProfile(configured config.RenditionProfileConfig) (mistral
 	}
 	return mistral.Profile{Policy: policy, CapabilityManifest: manifest, Descriptor: descriptor,
 		SecretBinding: strings.TrimPrefix(configured.CredentialBinding, "credential:"), Timeout: runtime.RequestTimeout.Std(),
-		MaxRetryDelay: mistralMaxRetryDelay}, nil
+		MaxRetryDelay: MistralMaxRetryDelay}, nil
 }
 
-// mistralMaxRetryDelay caps the Mistral client's wait between HTTP retries.
+// MistralMaxRetryDelay caps the Mistral client's wait between HTTP retries.
 // Zero keeps the client default. In-process tests set one nanosecond so a
 // transient failure is retried without waiting on the real clock.
-var mistralMaxRetryDelay time.Duration
+var MistralMaxRetryDelay time.Duration
 
-// mistralOCRTestClient lets in-process tests observe the provider attempt.
+// MistralOCRTestClient lets in-process tests observe the provider attempt.
 // Production leaves it nil.
-var mistralOCRTestClient func(*http.Client) *http.Client
+var MistralOCRTestClient func(*http.Client) *http.Client
 
 func configureVision(cfg config.Config, name string, registered map[string]registeredRenditionProvider) (document.RenditionProvider, processing.RuntimeDisclosure, error) {
 	var disclosure processing.RuntimeDisclosure
@@ -498,7 +499,7 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 	if err != nil {
 		return nil, disclosure, err
 	}
-	egress := providerEgressPolicy(runtime.ProviderEgressConfig)
+	egress := ProviderEgressPolicy(runtime.ProviderEgressConfig)
 	storedRuntime := *configured.Runtime
 	storedRuntime.CapabilityManifest = ""
 	storedRuntime.ProviderEgressConfig = config.ProviderEgressConfig{}
@@ -514,7 +515,7 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 		}
 		return existing.provider, disclosure, nil
 	}
-	secrets, client, err := renditionProviderClient(cfg, runtime.ProviderEgressConfig)
+	secrets, client, err := RenditionProviderClient(cfg, runtime.ProviderEgressConfig)
 	if err != nil {
 		return nil, disclosure, err
 	}
@@ -522,7 +523,7 @@ func configureVision(cfg config.Config, name string, registered map[string]regis
 	if err != nil {
 		return nil, disclosure, err
 	}
-	bound := &configuredRenditionProvider{RenditionProvider: provider, allowedRenditionRequests: requestFingerprints}
+	bound := &ConfiguredRenditionProvider{RenditionProvider: provider, AllowedRenditionRequests: requestFingerprints}
 	registered[descriptor.Fingerprint] = registeredRenditionProvider{provider: bound, allowed: requestFingerprints, inputs: inputs}
 	return bound, disclosure, nil
 }

@@ -35,7 +35,7 @@ Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanica
 
 ## Code Conventions
 
-- **Flat Go package tree**: Add new code to an existing owning package by default; packages with many files are preferred. Create a new package only when an import cycle, binary/visibility boundary, heavy dependency boundary, or explicit public API requires one. Keep Go code out of the repo root (`docbank/` is the public embedded API), binaries in `bin/`, and local specs/plans/captures in `.superpowers/`.
+- **Go packages by domain**: Put new code in the package that owns its area. Give an area its own package when it can be built and tested without the rest of the package it is in; an edit then rebuilds and retests only that area. Lint reports a package above 30,000 lines, tests included. Packages above that have a ceiling in `.golangci.yml`: lower it when the package shrinks, and never raise it. Keep the tree flat, with packages directly under `internal/`, and keep shared test fixtures in a `<package>test` package. Keep Go code out of the repo root (`docbank/` is the public embedded API), binaries in `bin/`, and local specs/plans/captures in `.superpowers/`.
 - **Contexts**: Any function performing I/O, DB queries, provider/subprocess calls, or waits takes `ctx context.Context` first and forwards it; do not add context-free wrappers. Create a root context only where no caller context exists (`main`, signals, `TestMain`, contextless interface callbacks, request-outliving owner lifetimes) and comment why. Use `context.WithoutCancel(ctx)` (typically with a timeout) for post-cancel cleanup and `t.Cleanup`. Inside `synctest.Test`, use the bubble's `t`; tests never wait on the real clock.
 
 ## Core Invariants

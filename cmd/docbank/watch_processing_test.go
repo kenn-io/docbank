@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
@@ -43,8 +44,8 @@ func TestDaemonWatchTranscriptEmbeddingConsent(t *testing.T) {
 	}))
 	t.Cleanup(embedder.Close)
 	const embeddingKey = "DOCBANK_TEST_WATCH_EMBEDDING_KEY"
-	embeddingConfig, _ := syntheticLoopbackOpenAIConfig(t, embedder.URL, embeddingKey)
-	cfg, _ := doclingASRProcessingConfig(t, asr.URL())
+	embeddingConfig, _ := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, embedder.URL, embeddingKey)
+	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, asr.URL())
 	cfg.EmbeddingProfiles = embeddingConfig.EmbeddingProfiles
 	cfg.CredentialBindings["semantic"] = embeddingConfig.CredentialBindings["semantic"]
 	embedding := cfg.EmbeddingProfiles["semantic"]
@@ -124,17 +125,17 @@ func TestDaemonRejectsWatchProfileWithoutRuntime(t *testing.T) {
 		{name: "mapped", routes: map[string]string{"document": "documents", "audio_video": "asr"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, _ := mistralOCRProcessingConfig(t)
+			cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 			profile := cfg.RenditionProfiles["documents"]
 			profile.Runtime = nil
 			cfg.RenditionProfiles["documents"] = profile
-			asr, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:1")
+			asr, _ := modelruntimetest.DoclingASRProcessingConfig(t, "http://127.0.0.1:1")
 			cfg.RenditionProfiles["asr"] = asr.RenditionProfiles["asr"]
 			cfg.ProcessingProfiles["asr"] = asr.ProcessingProfiles["asr"]
 			cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: t.TempDir(), Destination: "/inbox", Profile: tc.profile, Profiles: tc.routes, CaptureOnChange: true, SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}}
 			require.NoError(t, cfg.Validate())
 			root := t.TempDir()
-			require.NoError(t, writeDaemonASRConfig(root, cfg))
+			require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 			t.Setenv("DOCBANK_HOME", root)
 			require.ErrorContains(t, runServe(t.Context()), `watch "inbox" profile "documents" has no executable runtime`)
 		})
@@ -168,8 +169,8 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	}
 	docs := provider("documents")
 	audio := provider("asr")
-	cfg, _ := doclingDocumentProcessingConfig(t, docs.URL)
-	asr, _ := doclingASRProcessingConfig(t, audio.URL)
+	cfg, _ := modelruntimetest.DoclingDocumentProcessingConfig(t, docs.URL)
+	asr, _ := modelruntimetest.DoclingASRProcessingConfig(t, audio.URL)
 	cfg.RenditionProfiles["asr"] = asr.RenditionProfiles["asr"]
 	cfg.ProcessingProfiles["asr"] = asr.ProcessingProfiles["asr"]
 	for _, name := range []string{"documents", "asr"} {
@@ -182,7 +183,7 @@ func TestDaemonWatchMediaProfilesAdmitImports(t *testing.T) {
 	cfg.Watches = []config.WatchConfig{{Name: "mixed", Source: inbox, Destination: "/mixed", Profiles: map[string]string{"document": "documents", "audio_video": "asr"}, CaptureOnChange: true, SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Hour)}}
 	require.NoError(t, cfg.Validate())
 	root := t.TempDir()
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
 	t.Setenv("DOCBANK_HOME", root)
 	startServe(t)

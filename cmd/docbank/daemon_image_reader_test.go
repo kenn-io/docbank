@@ -28,6 +28,8 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
@@ -186,7 +188,7 @@ func startImageReaderDaemon(t *testing.T, cfg config.Config, reader config.Image
 func startImageReaderDaemonAt(t *testing.T, root string, cfg config.Config, reader config.ImageReaderConfig) (stop func(), daemon *daemonconn.Connection) {
 	t.Helper()
 	cfg.Server.APIKey = "synthetic-reader-daemon-key"
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	file, err := os.OpenFile(filepath.Join(root, "config.toml"), os.O_APPEND|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
 	_, err = file.WriteString("\n[image_reader]\nmanager = \"" + reader.Manager + "\"\nprovider = \"" + reader.Provider +
@@ -296,7 +298,7 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 	managed := newReaderServer(t, imageReaderKey, "RECEIPT")
 	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
-	stop, daemon := startImageReaderDaemon(t, visionProcessingConfig(t, own.URL, vision.ProviderID), managedReaderTable(managed.URL, "synthetic-vision"))
+	stop, daemon := startImageReaderDaemon(t, modelruntimetest.VisionProcessingConfig(t, own.URL, vision.ProviderID), managedReaderTable(managed.URL, "synthetic-vision"))
 	defer stop()
 	plan := planImageReader(t, daemon)
 	require.Nil(t, plan.Enabled)
@@ -323,7 +325,7 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			reader := managedReaderTable(provider.URL, "synthetic-vision")
 			if tc.own {
 				t.Setenv("DOCBANK_TEST_VISION_KEY", imageReaderKey)
-				cfg = visionProcessingConfig(t, provider.URL, vision.ProviderID)
+				cfg = modelruntimetest.VisionProcessingConfig(t, provider.URL, vision.ProviderID)
 				cfg.RenditionProfiles["aaa-unused-reader"] = cfg.RenditionProfiles["vision"]
 				cfg.ProcessingProfiles["photo-processing"] = cfg.ProcessingProfiles["vision"]
 				delete(cfg.ProcessingProfiles, "vision")
@@ -495,7 +497,7 @@ func TestImageReaderCredentialFileRecoversAndRotates(t *testing.T) {
 	addReaderPhoto(t)
 	require.Equal(t, 1, photosWithWord(t, daemon))
 	writeSecret("invalid token")
-	_, err = (environmentCredentialSecrets{files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
+	_, err = (modelruntime.EnvironmentCredentialSecrets{Files: map[string]string{config.ImageReaderProfile: path}}).ResolveSecret(t.Context(), config.ImageReaderProfile)
 	require.Error(t, err)
 	provider.token.Store("rotated-token")
 	require.NoError(t, os.WriteFile(path, []byte("rotated-token"), 0o600))

@@ -11,10 +11,11 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
-	home := isolateUserHome(t)
+	home := modelruntimetest.IsolateUserHome(t)
 	source := t.TempDir()
 	repo := filepath.Join(t.TempDir(), "backup")
 	relativeSource := filepath.Join("codex", "project-alpha", "2026-07", "session-01.jsonl")
