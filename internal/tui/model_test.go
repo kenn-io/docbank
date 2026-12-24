@@ -2577,6 +2577,7 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			for range len(model.helpLines()) {
 				model, _ = updateModel(t, model, key(tea.KeyDown))
 				require.True(t, model.helpOpen)
+				assert.Contains(t, shown(), "Keyboard shortcuts")
 				seenSb2576.WriteString(shown())
 			}
 			seen += seenSb2576.String()
@@ -2610,6 +2611,24 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			model, _ = updateModel(t, model, runeKey('?'))
 			assert.Equal(t, top, shown(), "reopened help starts at the top")
 		})
+	}
+}
+
+func TestHelpRowsFitTheDialog(t *testing.T) {
+	for name, model := range map[string]Model{
+		"documents":      {},
+		"packages":       {packagesOpen: true},
+		"operations":     {operationsOpen: true},
+		"processing":     {processingOpen: true},
+		"trash":          {trashOpen: true},
+		"jobs":           {jobsOpen: true},
+		"job detail":     {jobsOpen: true, jobDetail: true},
+		"history":        {historyOpen: true},
+		"history detail": {historyDetail: true},
+	} {
+		for _, line := range model.helpLines() {
+			assert.LessOrEqual(t, lipgloss.Width(line), 54, "%s: %s", name, line)
+		}
 	}
 }
 

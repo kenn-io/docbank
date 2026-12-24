@@ -1658,30 +1658,30 @@ func (m Model) renderHelp(background string) string {
 	if maximum > 0 {
 		position := fmt.Sprintf("↑/↓ scroll · %d-%d/%d · other keys close",
 			offset+1, offset+viewport, maximum+viewport)
-		lines = append(lines[offset:offset+viewport], "", position)
+		// The title and the blank under it stay put while the rest scrolls.
+		rows := lines[2+offset : 2+offset+viewport]
+		lines = append(append(lines[:2:2], rows...), "", position)
 	}
 	for index := range lines {
 		lines[index] = fit(lines[index], contentWidth)
 	}
-	if offset == 0 {
-		lines[0] = m.styles.modalTitle.Render(lines[0])
-	}
+	lines[0] = m.styles.modalTitle.Render(lines[0])
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))
 	return m.overlayModal(background, modal)
 }
 
 // helpViewport returns the help for the current view, the number of its lines
 // that scroll, and the largest scroll offset, which is zero when it all fits.
-// Scrolling help replaces the last two lines, a blank and the closing hint,
-// with its own.
+// Scrolling help keeps the title and the blank under it in place and replaces
+// the last two lines, a blank and the closing hint, with its own.
 func (m Model) helpViewport() (lines []string, viewport, maximum int) {
 	lines = m.helpLines()
 	maxLines := max(m.height-4, 1)
 	if len(lines) <= maxLines {
 		return lines, len(lines), 0
 	}
-	viewport = max(maxLines-2, 1)
-	return lines, viewport, len(lines) - 2 - viewport
+	viewport = max(maxLines-4, 1)
+	return lines, viewport, len(lines) - 4 - viewport
 }
 
 func (m *Model) clampHelpOffset() {
@@ -1831,7 +1831,7 @@ func (m Model) helpLines() []string {
 		return []string{
 			"Load-file package shortcuts",
 			"",
-			"↑/k, ↓/j       Move through packages, members, or labels",
+			"↑/k, ↓/j       Move through packages, members, labels",
 			"PgUp/PgDn      Scroll one visible page",
 			"Home/End       Jump to first or last row on this page",
 			"Enter          Open members from the package list",
@@ -1841,7 +1841,7 @@ func (m Model) helpLines() []string {
 			"Esc            Close lookup, members, or packages",
 			"q              Quit",
 			"",
-			"Counts describe this page; + means another page is available.",
+			"Counts describe this page; + means more are available.",
 			"Loading a page replaces the current rows.",
 			"Press any key to close",
 		}
@@ -1870,7 +1870,7 @@ func (m Model) helpLines() []string {
 			"[/]            Choose an executable processing profile",
 			"b              Confirm and run the exact reviewed plan",
 			"R              Read the bounded active rendition",
-			"r              Refresh profile, disclosure, and coverage",
+			"r              Refresh profile, disclosure, coverage",
 			"Esc            Return to documents",
 			"q              Quit",
 			"",
@@ -1968,8 +1968,8 @@ func (m Model) helpLines() []string {
 		"J              Inspect daemon background jobs",
 		"O              Inspect storage and backups",
 		"K              Browse load-file packages",
-		"P              Inspect document processing and coverage",
-		"S              Find documents similar to the selected file in this view",
+		"P              Inspect processing and coverage",
+		"S              Find documents similar to selected file",
 		"Esc/←/h        Return to the previous view",
 		"/              Search names and extracted text",
 		"Tab            Cycle the search mode",
