@@ -99,15 +99,12 @@ func (s *Store) refreshPhotoDisplaysTx(ctx context.Context, tx *sql.Tx, ids []st
 		if err != nil {
 			return err
 		}
-		if before.DisplayOverrideFileID != nil {
-			continue
-		}
 		before.Files, err = loadPhotoFiles(ctx, tx, id)
 		if err != nil {
 			return err
 		}
 		after := before
-		after.DisplayFileID = selectPhotoDisplay(before.Files, settings.Preference, nil).FileID
+		after.DisplayFileID = selectPhotoDisplay(before.Files, settings.Preference, before.DisplayOverrideFileID).FileID
 		if equalPhotoOptional(before.DisplayFileID, after.DisplayFileID) {
 			continue
 		}
