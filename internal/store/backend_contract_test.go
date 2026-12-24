@@ -2594,10 +2594,10 @@ var backendSuites = []backendSuite{
 		}},
 		{"RenditionJobsRecoverAmbiguousProviderWork", func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore, true)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore, false)
 		}},
 		{"RenditionJobNoHandleRetryKeepsAdmissionAuthority", func(t *testing.T) { t.Helper(); checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()

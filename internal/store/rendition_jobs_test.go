@@ -542,7 +542,28 @@ func TestRenditionJobWorkRejectsNonOriginalWaiterAuthority(t *testing.T) {
 	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
 }
 
-func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store) {
+func recoveryJobRequest(t *testing.T, s *Store, provider string) RenditionJobRequest {
+	t.Helper()
+	versions := seedRenditionCatalogVersions(t, s)
+	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		if provider != "" {
+			profile.Rendition.Descriptor.ID = provider
+			switch provider {
+			case document.PDFPagesProviderID:
+				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+			case document.ImageUnderstandingProviderID:
+				profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
+			}
+		}
+	})
+	request := renditionJobTestRequest(versions[0], profile)
+	if provider != "" {
+		request.ExecutionIdentity.Authorization.ProviderID = provider
+	}
+	return request
+}
+
+func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store, startupRecovery bool) {
 	t.Helper()
 	t.Parallel()
 	for _, test := range []struct {
@@ -556,24 +577,9 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		{"PDF pages", false, document.PDFPagesProviderID},
 		{"image understanding", false, document.ImageUnderstandingProviderID},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		check := func(t *testing.T, restart bool) {
 			s := open(t)
-			versions := seedRenditionCatalogVersions(t, s)
-			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
-				if test.provider != "" {
-					profile.Rendition.Descriptor.ID = test.provider
-					switch test.provider {
-					case document.PDFPagesProviderID:
-						profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-					case document.ImageUnderstandingProviderID:
-						profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
-					}
-				}
-			})
-			request := renditionJobTestRequest(versions[0], profile)
-			if test.provider != "" {
-				request.ExecutionIdentity.Authorization.ProviderID = test.provider
-			}
+			request := recoveryJobRequest(t, s, test.provider)
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker-a")
 			beginRendition(t, s, claim, waiter.ID, request, now)
@@ -583,7 +589,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			}
 
 			retryAt := now.Add(2 * time.Minute)
-			if s.postgresSchema == "" {
+			if restart {
 				retryAt = now.Add(2 * time.Second)
 				require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), retryAt))
 			}
@@ -595,7 +601,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				assert.Equal(t, int64(2), reclaimed.Epoch)
 				return
 			}
-			if test.provider != "" {
+			if test.provider != "" && (restart || test.provider == document.PDFTextProviderID || test.provider == document.WorkerProviderID) {
 				require.NoError(t, err)
 				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)
@@ -614,7 +620,11 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			require.NoError(t, readErr)
 			assert.Equal(t, RenditionJobOperatorRequired, current.State)
 			assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
-		})
+		}
+		t.Run(test.name+"/expired", func(t *testing.T) { check(t, false) })
+		if startupRecovery {
+			t.Run(test.name+"/restart", func(t *testing.T) { check(t, true) })
+		}
 	}
 }
 
