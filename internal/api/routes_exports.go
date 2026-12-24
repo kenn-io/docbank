@@ -398,11 +398,24 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 		if err != nil {
 			return nil, NewError(400, "validation", err.Error())
 		}
+		// Revocation can miss a lease during verification or after a ticket is consumed.
+		retryCleanup := func() {
+			if owner == "master" {
+				return
+			}
+			if active, _ := sessions.withActiveOwner(owner, func() error { return nil }); !active {
+				// Cleanup must outlive the request that issued the ticket.
+				if _, err := d.Exports.ReleaseBrowserExports(context.Background(), owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports", "error", err)
+				}
+			}
+		}
 		file, receipt, release, err := d.Exports.Lease(ctx, owner, in.ID)
 		if err != nil {
+			retryCleanup()
 			return nil, exportProblem(err)
 		}
-		ticket := webDownloadTicket{name: name, mediaType: "application/zip", blobHash: receipt.SHA256, size: receipt.Size, owner: owner, archiveFile: file, releaseArchive: release, planFingerprint: receipt.PlanFingerprint}
+		ticket := webDownloadTicket{name: name, mediaType: "application/zip", blobHash: receipt.SHA256, size: receipt.Size, owner: owner, archiveFile: file, releaseArchive: func() { release(); retryCleanup() }, planFingerprint: receipt.PlanFingerprint}
 		var token string
 		if browserSessionRequest(ctx) {
 			active, e := sessions.withActiveOwner(owner, func() error { var e error; token, e = downloads.issue(ticket); return e })
@@ -414,7 +427,7 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 			token, err = downloads.issue(ticket)
 		}
 		if err != nil {
-			release()
+			ticket.release()
 			return nil, exportProblem(err)
 		}
 		out := &ticketOutput{}

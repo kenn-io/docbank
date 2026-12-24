@@ -556,8 +556,21 @@ func (r *exportDownloadRecorder) WriteHeader(status int) {
 	r.onStart()
 }
 
+type exportTicketBody struct {
+	io.Reader
+	beforeRead func()
+}
+
+func (b *exportTicketBody) Read(p []byte) (int, error) {
+	if b.beforeRead != nil {
+		b.beforeRead()
+		b.beforeRead = nil
+	}
+	return b.Reader.Read(p)
+}
+
 func TestExportBrowserSlotRecovery(t *testing.T) {
-	for _, scenario := range []string{"ninth browser", "CLI skips ticket", "session ends during download", "session ends after completion"} {
+	for _, scenario := range []string{"ninth browser", "CLI skips ticket", "blocked ZIP", "session ends before ticket issuance", "session ends during download", "session ends after completion"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			var worker *processing.ExportWorker
@@ -613,13 +626,20 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 				require.NoError(t, err)
 			}
 			switch scenario {
-			case "ninth browser", "CLI skips ticket":
+			case "ninth browser", "CLI skips ticket", "blocked ZIP":
 				jobs := []bundle.Job{oldest}
 				for range 6 {
 					jobs = append(jobs, queue(browser(), http.StatusOK))
 				}
 				victim := 0
-				if scenario == "ninth browser" {
+				if scenario != "CLI skips ticket" {
+					if scenario == "blocked ZIP" {
+						path := archive(oldest)
+						require.NoError(t, os.Remove(path))
+						require.NoError(t, os.Mkdir(path, 0o700))
+						require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), nil, 0o600))
+						victim = 1
+					}
 					jobs = append(jobs, queue(browser(), http.StatusOK))
 					queue(browser(), http.StatusOK)
 				} else {
@@ -632,12 +652,35 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 					download(func() { queue(nil, http.StatusOK) }, func() {})
 				}
 				for i, job := range jobs {
-					if i == victim {
+					if scenario == "blocked ZIP" && i == 0 {
+						require.DirExists(t, archive(job))
+					} else if i == victim {
 						require.NoFileExists(t, archive(job))
 					} else {
 						require.FileExists(t, archive(job))
 					}
 				}
+			case "session ends before ticket issuance":
+				jobs, err := s.FinishedBrowserExportJobs(t.Context(), "")
+				require.NoError(t, err)
+				require.Len(t, jobs, 1)
+				// Pin the ZIP through sign-out after authentication, before the route issues its ticket.
+				_, _, release, err := worker.Lease(t.Context(), jobs[0].Owner, oldest.ID)
+				require.NoError(t, err)
+				defer release()
+				body := &exportTicketBody{strings.NewReader("{}"), func() {
+					signOut()
+					require.FileExists(t, archive(oldest))
+					release()
+				}}
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/exports/jobs/"+oldest.ID+"/download", body)
+				req.RemoteAddr = "127.0.0.1:12345"
+				req.Header.Set(api.WebSessionHeader, first[api.WebSessionHeader])
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				s.Server.Handler().ServeHTTP(rec, req)
+				require.Equal(t, http.StatusRequestTimeout, rec.Code, rec.Body.String())
+				require.NoFileExists(t, archive(oldest))
 			case "session ends during download":
 				download(func() {}, func() { signOut(); require.FileExists(t, archive(oldest)) })
 				require.NoFileExists(t, archive(oldest))
@@ -650,7 +693,7 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 			}
 			remaining, err := s.FinishedBrowserExportJobs(t.Context(), "")
 			require.NoError(t, err)
-			want := map[string]int{"ninth browser": 8, "CLI skips ticket": 7}
+			want := map[string]int{"blocked ZIP": 8, "ninth browser": 8, "CLI skips ticket": 7}
 			require.Len(t, remaining, want[scenario])
 		})
 	}

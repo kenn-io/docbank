@@ -40,7 +40,8 @@ func (w *ExportWorker) ReleaseBrowserExports(ctx context.Context, owner string, 
 	released := 0
 	for _, job := range jobs {
 		err := w.Release(ctx, job.Owner, job.ID)
-		if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) {
+		var pathErr *os.PathError
+		if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) || errors.As(err, &pathErr) {
 			continue
 		}
 		if err != nil {
