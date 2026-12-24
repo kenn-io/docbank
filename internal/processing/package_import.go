@@ -386,7 +386,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 	}
 	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit, so its committed gaps are text kept but not indexed.
+	// files before commit but keeps locked PDFs and text it cannot index.
 	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
@@ -865,6 +865,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	if len(gaps) > 0 && !acceptPartial {
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
+	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.Volume+"/"+input.ref.RelPath+": PDF is password-locked")
+		}
 	}
 	state := "committed"
 	var contentVersionID string

@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,10 +13,62 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestPackageImportKeepsPasswordLockedPDF(t *testing.T) {
+	t.Parallel()
+	srv, catalog := newPackageTestServer(t)
+	root := syntheticPackageRoot(t)
+	locked, err := mediatest.EncryptedPDF(t.Context(), "open", "owner", 256)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "NATIVES", "DOC-A.pdf"), locked, 0o600))
+
+	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
+	}))
+	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+	var preview api.PackagePreflight
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+	require.Len(t, preview.Diagnostics, 1)
+	const gap = "VOL001/NATIVES/DOC-A.pdf: PDF is password-locked"
+	require.Equal(t, "page_count_unavailable", preview.Diagnostics[0].Code)
+	require.Equal(t, "warning", preview.Diagnostics[0].Severity)
+	require.Equal(t, gap, preview.Diagnostics[0].Detail)
+
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-package", OperationID: uuid.NewString()}
+	admitted := srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+	require.Equal(t, http.StatusAccepted, admitted.Code, admitted.Body.String())
+	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+	})
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	status := suppliedTextImportStatus(t, srv, api.PackageImportJob{OperationID: request.OperationID})
+	require.Equal(t, "partial", status.State)
+	require.Equal(t, 2, status.Total)
+	require.Equal(t, 2, status.Committed)
+	require.Equal(t, []string{gap}, status.Gaps)
+
+	pkg, err := catalog.Package(t.Context(), status.PackageID)
+	require.NoError(t, err)
+	export := func(profile string) *httptest.ResponseRecorder {
+		return srv.call(t, http.MethodPost, "/api/v1/packages/exports", mustPackageJSON(t, api.PackageExportRequest{
+			SnapshotID: pkg.SnapshotID, ProfileID: profile,
+		}), nil)
+	}
+	natives := export("export-csv-natives-v1")
+	require.Equal(t, http.StatusCreated, natives.Code, natives.Body.String())
+	pdf := export("export-dat-pdf-v1")
+	require.Equal(t, http.StatusUnprocessableEntity, pdf.Code, pdf.Body.String())
+	require.Contains(t, pdf.Body.String(), `"code":"package_incomplete"`)
+	require.Contains(t, pdf.Body.String(), "DOC-A")
+}
 
 func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 	t.Parallel()

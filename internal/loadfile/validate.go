@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 )
 
 type ValidateInput struct {
@@ -82,11 +84,19 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			volume, exists := volumes[fileRef.Volume]
 			var checkPDF func(io.ReadSeeker) error
 			var verifiedPageCount int
+			var passwordLocked bool
 			if in.PageCount != nil && (fileRef.Role == "native" || fileRef.Role == "produced_pdf") && strings.EqualFold(filepath.Ext(fileRef.RelPath), ".pdf") {
 				checkPDF = func(file io.ReadSeeker) error {
 					actual, countErr := in.PageCount(file)
 					if countErr != nil {
-						return addDiagnostic(packageDiagnostic("page_count_unavailable", record, countErr.Error()))
+						prefix := fileRef.Volume + "/" + fileRef.RelPath + ": "
+						d := packageDiagnostic("page_count_unavailable", record, prefix+countErr.Error())
+						if fileRef.Role == "native" && errors.Is(countErr, pdfcpu.ErrWrongPassword) {
+							passwordLocked = true
+							d.Severity = "warning"
+							d.Detail = prefix + "PDF is password-locked"
+						}
+						return addDiagnostic(d)
 					}
 					if declared := declaredPages[record.DocID]; declared > 0 && actual != declared {
 						return addDiagnostic(packageDiagnostic("page_count_mismatch", record, fmt.Sprintf("declared %d pages; source has %d", declared, actual)))
@@ -111,6 +121,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 				}
 			}
 			fileRef.VerifiedPageCount = verifiedPageCount
+			fileRef.PasswordLocked = passwordLocked
 			files = append(files, *fileRef)
 		}
 	}

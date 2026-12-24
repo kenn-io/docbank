@@ -579,6 +579,9 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 			relPath := "PDF/" + crosswalk.DocumentID + ".pdf"
 			pdf := loadFileArchiveEntry{name: loadFileExportVolume + "/" + relPath, hash: rep.BlobSHA256, size: rep.Size}
 			pageCount := rep.VerifiedPageCount
+			if pageCount == 0 {
+				return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: PDF page count unavailable for %s", loadfile.ErrPackageIncomplete, member.DisplayName)
+			}
 			if partialPages {
 				data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, pdfstamp.MaxOutputBytes)
 				if err != nil {
