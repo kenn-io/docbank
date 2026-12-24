@@ -67,7 +67,7 @@ Other callers must enforce their own disclosure boundary.
 
 ## PDF evidence
 
-The v24 extractor fingerprint queues retained originals of every format,
+The v26 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 

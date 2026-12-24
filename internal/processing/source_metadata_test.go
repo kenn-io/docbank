@@ -2093,3 +2093,17 @@ func TestExtractSourceMetadataPDFMention(t *testing.T) {
 		assert.Contains(t, sourceMetadataWarningCodes(metadata), "unsupported_format")
 	}
 }
+
+func TestPDFZeroOffsetTimestamp(t *testing.T) {
+	for _, raw := range []string{"D:20261224020756Z00'00'", "D:20261224020756+00'00'"} {
+		metadata := &document.SourceMetadataV1{}
+		c := metadataCollector{record: metadata, seen: map[string]bool{}}
+		c.timestamp("created", "pdf.info", "CreationDate", raw)
+		stamp, ok := sourceMetadataTimestamp(*metadata, "created")
+		require.True(t, ok)
+		instant, err := time.Parse(time.RFC3339, stamp.Normalized)
+		require.NoError(t, err)
+		assert.Equal(t, "2026-12-24T02:07:56Z", instant.UTC().Format(time.RFC3339))
+		assert.Equal(t, raw, stamp.Raw)
+	}
+}

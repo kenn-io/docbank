@@ -56,7 +56,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v25"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v26"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -996,7 +996,14 @@ func (c *metadataCollector) timestamp(key, namespace, source, raw string) {
 	if raw == "" || !c.timestampAllowed(key, namespace, source, raw) {
 		return
 	}
-	stamp, ok := parseSourceTimestamp(raw)
+	value := raw
+	if namespace == "pdf.info" && strings.HasPrefix(raw, "D:") {
+		if prefix, ok := strings.CutSuffix(raw, "Z00'00'"); ok {
+			value = prefix + "Z"
+		}
+	}
+	stamp, ok := parseSourceTimestamp(value)
+	stamp.Raw = raw
 	if !ok {
 		c.warn("unparseable_timestamp", namespace, source, "embedded timestamp was not coerced")
 		return
