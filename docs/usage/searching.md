@@ -109,9 +109,10 @@ photos, while `unevaluated:true` selects photos with missing measurements.
 
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words when content words remain, and every
-remaining word and quoted phrase must match in the same name or text segment.
-Quoted phrases require adjacent words in order.
+`invoice`. Docbank drops common words, and question words such as `when` or
+`what`, when other words or a quoted phrase remain. Every remaining word and
+quoted phrase must match in the same name or text segment. Quoted phrases
+require adjacent words in order.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
 Boolean operators. Use balanced quotes to delimit phrases.
