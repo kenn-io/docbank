@@ -2741,7 +2741,7 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 	profile configuredProfile,
 ) (preparedRendition, error) {
 	execution, err := prepareProviderExecution(ctx, service.catalog, service.blobs, service.spoolDirectory,
-		node, version, profile, service.clock, false)
+		node, version, profile, service.clock, nil)
 	if err != nil {
 		return preparedRendition{}, err
 	}
@@ -2817,7 +2817,7 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	profile := configuredProfile{portable: portable, provider: runtime.provider, record: work.Profile,
 		mediaMaxBytes: runtime.mediaMaxBytes}
 	prepared, err := prepareProviderExecution(ctx, runtime.catalog, runtime.blobs, runtime.spoolDirectory, node, version,
-		profile, runtime.clock, true)
+		profile, runtime.clock, &work.ExecutionIdentity.Upload)
 	if err != nil {
 		return RenditionExecution{}, err
 	}
@@ -2853,8 +2853,9 @@ type providerExecution struct {
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
 	node store.Node, version store.ContentVersion, profile configuredProfile, clock func() time.Time,
-	withUpload bool,
+	queued *document.AuthorizedUploadMetadata,
 ) (providerExecution, error) {
+	withUpload := queued != nil
 	if profile.portable.Rendition == nil {
 		return providerExecution{}, errors.New("processing profile has no rendition binding")
 	}
@@ -2864,6 +2865,18 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile, false)
 	if err != nil {
 		return providerExecution{}, err
+	}
+	// A background worker has no request context. Only the approved policy
+	// for this exact execution can reproduce the checksum sealed at admission.
+	if queued != nil && capability.Reason == media.CapabilityReasonOfficeExternalReference {
+		approved := context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
+		capability, err = inspectRenditionSource(approved, blobs, node, version, profile, false)
+		if err != nil {
+			return providerExecution{}, err
+		}
+		if capability.Checksum != queued.CapabilityRecordChecksum {
+			return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, media.CapabilityReasonOfficeExternalReference)
+		}
 	}
 	if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {

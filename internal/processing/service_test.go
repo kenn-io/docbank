@@ -86,8 +86,20 @@ func TestOfficeReferenceApprovalOnlyAppliesToReviewedRun(t *testing.T) {
 	_, err := service.Start(t.Context(), request)
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.Zero(t, provider.calls)
+	version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
+	_, err = prepareProviderExecution(t.Context(), fixture.catalog, fixture.blobs, t.TempDir(), node, version,
+		service.profiles["office"], service.clock, &document.AuthorizedUploadMetadata{CapabilityRecordChecksum: strings.Repeat("0", 64)})
+	require.ErrorIs(t, err, ErrSourceIneligible)
+
 	request.AllowOfficeExternalReferences = true
-	_, err = service.StartWithProgress(t.Context(), request, func(Job) {})
+	// A daemon worker may claim the job before the initiating request does.
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: service.renditions, Gate: service.gate, Clock: service.clock})
+	_, err = service.StartWithProgress(t.Context(), request, func(job Job) {
+		processed, err := worker.RunJob(t.Context(), job.RenditionJobID)
+		require.NoError(t, err)
+		require.True(t, processed)
+		require.Equal(t, 1, provider.calls)
+	})
 	require.NoError(t, err)
 	require.Equal(t, 1, provider.calls)
 	require.Equal(t, "office_external_reference", mustPlan(t, service, selector).RenditionIneligibleReason)
