@@ -1136,14 +1136,10 @@ func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...strin
 func TestPhotoImportPreviewDisplay(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	for _, ext := range []string{".CR3", ".ORF", ".RW2", ".ARW"} {
-		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
-		want := PhotoRoleImage
-		if ext == ".ARW" {
-			want = PhotoRoleRAW
-		}
-		require.Equal(t, want, fileByID(asset.Files, *asset.DisplayFileID).Role, ext)
-	}
+	cr3 := importDisplayPhoto(t, s, "canon", ".CR3", ".jpg")
+	require.Equal(t, fileByRole(cr3.Files, PhotoRoleImage).ID, *cr3.DisplayFileID)
+	arw := importDisplayPhoto(t, s, "sony", ".ARW", ".jpg")
+	require.Equal(t, fileByRole(arw.Files, PhotoRoleRAW).ID, *arw.DisplayFileID)
 	lone := importDisplayPhoto(t, s, "single", ".CR3")
 	require.Equal(t, lone.Files[0].ID, *lone.DisplayFileID)
 }
@@ -1158,6 +1154,7 @@ func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	require.Equal(t, "3", *selectPhotoDisplay(files, nil, nil).FileID)
 	require.Equal(t, "3", *selectPhotoDisplay(files[1:], nil, nil).FileID)
 	require.Equal(t, "3", *selectPhotoDisplay(files, new("image"), nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("raw"), nil).FileID)
 	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
 	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
 	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)

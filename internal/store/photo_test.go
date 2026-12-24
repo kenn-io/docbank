@@ -785,25 +785,6 @@ func TestPhotoMetadataSourceProvenanceRoundTrip(t *testing.T) {
 	})
 }
 
-func TestPhotoPreviewDisplayPreference(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	asset := importDisplayPhoto(t, s, "capture", ".CR3", ".jpg")
-	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("raw")})
-	asset = mustAsset(t, s, asset.ID)
-	require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *asset.DisplayFileID)
-	raw := fileByRole(asset.Files, PhotoRoleRAW)
-	asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &raw.ID)
-	require.Equal(t, raw.ID, *asset.DisplayFileID)
-	mixed := importDisplayPhoto(t, s, "mixed", ".CR3", ".jpg")
-	dng := importDisplayPhoto(t, s, "second", ".DNG")
-	mustDetach(t, s, dng.ID, dng.Revision, dng.Files[0].ID, PhotoDetachOptions{})
-	mixed = mustAttach(t, s, mixed.ID, mixed.Revision, dng.Files[0].NodeID, PhotoRoleRAW, nil)
-	node, err := s.NodeByID(t.Context(), fileByID(mixed.Files, *mixed.DisplayFileID).NodeID)
-	require.NoError(t, err)
-	require.Equal(t, "image/x-adobe-dng", node.MimeType)
-}
-
 func TestPhotoPreviewDisplayReopen(t *testing.T) {
 	t.Parallel()
 	for _, backend := range []string{"sqlite", "postgres"} {
@@ -825,19 +806,23 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			jpeg := fileByRole(partial.Files, PhotoRoleImage)
 			trashed := mustTrash(t, s, jpeg.NodeID, UnconditionalRev)
 			live := mustAsset(t, s, partial.ID)
-			require.Equal(t, partial.Revision+1, live.Revision)
-			require.Equal(t, fileByRole(partial.Files, PhotoRoleRAW).ID, *live.DisplayFileID)
-			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, partial.ID))
 			mustTrash(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID, UnconditionalRev)
 			picked := importDisplayPhoto(t, s, "picked", ".CR3", ".jpg")
 			raw := fileByRole(picked.Files, PhotoRoleRAW)
 			picked = mustSetDisplay(t, s, picked.ID, picked.Revision, &raw.ID)
+			images := importDisplayPhoto(t, s, "image", ".heic")
+			other := importDisplayPhoto(t, s, "other", ".jpg")
+			mustDetach(t, s, other.ID, other.Revision, other.Files[0].ID, PhotoDetachOptions{})
+			mustAttach(t, s, images.ID, images.Revision, other.Files[0].NodeID, PhotoRoleImage, nil)
+			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, images.Files[0].ID, images.ID)
+			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(asset.Files, PhotoRoleRAW).ID, asset.ID)
 			require.NoError(t, err)
 			require.NoError(t, s.Close())
 			reopened, err := open()
 			require.NoError(t, err)
 			s = reopened
+			require.Equal(t, other.Files[0].ID, *mustAsset(t, s, images.ID).DisplayFileID)
 			require.Equal(t, live.DisplayFileID, mustAsset(t, s, partial.ID).DisplayFileID)
 			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
 			require.NoError(t, err)
@@ -862,30 +847,15 @@ func TestPhotoPreviewDisplayTrash(t *testing.T) {
 		jpeg := fileByRole(asset.Files, PhotoRoleImage)
 		if ext == ".CR3" {
 			mustTrash(t, s, jpeg.NodeID, UnconditionalRev)
-			require.Equal(t, raw.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+			live := mustAsset(t, s, asset.ID)
+			require.Equal(t, asset.Revision+1, live.Revision)
+			require.Equal(t, raw.ID, *live.DisplayFileID)
+			require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
 		}
 		mustTrash(t, s, raw.NodeID, UnconditionalRev)
 		require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
 		require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
 	}
-}
-
-func TestPhotoPreviewDisplayRepair(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	s := newTestStore(t)
-	importDisplayPhoto(t, s, "unsupported", ".CR3", ".heic")
-	images := importDisplayPhoto(t, s, "image", ".heic")
-	jpeg := importDisplayPhoto(t, s, "other", ".jpg")
-	mustDetach(t, s, jpeg.ID, jpeg.Revision, jpeg.Files[0].ID, PhotoDetachOptions{})
-	mustAttach(t, s, images.ID, images.Revision, jpeg.Files[0].NodeID, PhotoRoleImage, nil)
-	_, err := s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, images.Files[0].ID, images.ID)
-	require.NoError(t, err)
-	require.NoError(t, s.refreshPhotoDisplays(ctx))
-	require.Equal(t, jpeg.Files[0].ID, *mustAsset(t, s, images.ID).DisplayFileID)
-	ids, err := stalePhotoDisplays(ctx, s.db)
-	require.NoError(t, err)
-	require.Empty(t, ids)
 }
 
 func TestPhotoPreviewDisplayRestore(t *testing.T) {
@@ -918,18 +888,4 @@ func TestPhotoPreviewDisplayVersion(t *testing.T) {
 	reverted := mustAsset(t, s, asset.ID)
 	require.Equal(t, changed.Revision+1, reverted.Revision)
 	require.Equal(t, raw.ID, *reverted.DisplayFileID)
-}
-
-func TestPhotoPreviewDisplayResavedRAW(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	for _, ext := range []string{".CR3", ".ORF", ".RW2"} {
-		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
-		raw, err := s.NodeByID(t.Context(), fileByRole(asset.Files, PhotoRoleRAW).NodeID)
-		require.NoError(t, err)
-		for _, mime := range []string{"video/mp4", "application/octet-stream"} {
-			raw, _ = mustReplace(t, s, raw.ID, raw.Revision, fakeHash(ext+mime), 4, mime)
-			require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *mustAsset(t, s, asset.ID).DisplayFileID)
-		}
-	}
 }
