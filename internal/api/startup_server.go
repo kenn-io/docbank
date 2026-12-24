@@ -1,7 +1,6 @@
 package api
 
 import (
-	"html"
 	"io"
 	"log/slog"
 	"net/http"
@@ -27,6 +26,7 @@ const upgradingPage = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Docbank</title>
@@ -67,7 +67,8 @@ const upgradingPage = `<!doctype html>
     <h1>Upgrading your vault</h1>
     <p>Docbank opens here when it's done.</p>
   </main>
-  <script src="{{reload}}"></script>
+  <!-- A Refresh header only jumps within the page when the address has a fragment. -->
+  <script>setTimeout(() => location.reload(), 2000);</script>
 </body>
 </html>
 `
@@ -156,46 +157,36 @@ func NewStartupServer(d StartupDeps) *Server {
 		})
 		writeJSON(w, http.StatusOK, list)
 	})
-	unavailable := func(w http.ResponseWriter, r *http.Request) {
-		if d.Status != nil {
-			if failed, code, detail := d.Status(); failed {
-				if code == "" {
-					code = "vault_upgrade_failed"
-				}
-				auth, _ := r.Context().Value(authenticationContextKey{}).(string)
-				if auth != "master" || detail == "" {
-					detail = "vault startup failed; inspect daemon logs or /api/v1/jobs for details"
-				}
-				writeError(w, NewError(http.StatusServiceUnavailable, code, detail))
-				return
-			}
-		}
-		w.Header().Set("Retry-After", "2")
-		writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
-			"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
-	}
-	mux.HandleFunc("/", unavailable)
-	if d.Cfg.Web.Enabled {
-		loginOrigin := ""
-		if s.webSessions.login != nil {
-			loginOrigin = s.webSessions.login.origin
-		}
-		page := strings.Replace(upgradingPage, "{{reload}}",
-			html.EscapeString(d.Cfg.Web.BasePath+upgradeReloadPath), 1)
-		handleWebPages(mux, func(w http.ResponseWriter, r *http.Request) {
+	unavailable := func(page bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
 			if d.Status != nil {
-				if failed, _, _ := d.Status(); failed {
-					unavailable(w, r)
+				if failed, code, detail := d.Status(); failed {
+					if code == "" {
+						code = "vault_upgrade_failed"
+					}
+					auth, _ := r.Context().Value(authenticationContextKey{}).(string)
+					if auth != "master" || detail == "" {
+						detail = "vault startup failed; inspect daemon logs or /api/v1/jobs for details"
+					}
+					writeError(w, NewError(http.StatusServiceUnavailable, code, detail))
 					return
 				}
 			}
-			setWebHeaders(w, "'self'", d.WebURL, loginOrigin)
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Retry-After", "2")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = io.WriteString(w, page)
-		})
+			if page {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, upgradingPage)
+				return
+			}
+			writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
+				"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
+		}
+	}
+	mux.HandleFunc("/", unavailable(false))
+	if d.Cfg.Web.Enabled {
+		handleWebPages(mux, unavailable(true))
 	}
 
 	var h http.Handler = mux

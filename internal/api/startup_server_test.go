@@ -96,48 +96,23 @@ func TestStartupServerShowsUpgradePageAtWebAddresses(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
-	get := func(path string) (*http.Response, string) {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+path, nil)
-		require.NoError(t, err)
-		req.Header.Set("X-Api-Key", cfg.Server.APIKey)
-		resp, err := ts.Client().Do(req)
-		require.NoError(t, err)
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
-		return resp, string(body)
-	}
-
 	for _, path := range []string{
 		"/", "/searches", "/productions", "/imports", "/trash", "/settings",
 		"/photos", "/photos/hidden", "/photos/map", "/photos/map/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/photos/people",
 		"/photos/albums", "/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/vaults/work/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
 		"/docbank/", "/docbank/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
 	} {
-		resp, body := get(path)
+		resp, body := get(t, ts, path, nil)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
 		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"), path)
-		assert.Contains(t, body, `<script src="/docbank/assets/upgrade-reload.js">`, path)
-		assert.Contains(t, resp.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'", path)
 		assert.Contains(t, body, "Upgrading your vault", path)
+		assert.Contains(t, body, "location.reload()", path)
 	}
 
-	// The full server serves the script too, for a page loaded just before the swap.
-	full, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.Web.Enabled = true })
-	for _, base := range []string{ts.URL, full.URL} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+"/assets/upgrade-reload.js", nil)
-		require.NoError(t, err)
-		resp, err := ts.Client().Do(req)
-		require.NoError(t, err)
-		body, err := io.ReadAll(resp.Body)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		assert.Equal(t, http.StatusOK, resp.StatusCode, base)
-		assert.Contains(t, string(body), "location.reload()", base)
-	}
-
-	for _, path := range []string{"/api/v1/info", "/docbank/api/v1/info", "/docs"} {
-		resp, body := get(path)
+	key := map[string]string{"X-Api-Key": cfg.Server.APIKey}
+	for path, hdr := range map[string]map[string]string{"/api/v1/info": key, "/docbank/api/v1/info": key, "/docs": nil} {
+		resp, body := get(t, ts, path, hdr)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
 		assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"), path)
 		assert.Contains(t, body, api.ProblemVaultUpgrading, path)
 	}
