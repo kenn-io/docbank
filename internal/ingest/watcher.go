@@ -1409,7 +1409,7 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 
 var errWatchBlocked = errors.New("other files are still imported, but renames and deletions wait until this is fixed")
 
-const watchBlockedFilesSummary = "Docbank can't read one or more files. Other files are still imported. Give Docbank read access, or rename files or folders whose names it can't read, and it will retry automatically. Run docbank watch list to see them; a long list is cut off."
+const watchBlockedFilesSummary = "Docbank can't read one or more files. Other files are still imported. Give Docbank read access, or rename files or folders whose names it can't read, and it will retry automatically. Run docbank watch list to see them."
 
 func (inventory *watchInventory) blockDeniedFile(rel string, err error) bool {
 	if inventory == nil || !errors.Is(err, errWatchFileDenied) {
