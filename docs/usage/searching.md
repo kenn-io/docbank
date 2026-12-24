@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -113,13 +113,23 @@ For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
 `what`, when other words remain. Every remaining word and quoted phrase must
 match in the same name or text segment. Quoted phrases require adjacent words in order.
 
+Chinese, Japanese, Korean, Thai, Lao, Khmer, and Burmese words match anywhere
+in document text. For example, `小龙` finds a document containing `李小龙`, and
+`京都` finds `東京都庁`. Brackets around such a word are ignored, and commas and
+sentence marks such as `。` separate words, so `「京都」` searches for `京都` and
+`京都、大阪` searches for both cities. Filenames, quoted phrases, and words that
+also contain other punctuation or letters with upper and lower case, such as
+`iphone手机`, follow the rules above, as do Photos searches. Advanced query
+syntax keeps its own matching rules.
+
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
 Boolean operators. Use balanced quotes to delimit phrases.
 
 Name matches appear before content-only matches. Within each group, Docbank
 ranks results with BM25, a text-relevance score, and then breaks ties
-consistently by name and ID. The `MATCH` column tells you which group produced
-each result.
+consistently by name and ID. If every word in the query can match anywhere in
+text, content-only matches have no score and sort by name. The `MATCH` column
+tells you which group produced each result.
 
 ## What if I remember a misspelled filename or path?
 
