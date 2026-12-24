@@ -951,6 +951,13 @@ Alternatively, configure a
 `processing plan` and `processing build` with consent. Neither profile runs
 automatically.
 
+If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
+PDFs, or an image reader is reading a document or image, the daemon retries
+the job at startup if it has made fewer than three attempts. A retry may send
+the file or its pages again, so a hosted service may bill you again. After
+three attempts, you must resolve the interrupted job. A Docling job with a
+saved task handle resumes instead.
+
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 

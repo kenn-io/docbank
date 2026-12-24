@@ -227,6 +227,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, err
 	}
 	addCleanup(func(context.Context) { _ = s.Close() })
+	if err := s.ExpireInterruptedRenditionLeases(sigCtx, time.Now()); err != nil {
+		return nil, fmt.Errorf("recovering interrupted rendition jobs: %w", err)
+	}
 
 	catalogStores, err := s.BlobStores(sigCtx)
 	if err != nil {
