@@ -173,3 +173,14 @@ func TestMailboxContainerQuotaExpiryAndCapacity(t *testing.T) {
 	require.Error(t, err)
 	require.NoError(t, s.AbortMailboxContainer(ctx, "one", "c"))
 }
+
+// URL normalization strips "." and ".." path segments, so an upload created
+// under either ID could never be discarded.
+func TestMailboxContainerRefusesDotSegmentIDs(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, id := range []string{".", ".."} {
+		_, err := s.BeginMailboxContainer(t.Context(), MailboxContainerRequest{ID: id, Owner: "owner", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"})
+		require.ErrorIs(t, err, ErrMailboxInvalid, "ID %q", id)
+	}
+}

@@ -192,6 +192,11 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 		if idTaken {
 			return ErrMailboxConflict
 		}
+		// URL normalization strips these, so the upload could not be discarded.
+		// Checked only here: reads must still accept stored ones.
+		if r.ID == "." || r.ID == ".." {
+			return ErrMailboxInvalid
+		}
 		var all, owned int
 		if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM mailbox_containers WHERE state='uploading'`, storedString(s.postgresSchema != "", r.Owner)).Scan(&all, &owned); err != nil {
 			return err
