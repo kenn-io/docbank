@@ -42,8 +42,7 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.MkdirAll(filepath.Dir(layout.LoosePath(hash)), 0o700))
 		require.NoError(t, os.WriteFile(layout.LoosePath(hash), []byte(content), 0o600))
-		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("document-%d.txt", i), hash.String(), int64(len(content)), "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("document-%d.txt", i), hash.String(), int64(len(content)), "text/plain")
 		nodes = append(nodes, node)
 		hashes = append(hashes, hash)
 	}
@@ -62,8 +61,7 @@ func checkPhysicalStorageLifecyclePostgres(t *testing.T) {
 		require.NoFileExists(t, layout.LoosePath(hash))
 	}
 	for _, node := range nodes[:2] {
-		_, _, err := s.Trash(ctx, node.ID, -1)
-		require.NoError(t, err)
+		mustTrash(t, s, node.ID, -1)
 	}
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
@@ -111,8 +109,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	orphan, err := packstore.ParseHash(fakeHash("aa"))
 	require.NoError(t, err)
 	liveHash := fakeHash("bb")
-	_, err = s.CreateFile(ctx, s.RootID(), "live.txt", liveHash, 13, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "live.txt", liveHash, 13, "text/plain")
 	h := &docbankPackHarness{t: t, store: s}
 	h.SetMember(orphan, true)
 	receipt := GCLooseRetirement{StoreID: s.primaryStoreID, Hash: orphan, Encoding: packstore.LooseEncodingRaw}
@@ -138,8 +135,7 @@ func checkPhysicalCleanupRecoveryPostgres(t *testing.T) {
 	}
 	// A new native ingest reauthorizes the same loose bytes. Retrying the old
 	// cleanup consumes its receipt without authorizing deletion.
-	_, err = s.CreateFile(ctx, s.RootID(), "returned.txt", orphan.String(), 13, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "returned.txt", orphan.String(), 13, "text/plain")
 	retire, err := s.PrepareGCLooseRetirement(ctx, receipt)
 	require.NoError(t, err)
 	require.False(t, retire)
@@ -240,8 +236,7 @@ func checkPhysicalMaintenancePagesPostgres(t *testing.T) {
 		hashes[i], err = packstore.ParseHash(fmt.Sprintf("%064x", i+1))
 		require.NoError(t, err)
 		if i < 2 {
-			_, err = s.CreateFile(ctx, s.RootID(), fmt.Sprintf("retained-%d.txt", i), hashes[i].String(), 13, "text/plain")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), fmt.Sprintf("retained-%d.txt", i), hashes[i].String(), 13, "text/plain")
 		} else {
 			h.SetMember(hashes[i], true)
 		}

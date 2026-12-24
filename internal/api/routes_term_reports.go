@@ -85,9 +85,6 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 				if err != nil {
 					return report.CoverageSelection{}, err
 				}
-				if selection.Coverage.Configuration == "profile_required" {
-					return report.CoverageSelection{}, store.ErrInvalidCoverageSelection
-				}
 				return report.CoverageSelection{Configuration: selection.Coverage.Configuration,
 					ProfileFingerprint: selection.Coverage.ProfileFingerprint}, nil
 			},

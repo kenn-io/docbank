@@ -94,8 +94,7 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			default:
 				t.Fatal("committed mutation did not publish a change")
 			}
-			node, err := s.NodeByID(t.Context(), id)
-			require.NoError(t, err)
+			node := mustNode(t, s, id)
 			require.Equal(t, outcome, node.Name)
 		})
 	}

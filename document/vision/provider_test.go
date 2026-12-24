@@ -190,16 +190,6 @@ type testUpload struct {
 
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
 
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("secret is not available")
-	}
-	return value, nil
-}
-
 func TestProviderSendsItsBearerCredential(t *testing.T) {
 	t.Parallel()
 	var data bytes.Buffer
@@ -223,7 +213,7 @@ func TestProviderSendsItsBearerCredential(t *testing.T) {
 	profile := Profile{DescriptorID: ProviderID, Origin: server.URL, Model: "synthetic-vision", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20, SecretBinding: "vision-key"}
 
 	t.Run("sent on the probe and the description", func(t *testing.T) {
-		p, err := New(profile, testSecrets{"vision-key": "synthetic-secret"}, server.Client())
+		p, err := New(profile, mediatest.Secrets{"vision-key": "synthetic-secret"}, server.Client())
 		require.NoError(t, err)
 		require.NoError(t, p.Probe(t.Context()))
 		_, err = renderJPEG(t, p, data.Bytes())
@@ -236,7 +226,7 @@ func TestProviderSendsItsBearerCredential(t *testing.T) {
 	})
 	t.Run("an unavailable secret sends nothing", func(t *testing.T) {
 		before := calls.Load()
-		p, err := New(profile, testSecrets{}, server.Client())
+		p, err := New(profile, mediatest.Secrets{}, server.Client())
 		require.NoError(t, err)
 		require.ErrorContains(t, p.Probe(t.Context()), "authentication failed")
 		_, err = renderJPEG(t, p, data.Bytes())

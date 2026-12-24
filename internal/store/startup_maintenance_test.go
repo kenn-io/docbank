@@ -324,7 +324,7 @@ func TestSeedTextExtractionQueueBatchedSplitsMutationGateAndAvoidsTempBTree(t *t
 	// Confirm SQLite drives the production paged discovery query from
 	// content_versions' primary key without scanning nodes or sorting in a temp B-tree.
 	rows, err := s.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+textExtractionSeedDiscoveryQuery,
-		int64(1), "plain-text", "", 256)
+		int64(1), legacyUTF8Failure, "plain-text", "", 256)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
 	var details []string

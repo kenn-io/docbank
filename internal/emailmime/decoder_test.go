@@ -26,34 +26,68 @@ func TestDecodeKeepsRawAndDisplayIdentities(t *testing.T) {
 	require.Equal(t, document.EmailOutcome("decoded"), result.Evidence.Outcome)
 	require.Len(t, result.Evidence.Inventory.Parts, 1)
 	require.Len(t, result.Evidence.Inventory.Messages[0].Fields.Subject, 2)
-	for _, tc := range []struct {
-		role string
-		want []byte
-	}{
-		{"raw_headers", []byte(headers)}, {"decoded_payload", []byte{'c', 'a', 'f', 0xe9}}, {"body_utf8", []byte("café")},
-	} {
-		stream, err := result.OpenArtifact(t.Context(), "1", tc.role)
-		require.NoError(t, err)
-		got, readErr := io.ReadAll(stream)
-		closeErr := stream.Close()
-		require.NoError(t, errors.Join(readErr, closeErr))
-		require.Equal(t, tc.want, got)
-	}
+	requireArtifact(t, result, "raw_headers", headers)
+	requireArtifact(t, result, "decoded_payload", "caf\xe9")
+	requireArtifact(t, result, "body_utf8", "café")
 	part := result.Evidence.Inventory.Parts[0]
 	require.NotEqual(t, part.Payload.SHA256, part.BodyUTF8.SHA256)
 }
 
-func TestDecodeDoesNotPublishInvalidUTF8BodyPrefix(t *testing.T) {
-	raw := []byte("Content-Type: text/plain; charset=utf-8\r\n\r\nvalid\xff")
-	sum := sha256.Sum256(raw)
-	result, err := Decode(t.Context(), hex.EncodeToString(sum[:]), int64(len(raw)), bytes.NewReader(raw), canonicalTempDir(t))
+func requireArtifact(t *testing.T, result *Result, role, want string) {
+	t.Helper()
+	stream, err := result.OpenArtifact(t.Context(), "1", role)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, result.Close()) })
+	got, err := io.ReadAll(stream)
+	require.NoError(t, errors.Join(err, stream.Close()))
+	require.Equal(t, want, string(got))
+}
+
+func TestDecodeBodyLimitInsideRune(t *testing.T) {
+	body := strings.Repeat("a", int(Recipe().Limits.BodyUTF8Bytes)) + "世界"
+	result := decodeFixture(t, "Content-Type: text/plain; charset=utf-8\r\n\r\n"+body)
 	part := result.Evidence.Inventory.Parts[0]
-	require.Nil(t, part.BodyUTF8)
-	require.Equal(t, document.EmailDisplayFailed, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
-	for _, artifact := range result.Artifacts() {
-		require.NotEqual(t, document.EmailArtifactBodyUTF8, artifact.Reference.Role)
+	require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticBodyUTF8Limit))
+	require.Zero(t, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
+}
+
+func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
+	const cleanPlain = "text/plain; charset=utf-8\r\n\r\nplain words"
+	for name, tc := range map[string]struct{ plain, html, want string }{
+		"charset in meta tag": {cleanPlain, "text/html\r\n\r\n<meta charset=windows-1251><p>\xef\xf0\xe8</p>", "1.1"},
+		"UTF-16":              {cleanPlain, "text/html\r\n\r\n\xff\xfe<\x00p\x00>\x00x\x00", "1.1"},
+		"unknown charset":     {cleanPlain, "text/html; charset=x-unknown\r\n\r\n<p>x</p>", "1.1"},
+		"both guessed":        {"text/plain\r\n\r\ncaf\xe9", "text/html\r\n\r\n<p>caf\xe9</p>", "1.2"},
+		"readable HTML":       {cleanPlain, "text/html\r\n\r\n<p>café</p>", "1.2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: "+tc.plain+"\r\n--a\r\nContent-Type: "+tc.html+"\r\n--a--\r\n")
+			require.Equal(t, tc.want, *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
+		})
+	}
+}
+
+func TestDecodeRecoversMislabelledBody(t *testing.T) {
+	for _, tc := range []struct{ label, body, want string }{
+		{"", "caf\xe9", "café"},
+		{"", "\xff\xfeinvoice", "ÿþinvoice"},
+		{"; charset=us-ascii", "\x93final\x94", "“final”"},
+		{"; charset=ascii", "café", "café"},
+		{"; charset=ansi_x3.4-1968", "café", "café"},
+		{"; charset=x-unknown", "café\x93世界", "café“世界"},
+		{"; charset=utf-8", "café\x94", "café”"},
+		{"; charset=utf-8", "valid\xff", "validÿ"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			result := decodeFixture(t, "Content-Type: text/plain"+tc.label+"\r\n\r\n"+tc.body)
+			part := result.Evidence.Inventory.Parts[0]
+			require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetInvalid))
+			require.Equal(t, document.EmailDisplayAvailable, result.Evidence.Inventory.Messages[0].Alternatives[0].DisplayState)
+			requireArtifact(t, result, "decoded_payload", tc.body)
+			requireArtifact(t, result, "body_utf8", tc.want)
+			if tc.label == "; charset=x-unknown" {
+				require.Equal(t, 1, countDiagnostic(part, document.EmailDiagnosticCharsetUnsupported))
+			}
+		})
 	}
 }
 

@@ -16,11 +16,9 @@ func TestEmbeddedEvidenceWindow(t *testing.T) {
 	t.Parallel()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: docbank.ProcessingOptions{Profiles: map[string]docbank.ProcessingProfileConfig{
 		"private": {Profile: embeddedProcessingProfile(t, provider.Descriptor()), RenditionProvider: provider},
 	}}})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	receipt, err := vault.Put(t.Context(), "/evidence.txt", strings.NewReader(strings.Repeat("aé界🙂z", 4000)), docbank.PutOptions{MediaType: "text/plain"})
 	require.NoError(t, err)
 	selector := docbank.ProcessingSelector{NodeID: receipt.Node.ID, ContentVersionID: receipt.Version.ID, Profile: "private"}

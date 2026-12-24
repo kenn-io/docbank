@@ -9,6 +9,14 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 )
 
+// MIMESniffBytes extends the usual prefix only for PDF filenames.
+func MIMESniffBytes(path string) int {
+	if strings.EqualFold(filepath.Ext(path), ".pdf") {
+		return 1024
+	}
+	return 512
+}
+
 // DetectMIME resolves a MIME type from the file bytes and file extension.
 func DetectMIME(path string, head []byte) string {
 	return detectMimeWithExtension(path, head, mime.TypeByExtension)

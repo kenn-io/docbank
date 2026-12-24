@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/svelte";
 import EmailViewer from "./EmailViewer.svelte";
+import { readEmailMetadata } from "./email-viewer.js";
 import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
 import { offerPreparedDownload } from "./download.js";
 import { selectedSourceFromNode } from "./selectedSource.js";
@@ -123,4 +124,42 @@ describe.each(["email view", "version history"])("%s email PDF", (view) => {
       );
     },
   );
+});
+
+it("opens the body the decoder selected", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === `/api/v1/nodes/${node.id}`) return Response.json(emailNode);
+    return Response.json([]);
+  });
+  const metadata = await readEmailMetadata("session", {} as never, new AbortController().signal);
+  const inventory = metadata.evidence.inventory!;
+  const available = { display_state: "available", display: null, diagnostics: [] };
+  vi.mocked(readEmailMetadata).mockResolvedValueOnce({
+    ...metadata,
+    evidence: {
+      ...metadata.evidence,
+      inventory: {
+        ...inventory,
+        messages: [
+          {
+            ...inventory.messages[0]!,
+            alternatives: [
+              { ...available, part_path: "1.1", kind: "plain" },
+              { ...available, part_path: "1.2", kind: "html" },
+            ],
+            selected_body_path: "1.1",
+          },
+        ],
+      },
+    },
+  } as never);
+  render(EmailViewer, {
+    session: "session",
+    source: selectedSourceFromNode(emailNode, "/message.eml"),
+    authorizationRevision: emailNode.revision,
+    onattachments: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  expect((await screen.findByRole("combobox", { name: /body/i })).textContent).toMatch(/plain/i);
 });

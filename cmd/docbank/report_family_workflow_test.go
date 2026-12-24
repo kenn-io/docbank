@@ -62,13 +62,11 @@ func TestReportFamilySharedChild(t *testing.T) {
 		require.Contains(t, warnings, "shared attachment child")
 		require.Contains(t, warnings, "2 parents")
 	}
-	_, err := runCLI(t, "rm", formatNodeSelector(f.identity("X").NodeID))
-	require.NoError(t, err)
+	mustCLI(t, "rm", formatNodeSelector(f.identity("X").NodeID))
 	require.Equal(t, cli.summary, showReport(t, cli.summary.ID))
 	require.Equal(t, mcp.summary, client.reportSummary(t, mcp.summary.ID))
 	frozenCLI := filepath.Join(t.TempDir(), "frozen-cli.zip")
-	_, err = runCLI(t, "search-export", "download", cli.summary.ID, "--output", frozenCLI)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "download", cli.summary.ID, "--output", frozenCLI)
 	frozenMCP := filepath.Join(t.TempDir(), "frozen-mcp.zip")
 	client.downloadReport(t, mcp.summary.ID, frozenMCP)
 	for _, pair := range [][2]string{{cli.packet, frozenCLI}, {mcp.packet, frozenMCP}} {
@@ -161,9 +159,8 @@ func captureFamilyCLI(t *testing.T, request report.Request) familyReportObservat
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	packet := filepath.Join(t.TempDir(), "report.zip")
-	out, err := runCLI(t, "search-export", "create", "--input",
+	out := mustCLI(t, "search-export", "create", "--input",
 		writeSourceFile(t, "request.json", string(encoded)), "--output", packet)
-	require.NoError(t, err)
 	id := regexp.MustCompile(`\b[0-9a-f]{48}\b`).FindString(out)
 	require.NotEmpty(t, id, out)
 	return familyReportObservation{summary: showReport(t, id), packet: packet}
@@ -172,8 +169,7 @@ func captureFamilyCLI(t *testing.T, request report.Request) familyReportObservat
 func verifyFamilyPackets(t *testing.T, paths ...string) {
 	t.Helper()
 	for _, path := range paths {
-		out, err := runCLI(t, "search-export", "verify", path)
-		require.NoError(t, err)
+		out := mustCLI(t, "search-export", "verify", path)
 		require.Contains(t, out, "internally consistent: true; source verified: false")
 	}
 }

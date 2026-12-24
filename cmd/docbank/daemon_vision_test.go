@@ -104,10 +104,8 @@ func startVisionDaemonWithPhoto(t *testing.T, task, reply string) (*daemonconn.C
 
 	path := filepath.Join(t.TempDir(), "harbor.jpg")
 	require.NoError(t, os.WriteFile(path, mediatest.JPEG(1024, 768, color.White), 0o600))
-	_, err := runCLI(t, "add", path, "--dest", "/photos")
-	require.NoError(t, err)
-	node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/photos/harbor.jpg"}})
-	require.NoError(t, err)
+	mustCLI(t, "add", path, "--dest", "/photos")
+	node := resolveNode(t, daemon, "/photos/harbor.jpg")
 	asset, err := daemon.API().GetPhotoAssetByNode(t.Context(), &apiclient.GetPhotoAssetByNodeRequestOptions{PathParams: &apiclient.GetPhotoAssetByNodePath{NodeID: node.ID}})
 	require.NoError(t, err)
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "vision"}
@@ -119,5 +117,5 @@ func startVisionDaemonWithPhoto(t *testing.T, task, reply string) (*daemonconn.C
 	require.Empty(t, plan.RenditionIneligibleReason)
 	_, err = daemon.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
 	require.NoError(t, err)
-	return daemon, node, asset
+	return daemon, &node, asset
 }

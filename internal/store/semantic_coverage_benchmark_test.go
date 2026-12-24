@@ -64,8 +64,7 @@ func BenchmarkSemanticSearchCoverage(b *testing.B) {
 			neighbors := []vectorindex.Neighbor{{SetID: record.VectorSet.ID,
 				InputKey:      record.InputGeneration.Inputs[0].ID,
 				InputChecksum: record.InputGeneration.Inputs[0].RenderedChecksum, Score: 0.9}}
-			version, err := s.ContentVersionByID(ctx, versionID)
-			require.NoError(b, err)
+			version := mustVersion(b, s, versionID)
 			requested := []SearchCandidateIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
 				Evidence: []SearchEvidenceIdentity{{NodeID: version.NodeID, ContentVersionID: versionID,
 					Kind: "embedding", VectorSpaceID: record.VectorSpace.ID, EmbeddingSetID: record.ID,

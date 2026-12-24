@@ -30,13 +30,12 @@ func TestVectorIndexFailedReadReleasesBuildClaim(t *testing.T) {
 func checkVectorIndexFailedReadReleasesBuildClaim(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, _, embedding, _ := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 	failRead := true
-	worker, err := NewIndexWorker(IndexWorkerConfig{
+	worker := mustIndexWorker(t, IndexWorkerConfig{
 		Mutate:  newTestOperationGate().MutateContext,
 		Catalog: fixture.catalog, Owner: "index-worker", BuildLease: 30 * time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
@@ -46,7 +45,6 @@ func checkVectorIndexFailedReadReleasesBuildClaim(t *testing.T, makeFixture publ
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
 	_, err = worker.Rebuild(t.Context(), spaces[0])
 	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
 	failRead = false
@@ -57,19 +55,17 @@ func checkVectorIndexFailedReadReleasesBuildClaim(t *testing.T, makeFixture publ
 func TestVectorIndexRebuildWaitsForMaintenanceAdmission(t *testing.T) {
 	t.Parallel()
 	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 	gate := newTestOperationGate()
-	worker, err := NewIndexWorker(IndexWorkerConfig{
+	worker := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: gate.MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
 	require.NoError(t, gate.MaintainContext(t.Context(), func() error {
 		synctest.Test(t, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
@@ -93,20 +89,17 @@ func TestVectorIndexWorkerRetiresTrashedSource(t *testing.T) {
 func TestVectorIndexWorkerEmptySpaceAllowsIdleAndRecovers(t *testing.T) {
 	t.Parallel()
 	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
-	worker, err := NewIndexWorker(IndexWorkerConfig{
+	worker := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Second,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
-	_, err = worker.Rebuild(t.Context(), spaces[0])
-	require.NoError(t, err)
+	mustRebuild(t, worker, spaces[0])
 	node, _, err := fixture.catalog.TrashPath(t.Context(), "/synthetic.png")
 	require.NoError(t, err)
 	synctest.Test(t, func(t *testing.T) {
@@ -148,20 +141,17 @@ func TestVectorIndexWorkerEmptySpaceAllowsIdleAndRecovers(t *testing.T) {
 func checkVectorIndexWorkerRetiresTrashedSource(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, _, embedding, _ := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
-	worker, err := NewIndexWorker(IndexWorkerConfig{
+	worker := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
-	active, err := worker.Rebuild(t.Context(), spaces[0])
-	require.NoError(t, err)
+	active := mustRebuild(t, worker, spaces[0])
 	_, _, err = fixture.catalog.TrashPath(t.Context(), "/synthetic.png")
 	require.NoError(t, err)
 	_, err = worker.Rebuild(t.Context(), spaces[0])
@@ -180,13 +170,12 @@ func TestVectorIndexMaintenanceCanRunDuringPayloadRead(t *testing.T) {
 func checkVectorIndexMaintenanceCanRunDuringPayloadRead(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, _, embedding, _ := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
 	gate := newTestOperationGate()
-	worker, err := NewIndexWorker(IndexWorkerConfig{
+	worker := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: gate.MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			maintenanceCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -197,7 +186,6 @@ func checkVectorIndexMaintenanceCanRunDuringPayloadRead(t *testing.T, makeFixtur
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
 	_, err = worker.Rebuild(t.Context(), spaces[0])
 	require.NoError(t, err, "payload reads must not hold maintenance admission")
 }
@@ -205,12 +193,11 @@ func checkVectorIndexMaintenanceCanRunDuringPayloadRead(t *testing.T, makeFixtur
 func TestVectorIndexMissingPayloadWaitsForMaintenanceBeforeAbandoning(t *testing.T) {
 	t.Parallel()
 	fixture, _, embedding, _ := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	synctest.Test(t, func(t *testing.T) {
 		gate := newTestOperationGate()
 		held, done := make(chan struct{}), make(chan error, 1)
-		worker, err := NewIndexWorker(IndexWorkerConfig{
+		worker := mustIndexWorker(t, IndexWorkerConfig{
 			Catalog: fixture.catalog, Mutate: gate.MutateContext, Owner: "index-worker", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 			ReadVectorSet: func(ctx context.Context, _ store.VectorIndexMember) ([]byte, error) {
 				go func() {
@@ -224,7 +211,6 @@ func TestVectorIndexMissingPayloadWaitsForMaintenanceBeforeAbandoning(t *testing
 				return nil, store.ErrVectorSetUnavailable
 			},
 		})
-		require.NoError(t, err)
 		report, restoreErr := worker.Restore(t.Context())
 		require.NoError(t, <-done)
 		require.NoError(t, restoreErr, "maintenance admission must not turn unavailable coverage into a terminal cleanup timeout")
@@ -242,8 +228,7 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 	for _, kind := range []document.EmbeddingInputKind{document.EmbeddingInputOriginalFile, document.EmbeddingInputRenditionChunk} {
 		t.Run(string(kind), func(t *testing.T) {
 			fixture, provider, embedding, _ := embeddingWorkerWithFixture(t, makeFixture, kind)
-			count, err := embedding.ScanOnce(t.Context())
-			require.NoError(t, err)
+			count := mustScanOnce(t, embedding)
 			require.Equal(t, 1, count)
 			calls := provider.runtime.calls()
 			spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
@@ -257,14 +242,13 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 			payload, err := fixture.catalog.ReadVectorIndexVectorSet(t.Context(), fixture.blobs, member)
 			require.NoError(t, err)
 			require.NoError(t, fixture.blobs.Remove(member.PayloadBlobHash))
-			indexer, err := NewIndexWorker(IndexWorkerConfig{
+			indexer := mustIndexWorker(t, IndexWorkerConfig{
 				Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "restore-index",
 				BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 				ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 					return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 				},
 			})
-			require.NoError(t, err)
 			report, err := indexer.Restore(t.Context())
 			require.NoError(t, err)
 			require.Empty(t, report.Rebuilt)
@@ -276,8 +260,7 @@ func checkVectorIndexRestoresRetainedVectors(t *testing.T, makeFixture publicati
 			require.False(t, pending)
 			_, err = fixture.catalog.ActiveVectorIndexGeneration(t.Context(), space)
 			require.ErrorIs(t, err, store.ErrNotFound)
-			receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(payload))
-			require.NoError(t, err)
+			receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(payload))
 			require.Equal(t, member.PayloadBlobHash, receipt.Hash)
 			report, err = indexer.Restore(t.Context())
 			require.NoError(t, err)
@@ -338,14 +321,13 @@ func TestVectorIndexRebuildAndRestoreRecoverDeletedSQLiteVectors(t *testing.T) {
 	set, _, err := document.DecodeVectorSetV1(payload, document.VectorBounds{MaxRows: 100_000, MaxDimension: 1_048_576, MaxBytes: len(payload)})
 	require.NoError(t, err)
 
-	indexer, err := NewIndexWorker(IndexWorkerConfig{
+	indexer := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext, Owner: "sqlite-recovery-index",
 		BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
 
 	first, err := indexer.Rebuild(ctx, space)
 	require.NoError(t, err)

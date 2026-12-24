@@ -240,13 +240,14 @@ actually removed; packed logical death is pending repack.
 
 ### Change schema
 
-Layouts that never shipped are disposable. v0.9.0 is the first released
-compatibility boundary: incompatible SQLite changes use a tested deterministic
-JSONL cutover from an exact released-schema fixture, not an in-place migration
+Layouts that never reached a release or nightly build are disposable. v0.9.0 is the first released
+compatibility boundary. Nightly schemas recorded on main from version 51 onward
+also require upgrades. Incompatible SQLite changes use a tested deterministic
+JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-An unreleased `currentStorageSchemaVersion` needs a record. Its layout hash
+Every `currentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -265,26 +266,41 @@ file. If `main` already records that version, preserve its record, remove your
 old record, bump `currentStorageSchemaVersion`, rerun the test against the
 combined layout, and add the new record.
 
-Keep the record after release; the unreleased-version test then skips it.
+Keep the record after release. Registering a version does not lift its freeze.
+Before bumping past a version recorded on main from 51 onward, register it and
+add its exact fixture and cutover adapter, as described below. Releases and
+nightly builds follow the same rule.
 
-Every release's storage schema version belongs in
-`releasedStorageSchemaVersions` in `internal/store/upgrade.go`. The first
-release to ship a version saves its exact `schema.sql` as
-`internal/store/testdata/schema-<tag>.sql` and registers it in
-`releasedSchemaFixtures` for versions 28 and up. Versions 1 to 3 are registered
-in `released_tags_test.go`; their upgrade tests use dedicated fixtures. A later
-release at the same version may only add non-unique indexes and needs no new
-fixture. Three checks enforce this:
+A release needs no schema work, before or after its tag. The release tool tags
+only a `main` commit whose merge queue checks passed, and those checks already
+prove that its schema is safe to ship: the layout matches a record that later
+changes cannot edit, and the next bump fails without a matching fixture and a
+cutover adapter. Never make a check that runs on unrelated changes depend on
+which releases exist. A new release would then fail pull requests that did not
+cause the problem.
 
-- Run `bash scripts/check-released-schemas.sh` to check every release tag, as CI
-  does. It runs `TestReleaseTagSchemas` on each tag from v0.9.0, the first
-  supported release. It uses the catalog comparison shared with
-  `TestReleasedSchemaFixturesMatchVersions`. The first tag at each version
-  must match its fixture byte for byte. Later tags may only add non-unique
-  indexes. The script requires Go and full tag history. To run the same check
-  directly, use `DOCBANK_RELEASE_SCHEMAS=1 go test -tags fts5 ./internal/store -run '^TestReleaseTagSchemas$' -count=1`.
-- `TestReleasedSchemaFixturesMatchVersions` requires a bump when a released table,
-  trigger, view, or index changes, or when a unique index is added.
+The change that bumps past a version saves its exact `schema.sql` from `main`
+before the bump. If a release shipped the version, copy the file from the first
+such tag to `internal/store/testdata/schema-<tag>.sql`. Otherwise name the copy
+`schema-nightly-v<version>.sql`; do not name a tag that does not exist yet.
+Register the version in `releasedStorageSchemaVersions` in
+`internal/store/upgrade.go` and its fixture in `releasedSchemaFixtures`.
+Versions 1 to 3 have dedicated fixtures and upgrade tests instead. These checks
+enforce the rules:
+
+- `TestStorageSchemaVersionContract` requires the current layout to match its
+  record and requires every recorded version from 51 onward to be registered
+  before a bump.
+- `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
+  match every record for its version, so a second record cannot approve a
+  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
+  database and does not need the old ones.
+- `bash scripts/check-released-schemas.sh` requires each fixture named for a
+  release to match that tag's `schema.sql` byte for byte. It reads only the tags
+  that fixtures name and needs them in the local clone.
+- `TestReleasedSchemaFixturesMatchVersions` applies when the current version is
+  registered early. It requires a bump when a table, trigger, view, or index in
+  the fixture changes, or when a unique index is added.
   New non-unique indexes need no bump because startup creates them in place.
 - `TestEveryReleasedSchemaFixtureUpgrades` opens each fixture with the current
   binary, so bumping the schema fails until the released version has a cutover
@@ -670,9 +686,11 @@ SQLite retains its released receipt trigger.
 
 The received-package worker also runs against both backends. The worker reads
 verified local files, resumes after a committed record or an interrupted staging
-write, and records missing files when the import accepts gaps. Cancellation
-removes unreceipted documents and supplied text while preserving committed
-representations and bytes shared with other documents.
+write, and records missing files when the import accepts gaps. Supplied text it
+cannot index is kept and recorded as a gap even in a strict import, which still
+refuses a missing file or a rejected record. Cancellation removes unreceipted
+documents and supplied text while preserving committed representations and bytes
+shared with other documents.
 
 The load-file round trip exports a sealed selection, uploads its ZIP and
 imports it into a separate vault. It verifies native bytes, family links,
@@ -1626,7 +1644,8 @@ The email and page suites below qualify their own native producers.
 The shared Store discovers selected text versions, deduplicates queued blobs,
 returns bounded ready batches, and defers retryable work behind ready items.
 Terminal failures retire their queue entry. Startup seeding queues missing or
-older results without reviving completed failures or purge-suppressed versions.
+older results and retries failures from the old UTF-8-only check. It skips
+other terminal failures and purge-suppressed versions.
 
 `RecordExtraction` keeps the extractor version, exact UTF-8 text, attempt count
 and outcome together. It rejects version downgrades and same-version failures
@@ -2718,10 +2737,18 @@ files and a disk makes each sync wait. The tests still make every sync. The
 directory stays the same between runs, so `go test` can reuse cached results.
 The wrapper also names a new directory in `DOCBANK_TEST_WASM_CACHE_DIR`. The
 `TestMain` of each package whose tests render PDFs calls
-`pdfiumtest.ShareCompiledCode`: the first test process compiles PDFium there
+`pdfproduction.ShareCompiledCodeFromEnv`: the first test process compiles PDFium there
 under a file lock, and the other processes load the compiled code. Add the
 call to a package whose tests start rendering PDFs. The CLI tests share one built
 `docbank` binary the same way.
+
+On macOS, that call also makes the test process run PDFium with wazero's
+compiler, even when no directory is named. macOS releases use wazero's slower
+interpreter, because the hardened runtime blocks compiled code. In
+`internal/pdfproduction`, `TestPDFiumInterpreterModeRenderTextAndVerify` renders,
+reads text and verifies a PDF with the interpreter on every platform, and
+`TestWazeroRuntimeConfigForOS` checks that macOS selects it. CLI tests that run
+the built `docbank` binary also use the interpreter on macOS.
 
 To run selected tests, pass packages and a Go test name pattern, for example:
 `make test TEST_PACKAGES=./internal/store TEST_RUN='^TestImportMetadata'`.
@@ -2795,11 +2822,19 @@ approvals, token permissions, and secrets remain separate controls.
 
 Merge queue jobs run on Namespace, because one job that waits for a hosted
 runner can hold the queue past its 60-minute limit. Give every job that runs on
-`merge_group` the same `runs-on` expression as `test` in `ci.yml`; `lint` uses
-`linux-8cpu` because it runs out of memory on `linux-4cpu`. Other events stay on
-hosted runners to limit cost. Both profiles are Ubuntu 24.04, not 26.04. Pull request
-checks do not exercise this path; test a change to it on a temporary branch
-that replaces the event checks with constants, then start `ci.yml` manually.
+`merge_group` the same `runs-on` expression as `docs` in `ci.yml`. Other events
+stay on hosted runners to limit cost. Both Linux profiles are Ubuntu 24.04, not
+26.04. Pull request checks do not exercise this path; test a change to it on a
+temporary branch that replaces the event checks with constants, then start
+`ci.yml` manually.
+
+`test` and `lint` use `linux-8cpu`, which has 16 GB of memory like a hosted
+runner, because they run out of memory on `linux-4cpu` (8 GB). `test` also keeps
+Go to four packages at a time; the default of one per CPU runs out of memory on
+`linux-8cpu` too. Low memory can also appear as `package source changed after
+preflight` or `package_reference_unsafe` in package tests: Namespace's overlay
+file system can renumber directories when the kernel reclaims memory, and
+package imports treat a renumbered directory as replaced.
 
 Every PR runs the full CI suite before it can join the merge queue, and every
 push to `main` runs it again. A merge group therefore runs only the Linux checks
@@ -2812,17 +2847,23 @@ that catch integration breakage between separately green PRs:
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
   without FTS5 build tags.
 - `lint` (`golangci-lint`): timing-suppression check and `golangci-lint` for
-  Linux, Windows (`GOOS=windows`), and macOS (`GOOS=darwin`).
+  Linux, Windows, and macOS in one run. On Windows and macOS it lints the
+  packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
 - `report-export-browser` (`Browser reports and original exports`): Chromium
   end-to-end checks against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
   and docs-site browser checks.
-- `released-schemas` (`Released storage schemas`): release-tag schema fixture
-  verification.
+- `released-schemas` (`Released storage schemas`): comparison of release-named
+  schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
+
+`release-commands` (`Released commands`) runs only on pull requests that change
+the README, public docs, the website, an install script, or the CI workflow.
+Changelog edits do not start it. It compares the docs with the latest release,
+so a new release can change its result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
 with `CGO_ENABLED=0`), `macos`, and `windows` (all eight amd64 and arm64

@@ -66,9 +66,7 @@ func TestRemoteRecordingManualHTTP(t *testing.T) {
 
 	badResponse, badBody := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/media/sources",
 		map[string]string{"X-Api-Key": testAPIKey}, `{"operation_id":"00000000-0000-4000-8000-000000000452","reference_url":"`+protectedReference+`",`)
-	require.Equal(t, http.StatusUnprocessableEntity, badResponse.StatusCode, badBody)
-	var badProblem api.Error
-	require.NoError(t, json.Unmarshal([]byte(badBody), &badProblem))
+	badProblem := decodeReply[api.Error](t, http.StatusUnprocessableEntity, badResponse, badBody)
 	require.Equal(t, "invalid media reference body", badProblem.Detail)
 	require.NotContains(t, badBody, protectedReference)
 

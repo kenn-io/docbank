@@ -113,7 +113,7 @@ func commandExitCode(err error, started bool) int {
 	switch code, _ := daemonconn.ProblemCode(err); code {
 	case "unknown_query_reference":
 		return exitNotFound
-	case "invalid_query", "validation", "audit_acknowledgment_required":
+	case "invalid_query", "invalid_format_query", "validation", "audit_acknowledgment_required":
 		return exitUsage
 	}
 	if !started {

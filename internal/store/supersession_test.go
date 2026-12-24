@@ -19,10 +19,8 @@ func TestSupersessionLifecycle(t *testing.T) {
 func checkSupersessionLifecycle(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	a, err := s.CreateFile(ctx, s.RootID(), "a", fakeHash("a"), 1, "text/plain")
-	require.NoError(t, err)
-	b, err := s.CreateFile(ctx, s.RootID(), "b", fakeHash("b"), 1, "text/plain")
-	require.NoError(t, err)
+	a := mustFile(t, s, s.RootID(), "a", fakeHash("a"), 1, "text/plain")
+	b := mustFile(t, s, s.RootID(), "b", fakeHash("b"), 1, "text/plain")
 	note := strings.Repeat("é", 504) + "replacement\x00note"
 	c, err := s.PutSupersession(ctx, b.ID, a.ID, a.Revision, &note)
 	require.NoError(t, err)
@@ -69,8 +67,7 @@ func checkSupersessionLifecycle(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.Len(t, v.Predecessors, 1)
 
-	trashed, _, err := s.Trash(ctx, a.ID, window.Node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, a.ID, window.Node.Revision)
 	_, err = s.PutSupersession(ctx, b.ID, a.ID, trashed.Revision, new("changed"))
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.NodeValidity(ctx, a.ID, "2025-01-01")
@@ -96,25 +93,20 @@ func TestDeleteSupersessionTrashedEndpoint(t *testing.T) {
 		t.Run(endpoint, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			old, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(t, err)
-			next, err := s.CreateFile(ctx, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
-			require.NoError(t, err)
+			old := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+			next := mustFile(t, s, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
 			link, err := s.PutSupersession(ctx, next.ID, old.ID, old.Revision, nil)
 			require.NoError(t, err)
 			toTrash := link.Node
 			if endpoint == "successor" {
 				toTrash = next
 			}
-			_, _, err = s.Trash(ctx, toTrash.ID, toTrash.Revision)
-			require.NoError(t, err)
-			predecessor, err := s.NodeByID(ctx, old.ID)
-			require.NoError(t, err)
+			mustTrash(t, s, toTrash.ID, toTrash.Revision)
+			predecessor := mustNode(t, s, old.ID)
 			if endpoint == "predecessor" {
 				_, err = s.DeleteSupersession(ctx, next.ID, old.ID, link.Node.Revision)
 				require.ErrorIs(t, err, ErrStaleRevision)
-				_, err = s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("c3"), 1, "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), "old.txt", fakeHash("c3"), 1, "text/plain")
 			}
 			removed, err := s.DeleteSupersession(ctx, next.ID, old.ID, predecessor.Revision)
 			require.NoError(t, err)
@@ -133,11 +125,9 @@ func TestSupersessionAuditRejected(t *testing.T) {
 	s, _, n := newAuditedTagStore(t)
 	_, err := s.PutEffectiveWindow(t.Context(), n.ID, n.Revision, "2025-01-01", "")
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
-	after, err := s.NodeByID(t.Context(), n.ID)
-	require.NoError(t, err)
+	after := mustNode(t, s, n.ID)
 	require.Equal(t, n.Revision, after.Revision)
-	other, err := s.CreateFile(t.Context(), *n.ParentID, "successor.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
+	other := mustFile(t, s, *n.ParentID, "successor.txt", fakeHash("b2"), 1, "text/plain")
 	_, err = s.DeleteSupersession(t.Context(), other.ID, n.ID, n.Revision)
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 }
@@ -150,8 +140,7 @@ func TestSupersessionGraphValidation(t *testing.T) {
 			ctx := t.Context()
 			var nodes []Node
 			for i := range 3 {
-				n, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("file-%d", i), fakeHash(fmt.Sprintf("%x", i+100)), 1, "text/plain")
-				require.NoError(t, err)
+				n := mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d", i), fakeHash(fmt.Sprintf("%x", i+100)), 1, "text/plain")
 				nodes = append(nodes, n)
 			}
 			for i := range 2 {
@@ -160,8 +149,7 @@ func TestSupersessionGraphValidation(t *testing.T) {
 				nodes[i] = c.Node
 			}
 			if trashedMiddle {
-				_, _, err := s.Trash(ctx, nodes[1].ID, nodes[1].Revision)
-				require.NoError(t, err)
+				mustTrash(t, s, nodes[1].ID, nodes[1].Revision)
 			}
 			_, err := s.PutSupersession(ctx, nodes[0].ID, nodes[2].ID, nodes[2].Revision, new(""))
 			require.ErrorIs(t, err, ErrInvalidSupersession)
@@ -176,11 +164,9 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 		t.Run(direction, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			center, err := s.CreateFile(ctx, s.RootID(), "center.txt", fakeHash("ab"), 1, "text/plain")
-			require.NoError(t, err)
+			center := mustFile(t, s, s.RootID(), "center.txt", fakeHash("ab"), 1, "text/plain")
 			for i := range 17 {
-				n, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("file-%d.txt", i), fakeHash(fmt.Sprintf("%x", i+200)), 1, "text/plain")
-				require.NoError(t, err)
+				n := mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d.txt", i), fakeHash(fmt.Sprintf("%x", i+200)), 1, "text/plain")
 				successor, predecessor := n, center
 				if direction == "in-degree" {
 					successor, predecessor = center, n
@@ -189,8 +175,7 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 				if i == 16 {
 					require.ErrorIs(t, err, ErrInvalidSupersession)
 					require.ErrorContains(t, err, "too many direct links")
-					after, err := s.NodeByID(ctx, predecessor.ID)
-					require.NoError(t, err)
+					after := mustNode(t, s, predecessor.ID)
 					require.Equal(t, predecessor.Revision, after.Revision)
 				} else {
 					require.NoError(t, err)
@@ -227,8 +212,7 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	ctx := t.Context()
 	nodes := make([]Node, 4097)
 	for i := range nodes {
-		n, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("node-%d.txt", i), fakeHash("ab"), 1, "text/plain")
-		require.NoError(t, err)
+		n := mustFile(t, s, s.RootID(), fmt.Sprintf("node-%d.txt", i), fakeHash("ab"), 1, "text/plain")
 		nodes[i] = n
 	}
 	// Seed the 4095-node tree in one transaction; each public write validates
@@ -251,8 +235,7 @@ func TestSupersessionNodeBudget(t *testing.T) {
 	_, err = s.PutSupersession(ctx, nodes[4096].ID, parent.ID, change.Node.Revision, new(""))
 	require.ErrorIs(t, err, ErrInvalidSupersession)
 	require.ErrorContains(t, err, "too many linked files")
-	after, err := s.NodeByID(ctx, parent.ID)
-	require.NoError(t, err)
+	after := mustNode(t, s, parent.ID)
 	require.Equal(t, change.Node.Revision, after.Revision)
 	var links int
 	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM node_supersessions WHERE successor_node_id=? AND predecessor_node_id=?`, nodes[4096].ID, parent.ID).Scan(&links)
@@ -312,13 +295,10 @@ func TestSupersessionEndpointGuards(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	n, err := s.CreateFile(ctx, s.RootID(), "policy.txt", fakeHash("a4"), 1, "text/plain")
-	require.NoError(t, err)
-	dir, err := s.Mkdir(ctx, s.RootID(), "policies")
-	require.NoError(t, err)
-	other, err := s.CreateFile(ctx, s.RootID(), "replacement.txt", fakeHash("a8"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.PutSupersession(ctx, n.ID, n.ID, n.Revision, new(""))
+	n := mustFile(t, s, s.RootID(), "policy.txt", fakeHash("a4"), 1, "text/plain")
+	dir := mustDir(t, s, s.RootID(), "policies")
+	other := mustFile(t, s, s.RootID(), "replacement.txt", fakeHash("a8"), 1, "text/plain")
+	_, err := s.PutSupersession(ctx, n.ID, n.ID, n.Revision, new(""))
 	require.ErrorIs(t, err, ErrInvalidSupersession)
 	_, err = s.PutSupersession(ctx, dir.ID, n.ID, n.Revision, new(""))
 	require.ErrorIs(t, err, ErrNotFile)
@@ -337,8 +317,7 @@ func TestSupersessionEndpointGuards(t *testing.T) {
 		_, err = s.PutSupersession(ctx, other.ID, n.ID, n.Revision, &note)
 		require.ErrorIs(t, err, ErrInvalidSupersession)
 	}
-	trashed, _, err := s.Trash(ctx, n.ID, n.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, n.ID, n.Revision)
 	_, err = s.PutSupersession(ctx, n.ID, other.ID, other.Revision, new(""))
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.PutEffectiveWindow(ctx, n.ID, trashed.Revision, "2025-01-01", "")
@@ -349,27 +328,21 @@ func TestSupersessionTrashRestoreAndPurge(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	old, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a6"), 1, "text/plain")
-	require.NoError(t, err)
-	next, err := s.CreateFile(ctx, s.RootID(), "new.txt", fakeHash("a7"), 1, "text/plain")
-	require.NoError(t, err)
+	old := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a6"), 1, "text/plain")
+	next := mustFile(t, s, s.RootID(), "new.txt", fakeHash("a7"), 1, "text/plain")
 	link, err := s.PutSupersession(ctx, next.ID, old.ID, old.Revision, new("replacement"))
 	require.NoError(t, err)
 	window, err := s.PutEffectiveWindow(ctx, next.ID, next.Revision, "2025-01-01", "")
 	require.NoError(t, err)
-	trashed, _, err := s.Trash(ctx, next.ID, window.Node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, next.ID, window.Node.Revision)
 	v, err := s.NodeValidity(ctx, old.ID, "2025-01-01")
 	require.NoError(t, err)
 	require.Equal(t, "current", string(v.State))
 	require.Empty(t, v.Successors)
-	var snapshot bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &snapshot))
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
-	var out bytes.Buffer
-	require.NoError(t, target.ExportMetadata(ctx, &out))
-	require.Equal(t, snapshot.String(), out.String())
+	snapshot := exportMetadata(t, s)
+	target := restoreMetadata(t, snapshot)
+	out := exportMetadata(t, target)
+	require.Equal(t, string(snapshot), string(out))
 	restored, _, err := target.Restore(ctx, trashed.ID, trashed.Revision)
 	require.NoError(t, err)
 	unchanged, err := target.PutSupersession(ctx, restored.ID, old.ID, link.Node.Revision, nil)
@@ -381,8 +354,7 @@ func TestSupersessionTrashRestoreAndPurge(t *testing.T) {
 	require.False(t, v.Undated)
 	require.Len(t, v.Successors, 1)
 	require.Equal(t, "replacement", v.Successors[0].Note)
-	_, _, err = target.Trash(ctx, restored.ID, restored.Revision)
-	require.NoError(t, err)
+	mustTrash(t, target, restored.ID, restored.Revision)
 	report, err := target.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), report.Deleted)
@@ -398,10 +370,8 @@ func TestSupersessionSurvivesContentEditsAndMoves(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	old, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	next, err := s.CreateFile(ctx, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
+	old := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+	next := mustFile(t, s, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
 	link, err := s.PutSupersession(ctx, next.ID, old.ID, old.Revision, new("replacement"))
 	require.NoError(t, err)
 	oldWindow, err := s.PutEffectiveWindow(ctx, old.ID, link.Node.Revision, "2024-01-01", "2026-12-31")
@@ -411,10 +381,8 @@ func TestSupersessionSurvivesContentEditsAndMoves(t *testing.T) {
 	for _, node := range []Node{oldWindow.Node, nextWindow.Node} {
 		before, err := s.NodeValidity(ctx, node.ID, "2025-06-01")
 		require.NoError(t, err)
-		replaced, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("c3"), 2, "text/plain")
-		require.NoError(t, err)
-		_, _, err = s.Move(ctx, node.ID, s.RootID(), "edited-"+node.Name, replaced.Revision)
-		require.NoError(t, err)
+		replaced, _ := mustReplace(t, s, node.ID, node.Revision, fakeHash("c3"), 2, "text/plain")
+		mustMove(t, s, node.ID, s.RootID(), "edited-"+node.Name, replaced.Revision)
 		after, err := s.NodeValidity(ctx, node.ID, "2025-06-01")
 		require.NoError(t, err)
 		require.Equal(t, "/edited-"+node.Name, after.Path)
@@ -429,10 +397,8 @@ func TestSupersessionDeclarationsDoNotEmitVaultChanges(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	old, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	next, err := s.CreateFile(ctx, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
+	old := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+	next := mustFile(t, s, s.RootID(), "next.txt", fakeHash("b2"), 1, "text/plain")
 	_, cursor, err := s.VaultChanges(ctx, "", 100)
 	require.NoError(t, err)
 	link, err := s.PutSupersession(ctx, next.ID, old.ID, old.Revision, nil)
@@ -457,24 +423,18 @@ func TestSupersessionMetadataRejectsInvalidDeclarations(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	ctx := t.Context()
-	cleanBefore, err := source.CreateFile(ctx, source.RootID(), "first-before.txt", fakeHash("c1"), 1, "text/plain")
+	cleanBefore := mustFile(t, source, source.RootID(), "first-before.txt", fakeHash("c1"), 1, "text/plain")
+	cleanAfter := mustFile(t, source, source.RootID(), "first-after.txt", fakeHash("c2"), 1, "text/plain")
+	_, err := source.PutSupersession(ctx, cleanAfter.ID, cleanBefore.ID, cleanBefore.Revision, nil)
 	require.NoError(t, err)
-	cleanAfter, err := source.CreateFile(ctx, source.RootID(), "first-after.txt", fakeHash("c2"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = source.PutSupersession(ctx, cleanAfter.ID, cleanBefore.ID, cleanBefore.Revision, nil)
-	require.NoError(t, err)
-	n, err := source.CreateFile(ctx, source.RootID(), "source.txt", fakeHash("a9"), 1, "text/plain")
-	require.NoError(t, err)
-	other, err := source.CreateFile(ctx, source.RootID(), "previous.txt", fakeHash("aa"), 1, "text/plain")
-	require.NoError(t, err)
-	next, err := source.CreateFile(ctx, source.RootID(), "next.txt", fakeHash("ab"), 1, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, source, source.RootID(), "source.txt", fakeHash("a9"), 1, "text/plain")
+	other := mustFile(t, source, source.RootID(), "previous.txt", fakeHash("aa"), 1, "text/plain")
+	next := mustFile(t, source, source.RootID(), "next.txt", fakeHash("ab"), 1, "text/plain")
 	_, err = source.PutSupersession(ctx, other.ID, n.ID, n.Revision, new(""))
 	require.NoError(t, err)
 	_, err = source.PutSupersession(ctx, next.ID, other.ID, other.Revision, new(""))
 	require.NoError(t, err)
-	var snapshot bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &snapshot))
+	snapshot := exportMetadata(t, source)
 	for _, tt := range []struct {
 		name, record string
 		wantErr      error
@@ -489,7 +449,7 @@ func TestSupersessionMetadataRejectsInvalidDeclarations(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			target := newTestStore(t)
-			err := target.ImportMetadata(ctx, strings.NewReader(snapshot.String()+tt.record+"\n"))
+			err := target.ImportMetadata(ctx, strings.NewReader(string(snapshot)+tt.record+"\n"))
 			if tt.wantErr != nil {
 				require.ErrorIs(t, err, tt.wantErr)
 			}
@@ -498,7 +458,7 @@ func TestSupersessionMetadataRejectsInvalidDeclarations(t *testing.T) {
 			}
 			_, err = target.NodeByPath(ctx, "/source.txt")
 			require.ErrorIs(t, err, ErrNotFound, "failed import must not publish partial authority")
-			require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(snapshot.Bytes())))
+			require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(snapshot)))
 		})
 	}
 }
@@ -509,10 +469,8 @@ func TestAuditEnrollmentRejectsValidityDeclarations(t *testing.T) {
 		t.Run(declaration, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			a, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(t, err)
-			b, err := s.CreateFile(ctx, s.RootID(), "new.txt", fakeHash("b2"), 1, "text/plain")
-			require.NoError(t, err)
+			a := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+			b := mustFile(t, s, s.RootID(), "new.txt", fakeHash("b2"), 1, "text/plain")
 			plan, err := s.PreviewInitialAudit(ctx, s.RootID(), "api", nil)
 			require.NoError(t, err)
 			if declaration == "link" {
@@ -539,18 +497,15 @@ func TestAuditedImportRejectsValidityDeclarations(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	n, err := s.CreateFile(ctx, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	other, err := s.CreateFile(ctx, s.RootID(), "new.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "old.txt", fakeHash("a1"), 1, "text/plain")
+	other := mustFile(t, s, s.RootID(), "new.txt", fakeHash("b2"), 1, "text/plain")
 	seedInitialAuditAuthority(t, s, s.RootID())
-	var baseline bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &baseline))
+	baseline := exportMetadata(t, s)
 	// Hand-edit an audited stream to include unsupported declarations while
 	// retaining every audit record.
 	link := fmt.Sprintf("{\"type\":\"node_supersession\",\"successor_node_id\":%d,\"predecessor_node_id\":%d,\"note\":\"replacement\",\"recorded_at\":%q}\n", other.ID, n.ID, nowRFC3339())
 	target := newTestStore(t)
-	err = target.ImportMetadata(ctx, strings.NewReader(baseline.String()+link))
+	err := target.ImportMetadata(ctx, strings.NewReader(string(baseline)+link))
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 	require.ErrorContains(t, err, "document validity declarations")
 	active, err := auditAuthorityActiveTx(ctx, target.db)

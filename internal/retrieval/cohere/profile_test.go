@@ -1,8 +1,6 @@
 package cohere
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -11,14 +9,15 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
 func TestNewRequiresIndependentFixedRerankV4Profile(t *testing.T) {
 	for _, model := range []Model{ModelPro, ModelFast} {
 		profile := testProfile(model)
-		client, err := New(profile, testSecrets{"secret:cohere-rerank": "synthetic-key"},
-			testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+		client, err := New(profile, mediatest.Secrets{"secret:cohere-rerank": "synthetic-key"},
+			mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 		require.NoError(t, err)
 		assert.Equal(t, profile.ID, client.ProfileID())
 		assert.Equal(t, model, client.Model())
@@ -88,20 +87,4 @@ func testProfile(model Model) Profile {
 			AllowedCIDRs: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")},
 			ProxyMode:    providerhttp.ProxyDisabled, ConnectTimeout: time.Second,
 			KeepAlive: time.Second, TLSHandshakeTimeout: time.Second}}
-}
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, binding string) (string, error) {
-	value, ok := secrets[binding]
-	if !ok {
-		return "", errors.New("missing synthetic secret")
-	}
-	return value, nil
-}
-
-type testResolver []netip.Addr
-
-func (resolver testResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return append([]netip.Addr(nil), resolver...), nil
 }

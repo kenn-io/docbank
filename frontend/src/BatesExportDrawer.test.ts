@@ -20,117 +20,22 @@ const namespace = {
 };
 const snapshotID = "22222222-2222-4222-8222-222222222222";
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
-function json(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
 it("previews selected pages before explicitly reserving the reviewed range", async () => {
-  const requests: { url: string; body?: Record<string, unknown> }[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
-    const url = String(input);
-    const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-    requests.push({ url, body });
-    if (url.startsWith("/api/v1/packages?"))
-      return json({
-        items: [
-          {
-            package_id: "pkg",
-            package_name: "Synthetic review",
-            direction: "received",
-            state: "complete",
-            snapshot_id: snapshotID,
-            page_count: 2,
-          },
-        ],
-        limit: 250,
-      });
-    if (url.startsWith("/api/v1/bates/namespaces")) {
-      if (init.method === "POST") throw new Error("unexpected namespace create");
-      return json({ items: [namespace], total: 1 });
-    }
-    if (url === "/api/v1/bates/exports?limit=50") return json({ items: [], total: 0 });
-    if (url === "/api/v1/bates/preview")
-      return json({
-        namespace,
-        start_sequence: 41,
-        end_sequence: 42,
-        stamped_nothing: true,
-        labels: [
-          {
-            ordinal: 1,
-            occurrence_id: "a".repeat(32),
-            source_page: 2,
-            output_page: 1,
-            label: "ACME000041",
-          },
-          {
-            ordinal: 2,
-            occurrence_id: "b".repeat(32),
-            source_page: 4,
-            output_page: 1,
-            label: "ACME000042",
-          },
-        ],
-      });
-    if (url === "/api/v1/bates/allocations")
-      return json(
-        {
-          allocation_id: "33333333-3333-4333-8333-333333333333",
-          namespace_id: namespace.namespace_id,
-          snapshot_id: snapshotID,
-          recipe_sha256: await recipeDigest(body),
-          state: "reserved",
-          start_sequence: 41,
-          end_sequence: 42,
-          labels: [
-            {
-              ordinal: 1,
-              occurrence_id: "a".repeat(32),
-              source_page: 2,
-              output_page: 1,
-              label: "ACME000041",
-            },
-            {
-              ordinal: 2,
-              occurrence_id: "b".repeat(32),
-              source_page: 4,
-              output_page: 1,
-              label: "ACME000042",
-            },
-          ],
-          created_at: "2026-09-21T00:01:00Z",
-        },
-        201,
-      );
-    throw new Error(`unexpected request ${url}`);
+  const requests = fakeServer({
+    "POST /api/v1/bates/namespaces": () => {
+      throw new Error("unexpected namespace create");
+    },
+    "GET /api/v1/bates/exports?limit=50": () => Response.json({ items: [], total: 0 }),
   });
 
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await fireEvent.click(await screen.findByRole("button", { name: "Preview Bates labels" }));
 
   const preview = await screen.findByRole("region", { name: "Tentative Bates labels" });
@@ -155,41 +60,21 @@ it("previews selected pages before explicitly reserving the reviewed range", asy
 });
 
 it("creates and selects a namespace without reserving a range", async () => {
-  const requests: { url: string; body?: Record<string, unknown> }[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
-    const url = String(input);
-    const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-    requests.push({ url, body });
-    if (url.startsWith("/api/v1/packages?"))
-      return json({
-        items: [
-          {
-            package_id: "pkg",
-            package_name: "Synthetic review",
-            direction: "received",
-            state: "complete",
-            snapshot_id: snapshotID,
-            page_count: 2,
-          },
-        ],
-        limit: 250,
-      });
-    if (url === "/api/v1/bates/namespaces" && init.method === "POST")
-      return json(
-        {
-          ...namespace,
-          namespace_id: "44444444-4444-4444-8444-444444444444",
-          prefix: "CASE",
-          padding: 8,
-        },
-        201,
-      );
-    if (url.startsWith("/api/v1/bates/namespaces")) return json({ items: [], total: 0 });
-    if (url === "/api/v1/bates/exports?limit=50") return json({ items: [], total: 0 });
-    throw new Error(`unexpected request ${url}`);
+  const created = {
+    ...namespace,
+    namespace_id: "44444444-4444-4444-8444-444444444444",
+    prefix: "CASE",
+    padding: 8,
+  };
+  const noItems = () => Response.json({ items: [], total: 0 });
+  const requests = fakeServer({
+    "POST /api/v1/bates/namespaces": () => Response.json(created, { status: 201 }),
+    "GET /api/v1/bates/namespaces?limit=250": noItems,
+    "GET /api/v1/bates/namespaces": noItems,
+    "GET /api/v1/bates/exports?limit=50": noItems,
   });
 
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await screen.findByRole("heading", { name: "New namespace" });
   await fireEvent.input(screen.getByRole("textbox", { name: "Bates prefix" }), {
     target: { value: "CASE" },
@@ -263,7 +148,7 @@ function fakeServer(
     const routed = routes[`${method} ${url}`]?.(body, init);
     if (routed) return routed;
     if (url.startsWith("/api/v1/packages?"))
-      return json({
+      return Response.json({
         items: [
           {
             package_id: "pkg",
@@ -276,10 +161,12 @@ function fakeServer(
         ],
         limit: 250,
       });
-    if (url.startsWith("/api/v1/bates/namespaces")) return json({ items: [namespace], total: 1 });
-    if (url === "/api/v1/bates/exports?limit=50") return json({ items: [earlier], total: 1 });
+    if (url.startsWith("/api/v1/bates/namespaces"))
+      return Response.json({ items: [namespace], total: 1 });
+    if (url === "/api/v1/bates/exports?limit=50")
+      return Response.json({ items: [earlier], total: 1 });
     if (url === "/api/v1/bates/preview")
-      return json({
+      return Response.json({
         namespace,
         start_sequence: 41,
         end_sequence: 42,
@@ -287,7 +174,7 @@ function fakeServer(
         labels,
       });
     if (url === "/api/v1/bates/allocations") {
-      return json(
+      return Response.json(
         {
           allocation_id: allocationID,
           namespace_id: namespace.namespace_id,
@@ -299,11 +186,11 @@ function fakeServer(
           labels,
           created_at: "2026-09-21T00:01:00Z",
         },
-        201,
+        { status: 201 },
       );
     }
     if (url === "/api/v1/bates/exports" && method === "POST") {
-      return json(
+      return Response.json(
         {
           artifact_id: "44444444-4444-4444-8444-444444444444",
           allocation_id: allocationID,
@@ -317,13 +204,21 @@ function fakeServer(
           created_at: "2026-09-21T00:02:00Z",
           pages: labels.map((label) => ({ ...label, source_blob_sha256: "c".repeat(64) })),
         },
-        201,
+        { status: 201 },
       );
     }
     throw new Error(`unexpected request ${method} ${url}`);
   });
   return requests;
 }
+
+const openDrawer = (props: { mode?: "productions"; onclose?: () => void } = {}) =>
+  render(BatesExportDrawer, {
+    session: "session",
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
 
 async function previewAndReserve(): Promise<void> {
   await fireEvent.click(await screen.findByRole("button", { name: "Preview Bates labels" }));
@@ -334,7 +229,7 @@ async function previewAndReserve(): Promise<void> {
 
 it("opens a history export without replacing the reserved workflow", async () => {
   fakeServer();
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await previewAndReserve();
   await screen.findByText("Range reserved");
 
@@ -352,9 +247,11 @@ it("retries a failed reservation with the same operation instead of a new previe
   let attempts = 0;
   const requests = fakeServer({
     "POST /api/v1/bates/allocations": () =>
-      ++attempts === 1 ? json({ detail: "The ledger is busy." }, 503) : undefined,
+      ++attempts === 1
+        ? Response.json({ detail: "The ledger is busy." }, { status: 503 })
+        : undefined,
   });
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await previewAndReserve();
 
   expect((await screen.findByRole("alert")).textContent).toContain("The ledger is busy.");
@@ -372,7 +269,8 @@ it("retries a failed reservation with the same operation instead of a new previe
 
 it("resumes an unfinished reservation after the drawer reopens", async () => {
   const requests = fakeServer({
-    "POST /api/v1/bates/exports": () => json({ detail: "Drawer closed." }, 503),
+    "POST /api/v1/bates/exports": () =>
+      Response.json({ detail: "Drawer closed." }, { status: 503 }),
   });
   const first = render(BatesExportDrawer, {
     session: "session",
@@ -386,7 +284,7 @@ it("resumes an unfinished reservation after the drawer reopens", async () => {
   vi.restoreAllMocks();
 
   const resumed = fakeServer();
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await fireEvent.click(await screen.findByRole("button", { name: "Resume Bates export" }));
   await screen.findByText("Stamped PDF ready");
 
@@ -398,7 +296,7 @@ it("resumes an unfinished reservation after the drawer reopens", async () => {
 
   cleanup();
   fakeServer();
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   await screen.findByRole("button", { name: "Preview Bates labels" });
   expect(screen.queryByRole("button", { name: "Resume Bates export" })).toBeNull();
 });
@@ -406,9 +304,9 @@ it("resumes an unfinished reservation after the drawer reopens", async () => {
 it("shows why publication history failed and signs out on an expired session", async () => {
   fakeServer({
     "GET /api/v1/bates/exports?limit=50": () =>
-      json({ detail: "History index is rebuilding." }, 503),
+      Response.json({ detail: "History index is rebuilding." }, { status: 503 }),
   });
-  render(BatesExportDrawer, { session: "session", onclose: vi.fn(), onauthfailure: vi.fn() });
+  openDrawer();
   expect(
     await screen.findByText("Publication history is unavailable: History index is rebuilding."),
   ).toBeTruthy();
@@ -416,7 +314,8 @@ it("shows why publication history failed and signs out on an expired session", a
   vi.restoreAllMocks();
 
   fakeServer({
-    "GET /api/v1/bates/exports?limit=50": () => json({ detail: "Session expired." }, 401),
+    "GET /api/v1/bates/exports?limit=50": () =>
+      Response.json({ detail: "Session expired." }, { status: 401 }),
   });
   const onauthfailure = vi.fn();
   const onclose = vi.fn();
@@ -429,7 +328,7 @@ it("lists imported and exported production sets across every page without requir
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = new URL(String(input), "http://docbank.test");
     if (url.pathname === "/api/v1/packages")
-      return json({
+      return Response.json({
         items: url.searchParams.has("after")
           ? [
               {
@@ -456,23 +355,21 @@ it("lists imported and exported production sets across every page without requir
         limit: 250,
       });
     if (url.pathname.startsWith("/api/v1/packages/by-id/"))
-      return json({ detail: "Browser sessions cannot read package members." }, 403);
+      return Response.json(
+        { detail: "Browser sessions cannot read package members." },
+        { status: 403 },
+      );
     if (url.pathname.startsWith("/api/v1/bates/allocations/"))
-      return json({ snapshot_id: snapshotID });
+      return Response.json({ snapshot_id: snapshotID });
     if (url.pathname === "/api/v1/bates/exports")
-      return json({
+      return Response.json({
         items: url.searchParams.has("after") ? [earlier] : [],
         next_after: url.searchParams.has("after") ? undefined : "earlier",
         total: 1,
       });
     throw new Error(`Unexpected production request ${String(input)}`);
   });
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
   expect(await screen.findByText("Imported load file")).toBeTruthy();
   expect(await screen.findByText("Exported images")).toBeTruthy();
   await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
@@ -500,7 +397,7 @@ it("shows a package and its Bates export once with receipt actions inside the co
     const url = String(input);
     requests.push(url);
     if (url.startsWith("/api/v1/packages?"))
-      return json({
+      return Response.json({
         items: [
           {
             package_id: "produced-set",
@@ -516,12 +413,13 @@ it("shows a package and its Bates export once with receipt actions inside the co
         ],
         limit: 250,
       });
-    if (url === "/api/v1/bates/exports?limit=50") return json({ items: [receipt], total: 1 });
+    if (url === "/api/v1/bates/exports?limit=50")
+      return Response.json({ items: [receipt], total: 1 });
     if (url === `/api/v1/bates/allocations/${receipt.allocation_id}`)
-      return json({ snapshot_id: snapshotID });
-    if (url === `/api/v1/bates/exports/${receipt.allocation_id}`) return json(receipt);
+      return Response.json({ snapshot_id: snapshotID });
+    if (url === `/api/v1/bates/exports/${receipt.allocation_id}`) return Response.json(receipt);
     if (url === `/api/v1/bates/exports/${receipt.allocation_id}/download`)
-      return json({
+      return Response.json({
         allocation_id: receipt.allocation_id,
         blob_sha256: receipt.blob_sha256,
         size: receipt.size,
@@ -531,12 +429,7 @@ it("shows a package and its Bates export once with receipt actions inside the co
     throw new Error(`Unexpected production request ${url}`);
   });
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
   await waitFor(() => {
     const name = screen.getByText("Review production");
     expect(name.closest("summary")?.textContent).toContain("ACME000041–ACME000042");
@@ -574,7 +467,7 @@ it("shows Productions while an allocation is pending and loads other allocations
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url.startsWith("/api/v1/packages?"))
-      return json({
+      return Response.json({
         items: [
           {
             package_id: "produced-set",
@@ -588,21 +481,19 @@ it("shows Productions while an allocation is pending and loads other allocations
         limit: 250,
       });
     if (url === "/api/v1/bates/exports?limit=50")
-      return json({ items: [earlier, { ...earlier, allocation_id: nextAllocationID }], total: 2 });
+      return Response.json({
+        items: [earlier, { ...earlier, allocation_id: nextAllocationID }],
+        total: 2,
+      });
     if (url === `/api/v1/bates/allocations/${earlier.allocation_id}`)
       return new Promise<Response>((resolve) => {
         finishAllocation = resolve;
       });
     if (url === `/api/v1/bates/allocations/${nextAllocationID}`)
-      return json({ snapshot_id: "88888888-8888-4888-8888-888888888888" });
+      return Response.json({ snapshot_id: "88888888-8888-4888-8888-888888888888" });
     throw new Error(`Unexpected request ${url}`);
   });
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
   await waitFor(() => expect(finishAllocation).toBeTypeOf("function"));
   const list = await screen.findByRole("list", { name: "Productions" });
   expect(within(list).getByText("Review production")).toBeTruthy();
@@ -612,7 +503,7 @@ it("shows Productions while an allocation is pending and loads other allocations
       `/api/v1/bates/allocations/${nextAllocationID}`,
     ),
   );
-  finishAllocation(json({ snapshot_id: snapshotID }));
+  finishAllocation(Response.json({ snapshot_id: snapshotID }));
   await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
   expect(within(list).getByText("Review production").closest("summary")?.textContent).toContain(
     "ACME000001–ACME000001",
@@ -624,21 +515,17 @@ it.each(["packages", "allocation"])("keeps loaded exports when %s fails", async 
     const url = String(input);
     if (url.startsWith("/api/v1/packages?"))
       return failure === "packages"
-        ? json({ detail: "Package index unavailable." }, 503)
-        : json({ items: [], limit: 250 });
-    if (url === "/api/v1/bates/exports?limit=50") return json({ items: [earlier], total: 1 });
+        ? Response.json({ detail: "Package index unavailable." }, { status: 503 })
+        : Response.json({ items: [], limit: 250 });
+    if (url === "/api/v1/bates/exports?limit=50")
+      return Response.json({ items: [earlier], total: 1 });
     if (url.startsWith("/api/v1/bates/allocations/"))
       return failure === "allocation"
-        ? json({ detail: "Allocation unavailable." }, 503)
-        : json({ snapshot_id: snapshotID });
+        ? Response.json({ detail: "Allocation unavailable." }, { status: 503 })
+        : Response.json({ snapshot_id: snapshotID });
     throw new Error(`Unexpected request ${url}`);
   });
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
   expect(await screen.findByText("Bates export")).toBeTruthy();
   expect(
     await screen.findByText(
@@ -647,15 +534,15 @@ it.each(["packages", "allocation"])("keeps loaded exports when %s fails", async 
   ).toBeTruthy();
 });
 
-it("builds a verified recipient ZIP from saved review files in Productions and refuses mismatches or stamped exports", async () => {
-  const prep = JSON.parse(
+const savedPreparation = () =>
+  JSON.parse(
     readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
   ) as RedactionPreparation;
+
+// The masks and review a person saved for one page redacted to `text`.
+function redactionReview(prep: RedactionPreparation, maskID: string, text = "[REDACTED]") {
   const masks: RedactionMask[] = [
-    {
-      id: "33333333-3333-4333-8333-333333333333",
-      selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
-    },
+    { id: maskID, selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] } },
   ];
   const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
   const preparationSHA = pageDigest({ ...prep, selection });
@@ -693,7 +580,7 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
     gaps: prep.map.gaps,
     redact_boxes: [],
     removed: [],
-    runs: [{ page: 1, text: "[REDACTED]" }],
+    runs: [{ page: 1, text }],
     uncertain_decision_ids: [],
     regions: [],
   };
@@ -711,196 +598,250 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
     observed_node_revision: prep.selection.revision,
     sha256: pageDigest(reviewIdentity),
   };
+  return { masks, preparationSHA, decisionsSHA, resolved, review };
+}
 
-  const numberedAlloc = "99999999-9999-4999-8999-999999999999";
-  const numberedArtifact = {
-    artifact_id: "88888888-8888-4888-8888-888888888888",
-    allocation_id: numberedAlloc,
+// A verified one-page numbered redaction, as the export detail route returns it.
+function numberedExport(
+  artifactID: string,
+  allocationID: string,
+  label: string,
+  seq: number,
+  blobHash: string,
+  data: ReturnType<typeof redactionReview>,
+) {
+  const page = {
+    ordinal: 1,
+    occurrence_id: `occ-${seq}`,
+    source_page: 1,
+    output_page: 1,
+    label,
+  };
+  return {
+    artifact_id: artifactID,
+    allocation_id: allocationID,
     state: "verified",
     media_type: "application/pdf",
     size: 512,
     page_count: 1,
-    blob_sha256: "d".repeat(64),
+    blob_sha256: blobHash,
     recipe_sha256: "c".repeat(64),
     manifest_sha256: "b".repeat(64),
     created_at: "2026-09-21T00:02:00Z",
-    pages: [
-      {
-        ordinal: 1,
-        occurrence_id: "occ-1",
-        source_blob_sha256: "a".repeat(64),
-        source_page: 1,
-        output_page: 1,
-        label: "ACME000010",
-      },
-    ],
+    pages: [{ ...page, source_blob_sha256: "a".repeat(64) }],
     allocation: {
-      allocation_id: numberedAlloc,
+      allocation_id: allocationID,
       namespace_id: namespace.namespace_id,
       snapshot_id: snapshotID,
       recipe_sha256: "c".repeat(64),
       state: "committed",
-      start_sequence: 10,
-      end_sequence: 10,
-      labels: [
-        {
-          ordinal: 1,
-          occurrence_id: "occ-1",
-          source_page: 1,
-          output_page: 1,
-          label: "ACME000010",
-        },
-      ],
+      start_sequence: seq,
+      end_sequence: seq,
+      labels: [page],
       created_at: "2026-09-21T00:02:00Z",
     },
     namespace,
     recipe: {
       contract: "native-pdf-numbered/v1",
-      preparation_sha256: preparationSHA,
-      decisions_sha256: decisionsSHA,
-      review_sha256: review.sha256,
-      resolved_sha256: resolved.sha256,
+      preparation_sha256: data.preparationSHA,
+      decisions_sha256: data.decisionsSHA,
+      review_sha256: data.review.sha256,
+      resolved_sha256: data.resolved.sha256,
       page_count: 1,
     },
   };
-  const stampedAlloc = "77777777-7777-4777-8777-777777777777";
-  const stampedArtifact = {
-    ...numberedArtifact,
-    artifact_id: "66666666-6666-4666-8666-666666666666",
-    allocation_id: stampedAlloc,
-    pages: [{ ...numberedArtifact.pages[0]!, label: "ACME000020" }],
-    allocation: {
-      ...numberedArtifact.allocation,
-      allocation_id: stampedAlloc,
-      start_sequence: 20,
-      end_sequence: 20,
-      labels: [{ ...numberedArtifact.allocation.labels[0]!, label: "ACME000020" }],
+}
+
+type NumberedExport = ReturnType<typeof numberedExport>;
+
+// The history list omits what only the detail route returns.
+const summary = (artifact: object) => ({
+  ...artifact,
+  recipe: undefined,
+  allocation: undefined,
+  namespace: undefined,
+});
+
+const searchResult = (artifact: NumberedExport, label: string | null) => ({
+  items: [
+    {
+      artifact_id: artifact.artifact_id,
+      allocation_id: artifact.allocation_id,
+      snapshot_id: snapshotID,
+      blob_sha256: artifact.blob_sha256,
+      manifest_sha256: artifact.manifest_sha256,
+      state: "verified",
+      media_type: "application/pdf",
+      size: artifact.size,
+      page_count: artifact.page_count,
+      created_at: artifact.created_at,
+      evidence_truncated: false,
+      evidence: [
+        { kind: "label", label, output_page: 1, occurrence_id: artifact.pages[0]!.occurrence_id },
+      ],
     },
-    recipe: { contract: "bates-stamp/v1" },
-  };
-  const textSHA = "85cc447c25875d0040f98bccb40aa49586270f026d482a20e5f0367fa58132c9";
-  const profile = { encoding: "utf-8", date_format: "", declared_timezone: "" };
-  const fileEntry = (path: string) => ({ path, size: 10, sha256: "f".repeat(64) });
-  const packageBuilds: Record<string, unknown>[] = [];
+  ],
+});
+
+const profile = { encoding: "utf-8", date_format: "", declared_timezone: "" };
+const fileEntry = (path: string) => ({ path, size: 10, sha256: "f".repeat(64) });
+
+// The daemon's answer for a built recipient ZIP holding `documents` in this order.
+function recipientDownload(
+  ticket: string,
+  size: number,
+  documents: {
+    allocation: string;
+    label: string;
+    review: string;
+    pdf: string;
+    text: { size: number; sha256: string };
+  }[],
+) {
+  return Response.json(
+    {
+      contract: "native-pdf-recipient-download/v1",
+      id: "e".repeat(48),
+      expires_at: "2026-01-01T00:02:00Z",
+      name: "recipient.zip",
+      verification: "masks_text_and_numbers",
+      url: "/api/daemon/web-download/file?ticket=" + ticket.repeat(43),
+      size,
+      sha256: "e".repeat(64),
+      receipt: {
+        contract: "native-pdf-recipient-package/v1",
+        document_count: documents.length,
+        page_count: documents.length,
+        dat_profile: {
+          ...profile,
+          id: "dat-concordance-v1",
+          field: 20,
+          qualifier: 254,
+          newline_in_field: 174,
+          header_row: true,
+          columns: ["DOCID", "LABELSET", "BEGBATES", "ENDBATES", "PDF", "TEXT", "PAGECOUNT"],
+        },
+        opt_profile: {
+          ...profile,
+          id: "opt-standard-v1",
+          field: 44,
+          qualifier: 0,
+          newline_in_field: 0,
+          header_row: false,
+          columns: [
+            "ImageKey",
+            "VolumeName",
+            "ImagePath",
+            "DocumentBreak",
+            "FolderBreak",
+            "BoxBreak",
+            "PageCount",
+          ],
+        },
+        load_file: fileEntry("VOL001/DATA.DAT"),
+        page_map: fileEntry("VOL001/DATA.OPT"),
+        mapping: fileEntry("mapping.json"),
+        documents: documents.map((document, index) => ({
+          ordinal: index + 1,
+          document_id: document.label,
+          allocation_id: document.allocation,
+          namespace_id: namespace.namespace_id,
+          artifact_manifest_sha256: "b".repeat(64),
+          recipe_sha256: "c".repeat(64),
+          review_sha256: document.review,
+          page_count: 1,
+          labels: [document.label],
+          pdf: { path: `VOL001/PDF/00000${index + 1}.pdf`, size: 512, sha256: document.pdf },
+          text: { path: `VOL001/TEXT/00000${index + 1}.txt`, ...document.text },
+        })),
+      },
+    },
+    { status: 201 },
+  );
+}
+
+const redactedText = {
+  size: 11,
+  sha256: "85cc447c25875d0040f98bccb40aa49586270f026d482a20e5f0367fa58132c9",
+};
+
+const jsonFile = (value: unknown, name: string) =>
+  new File([JSON.stringify(value)], name, { type: "application/json" });
+
+// Records each download the page starts.
+function watchDownloads() {
   const downloads: { href: string; download: string }[] = [];
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
     this: HTMLAnchorElement,
   ) {
     downloads.push({ href: this.href, download: this.download });
   });
+  return downloads;
+}
+
+it("builds a verified recipient ZIP from saved review files in Productions and refuses mismatches or stamped exports", async () => {
+  const prep = savedPreparation();
+  const data = redactionReview(prep, "33333333-3333-4333-8333-333333333333");
+  const { masks, review } = data;
+  const numberedAlloc = "99999999-9999-4999-8999-999999999999";
+  const numberedArtifact = numberedExport(
+    "88888888-8888-4888-8888-888888888888",
+    numberedAlloc,
+    "ACME000010",
+    10,
+    "d".repeat(64),
+    data,
+  );
+  const stampedAlloc = "77777777-7777-4777-8777-777777777777";
+  const stampedArtifact = {
+    ...numberedExport(
+      "66666666-6666-4666-8666-666666666666",
+      stampedAlloc,
+      "ACME000020",
+      20,
+      "d".repeat(64),
+      data,
+    ),
+    recipe: { contract: "bates-stamp/v1" },
+  };
+  const packageBuilds: Record<string, unknown>[] = [];
+  const downloads = watchDownloads();
 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
     const url = String(input);
-    if (url.startsWith("/api/v1/packages?")) return json({ items: [], limit: 250 });
+    if (url.startsWith("/api/v1/packages?")) return Response.json({ items: [], limit: 250 });
     if (url === "/api/v1/bates/exports?limit=50")
-      return json({
-        items: [
-          { ...numberedArtifact, recipe: undefined, allocation: undefined, namespace: undefined },
-          { ...stampedArtifact, recipe: undefined, allocation: undefined, namespace: undefined },
-        ],
+      return Response.json({
+        items: [summary(numberedArtifact), summary(stampedArtifact)],
         total: 2,
       });
-    if (url.startsWith("/api/v1/bates/allocations/")) return json({ snapshot_id: snapshotID });
+    if (url.startsWith("/api/v1/bates/allocations/"))
+      return Response.json({ snapshot_id: snapshotID });
     if (url.startsWith("/api/v1/bates/exports/candidates?")) {
       const label = new URL(url, "https://docbank.invalid").searchParams.get("bates_label");
       const target = label === "ACME000010" ? numberedArtifact : stampedArtifact;
-      return json({
-        items: [
-          {
-            artifact_id: target.artifact_id,
-            allocation_id: target.allocation_id,
-            snapshot_id: snapshotID,
-            blob_sha256: target.blob_sha256,
-            manifest_sha256: target.manifest_sha256,
-            state: "verified",
-            media_type: "application/pdf",
-            size: target.size,
-            page_count: target.page_count,
-            created_at: target.created_at,
-            evidence_truncated: false,
-            evidence: [{ kind: "label", label, output_page: 1, occurrence_id: "occ-1" }],
-          },
-        ],
-      });
+      return Response.json(searchResult(target as NumberedExport, label));
     }
-    if (url === `/api/v1/bates/exports/${numberedAlloc}`) return json(numberedArtifact);
-    if (url === `/api/v1/bates/exports/${stampedAlloc}`) return json(stampedArtifact);
+    if (url === `/api/v1/bates/exports/${numberedAlloc}`) return Response.json(numberedArtifact);
+    if (url === `/api/v1/bates/exports/${stampedAlloc}`) return Response.json(stampedArtifact);
     if (url === "/api/v1/redaction/recipient-packages" && init.method === "POST") {
       packageBuilds.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-      return json(
+      return recipientDownload("A", 1234, [
         {
-          contract: "native-pdf-recipient-download/v1",
-          id: "e".repeat(48),
-          expires_at: "2026-01-01T00:02:00Z",
-          name: "recipient.zip",
-          verification: "masks_text_and_numbers",
-          url: "/api/daemon/web-download/file?ticket=" + "A".repeat(43),
-          size: 1234,
-          sha256: "e".repeat(64),
-          receipt: {
-            contract: "native-pdf-recipient-package/v1",
-            document_count: 1,
-            page_count: 1,
-            dat_profile: {
-              ...profile,
-              id: "dat-concordance-v1",
-              field: 20,
-              qualifier: 254,
-              newline_in_field: 174,
-              header_row: true,
-              columns: ["DOCID", "LABELSET", "BEGBATES", "ENDBATES", "PDF", "TEXT", "PAGECOUNT"],
-            },
-            opt_profile: {
-              ...profile,
-              id: "opt-standard-v1",
-              field: 44,
-              qualifier: 0,
-              newline_in_field: 0,
-              header_row: false,
-              columns: [
-                "ImageKey",
-                "VolumeName",
-                "ImagePath",
-                "DocumentBreak",
-                "FolderBreak",
-                "BoxBreak",
-                "PageCount",
-              ],
-            },
-            load_file: fileEntry("VOL001/DATA.DAT"),
-            page_map: fileEntry("VOL001/DATA.OPT"),
-            mapping: fileEntry("mapping.json"),
-            documents: [
-              {
-                ordinal: 1,
-                document_id: "ACME000010",
-                allocation_id: numberedAlloc,
-                namespace_id: namespace.namespace_id,
-                artifact_manifest_sha256: "b".repeat(64),
-                recipe_sha256: "c".repeat(64),
-                review_sha256: review.sha256,
-                page_count: 1,
-                labels: ["ACME000010"],
-                pdf: { path: "VOL001/PDF/000001.pdf", size: 512, sha256: "d".repeat(64) },
-                text: { path: "VOL001/TEXT/000001.txt", size: 11, sha256: textSHA },
-              },
-            ],
-          },
+          allocation: numberedAlloc,
+          label: "ACME000010",
+          review: review.sha256,
+          pdf: "d".repeat(64),
+          text: redactedText,
         },
-        201,
-      );
+      ]);
     }
     if (url === "/api/v1/redaction/recipient-packages" && init.method === "DELETE")
       return new Response(null, { status: 204 });
     throw new Error(`Unexpected request ${url}`);
   });
 
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
 
   // Search for a stamped export: Recipient ZIP must not appear.
   const batesInput = await screen.findByRole("textbox", { name: "Bates number" });
@@ -919,9 +860,6 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
     name: "Download recipient ZIP",
   }) as HTMLButtonElement;
   expect(downloadBtn.disabled).toBe(true);
-
-  const jsonFile = (value: unknown, name: string) =>
-    new File([JSON.stringify(value)], name, { type: "application/json" });
 
   // Mismatched masks file fails locally without calling the server.
   await fireEvent.change(screen.getByLabelText("Choose preparation"), {
@@ -984,131 +922,24 @@ it("builds a verified recipient ZIP from saved review files in Productions and r
 });
 
 it("preserves hydrated Recipient ZIP controls and selected files while later history pages load, and recovers drawer-level cleanup failure after clearing search", async () => {
-  const prep = JSON.parse(
-    readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
-  ) as RedactionPreparation;
-  const masks: RedactionMask[] = [
-    {
-      id: "33333333-3333-4333-8333-333333333333",
-      selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
-    },
-  ];
-  const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
-  const preparationSHA = pageDigest({ ...prep, selection });
-  const decisionsSHA = pageDigest(
-    masks.map((m) => ({
-      id: m.id,
-      member_id: selection.source.version_id,
-      action: "redact",
-      reason: "",
-      label: "",
-      uncertain: false,
-      selector: m.selector,
-    })),
-  );
-  const rendererRecipe = {
-    contract: "raster-redaction/v1",
-    dpi: 300,
-    font_sha256: "1".repeat(64),
-    max_axis: 4000,
-    max_pixels: 12_000_000,
-    max_staging_bytes: 512 << 20,
-    padding_pixels: 2,
-    page_timeout_seconds: 60,
-    qualified_peak_rss_bytes: 1 << 30,
-    renderer_sha256: "2".repeat(64),
-    wasm_memory_bytes: 512 << 20,
-    writer_version: "v3",
-  };
-  const resolvedBase = {
-    contract: "redaction-plan/v1",
-    map_sha256: prep.map.sha256,
-    recipe_sha256: pageDigest(rendererRecipe),
-    page_count: 1,
-    pages: prep.map.pages,
-    gaps: prep.map.gaps,
-    redact_boxes: [],
-    removed: [],
-    runs: [{ page: 1, text: "[REDACTED]" }],
-    uncertain_decision_ids: [],
-    regions: [],
-  };
-  const resolved = { ...resolvedBase, sha256: pageDigest(resolvedBase) };
-  const reviewIdentity = {
-    contract: "native-pdf-redaction-review/v1",
-    selection,
-    preparation_sha256: preparationSHA,
-    decisions_sha256: decisionsSHA,
-    recipe: rendererRecipe,
-    resolved,
-  };
-  const review = {
-    ...reviewIdentity,
-    observed_node_revision: prep.selection.revision,
-    sha256: pageDigest(reviewIdentity),
-  };
-
+  const prep = savedPreparation();
+  const data = redactionReview(prep, "33333333-3333-4333-8333-333333333333");
+  const { masks, review } = data;
   const firstAlloc = "99999999-9999-4999-8999-999999999999";
-  const secondAlloc = "55555555-5555-4555-8555-555555555555";
-  const firstArtifact = {
-    artifact_id: "88888888-8888-4888-8888-888888888888",
-    allocation_id: firstAlloc,
-    state: "verified",
-    media_type: "application/pdf",
-    size: 512,
-    page_count: 1,
-    blob_sha256: "d".repeat(64),
-    recipe_sha256: "c".repeat(64),
-    manifest_sha256: "b".repeat(64),
-    created_at: "2026-09-21T00:02:00Z",
-    pages: [
-      {
-        ordinal: 1,
-        occurrence_id: "occ-1",
-        source_blob_sha256: "a".repeat(64),
-        source_page: 1,
-        output_page: 1,
-        label: "ACME000010",
-      },
-    ],
-    allocation: {
-      allocation_id: firstAlloc,
-      namespace_id: namespace.namespace_id,
-      snapshot_id: snapshotID,
-      recipe_sha256: "c".repeat(64),
-      state: "committed",
-      start_sequence: 10,
-      end_sequence: 10,
-      labels: [
-        {
-          ordinal: 1,
-          occurrence_id: "occ-1",
-          source_page: 1,
-          output_page: 1,
-          label: "ACME000010",
-        },
-      ],
-      created_at: "2026-09-21T00:02:00Z",
-    },
-    namespace,
-    recipe: {
-      contract: "native-pdf-numbered/v1",
-      preparation_sha256: preparationSHA,
-      decisions_sha256: decisionsSHA,
-      review_sha256: review.sha256,
-      resolved_sha256: resolved.sha256,
-      page_count: 1,
-    },
-  };
-  const secondSummary = {
+  const firstArtifact = numberedExport(
+    "88888888-8888-4888-8888-888888888888",
+    firstAlloc,
+    "ACME000010",
+    10,
+    "d".repeat(64),
+    data,
+  );
+  const secondSummary = summary({
     ...firstArtifact,
     artifact_id: "44444444-4444-4444-8444-444444444444",
-    allocation_id: secondAlloc,
+    allocation_id: "55555555-5555-4555-8555-555555555555",
     pages: [{ ...firstArtifact.pages[0]!, label: "ACME000030" }],
-    recipe: undefined,
-    allocation: undefined,
-    namespace: undefined,
-  };
+  });
 
   let finishSecondPage!: (res: Response) => void;
   let finishDelete!: (res: Response) => void;
@@ -1116,12 +947,10 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
     const url = String(input);
-    if (url.startsWith("/api/v1/packages?")) return json({ items: [], limit: 250 });
+    if (url.startsWith("/api/v1/packages?")) return Response.json({ items: [], limit: 250 });
     if (url === "/api/v1/bates/exports?limit=50")
-      return json({
-        items: [
-          { ...firstArtifact, recipe: undefined, allocation: undefined, namespace: undefined },
-        ],
+      return Response.json({
+        items: [summary(firstArtifact)],
         next_after: firstArtifact.artifact_id,
         total: 2,
       });
@@ -1129,29 +958,11 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
       return new Promise<Response>((resolve) => {
         finishSecondPage = resolve;
       });
-    if (url.startsWith("/api/v1/bates/allocations/")) return json({ snapshot_id: snapshotID });
-    if (url === `/api/v1/bates/exports/${firstAlloc}`) return json(firstArtifact);
+    if (url.startsWith("/api/v1/bates/allocations/"))
+      return Response.json({ snapshot_id: snapshotID });
+    if (url === `/api/v1/bates/exports/${firstAlloc}`) return Response.json(firstArtifact);
     if (url.startsWith("/api/v1/bates/exports/candidates?"))
-      return json({
-        items: [
-          {
-            artifact_id: firstArtifact.artifact_id,
-            allocation_id: firstArtifact.allocation_id,
-            snapshot_id: snapshotID,
-            blob_sha256: firstArtifact.blob_sha256,
-            manifest_sha256: firstArtifact.manifest_sha256,
-            state: "verified",
-            media_type: "application/pdf",
-            size: firstArtifact.size,
-            page_count: firstArtifact.page_count,
-            created_at: firstArtifact.created_at,
-            evidence_truncated: false,
-            evidence: [
-              { kind: "label", label: "ACME000010", output_page: 1, occurrence_id: "occ-1" },
-            ],
-          },
-        ],
-      });
+      return Response.json(searchResult(firstArtifact, "ACME000010"));
     if (url === "/api/v1/redaction/recipient-packages" && init.method === "POST")
       return new Promise<Response>((_resolve, reject) => {
         const signal = init.signal as AbortSignal | undefined;
@@ -1168,12 +979,7 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
     throw new Error(`Unexpected request ${url}`);
   });
 
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
 
   await waitFor(() => expect(finishSecondPage).toBeTypeOf("function"));
   const list = await screen.findByRole("list", { name: "Productions" });
@@ -1181,15 +987,13 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
   await fireEvent.click(within(firstRow).getByText("ACME000010–ACME000010"));
   await within(firstRow).findByText("Recipient ZIP");
   await fireEvent.click(within(firstRow).getByText("Recipient ZIP"));
-  const jsonFile = (value: unknown, name: string) =>
-    new File([JSON.stringify(value)], name, { type: "application/json" });
   await fireEvent.change(within(firstRow).getByLabelText("Choose preparation"), {
     target: { files: [jsonFile(prep, "saved-prep.json")] },
   });
   expect(within(firstRow).getByText("saved-prep.json")).toBeTruthy();
 
   // Resolving the next history page must preserve hydrated details and selected files.
-  finishSecondPage(json({ items: [secondSummary], total: 2 }));
+  finishSecondPage(Response.json({ items: [secondSummary], total: 2 }));
   await within(list).findByText("ACME000030–ACME000030");
   expect(within(firstRow).getByText("Recipient ZIP")).toBeTruthy();
   expect(within(firstRow).getByText("saved-prep.json")).toBeTruthy();
@@ -1216,7 +1020,7 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
   await fireEvent.click(screen.getByRole("button", { name: "Clear" }));
   expect(deletes).toBe(1);
 
-  finishDelete(json({ detail: "Busy disk" }, 500));
+  finishDelete(Response.json({ detail: "Busy disk" }, { status: 500 }));
   const releaseBtn = await screen.findByRole("button", { name: "Release recipient ZIP" });
   await fireEvent.click(releaseBtn);
   await waitFor(() => expect(deletes).toBe(2));
@@ -1226,137 +1030,13 @@ it("preserves hydrated Recipient ZIP controls and selected files while later his
 });
 
 it("combines multiple completed numbered redactions in order from Productions with fail-closed local checks", async () => {
-  const prep = JSON.parse(
-    readFileSync("../cmd/docbank/testdata/redaction-preparation.json", "utf8"),
-  ) as RedactionPreparation;
-  const makeReview = (maskID: string, textOut: string) => {
-    const masks: RedactionMask[] = [
-      {
-        id: maskID,
-        selector: { kind: "page", map_sha256: prep.map.sha256, pages: [1] },
-      },
-    ];
-    const selection = { node_id: prep.selection.node_id, source: prep.selection.source };
-    const preparationSHA = pageDigest({ ...prep, selection });
-    const decisionsSHA = pageDigest(
-      masks.map((m) => ({
-        id: m.id,
-        member_id: selection.source.version_id,
-        action: "redact",
-        reason: "",
-        label: "",
-        uncertain: false,
-        selector: m.selector,
-      })),
-    );
-    const rendererRecipe = {
-      contract: "raster-redaction/v1",
-      dpi: 300,
-      font_sha256: "1".repeat(64),
-      max_axis: 4000,
-      max_pixels: 12_000_000,
-      max_staging_bytes: 512 << 20,
-      padding_pixels: 2,
-      page_timeout_seconds: 60,
-      qualified_peak_rss_bytes: 1 << 30,
-      renderer_sha256: "2".repeat(64),
-      wasm_memory_bytes: 512 << 20,
-      writer_version: "v3",
-    };
-    const resolvedBase = {
-      contract: "redaction-plan/v1",
-      map_sha256: prep.map.sha256,
-      recipe_sha256: pageDigest(rendererRecipe),
-      page_count: 1,
-      pages: prep.map.pages,
-      gaps: prep.map.gaps,
-      redact_boxes: [],
-      removed: [],
-      runs: [{ page: 1, text: textOut }],
-      uncertain_decision_ids: [],
-      regions: [],
-    };
-    const resolved = { ...resolvedBase, sha256: pageDigest(resolvedBase) };
-    const reviewIdentity = {
-      contract: "native-pdf-redaction-review/v1",
-      selection,
-      preparation_sha256: preparationSHA,
-      decisions_sha256: decisionsSHA,
-      recipe: rendererRecipe,
-      resolved,
-    };
-    const review = {
-      ...reviewIdentity,
-      observed_node_revision: prep.selection.revision,
-      sha256: pageDigest(reviewIdentity),
-    };
-    return { masks, preparationSHA, decisionsSHA, resolved, review };
-  };
-
-  const first = makeReview("33333333-3333-4333-8333-333333333333", "[REDACTED]");
-  const second = makeReview("44444444-4444-4444-8444-444444444444", "SAFE TEXT");
+  const prep = savedPreparation();
+  const first = redactionReview(prep, "33333333-3333-4333-8333-333333333333");
+  const second = redactionReview(prep, "44444444-4444-4444-8444-444444444444", "SAFE TEXT");
   const firstAlloc = "99999999-9999-4999-8999-999999999999";
   const secondAlloc = "55555555-5555-4555-8555-555555555555";
   const stampedAlloc = "77777777-7777-4777-8777-777777777777";
-  const makeArtifact = (
-    artifactID: string,
-    allocationID: string,
-    label: string,
-    seq: number,
-    blobHash: string,
-    data: ReturnType<typeof makeReview>,
-  ) => ({
-    artifact_id: artifactID,
-    allocation_id: allocationID,
-    state: "verified",
-    media_type: "application/pdf",
-    size: 512,
-    page_count: 1,
-    blob_sha256: blobHash,
-    recipe_sha256: "c".repeat(64),
-    manifest_sha256: "b".repeat(64),
-    created_at: "2026-09-21T00:02:00Z",
-    pages: [
-      {
-        ordinal: 1,
-        occurrence_id: `occ-${seq}`,
-        source_blob_sha256: "a".repeat(64),
-        source_page: 1,
-        output_page: 1,
-        label,
-      },
-    ],
-    allocation: {
-      allocation_id: allocationID,
-      namespace_id: namespace.namespace_id,
-      snapshot_id: snapshotID,
-      recipe_sha256: "c".repeat(64),
-      state: "committed",
-      start_sequence: seq,
-      end_sequence: seq,
-      labels: [
-        {
-          ordinal: 1,
-          occurrence_id: `occ-${seq}`,
-          source_page: 1,
-          output_page: 1,
-          label,
-        },
-      ],
-      created_at: "2026-09-21T00:02:00Z",
-    },
-    namespace,
-    recipe: {
-      contract: "native-pdf-numbered/v1",
-      preparation_sha256: data.preparationSHA,
-      decisions_sha256: data.decisionsSHA,
-      review_sha256: data.review.sha256,
-      resolved_sha256: data.resolved.sha256,
-      page_count: 1,
-    },
-  });
-
-  const firstArtifact = makeArtifact(
+  const firstArtifact = numberedExport(
     "88888888-8888-4888-8888-888888888888",
     firstAlloc,
     "ACME000010",
@@ -1364,7 +1044,7 @@ it("combines multiple completed numbered redactions in order from Productions wi
     "d".repeat(64),
     first,
   );
-  const secondArtifact = makeArtifact(
+  const secondArtifact = numberedExport(
     "66666666-6666-4666-8666-666666666666",
     secondAlloc,
     "ACME000020",
@@ -1380,124 +1060,50 @@ it("combines multiple completed numbered redactions in order from Productions wi
     recipe: { contract: "bates-stamp/v1" },
   };
 
-  const firstTextSHA = "85cc447c25875d0040f98bccb40aa49586270f026d482a20e5f0367fa58132c9";
-  const secondTextSHA = "79eadef7764b2f96800d66e9e57dbf9d94cd76565c732035d53deb3dd8009b25";
-  const profile = { encoding: "utf-8", date_format: "", declared_timezone: "" };
-  const fileEntry = (path: string) => ({ path, size: 10, sha256: "f".repeat(64) });
   const packageBuilds: Record<string, unknown>[] = [];
-  const downloads: { href: string; download: string }[] = [];
-  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
-    this: HTMLAnchorElement,
-  ) {
-    downloads.push({ href: this.href, download: this.download });
-  });
+  const downloads = watchDownloads();
 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
     const url = String(input);
-    if (url.startsWith("/api/v1/packages?")) return json({ items: [], limit: 250 });
+    if (url.startsWith("/api/v1/packages?")) return Response.json({ items: [], limit: 250 });
     if (url === "/api/v1/bates/exports?limit=50")
-      return json({
-        items: [firstArtifact, secondArtifact, stampedArtifact].map((item) => ({
-          ...item,
-          recipe: undefined,
-          allocation: undefined,
-          namespace: undefined,
-        })),
+      return Response.json({
+        items: [firstArtifact, secondArtifact, stampedArtifact].map(summary),
         total: 3,
       });
-    if (url.startsWith("/api/v1/bates/allocations/")) return json({ snapshot_id: snapshotID });
-    if (url === `/api/v1/bates/exports/${firstAlloc}`) return json(firstArtifact);
-    if (url === `/api/v1/bates/exports/${secondAlloc}`) return json(secondArtifact);
-    if (url === `/api/v1/bates/exports/${stampedAlloc}`) return json(stampedArtifact);
+    if (url.startsWith("/api/v1/bates/allocations/"))
+      return Response.json({ snapshot_id: snapshotID });
+    if (url === `/api/v1/bates/exports/${firstAlloc}`) return Response.json(firstArtifact);
+    if (url === `/api/v1/bates/exports/${secondAlloc}`) return Response.json(secondArtifact);
+    if (url === `/api/v1/bates/exports/${stampedAlloc}`) return Response.json(stampedArtifact);
     if (url === "/api/v1/redaction/recipient-packages" && init.method === "POST") {
       packageBuilds.push(JSON.parse(String(init.body)) as Record<string, unknown>);
-      return json(
+      return recipientDownload("B", 2048, [
         {
-          contract: "native-pdf-recipient-download/v1",
-          id: "e".repeat(48),
-          expires_at: "2026-01-01T00:02:00Z",
-          name: "recipient.zip",
-          verification: "masks_text_and_numbers",
-          url: "/api/daemon/web-download/file?ticket=" + "B".repeat(43),
-          size: 2048,
-          sha256: "e".repeat(64),
-          receipt: {
-            contract: "native-pdf-recipient-package/v1",
-            document_count: 2,
-            page_count: 2,
-            dat_profile: {
-              ...profile,
-              id: "dat-concordance-v1",
-              field: 20,
-              qualifier: 254,
-              newline_in_field: 174,
-              header_row: true,
-              columns: ["DOCID", "LABELSET", "BEGBATES", "ENDBATES", "PDF", "TEXT", "PAGECOUNT"],
-            },
-            opt_profile: {
-              ...profile,
-              id: "opt-standard-v1",
-              field: 44,
-              qualifier: 0,
-              newline_in_field: 0,
-              header_row: false,
-              columns: [
-                "ImageKey",
-                "VolumeName",
-                "ImagePath",
-                "DocumentBreak",
-                "FolderBreak",
-                "BoxBreak",
-                "PageCount",
-              ],
-            },
-            load_file: fileEntry("VOL001/DATA.DAT"),
-            page_map: fileEntry("VOL001/DATA.OPT"),
-            mapping: fileEntry("mapping.json"),
-            documents: [
-              {
-                ordinal: 1,
-                document_id: "ACME000020",
-                allocation_id: secondAlloc,
-                namespace_id: namespace.namespace_id,
-                artifact_manifest_sha256: "b".repeat(64),
-                recipe_sha256: "c".repeat(64),
-                review_sha256: second.review.sha256,
-                page_count: 1,
-                labels: ["ACME000020"],
-                pdf: { path: "VOL001/PDF/000001.pdf", size: 512, sha256: "e".repeat(64) },
-                text: { path: "VOL001/TEXT/000001.txt", size: 10, sha256: secondTextSHA },
-              },
-              {
-                ordinal: 2,
-                document_id: "ACME000010",
-                allocation_id: firstAlloc,
-                namespace_id: namespace.namespace_id,
-                artifact_manifest_sha256: "b".repeat(64),
-                recipe_sha256: "c".repeat(64),
-                review_sha256: first.review.sha256,
-                page_count: 1,
-                labels: ["ACME000010"],
-                pdf: { path: "VOL001/PDF/000002.pdf", size: 512, sha256: "d".repeat(64) },
-                text: { path: "VOL001/TEXT/000002.txt", size: 11, sha256: firstTextSHA },
-              },
-            ],
+          allocation: secondAlloc,
+          label: "ACME000020",
+          review: second.review.sha256,
+          pdf: "e".repeat(64),
+          text: {
+            size: 10,
+            sha256: "79eadef7764b2f96800d66e9e57dbf9d94cd76565c732035d53deb3dd8009b25",
           },
         },
-        201,
-      );
+        {
+          allocation: firstAlloc,
+          label: "ACME000010",
+          review: first.review.sha256,
+          pdf: "d".repeat(64),
+          text: redactedText,
+        },
+      ]);
     }
     if (url === "/api/v1/redaction/recipient-packages" && init.method === "DELETE")
       return new Response(null, { status: 204 });
     throw new Error(`Unexpected request ${url}`);
   });
 
-  render(BatesExportDrawer, {
-    mode: "productions",
-    session: "session",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openDrawer({ mode: "productions" });
 
   await fireEvent.click(await screen.findByRole("button", { name: "Combine recipient ZIP" }));
   const picker = await screen.findByRole("list", { name: "Numbered redactions" });
@@ -1510,9 +1116,6 @@ it("combines multiple completed numbered redactions in order from Productions wi
 
   const batchSection = screen.getByRole("region", { name: "Combine recipient ZIP" });
   const selectedList = within(batchSection).getByRole("list", { name: "Selected documents" });
-  const jsonFile = (value: unknown, name: string) =>
-    new File([JSON.stringify(value)], name, { type: "application/json" });
-
   // Attach files for first doc, then reorder second doc ahead of first; files must follow their row.
   const firstCard = within(selectedList).getByRole("listitem", { name: "ACME000010–ACME000010" });
   await fireEvent.change(within(firstCard).getByLabelText("Choose preparation"), {

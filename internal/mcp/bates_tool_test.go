@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -19,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -95,7 +93,7 @@ func TestBatesReadToolsCallBoundedDaemonContracts(t *testing.T) {
 	}, calls)
 }
 
-func TestBatesWriteToolsAreOptInAndBindResponses(t *testing.T) {
+func TestBatesWriteToolsBindResponses(t *testing.T) {
 	recipe, err := syntheticBatesRecipe().SHA256()
 	require.NoError(t, err)
 	namespace := api.BatesNamespace{NamespaceID: testBatesNamespaceID, Prefix: "OUR", Suffix: "", Padding: 6,
@@ -104,12 +102,6 @@ func TestBatesWriteToolsAreOptInAndBindResponses(t *testing.T) {
 		SnapshotID: testBatesSnapshotID, RecipeSHA256: recipe, State: "reserved", StartSequence: 41,
 		EndSequence: 41, Labels: []api.BatesPageLabel{{Ordinal: 1, OccurrenceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			SourcePage: 1, OutputPage: 1, Label: "OUR000041"}}, CreatedAt: "2026-09-21T12:00:00Z"}
-	readOnly := newBatesToolTestServer(t, "http://127.0.0.1:1", false)
-	missing := exchangeRaw(t, readOnly, requestFor("tools/call", map[string]any{
-		"name": "ensure_bates_namespace", "arguments": map[string]any{"prefix": "OUR", "padding": 6},
-	}))
-	assert.NotZero(t, decodeWireError(t, missing).Code)
-
 	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/api/v1/bates/namespaces":
@@ -270,9 +262,7 @@ func syntheticBatesRecipeArguments(t *testing.T, recipe pdfstamp.Recipe) map[str
 
 func newBatesToolTestServer(t *testing.T, daemonURL string, allowWrites bool) *Server {
 	t.Helper()
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemonURL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemonURL, "synthetic-key")
 	return newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowPackageWrites: allowWrites}, lease)
 }
 

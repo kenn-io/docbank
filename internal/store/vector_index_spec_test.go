@@ -290,8 +290,7 @@ func checkVectorIndexLifecycleConform(t *testing.T, open func(*testing.T) *Store
 	view1, err := d.s.OpenVectorIndexView(ctx, lease1.Generation)
 	require.NoError(t, err)
 
-	_, _, err = d.s.Trash(ctx, node2ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, node2ID, UnconditionalRev)
 	source1, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
 	claim1, acquired, err := d.s.ClaimVectorIndexBuild(ctx, d.space, source1.ManifestChecksum, "builder-1", now.Add(2*time.Second), time.Hour)

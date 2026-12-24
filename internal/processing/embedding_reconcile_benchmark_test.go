@@ -37,8 +37,7 @@ func BenchmarkEmbeddingWorkerIdleScan(b *testing.B) {
 				worker.clock = func() time.Time { return now }
 				pass := func() {
 					for {
-						_, err := worker.ScanOnce(b.Context())
-						require.NoError(b, err)
+						mustScanOnce(b, worker)
 						if worker.reconcileAfter == "" && worker.imageAfter == (store.ImageReconcilePosition{}) {
 							break
 						}

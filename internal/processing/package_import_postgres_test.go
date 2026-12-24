@@ -16,6 +16,10 @@ func TestPackageImportWorkerPostgres(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerCommitsOneVerifiedRootRecord(t, openCatalog)
 	})
+	t.Run("ReclaimsInterruptedImportOnStartup", func(t *testing.T) {
+		t.Parallel()
+		checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t, openCatalog)
+	})
 	t.Run("ResumesAfterCommittedRecord", func(t *testing.T) {
 		t.Parallel()
 		checkPackageImportWorkerResumesAfterCommittedRecord(t, openCatalog)

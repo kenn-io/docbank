@@ -16,9 +16,7 @@ func TestMailboxAPIAuthenticatesAndFencesDeclaredChunkBytes(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	r := api.MailboxContainerInput{ID: "synthetic-mailbox", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil, r)
-	require.Equal(t, http.StatusCreated, response.StatusCode, body)
-	var c store.MailboxContainer
-	require.NoError(t, json.Unmarshal([]byte(body), &c))
+	c := decodeReply[store.MailboxContainer](t, http.StatusCreated, response, body)
 	require.Equal(t, "vault:"+s.VaultID(), c.Owner)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/mailbox/containers", map[string]string{"X-Api-Key": ""}, r)
 	require.Equal(t, http.StatusUnauthorized, response.StatusCode, body)

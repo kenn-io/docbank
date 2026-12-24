@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -43,10 +43,6 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if err != nil {
 				return err
 			}
-			dir, err := c.API().ResolvePath(cmd.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: dest}})
-			if err != nil {
-				return err
-			}
 			file, err := os.Open(args[0])
 			if err != nil {
 				return err
@@ -62,6 +58,14 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
 				return err
+			}
+			var destinationID int64
+			if !preview {
+				dir, err := c.MailboxDestination(cmd.Context(), dest, cmp.Or(jobID, id))
+				if err != nil {
+					return err
+				}
+				destinationID = dir.ID
 			}
 			if id == "" {
 				id = rand.Text()
@@ -96,13 +100,13 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: dir.ID, LabelTags: labelTags}})
+			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
 			return json.MarshalWrite(cmd.OutOrStdout(), job)
 		}}
-	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory")
+	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory, created if missing")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
 	upload.Flags().StringVar(&id, "id", "", "stable source upload identity for retries")
 	upload.Flags().StringVar(&jobID, "job-id", "", "stable import identity (defaults to --id; change to import the source again)")

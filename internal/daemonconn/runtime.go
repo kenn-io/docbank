@@ -21,13 +21,14 @@ const (
 	MetaExplicitStart = "explicit_start"
 	// MetaIdleTimeout records the effective idle timeout, or 0s when disabled.
 	MetaIdleTimeout     = "idle_timeout"
+	MetaIdleReason      = "idle_reason"
 	metaShutdownToken   = "shutdown_token"
 	metaAPIKey          = "api_key"
 	metaProtocolVersion = "protocol_version"
 	metaWebAddress      = "web_address"
 	// Bump whenever a newer CLI cannot safely use an older daemon's HTTP or
 	// runtime-record contract, even when both binaries report the same version.
-	daemonProtocolVersion = "145"
+	daemonProtocolVersion = "147"
 )
 
 // EnsureResult reports what EnsureDaemon found or did.

@@ -23,13 +23,11 @@ func TestKeepSelectedPreservesUncertainty(t *testing.T) {
 				Span: &redaction.Span{Start: start, End: end}},
 		}
 	}
-	p, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{
+	p := mustResolve(t, m, "keep_selected", []redaction.Decision{
 		makeKeep("33333333-3333-4333-8333-333333333333", 0, 3, false),
 		makeKeep("44444444-4444-4444-8444-444444444444", 8, 11, true),
 	}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(p)
-	require.NoError(t, err)
+	text := mustText(t, p)
 	require.Equal(t, "ABC[REDACTED]GHI\f", string(text))
 }
 
@@ -65,10 +63,8 @@ func TestEverySelectorResolvesInBothModes(t *testing.T) {
 						want = "ABC\f"
 					}
 				}
-				plan, err := redaction.Resolve(m, mode, []redaction.Decision{decision(1, action, selector)}, testRecipe())
-				require.NoError(t, err)
-				text, err := redaction.Text(plan)
-				require.NoError(t, err)
+				plan := mustResolve(t, m, mode, []redaction.Decision{decision(1, action, selector)}, testRecipe())
+				text := mustText(t, plan)
 				require.Equal(t, want, string(text))
 			})
 		}
@@ -77,12 +73,10 @@ func TestEverySelectorResolvesInBothModes(t *testing.T) {
 
 func TestResolverUsesOccurrenceOffsetsInsteadOfQuoteMatching(t *testing.T) {
 	m := redactiontest.Map("SAME SAME")
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{
 		decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 5, End: 9}}),
 	}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "SAME [REDACTED]\f", string(text))
 }
 
@@ -148,12 +142,10 @@ func TestSemanticExpansionReportsExactDisjointSpansAndBoxes(t *testing.T) {
 func TestAtomClosureAndBoundaryTouching(t *testing.T) {
 	m := redactiontest.Map("ABC")
 	// A and B only touch; selecting A must not capture B.
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{
 		decision(1, "redact", redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: []redaction.Box{m.Atoms[0].Boxes[0]}}),
 	}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "[REDACTED]BC\f", string(text))
 
 	// A's box overlaps B's first footprint, whose second footprint overlaps C.
@@ -166,16 +158,14 @@ func TestAtomClosureAndBoundaryTouching(t *testing.T) {
 	m.Pages[0].Width = 400
 	m = sealMap(t, m)
 	expand := decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}})
-	_, err = redaction.Resolve(m, "redact_selected", []redaction.Decision{expand}, testRecipe())
+	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{expand}, testRecipe())
 	var problem *redaction.Problem
 	require.ErrorAs(t, err, &problem)
 	require.Equal(t, "selection_expansion_required", problem.Code)
 	require.Equal(t, []redaction.Span{{Start: 0, End: 3}}, problem.ExpandedSpans)
 	expand.Selector = *problem.Expanded
-	plan, err = redaction.Resolve(m, "redact_selected", []redaction.Decision{expand}, testRecipe())
-	require.NoError(t, err)
-	text, err = redaction.Text(plan)
-	require.NoError(t, err)
+	plan = mustResolve(t, m, "redact_selected", []redaction.Decision{expand}, testRecipe())
+	text = mustText(t, plan)
 	require.Equal(t, "[REDACTED]\f", string(text))
 }
 
@@ -196,8 +186,7 @@ func TestExplicitConflictsAreOrderIndependent(t *testing.T) {
 	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{right, left}, testRecipe())
 	requireProblem(t, err, "decision_conflict")
 	right.Label = left.Label
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{right, left}, testRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{right, left}, testRecipe())
 	require.Len(t, plan.Regions, 1, "compatible overlapping redactions coalesce")
 	require.Equal(t, []string{left.ID, right.ID}, plan.Regions[0].DecisionIDs)
 }
@@ -212,8 +201,7 @@ func TestAdjacentCompatibleRedactionsCoalesce(t *testing.T) {
 	left := decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}})
 	right := decision(2, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 2}})
 	left.Label, right.Label = "PRIVILEGED", "PRIVILEGED"
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{right, left}, testRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{right, left}, testRecipe())
 	require.Len(t, plan.RedactBoxes, 1)
 	require.Len(t, plan.Regions, 1)
 	require.Equal(t, []string{left.ID, right.ID}, plan.Regions[0].DecisionIDs)
@@ -225,29 +213,23 @@ func TestKeepModeEmptyAuthorityAndWholePageOutcomes(t *testing.T) {
 	requireProblem(t, err, "decision_conflict")
 
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	plan, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{whole}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "keep_selected", []redaction.Decision{whole}, testRecipe())
+	text := mustText(t, plan)
 	require.Equal(t, "[REDACTED]\f", string(text))
 
 	keep := decision(2, "keep", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	plan, err = redaction.Resolve(m, "keep_selected", []redaction.Decision{keep}, testRecipe())
-	require.NoError(t, err)
-	text, err = redaction.Text(plan)
-	require.NoError(t, err)
+	plan = mustResolve(t, m, "keep_selected", []redaction.Decision{keep}, testRecipe())
+	text = mustText(t, plan)
 	require.Equal(t, "ABC\f", string(text))
 }
 
 func TestCrossPageDisjointSelectionsPreservePageBoundaries(t *testing.T) {
 	m := pagedMap(t, "ABCD", []int{0, 2, 4})
-	plan, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{
+	plan := mustResolve(t, m, "keep_selected", []redaction.Decision{
 		decision(1, "keep", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}}),
 		decision(2, "keep", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 3, End: 4}}),
 	}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "A[REDACTED]\f[REDACTED]D\f", string(text))
 }
 
@@ -264,10 +246,8 @@ func TestGapMustBeMaskedAndUsesRecordedAnchorNotGeometry(t *testing.T) {
 	disjoint := decision(2, "redact", redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: []redaction.Box{{
 		Page: 1, FrameSHA256: m.Pages[0].FrameSHA256, X0: 500, Y0: 500, X1: 550, Y1: 550,
 	}}})
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{mask, disjoint}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{mask, disjoint}, testRecipe())
+	text := mustText(t, plan)
 	require.Equal(t, "A[REDACTED]B\f", string(text), "the gap is geometrically first but its retained anchor is between A and B")
 	plan.RedactBoxes = []redaction.Box{}
 	rehash(t, &plan)
@@ -284,10 +264,8 @@ func TestFullyGraphicalRedactedPageEmitsOneMarker(t *testing.T) {
 	}
 	m = sealMap(t, m)
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	plan, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{whole}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "keep_selected", []redaction.Decision{whole}, testRecipe())
+	text := mustText(t, plan)
 	require.Equal(t, "[REDACTED]\f", string(text))
 	require.Len(t, plan.Runs, 1)
 }
@@ -299,10 +277,8 @@ func TestTrulyBlankRedactedPageEmitsOneMarker(t *testing.T) {
 		Pages: []redaction.Page{{Number: 1, FrameSHA256: frame, Width: 1000, Height: 1000}},
 	})
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{whole}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{whole}, testRecipe())
+	text := mustText(t, plan)
 	require.Equal(t, "[REDACTED]\f", string(text))
 	require.Len(t, plan.Runs, 1)
 }
@@ -372,8 +348,7 @@ func TestDifferentlyLabeledEdgeTouchingRedactionsDoNotConflict(t *testing.T) {
 	left := decision(1, "redact", redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: []redaction.Box{m.Atoms[0].Boxes[0]}})
 	right := decision(2, "redact", redaction.Selector{Kind: "rectangle", MapSHA256: m.SHA256, Boxes: []redaction.Box{m.Atoms[1].Boxes[0]}})
 	left.Label, right.Label = "PRIVILEGED", "IRRELEVANT"
-	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{left, right}, testRecipe())
-	require.NoError(t, err)
+	mustResolve(t, m, "redact_selected", []redaction.Decision{left, right}, testRecipe())
 }
 
 func TestMultiBoxAtomProducesOneSourceOccurrence(t *testing.T) {
@@ -385,8 +360,7 @@ func TestMultiBoxAtomProducesOneSourceOccurrence(t *testing.T) {
 	}
 	m = sealMap(t, m)
 	keep := decision(1, "keep", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}})
-	plan, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{keep}, testRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "keep_selected", []redaction.Decision{keep}, testRecipe())
 	require.Len(t, plan.Runs, 1)
 	require.Equal(t, "A", plan.Runs[0].Text)
 	require.Len(t, plan.Runs[0].Boxes, 2)
@@ -405,8 +379,7 @@ func TestQualifiedRecipePaddingAndPixelRoundTrip(t *testing.T) {
 			}
 			m = sealMap(t, m)
 			keep := decision(1, "keep", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 2}})
-			plan, err := redaction.Resolve(m, "keep_selected", []redaction.Decision{keep}, recipe)
-			require.NoError(t, err)
+			plan := mustResolve(t, m, "keep_selected", []redaction.Decision{keep}, recipe)
 			keptPixels := pixels(m.Atoms[1].Boxes[0], dpi)
 			for _, box := range plan.RedactBoxes {
 				require.False(t, overlaps(keptPixels, pixels(box, dpi)), "implicit complement must not consume a kept pixel")
@@ -427,11 +400,9 @@ func TestResolutionIsIndependentOfDecisionOrder(t *testing.T) {
 		decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}}),
 		decision(2, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 4, End: 5}}),
 	}
-	first, err := redaction.Resolve(m, "redact_selected", decisions, testRecipe())
-	require.NoError(t, err)
+	first := mustResolve(t, m, "redact_selected", decisions, testRecipe())
 	slices.Reverse(decisions)
-	second, err := redaction.Resolve(m, "redact_selected", decisions, testRecipe())
-	require.NoError(t, err)
+	second := mustResolve(t, m, "redact_selected", decisions, testRecipe())
 	require.Equal(t, first, second)
 }
 
@@ -592,16 +563,14 @@ func TestResolverUsesUTF8ByteBoundaries(t *testing.T) {
 		},
 	}
 	m = sealMap(t, m)
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{
 		decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 3}}),
 	}, testRecipe())
-	require.NoError(t, err)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "A[REDACTED]B\f", string(text))
 
 	broken := decision(2, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 2}})
-	_, err = redaction.Resolve(m, "redact_selected", []redaction.Decision{broken}, testRecipe())
+	_, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{broken}, testRecipe())
 	require.Error(t, err)
 }
 
@@ -622,8 +591,7 @@ func TestExplicitPaddingIsAppliedOnceBeforeClosure(t *testing.T) {
 		require.LessOrEqual(t, pixels(box, 300).x1, int64(12), "closure footprints are reported without a second pad")
 	}
 	redact.Selector = *problem.Expanded
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{redact}, recipe)
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{redact}, recipe)
 	// The accepted expansion is now the explicit seed and receives exactly one
 	// two-pixel pad; it ends at pixel 14, never 15.
 	for _, box := range plan.RedactBoxes {

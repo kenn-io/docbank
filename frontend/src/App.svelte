@@ -204,6 +204,8 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
+  import { MissingTagError } from "./snapshotState.js";
+  import { queryErrorCodes, querySelection } from "./queryPreview.js";
   import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
@@ -211,7 +213,11 @@
     selectedSourceFromSnapshot,
     type SelectedSource,
   } from "./selectedSource.js";
-  import { listSavedQueries, refreshDefinitionViews } from "./savedQueries.js";
+  import {
+    listSavedQueries,
+    refreshDefinitionViews,
+    subscribeSavedQueries,
+  } from "./savedQueries.js";
   import type { RenditionObservation } from "./renditionText.js";
   import {
     clearSelection,
@@ -1508,6 +1514,8 @@
   let readerRequest = 0;
   let loading = $state(false);
   let searchPending = $state(false);
+  // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
+  const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
   let naturalProfiles = $state<ProcessingProfileSummary[]>([]);
   let naturalSearchMode = $state<NaturalSearchMode>("names");
   let searchSyntax = $state<Query["syntax"]>("simple");
@@ -2022,26 +2030,30 @@
 
   $effect(() => {
     const session = webSession;
-    const controller = new AbortController();
-    let current = true;
     inspectorHighlightSets = [];
-    if (!session || hostedRoute) return () => controller.abort();
-    void listSavedQueries(session, "highlight_set", 0, 1000)
-      .then((page) => {
-        if (!current) return;
+    if (!session || hostedRoute) return;
+    let generation = 0;
+    async function refresh(changed: string) {
+      if (changed !== session) return;
+      const request = ++generation;
+      try {
+        const page = await listSavedQueries(changed, "highlight_set", 0, 1000);
+        if (request !== generation) return;
         inspectorHighlightSets = page.items.flatMap((item) =>
           item.kind === "highlight_set"
             ? [{ id: item.id, name: item.name, terms: item.payload.terms }]
             : [],
         );
-      })
-      .catch((cause: unknown) => {
-        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+      } catch (cause) {
+        if (request !== generation) return;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-      });
+      }
+    }
+    void refresh(session);
+    const unsubscribe = subscribeSavedQueries(refresh);
     return () => {
-      current = false;
-      controller.abort();
+      generation++;
+      unsubscribe();
     };
   });
 
@@ -2347,7 +2359,7 @@
         naturalProfileDefaultPending = null;
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        if (activeQuery) void runSearch(selectedID, activeQuery);
+        if (activeQuery) void runSearch(activeQuery);
         return;
       }
       naturalProfileDefaultPending = null;
@@ -2872,11 +2884,12 @@
         nextRows.push(preferredRow);
       }
       replaceRows(nextRows, refreshing);
+      applyKeptSort(false);
       selectNode(
         rows.some((row) => row.node.id === preferredSelectedID)
           ? preferredSelectedID
           : preferredSelectedID === undefined
-            ? rows[0]?.node.id
+            ? sortedRows[0]?.node.id
             : undefined,
       );
       activeQuery = "";
@@ -2886,7 +2899,6 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
-      applyKeptSort(false);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -2915,14 +2927,14 @@
   }
 
   async function runSearch(
+    queryText: string,
     preferredSelectedID = selectedID,
-    queryOverride?: string,
     submitted = false,
     requestedSort?: Query["sort"],
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
-    const query = (queryOverride ?? searchQuery).trim();
+    const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
       naturalSearchController?.abort();
@@ -2953,7 +2965,7 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
+      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -2992,7 +3004,7 @@
       const baseReport = await documentSearch(session, baseRequest, controller.signal);
       if (request !== generation || session !== webSession || controller.signal.aborted) return;
       const nodes = new Map<number, Node | undefined>();
-      const baseRows = await hydrateProcessingRows(
+      const { rows: baseRows, failed: baseFailed } = await hydrateProcessingRows(
         baseReport,
         session,
         request,
@@ -3019,6 +3031,16 @@
         ...processingRows,
         ...nameRows.filter((row) => !processingRows.some((other) => other.node.id === row.node.id)),
       ];
+      // A name hit already lists its document, so its failed lookup loses nothing.
+      const unlisted = (failed: { id: number; cause: unknown }[]) =>
+        failed.find((lookup) => !listsDocument(nameRows, lookup.id));
+      const lost = unlisted(baseFailed);
+      // With nothing to list, this is a failed search rather than an empty one.
+      if (lost && baseRows.length === 0 && nameRows.length === 0) {
+        handleLoadFailure(lost.cause, retry);
+        if (submitted) reportFailure(session, "search", lost.cause);
+        return;
+      }
       applySearchRows(
         withNames(baseRows),
         query,
@@ -3042,6 +3064,7 @@
             : "";
       loading = false;
       searchPending = false;
+      if (lost) error = incompleteSearch;
       // The base results are accepted, so the search counts however reranking ends.
       let outcome: { type: string; empty: boolean; receipt: generated.MissLogRequest } = {
         type: baseReport.actual_mode,
@@ -3078,7 +3101,7 @@
           );
           return outcome;
         }
-        const rerankedRows = await hydrateProcessingRows(
+        const { rows: rerankedRows, failed: rerankFailed } = await hydrateProcessingRows(
           reranked,
           session,
           request,
@@ -3094,6 +3117,10 @@
           !naturalRerank
         )
           return outcome;
+        const rerankLost = unlisted(rerankFailed);
+        const dropped = unlisted(rerankFailed.filter(({ id }) => listsDocument(baseRows, id)));
+        if (dropped || (rerankLost && !rerankedRows.length)) throw (dropped ?? rerankLost)!.cause;
+        error = rerankLost ? incompleteSearch : error === incompleteSearch ? "" : error;
         applySearchRows(
           withNames(rerankedRows),
           query,
@@ -3194,7 +3221,7 @@
           const rerun = naturalSearchMode !== defaultMode;
           naturalSearchMode = defaultMode;
           naturalRerank = false;
-          if (rerun) void runSearch(selectedID, acceptedQuery);
+          if (rerun) void runSearch(acceptedQuery);
         }
       }
     }
@@ -3277,6 +3304,12 @@
     selectNode(view.selectedID);
   }
 
+  const incompleteSearch = "Some matching documents couldn't be loaded. Search again to retry.";
+
+  function listsDocument(rows: Row[], id: number): boolean {
+    return rows.some((row) => row.node.id === id);
+  }
+
   async function hydrateProcessingRows(
     report: DocumentSearchReport,
     session: string,
@@ -3284,10 +3317,11 @@
     signal: AbortSignal,
     naturalMode: NaturalSearchMode,
     nodes: Map<number, Node | undefined>,
-  ): Promise<Row[]> {
+  ): Promise<{ rows: Row[]; failed: { id: number; cause: unknown }[] }> {
     const hydrated: Row[] = [];
+    const failed: { id: number; cause: unknown }[] = [];
     for (const result of report.results) {
-      if (request !== generation || session !== webSession || signal.aborted) return [];
+      if (request !== generation || session !== webSession || signal.aborted) break;
       let node = nodes.get(result.node_id);
       try {
         if (!nodes.has(result.node_id)) {
@@ -3296,6 +3330,9 @@
         }
       } catch (cause) {
         if (cause instanceof APIError && cause.status === 401) throw cause;
+        // A document that no longer exists is not a result; any other error hides one.
+        if (!(cause instanceof APIError && cause.status === 404))
+          failed.push({ id: result.node_id, cause });
         nodes.set(result.node_id, undefined);
         continue;
       }
@@ -3316,8 +3353,8 @@
       };
       hydrated.push(row);
     }
-    if (request !== generation || session !== webSession || signal.aborted) return [];
-    return hydrated;
+    // Every caller rechecks that its search is still current before using these.
+    return { rows: hydrated, failed };
   }
 
   function validityReason(
@@ -3372,7 +3409,7 @@
       selectNode(
         liveRows.some((row) => row.node.id === selectedToPreserve)
           ? selectedToPreserve
-          : liveRows[0]?.node.id,
+          : sortedRows[0]?.node.id,
       );
     } catch (cause) {
       if (request === generation) {
@@ -3418,7 +3455,7 @@
     error = "";
     loading = false;
     void loadTagCatalog();
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (activeQuery) void runSearch(activeQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else {
@@ -3476,7 +3513,7 @@
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, sortOnly));
+    reportSubmittedSearch(await runSearch(searchQuery, undefined, true, sortOnly));
   }
 
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
@@ -3508,7 +3545,7 @@
     queryBarOpen = false;
     searchQuery = query.text;
     naturalSearchMode = "auto";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, query.sort));
+    reportSubmittedSearch(await runSearch(query.text, undefined, true, query.sort));
   }
 
   function applyResultSort(sort: Query["sort"]): void {
@@ -3545,15 +3582,14 @@
   function changeNaturalRerank(checked: boolean): void {
     naturalProfileDefaultPending = null;
     naturalRerank = checked;
-    const query = searchPending ? submittedSearchQuery : activeQuery;
-    if (!query) return;
+    if (!submittedQuery) return;
     leavePage();
-    void runSearch(selectedID, query);
+    void runSearch(submittedQuery);
   }
 
   function changeTagFilter(tagID: string): void {
     tagFilterID = tagID;
-    if (activeQuery || searchPending) void runSearch();
+    if (submittedQuery) void runSearch(submittedQuery);
     else if (tagID) void loadTaggedNodes(tagID);
     else if (directory) void loadDirectory(directory.id, false);
   }
@@ -3716,7 +3752,6 @@
       tagCatalogTotal = page.total;
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
-        const rerunSearch = Boolean(activeQuery || searchPending);
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
         clearBulkSelection();
         tagFilterID = "";
@@ -3724,7 +3759,7 @@
         taggedInspected = 0;
         taggedTotal = 0;
         taggedTrashed = 0;
-        if (rerunSearch && searchQuery.trim()) void runSearch();
+        if (submittedQuery) void runSearch(submittedQuery);
         else if (leaveTagBrowse && directory) void loadDirectory(directory.id, false);
       }
     } catch (cause) {
@@ -3827,7 +3862,7 @@
 
   function refreshDocumentsView(): void {
     if (snapshotActive) runSnapshotAgain();
-    else if (activeQuery) void runSearch(selectedID, activeQuery);
+    else if (activeQuery) void runSearch(activeQuery);
     else if (activeTagID) void loadTaggedNodes(activeTagID);
     else if (directory) void loadDirectory(directory.id, false, selectedID);
     else void loadRoot();
@@ -3954,7 +3989,7 @@
       if (acceptedQuery && naturalSearchMode !== defaultMode) {
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        void runSearch(selectedID, acceptedQuery);
+        void runSearch(acceptedQuery);
       }
     }
   }
@@ -4431,7 +4466,7 @@
           selectNode(rows[0]?.node.id);
         }
       }
-      if (activeQuery) void runSearch(selectedID, activeQuery);
+      if (activeQuery) void runSearch(activeQuery);
       else void loadTaggedNodes(receipt.tag.id);
     }
     void loadTagCatalog();
@@ -4478,7 +4513,7 @@
       taggedTotal = 0;
       taggedTrashed = 0;
     }
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (submittedQuery) void runSearch(submittedQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else if (directory) {
@@ -4732,8 +4767,7 @@
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
-    searchQuery =
-      snapshot.state.query?.text ?? (searchPending ? submittedSearchQuery : activeQuery);
+    searchQuery = snapshot.state.query?.text ?? submittedQuery;
     searchSyntax = snapshot.state.query?.syntax ?? "simple";
   }
 
@@ -5753,6 +5787,24 @@
                   </div>
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
+                {:else if snapshot.state.error instanceof MissingTagError}
+                  <div class="banner error" data-kit-tone="danger" role="alert">
+                    {snapshot.state.error.message}
+                  </div>
+                {:else if snapshot.state.error instanceof APIError && queryErrorCodes.has(snapshot.state.error.code)}
+                  {@const text = snapshot.state.query?.text ?? ""}
+                  {@const span = querySelection(text, snapshot.state.error.position)}
+                  <div class="banner error rejected-search" data-kit-tone="danger" role="alert">
+                    <span>This search can't run: {snapshot.state.error.message}</span>
+                    {#if span}
+                      <!-- An empty span, such as a missing ")", still shows where it is. -->
+                      <code
+                        >{text.slice(0, span.start)}<mark
+                          >{text.slice(span.start, span.end) || "\u00a0"}</mark
+                        >{text.slice(span.end)}</code
+                      >
+                    {/if}
+                  </div>
                 {:else}
                   <LoadError
                     title="Can't load documents"

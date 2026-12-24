@@ -1,19 +1,23 @@
+<p align="center">
+  <img src="https://www.docbank.ai/favicon.svg" width="160" height="160" alt="Docbank logo">
+</p>
+
 <h1 align="center">docbank</h1>
 
 <p align="center">
   <a href="https://go.dev"><img src="https://img.shields.io/badge/Go-1.27.5+-00ADD8?logo=go" alt="Go 1.27.5+"></a>
-  <a href="https://github.com/kenn-io/docbank/actions/workflows/ci.yml"><img src="https://github.com/kenn-io/docbank/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/kenn-io/docbank/releases"><img src="https://img.shields.io/github/v/release/kenn-io/docbank?include_prereleases" alt="Release"></a>
+  <a href="https://github.com/kenn-io/docbank/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0"></a>
   <a href="https://docbank.ai"><img src="https://img.shields.io/badge/Docs-docbank.ai-blue" alt="Docs"></a>
+  <a href="https://discord.gg/fDnmxB8Wkq"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&amp;logoColor=white" alt="Discord"></a>
 </p>
 
 <p align="center">
-  <a href="https://docbank.ai">Documentation</a> ·
-  <a href="docs/setup.md">Setup Guide</a> ·
-  <a href="docs/quickstart.md">Quickstart</a>
+  <a href="https://docbank.ai/docs/">Documentation</a> ·
+  <a href="https://docbank.ai/docs/setup/">Setup Guide</a> ·
+  <a href="https://docbank.ai/docs/usage/tui/">Interactive TUI</a>
 </p>
 
-**Agent-native document system of record**
+**The agent-native system of record for your documents.**
 
 Docbank is an open-source document vault for people, applications, and agents.
 It runs on your own machine. It imports files, email, photos, and recordings,
@@ -24,30 +28,53 @@ hand records to someone else, it exports the versions you checked.
   <img src="https://docbank.ai/assets/generated/web-vault-browser.png" alt="The Docbank web application browsing a synthetic vault.">
 </p>
 
-Use it from the command line, a local web app, a terminal browser, or an
-authenticated HTTP API, or connect an agent with `docbank mcp`. They all talk
-to the daemon, a local background process that owns the vault. A Go application
-can instead [embed a vault of its own](docs/embedding.md).
-
 > **Alpha software.** Keep your own copies of anything irreplaceable, and
 > verify a backup before you rely on it.
 
 ## What you can do
 
-| Task | Guide |
-| --- | --- |
-| Import and organize records | [Importing](docs/usage/importing.md) and [tagging](docs/usage/organizing.md) |
-| Find a document | [Searching](docs/usage/searching.md) and [search by meaning](docs/usage/search.md) |
-| Extract a document's text and read it | [Document processing](docs/usage/document-processing.md) |
-| Read email and follow attachments | [Web email reader](docs/usage/web.md#read-archived-email) |
-| Browse photos and organize albums | [Photo assets](docs/usage/photos.md) |
-| Export documents and search reports | [Verified bundles](docs/usage/export-bundles.md) and [search reports](docs/usage/search-exports.md) |
-| Keep earlier content versions | [Editing and versions](docs/architecture/editing-and-versions.md) |
-| Automate filing and retrieval | [Agent integration](docs/agents/integration.md) |
-| Recover deleted documents | [Trash and recovery](docs/usage/trash-and-gc.md) |
-| Create and verify backups | [Backup and restore](docs/usage/backup.md) |
-| Keep a permanent record of changes | [Audited history](docs/usage/audited-history.md) |
-| Add filesystem or S3-compatible storage | [Multi-store storage](docs/usage/storage.md) |
+- **Import and organize records.** [Import](docs/usage/importing.md) files and
+  folders without changing the originals, then arrange them in virtual folders
+  and [tag](docs/usage/organizing.md) them.
+- **Find a document.** [Search](docs/usage/searching.md) names and extracted
+  text, or set up [search by meaning](docs/usage/search.md).
+- **Extract a document's text and read it.** Turn a document version into
+  Markdown or a transcript with
+  [document processing](docs/usage/document-processing.md). The original stays
+  unchanged.
+- **Read archived email.** Open messages in the
+  [web email reader](docs/usage/web.md#read-archived-email) and
+  [follow their attachments](docs/usage/web.md#follow-email-attachments).
+- **Browse photos.** Group matching camera files as one
+  [photo](docs/usage/photos.md) and organize photos into albums.
+- **Export what you reviewed.** Download exact document versions as
+  [verified bundles](docs/usage/export-bundles.md), or export
+  [search reports](docs/usage/search-exports.md) with the evidence behind their
+  counts.
+- **Keep earlier versions.** Every content edit adds a
+  [version](docs/architecture/editing-and-versions.md) you can retrieve or
+  revert to.
+- **Keep a permanent record of changes.** Turn on
+  [audited history](docs/usage/audited-history.md) for a directory to protect
+  its versions and recorded changes. The first directory you protect also keeps
+  a permanent snapshot of vault-wide metadata, and you cannot turn auditing off
+  again.
+- **Recover deleted documents.** Restore them from
+  [trash](docs/usage/trash-and-gc.md) with their original IDs.
+- **Back up the vault.** Create incremental
+  [backups](docs/usage/backup.md), verify them, and restore into a separate
+  directory.
+- **Add storage.** Copy or move verified content to
+  [filesystem or S3-compatible stores](docs/usage/storage.md).
+- **Work from the interface you prefer.** Use the command line, a local
+  [web app](docs/usage/web.md), a [terminal browser](docs/usage/tui.md), or an
+  authenticated HTTP API. They all talk to the daemon, a local background
+  process that owns the vault.
+- **Automate filing and retrieval.** Connect an agent to the
+  [MCP server](docs/usage/mcp.md) with `docbank mcp`, or build on the HTTP API
+  with the [agent integration guide](docs/agents/integration.md).
+- **Embed a vault in Go.** A Go application can skip the daemon and
+  [own a separate vault](docs/embedding.md) in its own process.
 
 Docbank does not synchronize a working folder across devices or create public
 share links. The [capability guide](docs/capabilities.md) lists what it does
@@ -79,7 +106,7 @@ release's `SHA256SUMS`. You can also download the archives from
 [GitHub Releases](https://github.com/kenn-io/docbank/releases) and verify them
 yourself.
 
-To build from source, install Go 1.27.5 or newer, CGO, a C compiler, Node 24+, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
+To build from source, install Go 1.27.5 or newer, CGO, a C compiler, Node 24.22.1 or newer, and npm. Linux builds also need the SQLite development header, such as `libsqlite3-dev`:
 
 ```bash
 git clone https://github.com/kenn-io/docbank.git

@@ -100,7 +100,7 @@ node ID identifies that entry even after a move or rename, and its revision is
 a change counter that Docbank uses to reject updates based on an outdated view.
 
 After loading a folder, the browser selects the first row. A selected directory
-shows its path and modification time, and a selected file also shows its exact
+shows its path and modification time, and a selected file also shows its
 logical size. Open **Details** to see the node ID, media type, current-version
 UUID, and SHA-256 content identity. The copy buttons copy the full UUID or
 digest even when the card wraps it across lines. Every selected node also lists
@@ -612,7 +612,7 @@ discards the kept query draft.
 
 To trash a live file or folder, choose **Move to trash**: use the trash button
 for a file, or the folder's actions menu. The item leaves the list right away,
-and a notice names it along with the item count for a folder. A folder and its
+and a notice names it. A folder and its
 live descendants move to trash together. Choose **Undo** in the notice to
 restore it.
 
@@ -628,17 +628,17 @@ reclaim packed space, or erase permanent audited history.
 
 Open the **Trash** page at `/trash` in the Documents sidebar to see independently
 restorable roots, 100 per page. Use **Previous** and **Next** to browse them.
-Each entry shows its name, kind, node ID,
-revision, trash time, and logical size for files. A folder entry represents the
+Each entry shows its name, an icon for its kind, trash time, and
+logical size for files. A photo also shows its number of trashed files. A folder entry represents the
 complete subtree that left the live tree in that trash operation.
 
 Choose **Restore** to return the item right away. Docbank restores the same
 node and its content to its original live parent when that directory still
 exists, or falls back to the vault root if the parent is unavailable. If the
 chosen name is already occupied, Docbank adds its normal collision suffix. A
-notice shows the actual canonical folder, names a missing original folder when
-this browser trashed the item, and counts the files of a photo group. Choose
-**Show** to open the folder.
+notice shows the folder the item landed in, or, for a photo with several files,
+how many files were restored. It does not say when the original folder was
+missing.
 
 If the revision changed, the notice shows the error and the item stays on the
 page. After a successful restore, the browser removes the item from the trash
@@ -716,6 +716,15 @@ receipts.
 5. Resolve any blocking diagnostics, name the package and sending party, then
    choose **Import package**.
 
+Docbank finds document IDs and files by the column names in the DAT or CSV.
+Uppercase and lowercase both work:
+
+| Column contents | Recognized names |
+| --- | --- |
+| Document ID | `DOCID` or `BEGDOC`; `BEGBATES` if the file has neither |
+| Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
+| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK` |
+
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
 imported, gap, and total counts along with the operation ID.
@@ -724,7 +733,8 @@ imported, gap, and total counts along with the operation ID.
 referenced files become unavailable after preflight, though blocking preflight
 diagnostics must still be resolved. Without this option, the worker verifies
 every declared file before creating document entries. **Index package-supplied
-text** makes the sender's text files searchable.
+text** makes the sender's text files searchable. A text file that can't be
+indexed is kept and reported as a gap.
 
 Browser source metadata omits fields marked sensitive by the retained mapping,
 and compact Map-projection rows include latitude and longitude when map tiles
@@ -818,7 +828,7 @@ rendering engine and fonts ship with Docbank; viewing a PDF needs no optional
 server runtime or external asset download. PDF previews are limited to 64 MiB.
 Markdown displays headings, lists, tables, and code blocks; Docbank sanitizes
 embedded HTML and removes form controls before display, and links open in a
-separate tab. Other eligible UTF-8 text appears as plain text, with text
+separate tab. Other eligible text appears as plain text, with text
 previews limited to 16 MiB.
 
 The inspector also previews bounded PNG, JPEG, and WebP images, and animated
@@ -830,7 +840,7 @@ area a consistent height while the next file loads.
 
 When you open a result from a text search, **Preview** shows verified text for
 that selected version. It uses the retained text rendition for PDFs, office
-files, scans, email and other processed formats, or an eligible original UTF-8
+files, scans, email and other processed formats, or an eligible original text
 file when a rendition is unavailable. The first supported literal query match
 is centered and highlighted. Scroll within the text to read surrounding
 context, or use the match arrows when more than one match appears. Open **Find
@@ -870,7 +880,7 @@ shows its matches in place of query and saved highlights; match counts and
 arrows appear when there is a query and matches, respectively. The **Text** tab
 stays available for plain-text files even when **Preview** shows the same text.
 Processing failures, verified-empty text, and unavailable historical renditions
-stay distinct. Eligible original UTF-8 text is a fallback for that same version
+stay distinct. Eligible original text is a fallback for that same version
 when no readable rendition is available. Without a processing profile,
 **Set up** opens the processing guide; with a profile, **Process…** opens the
 processing plan.
@@ -917,6 +927,22 @@ not that the browser or operating system completed its final save. Use
 `docbank document get` when automation needs a durable receipt after private
 staging, file sync, atomic publication, and parent-directory sync.
 
+## Browse a ZIP
+
+Select a ZIP in a local vault and open **Preview**. Docbank verifies the
+archive and lists names, sizes and dates one page at a time. Select a file to
+preview eligible text, images or PDFs. Choose **Back to archive** to return
+to the list. Browsing leaves the vault unchanged.
+
+Once the preview verifies, copy the archive version ID, entry path and entry
+SHA-256 together to cite the file. The hash covers that file alone. You can
+also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
+when its type or size prevents a browser preview.
+
+Directories, encrypted files, unsupported compression methods and duplicate
+paths after sanitization cannot be opened. Each open verifies the whole
+archive, so a small file inside a large ZIP can take time to appear.
+
 ## Inspect immutable versions
 
 To inspect retained versions without losing your current folder, search
@@ -932,10 +958,11 @@ drawer. For drawers opened from these links, selecting a version updates the
 address, and browser Back and Forward restore the selected version. Missing,
 purged, or mismatched links show an unavailable message.
 
-Selecting an entry shows its complete record: full version UUID, SHA-256
-content identity, exact byte count, media type, canonical timestamp,
-introducing operation UUID, and the source version for a revert. The current
-head is marked. A revert creates a new immutable version and does not erase or
+Each entry shows how the version arrived, its time to the minute, and a rounded
+size. Open **Details** for the full version UUID, SHA-256 content identity,
+media type, introducing operation UUID, and the source version for a revert.
+For the exact byte count and timestamp, run
+`docbank document versions list <path>`. The current head is marked. A revert creates a new immutable version and does not erase or
 relabel the earlier one.
 
 Trashed files carry a **Trash** label. Restore the file before downloading a
@@ -963,7 +990,7 @@ path or filename, and the import date. Corrected entries show **Superseded**.
 
 Open **Import details** for the import ID, record hash, document ID, source
 reference, original modification time when supplied, and any replaced record.
-Click any value to copy it. Because the drawer uses the document state returned
+Click an ID, hash, or source path to copy it. Because the drawer uses the document state returned
 with the history, a concurrent move displays its current path and a trashed
 document is labeled as trashed.
 
@@ -1000,7 +1027,10 @@ at its next launch instead and shows its address here. If setup fails, choose
 precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
-Results can match a live document name or verified extracted text. The results
+Results can match a live document name or verified extracted text. When search
+by meaning fails to load matching documents, the app shows the error (or lists
+the remaining matches under a notice that some could not be loaded) instead of
+reporting no matches. The results
 heading shows the count, each row shows the name with its folder beneath, and
 the **Match** column identifies which one matched. Use **Previous** and
 **Next** in the inspector to step through the results. Name matches keep their
@@ -1102,7 +1132,8 @@ workers. Queued operations stay in that list until they start.
 A worker waiting for work shows **Idle**, a watcher waiting to open or first
 scan its folder shows **Checking** (and if folder access is refused, the error
 explains how to allow access and restart Docbank), and the header counts only
-work in progress. Watched inboxes show their
+work in progress. If the folder is missing at startup, the error says to check
+the path or reconnect the drive, then restart Docbank. Watched inboxes show their
 [configured tags](../configuration.md#watched-inboxes), and a missing tag
 appears beside the configured tags separately from any worker error.
 
@@ -1121,9 +1152,9 @@ restarts. Browser errors omit backend paths; use the CLI to inspect details.
 ## Inspect physical storage
 
 Choose **System → Disk use** to see how your current vault uses managed blob
-storage. Tiles show the total on disk and the number of stored files. When
-packs hold dead payload, **Reclaimable** shows how much and what share of the
-pack payload it is. **Locations** has one row per storage location with its
+storage. Tiles show the total on disk and, when packs hold dead payload,
+**Reclaimable**: how much and what share of the pack payload it is. **Storage**
+counts loose files, packed files, and pack files. **Locations** has one row per storage location with its
 kind (filesystem or S3), stored size, object count, how many objects have no
 other copy, and its observed online, unavailable, fenced, or unbound state.
 When an unhealthy location is the only authority for an object, the drawer says
@@ -1232,8 +1263,8 @@ path.
 ## Browse import history
 
 Choose **Imports** in the sidebar to open the page at `/imports`. Each row
-shows its label or source folder name, import time, document count, and size.
-Select an import to see its source paths (each with a copy button), browse its
+shows its label, or **Unlabeled import** and a short ID, with its import time,
+document count, and size. Select an import to see its source as text, browse its
 current live members, and open a document by its node identity. Counts show
 current membership rather than a historical import total.
 
@@ -1527,10 +1558,13 @@ verification, or restore operations. Frozen-query tag actions are capped at
 250,000 documents. Use an authenticated API client for larger or different bulk
 workflows.
 
-Original-file previews support UTF-8 or ASCII text up to 16 MiB and PNG, JPEG,
-and WebP images up to 32 MiB, and animated WebP images may animate in the
-browser. PDF and PNG page rendering accepts sources up to 64 MiB within the
-[page runtime limits](../architecture/page-images.md). Empty or larger sources
+Original-file previews support text up to 16 MiB in the
+[encodings that search reads](searching.md#text-extraction) and PNG, JPEG, and
+WebP images up to 32 MiB, and animated WebP images may animate in the browser.
+If the stored media type specifies a character set, the preview accepts only
+UTF-8, US-ASCII, UTF-16LE, UTF-16BE, ISO-8859-1, or Windows-1252.
+PDF and PNG page rendering accepts sources up to 64 MiB
+within the [page runtime limits](../architecture/page-images.md). Empty or larger sources
 offer verified download without a page preview. Other document, image, audio,
 video, and archive formats use verified download.
 

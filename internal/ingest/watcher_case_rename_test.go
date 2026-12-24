@@ -23,11 +23,10 @@ func TestWatcherCaseOnlyRenameKeepsHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ing := newTestIngester(t)
 			source := writeTree(t, map[string]string{tc.oldRef: "first"})
-			watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+			watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 				Name: "notes", Source: source, Destination: "/archive",
 				SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 			}, runTestMutation, slog.New(slog.DiscardHandler))
-			require.NoError(t, err)
 			root := openWatcherRoot(t, watcher)
 			at := time.Unix(1700000000, 0)
 			scan := func(seconds int) {
@@ -39,8 +38,7 @@ func TestWatcherCaseOnlyRenameKeepsHistory(t *testing.T) {
 			}
 			scan(0)
 			scan(10)
-			original, err := ing.Store.NodeByPath(t.Context(), "/archive/"+tc.oldRef)
-			require.NoError(t, err)
+			original := mustNodeAt(t, ing.Store, "/archive/"+tc.oldRef)
 			before, beforeInfo := nativeWatchIdentity(t, filepath.Join(source, filepath.FromSlash(tc.oldRef)))
 			if !matchableWatchIdentity(before) {
 				t.Skip("filesystem did not provide usable native birth evidence")
@@ -59,8 +57,7 @@ func TestWatcherCaseOnlyRenameKeepsHistory(t *testing.T) {
 			for _, seconds := range []int{11, 21, 31} {
 				scan(seconds)
 			}
-			cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			cursors := mustPushCursors(t, ing.Store)
 			require.Len(t, cursors, 1)
 			assert.Equal(t, tc.newRef, cursors[0].Ref, "case-only rename must rebind the source cursor")
 			assert.Equal(t, original.ID, cursors[0].NodeID, "rename must retain node identity")
@@ -68,10 +65,8 @@ func TestWatcherCaseOnlyRenameKeepsHistory(t *testing.T) {
 			for _, seconds := range []int{32, 42, 52} {
 				scan(seconds)
 			}
-			_, total, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-			require.NoError(t, err)
-			cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			_, total := mustContentVersions(t, ing.Store, original.ID)
+			cursors = mustPushCursors(t, ing.Store)
 			require.Len(t, cursors, 1)
 			assert.Equal(t, tc.newRef, cursors[0].Ref)
 			assert.Equal(t, original.ID, cursors[0].NodeID)

@@ -1,11 +1,11 @@
 package store
 
 import (
-	"bytes"
 	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,18 +26,14 @@ func TestResolveIngestNameDrivesFromSmallerSide(t *testing.T) {
 		t.Run(fmt.Sprintf("copies=%d/files=%d", tc.copies, tc.files), func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			elsewhere, err := s.Mkdir(ctx, s.RootID(), "elsewhere")
-			require.NoError(t, err)
+			elsewhere := mustDir(t, s, s.RootID(), "elsewhere")
 			for i := range tc.copies - 1 {
-				_, err := s.CreateFile(ctx, elsewhere.ID, fmt.Sprintf("copy-%d.txt", i), fakeHash("a1"), 1, "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, elsewhere.ID, fmt.Sprintf("copy-%d.txt", i), fakeHash("a1"), 1, "text/plain")
 			}
 			for i := range tc.files - 1 {
-				_, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("file-%d.txt", i), fmt.Sprintf("%064x", i+1000), 1, "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d.txt", i), fmt.Sprintf("%064x", i+1000), 1, "text/plain")
 			}
-			prior, err := s.CreateFile(ctx, s.RootID(), "report (2).txt", fakeHash("a1"), 1, "text/plain")
-			require.NoError(t, err)
+			prior := mustFile(t, s, s.RootID(), "report (2).txt", fakeHash("a1"), 1, "text/plain")
 			require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				if caseIndex == 0 {
 					query, err := resolveIngestCandidatesQueryTx(ctx, tx, fakeHash("c3"), s.RootID())
@@ -67,17 +63,14 @@ func TestResolveIngestNameDrivesFromSmallerSide(t *testing.T) {
 func checkFindUploadedFile(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "upload", "browser")
-	require.NoError(t, err)
-	_, _, err = s.IngestFile(ctx, run, s.RootID(), "report.pdf", fakeHash("a1"), 10, "application/pdf", "report.pdf", "")
+	run := mustIngestRun(t, s, "upload", "browser")
+	_, _, err := s.IngestFile(ctx, run, s.RootID(), "report.pdf", fakeHash("a1"), 10, "application/pdf", "report.pdf", "")
 	require.NoError(t, err)
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report.pdf", fakeHash("b2"), 11, "application/pdf", "report.pdf", "")
 	require.NoError(t, err)
 	require.Equal(t, "report (2).pdf", node.Name)
-	other, err := s.Mkdir(ctx, s.RootID(), "other")
-	require.NoError(t, err)
-	cli, err := s.BeginIngest(ctx, "cli", "source")
-	require.NoError(t, err)
+	other := mustDir(t, s, s.RootID(), "other")
+	cli := mustIngestRun(t, s, "cli", "source")
 	_, _, err = s.IngestFile(ctx, cli, s.RootID(), "cli.pdf", fakeHash("c3"), 13, "application/pdf", "cli.pdf", "")
 	require.NoError(t, err)
 	var before int
@@ -101,8 +94,7 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	var after int
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM nodes) + (SELECT COUNT(*) FROM ingests) + (SELECT COUNT(*) FROM provenance) + (SELECT COUNT(*) FROM blobs)`).Scan(&after))
 	require.Equal(t, before, after)
-	_, _, err = s.Move(ctx, node.ID, s.RootID(), "renamed.pdf", UnconditionalRev)
-	require.NoError(t, err)
+	mustMove(t, s, node.ID, s.RootID(), "renamed.pdf", UnconditionalRev)
 	matched, found, err = s.FindUploadedFile(ctx, s.RootID(), "report.pdf", fakeHash("b2"), 11)
 	require.NoError(t, err)
 	require.True(t, found)
@@ -112,25 +104,54 @@ func checkFindUploadedFile(t *testing.T, s *Store) {
 	require.False(t, found)
 }
 
+func TestPDFWakeAfterIngestTransaction(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run := mustIngestRun(t, s, "cli", "/src/docs")
+	parent := s.RootID()
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
+		assert.Empty(t, s.PDFAdded())
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, s.PDFAdded(), 1)
+}
+
+func TestPDFWakeOnReplacement(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run := mustIngestRun(t, s, "cli", "/src/docs")
+	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "text/plain", "/src/docs/report", "")
+	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 11, "Application/PDF ; version=1.7")
+	require.Len(t, s.PDFAdded(), 1)
+}
+
 func TestIngestFileIdempotency(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	ing, err := s.BeginIngest(ctx, "cli", "/src/docs")
-	require.NoError(t, err)
+	ing := mustIngestRun(t, s, "cli", "/src/docs")
 
-	// First import.
+	wake := s.PDFAdded()
 	n1, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
 	require.True(t, added)
 	assert.Equal(t, "report.pdf", n1.Name)
+	require.Len(t, s.PDFAdded(), 1)
+	<-wake
 
 	// Same content, same name: skipped.
 	skipped, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 10, "application/pdf", "/src/docs/report.pdf", "")
 	require.NoError(t, err)
+	require.Empty(t, s.PDFAdded())
 	assert.False(t, added)
 	assert.Equal(t, n1.ID, skipped.ID)
 
@@ -189,8 +210,7 @@ func TestFilesystemIngestDoesNotAdoptEmbeddedOpaqueReference(t *testing.T) {
 	)
 	require.NoError(t, err)
 
-	filesystem, err := s.BeginIngest(ctx, "cli", "/source")
-	require.NoError(t, err)
+	filesystem := mustIngestRun(t, s, "cli", "/source")
 	imported, added, err := s.IngestFile(
 		ctx, filesystem, s.RootID(), "report.pdf", fakeHash("a1"), 10,
 		"application/pdf", "/source/report.pdf", "",
@@ -228,8 +248,7 @@ func TestIngestSharedContentOriginRules(t *testing.T) {
 					1, "application/octet-stream", tc.origin, "")
 			}
 			require.NoError(t, err)
-			run, err := s.BeginIngest(ctx, "cli", "Synthetic reimport")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "Synthetic reimport")
 			node, added, err := s.IngestFile(ctx, run, s.RootID(), "café.bin", fakeHash("a1"),
 				1, "application/octet-stream", "/synthetic/café.bin", "")
 			require.NoError(t, err)
@@ -248,8 +267,7 @@ func TestIngestSharedContentMatchesAnyActiveOriginOfFirstCandidate(t *testing.T)
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic origins")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "Synthetic origins")
 	first, err := s.IngestFileExact(ctx, run, s.RootID(), "first.bin", fakeHash("a1"),
 		1, "application/octet-stream", "/synthetic/unrelated.bin", "")
 	require.NoError(t, err)
@@ -283,13 +301,11 @@ func TestEmbeddedWatchKindIsPortableProvenanceNotOperationalState(t *testing.T) 
 	require.Len(t, page.Items, 1)
 	require.Equal(t, "watch", page.Items[0].SourceKind)
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	require.Contains(t, exported.String(), `"source_kind":"embedded:watch"`)
-	require.NotContains(t, exported.String(), `"type":"watch_source"`)
+	exported := exportMetadata(t, source)
+	require.Contains(t, string(exported), `"source_kind":"embedded:watch"`)
+	require.NotContains(t, string(exported), `"type":"watch_source"`)
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.ValidateMetadata(ctx))
 	restoredPage, err := restored.NodeProvenance(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
@@ -302,15 +318,13 @@ func TestIngestFileMatchesAcrossSuffixGap(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	ing, err := s.BeginIngest(ctx, "cli", "test")
-	require.NoError(t, err)
+	ing := mustIngestRun(t, s, "cli", "test")
 
 	// Occupy report.pdf and report (3).pdf; (2) is free (e.g. it was trashed).
-	_, _, err = s.IngestFile(ctx, ing, s.RootID(),
+	_, _, err := s.IngestFile(ctx, ing, s.RootID(),
 		"report.pdf", fakeHash("a1"), 1, "application/pdf", "p1", "")
 	require.NoError(t, err)
-	f2, err := s.CreateFile(ctx, s.RootID(), "report (3).pdf", fakeHash("c3"), 1, "application/pdf")
-	require.NoError(t, err)
+	f2 := mustFile(t, s, s.RootID(), "report (3).pdf", fakeHash("c3"), 1, "application/pdf")
 	_ = f2
 
 	// Content matching the gapped candidate must still be skipped: the
@@ -333,8 +347,7 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	ing, err := s.BeginIngest(ctx, "cli", "test")
-	require.NoError(t, err)
+	ing := mustIngestRun(t, s, "cli", "test")
 	require.NoError(t, validateUUIDv4(ing.ID()))
 	n, added, err := s.IngestFile(ctx, ing, s.RootID(),
 		"a.txt", fakeHash("a1"), 1, "text/plain", "/orig/a.txt", "2026-01-02T03:04:05Z")
@@ -367,21 +380,17 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "watch", "sessions")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "watch", "sessions")
 	node, err := s.IngestFileExact(ctx, run, s.RootID(),
 		"session.jsonl", fakeHash("a1"), 1, "application/json", "daily/session.jsonl", "")
 	require.NoError(t, err)
 	destination, err := s.MkdirAll(ctx, "/organized")
 	require.NoError(t, err)
-	moved, _, err := s.Move(
-		ctx, node.ID, destination.ID, "renamed.jsonl", UnconditionalRev,
-	)
-	require.NoError(t, err)
+	moved := mustMove(t, s, node.ID, destination.ID, "renamed.jsonl", UnconditionalRev)
 
 	updated, version, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 	)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -392,7 +401,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 
 	unchanged, noVersion, changed, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true, Created: true},
 	)
 	require.NoError(t, err)
@@ -403,13 +412,10 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	require.NoError(t, err)
 	assert.Equal(t, "zstd", physical.Encoding)
 
-	manuallyEdited, _, err := s.ReplaceContent(
-		ctx, updated.ID, updated.Revision, fakeHash("c3"), 3, "application/json",
-	)
-	require.NoError(t, err)
+	manuallyEdited, _ := mustReplace(t, s, updated.ID, updated.Revision, fakeHash("c3"), 3, "application/json")
 	unchanged, noVersion, changed, err = s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.NoError(t, err)
@@ -423,7 +429,7 @@ func TestSyncWatchedContentFollowsMovedNodeWithoutOverwritingIndependentEdit(t *
 	}))
 	missingNode, missingVersion, missingChanged, err := s.SyncWatchedContent(
 		ctx, "sessions", "daily/session.jsonl",
-		fakeHash("b2"), 2, "application/json",
+		fakeHash("b2"), 2, "application/json", false,
 		BlobPhysical{Encoding: "zstd", StoredBytes: 1, PackEligible: true},
 	)
 	require.ErrorIs(t, err, ErrPhysicalAuthorityMissing)
@@ -436,9 +442,8 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "watch", "sessions")
-	require.NoError(t, err)
-	_, err = s.IngestFileExact(ctx, run, s.RootID(),
+	run := mustIngestRun(t, s, "watch", "sessions")
+	_, err := s.IngestFileExact(ctx, run, s.RootID(),
 		"session.jsonl", fakeHash("a1"), 1, "application/json", "daily/session.jsonl", "")
 	require.NoError(t, err)
 
@@ -508,8 +513,7 @@ func TestWatchSourceLookupUsesPrimaryKeyAtArchiveScale(t *testing.T) {
 func TestIngestAndProvenanceFactsAreImmutable(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	ingestID, err := s.BeginIngest(t.Context(), "cli", "source")
-	require.NoError(t, err)
+	ingestID := mustIngestRun(t, s, "cli", "source")
 	node, added, err := s.IngestFile(t.Context(), ingestID, s.RootID(),
 		"a.txt", fakeHash("a1"), 1, "text/plain", "/source/a.txt", "")
 	require.NoError(t, err)
@@ -531,8 +535,7 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	ingestID, err := s.BeginIngest(ctx, "cli", "source")
-	require.NoError(t, err)
+	ingestID := mustIngestRun(t, s, "cli", "source")
 	node, added, err := s.IngestFile(ctx, ingestID, s.RootID(),
 		"report.pdf", fakeHash("a1"), 1, "application/pdf", "/obsolete/report.pdf", "")
 	require.NoError(t, err)
@@ -548,11 +551,10 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 	}
 	corrected.Identity, err = provenanceIdentity(corrected)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO provenance(
+	mustExec(t, s.db, `INSERT INTO provenance(
 		identity,node_id,ingest_id,original_path,original_mtime,supersedes
 	) VALUES(?,?,?,?,?,?)`, corrected.Identity, corrected.NodeID, corrected.IngestID,
 		corrected.OriginalPath, corrected.OriginalMTime, corrected.Supersedes)
-	require.NoError(t, err)
 
 	// The active origin identifies the existing node even though its current
 	// virtual name belongs to a different suffix family.
@@ -575,10 +577,8 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 func TestBeginIngestAllocatesDistinctUUIDs(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	first, err := s.BeginIngest(t.Context(), "cli", "first")
-	require.NoError(t, err)
-	second, err := s.BeginIngest(t.Context(), "cli", "second")
-	require.NoError(t, err)
+	first := mustIngestRun(t, s, "cli", "first")
+	second := mustIngestRun(t, s, "cli", "second")
 
 	require.NoError(t, validateUUIDv4(first.ID()))
 	require.NoError(t, validateUUIDv4(second.ID()))
@@ -589,10 +589,9 @@ func TestIngestRejectsNonUTF8MetadataBeforeCommit(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	ingestID, err := s.BeginIngest(ctx, "cli", "valid source")
-	require.NoError(t, err)
+	ingestID := mustIngestRun(t, s, "cli", "valid source")
 	invalid := "source-" + string([]byte{0xff})
-	_, _, err = s.IngestFile(ctx, ingestID, s.RootID(),
+	_, _, err := s.IngestFile(ctx, ingestID, s.RootID(),
 		"valid.txt", fakeHash("a1"), 1, "text/plain", invalid, "")
 	require.ErrorContains(t, err, "provenance original_path: not valid UTF-8")
 	_, err = s.NodeByPath(ctx, "/valid.txt")
@@ -600,8 +599,7 @@ func TestIngestRejectsNonUTF8MetadataBeforeCommit(t *testing.T) {
 
 	_, err = s.BeginIngest(ctx, "cli", invalid)
 	require.ErrorContains(t, err, "ingest source_desc: not valid UTF-8")
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &metadata))
+	exportMetadata(t, s)
 }
 
 func TestIngestFileDistinctSourceNamedLikeSuffix(t *testing.T) {
@@ -609,8 +607,7 @@ func TestIngestFileDistinctSourceNamedLikeSuffix(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	ing, err := s.BeginIngest(ctx, "cli", "test")
-	require.NoError(t, err)
+	ing := mustIngestRun(t, s, "cli", "test")
 
 	// A real source file named like an auto-suffixed copy imports first...
 	n1, added, err := s.IngestFile(ctx, ing, s.RootID(),
@@ -643,19 +640,15 @@ func TestIngestFileMatchesURLBySourceNotName(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	dir, err := s.Mkdir(ctx, s.RootID(), "urls")
-	require.NoError(t, err)
-	urlRun, err := s.BeginIngest(ctx, "url", `{"version":1,"requested_url":"https://example.com/download?id=7","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), "urls")
+	urlRun := mustIngestRun(t, s, "url", `{"version":1,"requested_url":"https://example.com/download?id=7","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
 	original, added, err := s.IngestFile(ctx, urlRun, dir.ID, "filing.txt", fakeHash("a1"), 1, "text/plain", "https://example.com/download?id=7", "")
 	require.NoError(t, err)
 	require.True(t, added)
-	moved, _, err := s.Move(ctx, original.ID, dir.ID, "reviewed.txt", UnconditionalRev)
-	require.NoError(t, err)
+	moved := mustMove(t, s, original.ID, dir.ID, "reviewed.txt", UnconditionalRev)
 	before, err := s.NodeProvenance(ctx, moved.ID, 100, 0)
 	require.NoError(t, err)
-	retryRun, err := s.BeginIngest(ctx, "url", `{"version":1,"requested_url":"https://example.com/download?id=7","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
-	require.NoError(t, err)
+	retryRun := mustIngestRun(t, s, "url", `{"version":1,"requested_url":"https://example.com/download?id=7","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
 	skipped, added, err := s.IngestFile(ctx, retryRun, dir.ID, "changed-name.txt", fakeHash("a1"), 1, "text/plain", "https://example.com/download?id=7", "")
 	require.NoError(t, err)
 	assert.False(t, added)
@@ -664,8 +657,7 @@ func TestIngestFileMatchesURLBySourceNotName(t *testing.T) {
 	after, err := s.NodeProvenance(ctx, moved.ID, 100, 0)
 	require.NoError(t, err)
 	assert.Equal(t, before, after)
-	mirrorRun, err := s.BeginIngest(ctx, "url", `{"version":1,"requested_url":"https://example.com/download?id=8","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
-	require.NoError(t, err)
+	mirrorRun := mustIngestRun(t, s, "url", `{"version":1,"requested_url":"https://example.com/download?id=8","final_url":"https://example.com/filing.txt","fetched_at":"2026-10-01T12:34:56Z"}`)
 	_, added, err = s.IngestFile(ctx, mirrorRun, dir.ID, "filing.txt", fakeHash("a1"), 1, "text/plain", "https://example.com/download?id=8", "")
 	require.NoError(t, err)
 	require.True(t, added)
@@ -676,10 +668,8 @@ func TestIngestFileDoesNotMatchUnknownOriginOutsideNameFamily(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	manual, err := s.CreateFile(ctx, s.RootID(), "other.bin", fakeHash("a1"), 1, "application/octet-stream")
-	require.NoError(t, err)
-	ingestID, err := s.BeginIngest(ctx, "cli", "source")
-	require.NoError(t, err)
+	manual := mustFile(t, s, s.RootID(), "other.bin", fakeHash("a1"), 1, "application/octet-stream")
+	ingestID := mustIngestRun(t, s, "cli", "source")
 
 	imported, added, err := s.IngestFile(ctx, ingestID, s.RootID(),
 		"report.pdf", fakeHash("a1"), 1, "application/pdf", "/source/report.pdf", "")
@@ -701,18 +691,13 @@ func TestIngestNameConflictsUseLiteralSuffixFamily(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			base, ext := splitSuffix(name)
-			_, err := s.Mkdir(ctx, s.RootID(), name)
-			require.NoError(t, err)
-			_, err = s.CreateFile(ctx, s.RootID(), base+" (02)"+ext,
+			mustDir(t, s, s.RootID(), name)
+			mustFile(t, s, s.RootID(), base+" (02)"+ext,
 				fakeHash("a1"), 1, "application/octet-stream")
-			require.NoError(t, err)
 			// A noncanonical directory does not reserve the canonical ordinal.
-			_, err = s.Mkdir(ctx, s.RootID(), base+" (03)"+ext)
-			require.NoError(t, err)
-			_, err = s.Mkdir(ctx, s.RootID(), base+" (3)"+ext+".other")
-			require.NoError(t, err)
-			run, err := s.BeginIngest(ctx, "cli", "synthetic source")
-			require.NoError(t, err)
+			mustDir(t, s, s.RootID(), base+" (03)"+ext)
+			mustDir(t, s, s.RootID(), base+" (3)"+ext+".other")
+			run := mustIngestRun(t, s, "cli", "synthetic source")
 			node, added, err := s.IngestFile(ctx, run, s.RootID(), name,
 				fakeHash("b2"), 1, "application/octet-stream", "/source/"+name, "")
 			require.NoError(t, err)
@@ -728,25 +713,20 @@ func TestIngestMatchesOnlyLiveCurrentContentInDestination(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			run, err := s.BeginIngest(ctx, "cli", "synthetic source")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic source")
 			original, _, err := s.IngestFile(ctx, run, s.RootID(), "report.pdf",
 				fakeHash("a1"), 1, "application/pdf", "/source/report.pdf", "")
 			require.NoError(t, err)
 			wantName := "report.pdf"
 			switch state {
 			case "other directory":
-				dir, err := s.Mkdir(ctx, s.RootID(), "other")
-				require.NoError(t, err)
-				_, _, err = s.Move(ctx, original.ID, dir.ID, original.Name, UnconditionalRev)
-				require.NoError(t, err)
+				dir := mustDir(t, s, s.RootID(), "other")
+				mustMove(t, s, original.ID, dir.ID, original.Name, UnconditionalRev)
 			case "trashed":
-				_, _, err := s.Trash(ctx, original.ID, UnconditionalRev)
-				require.NoError(t, err)
+				mustTrash(t, s, original.ID, UnconditionalRev)
 			case "old version":
-				_, _, err := s.ReplaceContent(ctx, original.ID, UnconditionalRev,
+				mustReplace(t, s, original.ID, UnconditionalRev,
 					fakeHash("b2"), 1, "application/pdf")
-				require.NoError(t, err)
 				wantName = "report (2).pdf"
 			}
 			imported, added, err := s.IngestFile(ctx, run, s.RootID(), "report.pdf",
@@ -771,21 +751,18 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 				parent = dir.ID
 				seedInitialAuditAuthority(t, s, parent)
 			}
-			_, err := s.CreateTag(t.Context(), "café")
-			require.NoError(t, err)
-			_, err = s.CreateTag(t.Context(), "2026")
-			require.NoError(t, err)
-			run, err := s.BeginIngest(t.Context(), "watch", "receipts")
-			require.NoError(t, err)
+			mustTag(t, s, "café")
+			mustTag(t, s, "2026")
+			run := mustIngestRun(t, s, "watch", "receipts")
 			for name, want := range map[string]error{"missing": ErrNotFound, "": ErrInvalidTag} {
-				_, err = s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name})
+				_, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
 				require.ErrorAs(t, err, new(*TagResolutionError))
 				var retained int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM nodes WHERE name = 'receipt.txt') + (SELECT COUNT(*) FROM provenance WHERE original_path = 'receipt.txt')`).Scan(&retained))
 				assert.Zero(t, retained)
 			}
-			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"})
+			node, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", "cafe\u0301", "café", "2026"}, false)
 			require.NoError(t, err)
 			tags, total, err := s.NodeTags(t.Context(), node.ID, 10, 0)
 			require.NoError(t, err)
@@ -794,4 +771,13 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			require.NoError(t, s.ValidateMetadata(t.Context()))
 		})
 	}
+}
+
+func TestPDFWakeIgnoresWritesBeforeSubscription(t *testing.T) {
+	t.Parallel()
+	var signal workSignal
+	signal.notify()
+	synctest.Test(t, func(t *testing.T) {
+		require.Empty(t, signal.channel())
+	})
 }

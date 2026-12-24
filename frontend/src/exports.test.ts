@@ -74,9 +74,6 @@ const complete = {
     entries: 4,
   },
 };
-function response(value: unknown) {
-  return new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
-}
 function events(lines: string[]) {
   return new Response(lines.join("\n") + "\n", {
     headers: { "Content-Type": "application/x-ndjson" },
@@ -122,7 +119,7 @@ it("retries the same 1001-member source and chunks after response loss and verif
         member_hash: memberHash,
       });
       if (++sourceCalls === 1) throw new TypeError("response lost");
-      return response({
+      return Response.json({
         ...source,
         kind: "upload",
         state: "uploading",
@@ -136,7 +133,7 @@ it("retries the same 1001-member source and chunks after response loss and verif
       if (chunks.length === 1) throw new TypeError("chunk response lost");
       return new Response(null, { status: 204 });
     }
-    return response({
+    return Response.json({
       ...source,
       kind: "upload",
       total: 1001,
@@ -310,7 +307,9 @@ it("requires exact receipt and native same-origin ticket and rejects unsafe base
     expect(() => safeExportBasename(name)).toThrow();
   expect(safeExportBasename("Review.zip")).toBe("Review.zip");
   const url = `/api/daemon/web-download/file?ticket=${"a".repeat(43)}`;
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(response({ url, receipt: complete.receipt }));
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ url, receipt: complete.receipt }),
+  );
   expect(
     (await exportTicket("s", plan, complete, "Review.zip", new AbortController().signal)).url,
   ).toBe(url);
@@ -320,13 +319,13 @@ it("requires exact receipt and native same-origin ticket and rejects unsafe base
     "//elsewhere.test/file",
     `${url}#fragment`,
   ]) {
-    vi.mocked(fetch).mockResolvedValue(response({ url: bad, receipt: complete.receipt }));
+    vi.mocked(fetch).mockResolvedValue(Response.json({ url: bad, receipt: complete.receipt }));
     await expect(
       exportTicket("s", plan, complete, "Review.zip", new AbortController().signal),
     ).rejects.toThrow();
   }
   vi.mocked(fetch).mockResolvedValue(
-    response({ url, receipt: { ...complete.receipt, size: 999 } }),
+    Response.json({ url, receipt: { ...complete.receipt, size: 999 } }),
   );
   await expect(
     exportTicket("s", plan, complete, "Review.zip", new AbortController().signal),
@@ -365,9 +364,9 @@ it("sends an explicit attachment set without requiring the plan header to echo i
   const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     if (String(url).endsWith("/plans")) {
       expect(JSON.parse(String(init?.body)).publications).toEqual(publications);
-      return response(plan);
+      return Response.json(plan);
     }
-    return response({
+    return Response.json({
       plan_id: planID,
       fingerprint: hash,
       member_hash: hash,
@@ -449,7 +448,7 @@ it("validates photo settings and binds source and plan requests", async () => {
     hidden: false,
     asset_ids: [id],
   };
-  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(photoSource));
+  const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(photoSource));
   expect(
     (await sealPhotoExportSource("session", selection, id, new AbortController().signal)).kind,
   ).toBe("photos");

@@ -48,8 +48,7 @@ func TestDocumentEventEvidenceLoadsExactBindingAndChangesWithMTime(t *testing.T)
 func TestDocumentEventEvidenceCorruptionCanBeFencedAsTerminalFailure(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "corrupt.pdf", fakeHash("e82"), 8, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "corrupt.pdf", fakeHash("e82"), 8, "application/pdf")
 	metadata := document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1,
 		Fields: []document.SourceMetadataFieldV1{{
@@ -86,9 +85,8 @@ func TestDocumentEventEvidenceCorruptionCanBeFencedAsTerminalFailure(t *testing.
 	require.NoError(t, err)
 	require.Empty(t, targets, "a captured corrupt authority must not hot retry")
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE source_metadata_generations
+	mustExec(t, s.db, `UPDATE source_metadata_generations
 		SET canonical_json=?,contract_version='source-metadata/v2' WHERE generation_id=?`, canonical, generation.GenerationID)
-	require.NoError(t, err)
 	_, _, err = s.ActiveSourceMetadata(t.Context(), node.BlobHash)
 	require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
 
@@ -156,8 +154,7 @@ func TestDocumentEventEvidenceHashesSourceMetadataAsBlobBytes(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestStore(t)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "bytes.pdf", fakeHash("b87e"), 8, "application/pdf")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "bytes.pdf", fakeHash("b87e"), 8, "application/pdf")
 			canonical := mustSourceMetadata(t, "bytes")
 			generation, err := s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("b87f"), canonical)
 			require.NoError(t, err)
@@ -186,19 +183,16 @@ func TestDocumentEventEvidenceHashesSourceMetadataAsBlobBytes(t *testing.T) {
 func checkF10PublicationDirtiesOnlyWhenActiveHeadChanges(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "head.pdf", fakeHash("e83"), 8, "application/pdf")
-	require.NoError(t, err)
-	copyNode, err := s.CreateFile(t.Context(), s.RootID(), "head-copy.pdf", fakeHash("e83"), 8, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "head.pdf", fakeHash("e83"), 8, "application/pdf")
+	copyNode := mustFile(t, s, s.RootID(), "head-copy.pdf", fakeHash("e83"), 8, "application/pdf")
 	canonicalA := mustSourceMetadata(t, "A")
 	canonicalB := mustSourceMetadata(t, "B")
 
-	_, err = s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f83a"), canonicalA)
+	_, err := s.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f83a"), canonicalA)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), documentEventDirtyRevision(t, s, node.CurrentVersionID))
 	require.Equal(t, int64(1), documentEventDirtyRevision(t, s, copyNode.CurrentVersionID))
-	version, err := s.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, node.CurrentVersionID)
 	target := DocumentEventTarget{
 		ContentVersionID: node.CurrentVersionID, BlobHash: node.BlobHash, MIMEType: node.MimeType,
 		RecordedAt: version.RecordedAt,
@@ -206,9 +200,8 @@ func checkF10PublicationDirtiesOnlyWhenActiveHeadChanges(t *testing.T, open func
 	}
 	beforePublicationTime, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE source_metadata_heads SET published_at=$1 WHERE source_sha256=$2`,
+	mustExec(t, s.db, `UPDATE source_metadata_heads SET published_at=$1 WHERE source_sha256=$2`,
 		"2099-01-01T00:00:00Z", node.BlobHash)
-	require.NoError(t, err)
 	afterPublicationTime, err := s.LoadDocumentEventEvidence(t.Context(), target)
 	require.NoError(t, err)
 	require.Equal(t, beforePublicationTime.InputsSHA256, afterPublicationTime.InputsSHA256,
@@ -267,8 +260,7 @@ func documentEventDirtyRevision(t *testing.T, s *Store, versionID string) int64 
 func documentEventTargetWithBindings(t *testing.T, count int) (*Store, DocumentEventTarget) {
 	t.Helper()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "bounded.pdf", fakeHash("b0bd"), 8, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "bounded.pdf", fakeHash("b0bd"), 8, "application/pdf")
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for index := range count {
 			ingestID := fmt.Sprintf("10000000-0000-4000-8000-%012x", index+1)

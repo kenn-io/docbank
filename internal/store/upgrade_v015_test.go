@@ -39,14 +39,22 @@ var schemaV0170SQL string
 //go:embed testdata/schema-v0.20.0.sql
 var schemaV0200SQL string
 
-// releasedSchemaFixtures holds the exact schema.sql of every release from
-// v0.15.0 on, keyed by storage schema version.
+//go:embed testdata/schema-nightly-v51.sql
+var schemaNightlyV51SQL string
+
+//go:embed testdata/schema-v0.22.0.sql
+var schemaV0220SQL string
+
+// releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
+// supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
 	28: schemaV0150SQL,
 	29: schemaV0151SQL,
 	41: schemaV0160SQL,
 	48: schemaV0170SQL,
 	50: schemaV0200SQL,
+	51: schemaNightlyV51SQL,
+	52: schemaV0220SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -181,9 +189,11 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0170SQL, 48)
-			run, err := legacy.BeginIngest(ctx, "watch", "archive")
+			run, err := legacy.beginIngest(ctx, "watch", "archive", false)
 			require.NoError(t, err)
-			_, err = legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			note, err := legacy.IngestFileExact(ctx, run, legacy.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "")
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES('archive','note.txt',?,?,?)`, note.ID, note.BlobHash, note.Size)
 			require.NoError(t, err)
 			gone := WatchPresenceScan{ListedDirs: []string{""}}
 			require.NoError(t, legacy.ReconcileWatchSourcePresence(ctx, "archive", gone, time.Date(2026, 10, 30, 9, 0, 0, 0, time.UTC)))
@@ -287,6 +297,43 @@ func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {
 			}
 			assert.Equal(t, released.String(), upgraded.String(), "schema 50 state survives the upgrade unchanged")
 			require.NoError(t, s.ValidateMetadata(ctx))
+		})
+	}
+}
+
+func TestUpgradeNightlyV51WithVectorIndex(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV51SQL, 51)
+			docs := newVectorIndexDocuments(t, func(*testing.T) *Store { return legacy }, 1)
+			vectors := docs.vectors([2]float32{1, 0})
+			published := publishVectorIndexForTest(t, legacy, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			require.Equal(t, 1, published.RowCount)
+			var indexedRows int
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM vector_store_chunks`).Scan(&indexedRows))
+			require.Equal(t, 1, indexedRows)
+			view, err := legacy.OpenVectorIndexView(t.Context(), published)
+			require.NoError(t, err)
+			neighbors, err := view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			require.NoError(t, err)
+			require.Equal(t, docs.rows, neighborRows(neighbors))
+			require.NoError(t, db.Close())
+
+			s, err := Open(t.Context(), path, driver.driver)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, s.Close()) }()
+			require.FileExists(t, path+".schema-v51.bak")
+			source, err := s.CaptureVectorIndexSource(t.Context(), docs.space)
+			require.NoError(t, err)
+			require.Len(t, source.Members, 1)
+			published = publishVectorIndexForTest(t, s, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			view, err = s.OpenVectorIndexView(t.Context(), published)
+			require.NoError(t, err)
+			neighbors, err = view.Search(t.Context(), vectorIndexQuery(1, 0), 1)
+			require.NoError(t, err)
+			assert.Equal(t, docs.rows, neighborRows(neighbors))
 		})
 	}
 }
@@ -473,7 +520,7 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 }
 
 // Released tables, triggers, and views are frozen. Startup may add non-unique
-// indexes and retire v48's redundant node_tags_tag index in place.
+// indexes in place.
 func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	t.Parallel()
 	for _, version := range releasedStorageSchemaVersions {
@@ -489,11 +536,7 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
 					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
 					message := fmt.Sprintf("schema.sql differs from released schema %d; bump currentStorageSchemaVersion and add a cutover adapter", version)
-					changes, after := releasedSchemaChanges(t, version, released, current)
-					if version == 48 {
-						require.Contains(t, releasedSchemaCatalog(t, released), [2]string{"index", "node_tags_tag"})
-						require.NotContains(t, after, [2]string{"index", "node_tags_tag"})
-					}
+					changes, after := releasedSchemaChanges(t, released, current)
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
 					require.NoError(t, err)
@@ -514,16 +557,13 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 	}
 }
 
-func releasedSchemaChanges(t *testing.T, version int, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
+func releasedSchemaChanges(t *testing.T, released, candidate *sql.DB) ([]string, map[[2]string][3]string) {
 	t.Helper()
 	before := releasedSchemaCatalog(t, released)
 	after := releasedSchemaCatalog(t, candidate)
 	var changes []string
 	for key, object := range before {
 		if after[key] != object {
-			if retiredReleasedIndexAllowed(version, key, after) {
-				continue
-			}
 			changes = append(changes, fmt.Sprintf("changed or missing %s %s", key[0], key[1]))
 		}
 	}
@@ -545,18 +585,38 @@ func releasedSchemaChanges(t *testing.T, version int, released, candidate *sql.D
 	return changes, after
 }
 
-// retiredReleasedIndexAllowed reports whether a released schema version
-// explicitly retired a redundant non-unique index in place in favor of its
-// superseding index in candidate.
-func retiredReleasedIndexAllowed(version int, key [2]string, after map[[2]string][3]string) bool {
-	if version != 48 || key != ([2]string{"index", "node_tags_tag"}) {
-		return false
+func TestReleasedSchemaChanges(t *testing.T) {
+	t.Parallel()
+	const base = "CREATE TABLE item (id INTEGER); CREATE TRIGGER trig AFTER INSERT ON item BEGIN SELECT 1; END;"
+	const index = " CREATE INDEX idx ON item(id);"
+	cases := []struct {
+		name                string
+		before, after, want string
+	}{
+		{"unique", base, base + " CREATE UNIQUE INDEX idx ON item(id);", "added unique index idx"},
+		{"changed table", base, strings.Replace(base, "id INTEGER", "id TEXT", 1), "changed or missing table item"},
+		{"removed trigger", base, "CREATE TABLE item (id INTEGER);", "changed or missing trigger trig"},
+		{"added table", base, base + " CREATE TABLE extra (id INTEGER);", "added table extra"},
+		{"removed index", base + index, base, "changed or missing index idx"},
+		{"added index", base, base + index, ""},
+		{"shared name", base + " CREATE INDEX trig ON item(id);", base + " CREATE INDEX trig ON item(id DESC);", "changed or missing index trig"},
 	}
-	if _, stillPresent := after[key]; stillPresent {
-		return false
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, driver := range v090UpgradeDrivers() {
+				t.Run(driver.name, func(t *testing.T) {
+					before := schemaContractDB(t, driver.driver, tc.before)
+					after := schemaContractDB(t, driver.driver, tc.after)
+					changes, _ := releasedSchemaChanges(t, before, after)
+					if tc.want == "" {
+						assert.Empty(t, changes)
+					} else {
+						assert.Contains(t, changes, tc.want)
+					}
+				})
+			}
+		})
 	}
-	replacement, replaced := after[[2]string{"index", "node_tags_tag_node"}]
-	return replaced && replacement[1] == "node_tags"
 }
 
 func releasedSchemaCatalog(t *testing.T, db *sql.DB) map[[2]string][3]string {

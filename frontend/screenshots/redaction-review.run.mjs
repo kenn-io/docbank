@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { access, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const repository = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -14,10 +15,26 @@ const scratch = await mkdtemp(path.join(tmpdir(), "docbank-redaction-browser-bui
 let keepScratch = false;
 const failures = [];
 
-function run(command, args, env, timeout) {
-  const result = spawnSync(command, args, { cwd: repository, env, stdio: "inherit", timeout });
-  if (result.error) throw result.error;
-  assert.equal(result.status, 0, `${path.basename(command)} ${args[0]} failed`);
+function run(command, args, env, timeout, mode) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: repository,
+      env,
+      timeout,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    for (const [input, output] of [
+      [child.stdout, process.stdout],
+      [child.stderr, process.stderr],
+    ]) {
+      createInterface({ input }).on("line", (line) => output.write(`[${mode}] ${line}\n`));
+    }
+    child.on("error", reject);
+    child.on("exit", (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`${path.basename(command)} ${args[0]} failed (${signal ?? code})`));
+    });
+  });
 }
 
 async function stopAbandonedDaemon(binary, workspace, env) {
@@ -39,17 +56,15 @@ async function stopAbandonedDaemon(binary, workspace, env) {
 
 try {
   console.log("Checking the web launch file after a daemon restart");
-  run(
+  await run(
     "make",
     ["test", "TEST_PACKAGES=./cmd/docbank", "TEST_RUN=^TestRestartOpenWebOpensLaunchFile$"],
     { ...process.env, CGO_ENABLED: "1", DOCBANK_TELEMETRY_ENABLED: "0" },
     600_000,
+    "restart",
   );
 
-  for (const [mode, cgo] of [
-    ["cgo", "1"],
-    ["purego", "0"],
-  ]) {
+  async function runMode(mode, cgo) {
     const binary = path.join(scratch, `docbank-${mode}`);
     const inspector = path.join(scratch, `docbank-page-inspect-${mode}`);
     const workspace = path.join(scratch, mode);
@@ -57,6 +72,7 @@ try {
     const env = {
       ...process.env,
       CGO_ENABLED: cgo,
+      DOCBANK_FIXED_EPOCH: undefined,
       DOCBANK_TELEMETRY_ENABLED: "0",
       DOCBANK_SCREENSHOT_BINARY: binary,
       DOCBANK_REDACTION_REVIEW_INSPECTOR: inspector,
@@ -76,8 +92,14 @@ try {
     try {
       await rm(env.DOCBANK_REDACTION_REVIEW_SCREENSHOT_DIR, { recursive: true, force: true });
       console.log(`Building CGO_ENABLED=${cgo} (${mode})`);
-      run("go", ["build", "-tags", "fts5", "-o", binary, "./cmd/docbank"], env, 600_000);
-      run(
+      await run(
+        "go",
+        ["build", "-tags", "fts5", "-o", binary, "./cmd/docbank"],
+        env,
+        600_000,
+        mode,
+      );
+      await run(
         "go",
         [
           "build",
@@ -89,8 +111,9 @@ try {
         ],
         env,
         600_000,
+        mode,
       );
-      run(
+      await run(
         process.execPath,
         [
           "frontend/node_modules/@playwright/test/cli.js",
@@ -107,10 +130,13 @@ try {
           "--retries",
           "0",
           "--reporter",
-          "line,json",
+          "list,json",
+          "--output",
+          path.join(repository, ".superpowers/playwright", mode),
         ],
         env,
-        480_000,
+        600_000,
+        mode,
       );
       const result = JSON.parse(await readFile(report, "utf8"));
       assert.equal(result.errors.length, 0, `${mode} runner errors`);
@@ -139,10 +165,11 @@ try {
       } catch (error) {
         keepScratch = true;
         failures.push(`${mode} shutdown`);
-        console.error(error.message);
+        console.error(`${mode}: ${error.message}`);
       }
     }
   }
+  await Promise.all([runMode("cgo", "1"), runMode("purego", "0")]);
 } finally {
   if (keepScratch) console.error(`Qualification scratch retained at ${scratch}`);
   else await rm(scratch, { recursive: true, force: true });

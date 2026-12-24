@@ -30,9 +30,7 @@ func TestNewRecoversAbandonedEmailSpoolBeforeBlobCleanup(t *testing.T) {
 		filepath.Join(layout.BlobTmpDir(), "blob-unfinished"), []byte("partial"), 0o600,
 	))
 
-	v, err := New(t.Context(), Config{Root: root})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, v.Close()) })
+	OpenTestVault(t, Config{Root: root})
 	entries, err := os.ReadDir(layout.BlobTmpDir())
 	require.NoError(t, err)
 	require.Empty(t, entries)
@@ -40,9 +38,7 @@ func TestNewRecoversAbandonedEmailSpoolBeforeBlobCleanup(t *testing.T) {
 
 func TestVaultEmailKeepsExactSourceAndPart(t *testing.T) {
 	t.Parallel()
-	v, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, v.Close()) })
+	v := OpenTestVault(t, Config{Root: t.TempDir()})
 	raw := []byte("Subject: Synthetic\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nouter-marker")
 	created, err := v.Create(t.Context(), "/mail.eml", bytes.NewReader(raw), CreateOptions{
 		MediaType: "message/rfc822", Expected: contentIdentity(raw),
@@ -73,9 +69,7 @@ func TestVaultEmailKeepsExactSourceAndPart(t *testing.T) {
 
 func TestVaultEnsureEmailMetadataPreservesUndeclaredSource(t *testing.T) {
 	t.Parallel()
-	v, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, v.Close()) })
+	v := OpenTestVault(t, Config{Root: t.TempDir()})
 	raw := []byte("Content-Type: text/plain; charset=iso-8859-1\r\nContent-Transfer-Encoding: base64\r\n\r\nbGVnYWN5LWNhZuk=")
 	created, err := v.Create(t.Context(), "/mail.bin", bytes.NewReader(raw), CreateOptions{
 		MediaType: "application/octet-stream", Expected: contentIdentity(raw),

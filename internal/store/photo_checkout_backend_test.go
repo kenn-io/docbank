@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
@@ -17,19 +18,17 @@ func checkoutForCommit(t *testing.T, s *Store) (PhotoCheckout, PhotoCheckoutEntr
 	t.Helper()
 	ctx := t.Context()
 	asset := albumAsset(t, s, "working.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	c, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "directory-identity", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.ClaimPhotoCheckout(ctx, c.ID, op.ID))
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Len(t, entries, 1)
 	require.NoError(t, s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { return true, nil }))
 	require.NoError(t, s.FinishPhotoCheckout(ctx, c.ID, op.ID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 	c, op, err = s.PreparePhotoCheckoutOperation(ctx, PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutCommit)
 	require.NoError(t, err)
-	_, err = s.ClaimStorageOperation(ctx, op.ID)
+	_, err = s.ClaimStorageOperation(t.Context(), op.ID)
 	require.NoError(t, err)
 	return c, entries[0], node
 }
@@ -51,19 +50,16 @@ func checkPhotoCheckoutCommitAndRebind(t *testing.T, newStore func(*testing.T) *
 	require.False(t, committed)
 	physical := BlobPhysical{Encoding: "raw", StoredBytes: 23}
 	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, original, hash, 23, "image/jpeg", physical))
-	first, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
+	first := mustNode(t, s, node.ID)
 	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, original, hash, 23, "image/jpeg", physical))
 	committed, err = s.CheckPhotoCheckoutCommitEntry(ctx, c, original)
 	require.NoError(t, err)
 	require.True(t, committed)
-	changed, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
+	changed := mustNode(t, s, node.ID)
 	require.Equal(t, first, changed)
 	require.Greater(t, changed.Revision, node.Revision)
 	require.Equal(t, hash, changed.BlobHash)
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Equal(t, changed.CurrentVersionID, entries[0].VersionID)
 	require.Equal(t, "clean", entries[0].WorkingState)
 	op, err := s.StorageOperation(ctx, c.LastOperationID)
@@ -74,7 +70,7 @@ func checkPhotoCheckoutCommitAndRebind(t *testing.T, newStore func(*testing.T) *
 	require.NoError(t, s.FinishPhotoCheckoutOperation(ctx, c, StorageOperationCompleted, `{"files":1}`, ""))
 	c, op, err = s.PreparePhotoCheckoutOperation(ctx, PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutRebind)
 	require.NoError(t, err)
-	_, err = s.ClaimStorageOperation(ctx, op.ID)
+	_, err = s.ClaimStorageOperation(t.Context(), op.ID)
 	require.NoError(t, err)
 	require.NoError(t, s.BindPhotoCheckout(ctx, c.ID, t.TempDir(), "rebound-identity", op.ID, []PhotoCheckoutObservation{observation}))
 	require.NoError(t, s.FinishPhotoCheckoutOperation(ctx, c, StorageOperationCompleted, `{"files":1}`, ""))
@@ -97,19 +93,16 @@ func checkPhotoCheckoutCommitRollbackPostgres(t *testing.T) {
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
 	c, e, node := checkoutForCommit(t, s)
-	before, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	before := mustCheckoutEntries(t, s, c.ID)
 	var role string
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
-	err = pgstoretest.RevokeColumnUpdates(ctx, setup, pgx.Identifier{role}.Sanitize(), "photo_checkout_entries", "version_id")
+	err := pgstoretest.RevokeColumnUpdates(ctx, setup, pgx.Identifier{role}.Sanitize(), "photo_checkout_entries", "version_id")
 	require.NoError(t, err)
 	hash := browseHash("rejected checkout edit")
 	require.ErrorContains(t, s.CommitPhotoCheckoutEntry(ctx, c, e, hash, 23, "image/jpeg", BlobPhysical{Encoding: "raw", StoredBytes: 23}), "permission denied")
-	after, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
+	after := mustNode(t, s, node.ID)
 	require.Equal(t, node, after)
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Equal(t, before, entries)
 	committed, err := s.CheckPhotoCheckoutCommitEntry(ctx, c, e)
 	require.NoError(t, err)
@@ -165,10 +158,8 @@ func checkPhotoCheckoutObservationBatchesPostgres(t *testing.T) {
 	for i := range 258 {
 		albumAsset(t, s, fmt.Sprintf("photo-%03d.jpg", i))
 	}
-	c, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{All: true}, "checkout", "directory-identity", 1<<30)
-	require.NoError(t, err)
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	c := mustCheckout(t, s, PhotoCheckoutSelection{All: true}, "checkout", "directory-identity", 1<<30)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	var observations []PhotoCheckoutObservation
 	for _, e := range entries {
 		observations = append(observations, PhotoCheckoutObservation{FileID: e.FileID, Identity: "copy", Hash: e.Hash, Size: e.Size, State: "edited"})
@@ -194,13 +185,11 @@ func checkPhotoCheckoutAlbumSelectionPostgres(t *testing.T) {
 	included := albumAsset(t, s, "included.jpg")
 	excluded := albumAsset(t, s, "excluded.jpg")
 	other := albumAsset(t, s, "other.jpg")
-	_, err := s.SetPhotoAssetExcluded(ctx, excluded.ID, excluded.Revision, true)
-	require.NoError(t, err)
+	mustExclude(t, s, excluded.ID, excluded.Revision)
 	// An existing album is input to checkout selection; this does not qualify
 	// the separate album editing or query-selection operations.
-	setID, err := newUUIDv4()
-	require.NoError(t, err)
-	_, err = setup.ExecContext(ctx, `INSERT INTO documents.photo_sets(set_id,name,created_at,updated_at) VALUES($1,'Album',$2,$2)`, setID, nowRFC3339())
+	setID := uuid.NewString()
+	_, err := setup.ExecContext(ctx, `INSERT INTO documents.photo_sets(set_id,name,created_at,updated_at) VALUES($1,'Album',$2,$2)`, setID, nowRFC3339())
 	require.NoError(t, err)
 	for _, asset := range []PhotoAsset{included, excluded} {
 		_, err = setup.ExecContext(ctx, `INSERT INTO documents.photo_set_members(set_id,asset_id,added_at) VALUES($1,$2,$3)`, setID, asset.ID, nowRFC3339())
@@ -209,8 +198,7 @@ func checkPhotoCheckoutAlbumSelectionPostgres(t *testing.T) {
 	c, _, estimate, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AlbumIDs: []string{setID, setID}, AssetIDs: []string{other.ID}}, t.TempDir(), "identity", 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 2, estimate.Assets)
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	var ids []string
 	for _, e := range entries {
 		ids = append(ids, e.AssetID)
@@ -229,13 +217,11 @@ func checkPhotoCheckoutPublicationRecoveryPostgres(t *testing.T) {
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "copy.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	c, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, t.TempDir(), "identity", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.ClaimPhotoCheckout(ctx, c.ID, op.ID))
-	entries, err := s.PhotoCheckoutEntries(ctx, c.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	var role string
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT current_user`).Scan(&role))
 	err = pgstoretest.RevokeColumnUpdates(ctx, setup, pgx.Identifier{role}.Sanitize(), "photo_checkout_entries", "published")
@@ -257,15 +243,12 @@ func checkPhotoCheckoutPublicationRecoveryPostgres(t *testing.T) {
 	_, err = setup.ExecContext(ctx, "GRANT UPDATE ON documents.photo_checkout_entries TO "+pgx.Identifier{role}.Sanitize())
 	require.NoError(t, err)
 	require.NoError(t, s.FinishPhotoCheckout(ctx, c.ID, op.ID, StorageOperationFailed, "{}", "recording copy failed", time.Now().Add(time.Hour)))
-	changed, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, browseHash("new copy"), 23, "image/jpeg")
-	require.NoError(t, err)
-	pruned, err := s.PruneContentVersions(ctx, node.ID, changed.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}, true)
-	require.NoError(t, err)
+	changed, _ := mustReplace(t, s, node.ID, node.Revision, browseHash("new copy"), 23, "image/jpeg")
+	pruned := mustPrune(t, s, node.ID, changed.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}})
 	require.Zero(t, pruned.DeletedVersions)
 	require.Len(t, pruned.DependencyRetained, 1)
 	_, err = s.RetirePhotoCheckout(ctx, c.ID)
 	require.NoError(t, err)
-	pruned, err = s.PruneContentVersions(ctx, node.ID, changed.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}, true)
-	require.NoError(t, err)
+	pruned = mustPrune(t, s, node.ID, changed.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}})
 	require.Equal(t, 1, pruned.DeletedVersions)
 }

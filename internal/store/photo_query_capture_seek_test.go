@@ -32,8 +32,7 @@ func captureSeekVault(t *testing.T) *Store {
 		node := browsePhotoNode(t, s, name, browseHash(name), "image/jpeg")
 		browsePhotoMetadata(t, s, node, name, exifCapture(stamp))
 	}
-	run, err := s.BeginIngest(t.Context(), "cli", "capture seek")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "capture seek")
 	ingestMtimePhoto(t, s, run, "mtime-2025.jpg", "2025-06-16T08:00:00Z")
 	// A second file with january-1.jpg's content is one duplicate group in the collapsed browse.
 	browsePhotoNode(t, s, "january-1-copy.jpg", browseHash("january-1.jpg"), "image/jpeg")
@@ -130,14 +129,12 @@ func TestPhotoBrowseYearPickKeepsPageTimelineAndFacets(t *testing.T) {
 		{`,"collapse_duplicates":true`, 2, 2, 1},
 	} {
 		raw := `{"filters":{"capture_after":"2024-01-01","capture_before":"2025-01-01"` + tc.collapse + `}}`
-		page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, raw)}, nil)
 		require.Equal(t, tc.total, page.Total, "collapse=%q", tc.collapse)
 
-		faceted, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{
+		faceted := mustBrowse(t, s, PhotoBrowseRequest{
 			Query: snapshotTestQuery(t, raw), Facets: []string{"year"},
 		}, nil)
-		require.NoError(t, err)
 		years := facetCounts(facetByDimension(t, SnapshotProjection{Facets: faceted.Facets}, "year"))
 		require.Equal(t, map[string]int64{"2019": 1, "2023": 1, "2024": tc.year, "2025": 2, "9999": 2}, years, "collapse=%q", tc.collapse)
 
@@ -166,8 +163,7 @@ func TestPhotoBrowseCaptureSeekOnlyWhenRangeIsNarrow(t *testing.T) {
 		{"year collapsed", `{"capture_after":"2024-01-01","capture_before":"2025-01-01","collapse_duplicates":true}`, true},
 	} {
 		*counts = nil
-		_, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
-		require.NoError(t, err)
+		mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"filters":`+tc.filters+`}`)}, nil)
 		require.Len(t, *counts, 1, tc.name)
 		require.Equal(t, tc.seeks, strings.Contains((*counts)[0], "FROM photo_timeline pl"), tc.name)
 		if tc.seeks {
@@ -189,25 +185,21 @@ func TestPhotoJumpCountTracksChanges(t *testing.T) {
 			if filtered {
 				request.Query.Filters.Kinds = []string{"photo"}
 			}
-			first, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			first := mustBrowse(t, s, request, nil)
 			require.NotEmpty(t, *counts)
 			*counts = nil
 			request.JumpMonth = "2024-01"
-			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			jump := mustBrowse(t, s, request, nil)
 			require.Equal(t, first.Total, jump.Total)
 			require.Empty(t, *counts, "the jump reuses the full list's count")
 			request.JumpMonth = ""
-			restarted, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			restarted := mustBrowse(t, s, request, nil)
 			require.Equal(t, first.Total, restarted.Total)
 			require.Empty(t, *counts, "a restart reuses the full list's count")
 			if filtered {
 				request.JumpMonth = "2024-01"
 				browsePhotoNode(t, s, "new-photo.jpg", browseHash("new-photo.jpg"), "image/jpeg")
-				jump, err = s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				jump = mustBrowse(t, s, request, nil)
 				require.Equal(t, first.Total+1, jump.Total)
 				require.NotEmpty(t, *counts, "a photo change invalidates the filtered count")
 			}
@@ -224,8 +216,7 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 			s.photoSearchTest = &photoSearchTestHooks{}
 			request := captureRequest(t, "desc")
 			request.Stacks = false
-			first, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			first := mustBrowse(t, s, request, nil)
 			add := func() {
 				_, addErr := s.CreateFile(t.Context(), s.RootID(), "race-photo.jpg", browseHash("race-photo.jpg"), 10, "image/jpeg")
 				require.NoError(t, addErr)
@@ -236,15 +227,13 @@ func TestPhotoJumpCountSnapshotRace(t *testing.T) {
 				s.photoSearchTest.afterLexicalPinHook = func() { s.photoSearchTest.afterLexicalPinHook = nil; add() }
 			}
 			request.JumpMonth = "2024-01"
-			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			jump := mustBrowse(t, s, request, nil)
 			want := first.Total
 			if order == "before pin" {
 				want++
 			}
 			require.Equal(t, want, jump.Total)
-			jump, err = s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			jump = mustBrowse(t, s, request, nil)
 			require.Equal(t, first.Total+1, jump.Total)
 		})
 	}

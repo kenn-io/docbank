@@ -510,7 +510,7 @@ func readPhotoSidecar(ctx context.Context, data []byte, mode photoSidecarReadMod
 	if value := rawValues["subject"]; value != "" {
 		result.Keywords = append(result.Keywords, value)
 	}
-	result.Keywords = slices.DeleteFunc(result.Keywords, func(s string) bool { return s == "" })
+	result.Keywords = slices.DeleteFunc(result.Keywords, func(s string) bool { return strings.TrimSpace(s) == "" })
 	for i, value := range result.Keywords {
 		name, err := store.NormalizeTagName(value)
 		if err != nil {

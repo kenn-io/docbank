@@ -16,9 +16,8 @@ func nativePreparationFixture(t *testing.T) ([]document.PageFrameV1, NativePDFEv
 	frames := make([]document.PageFrameV1, 2)
 	pages := make([]NativeTextPage, 2)
 	for i, text := range []string{"Aé", "中B"} {
-		frame, err := document.NewPDFPageFrame(source, i+1,
+		frame := mustPageFrame(t, source, i+1,
 			[4]float64{0, 0, 612, 792}, [4]float64{0, 0, 612, 792}, 0)
-		require.NoError(t, err)
 		frames[i] = frame
 		pages[i].Number = i + 1
 		for j, r := range []rune(text) {

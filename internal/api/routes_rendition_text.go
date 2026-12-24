@@ -129,6 +129,42 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
+// A recording request keeps an active rendition for the selected profile, else reads supplied text.
+// A saved result that recorded no rendition may recover only supplied text.
+func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	if observed := request.Observed; observed != nil {
+		if observed.AttachmentID != "" || observed.BuildID != "" {
+			return request, selection, nil
+		}
+	} else if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		if err == nil {
+			return request, selection, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return request, selection, FromStoreError(err)
+		}
+	}
+	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+		fingerprint := processingProfileFingerprint(d, name)
+		if fingerprint == "" {
+			continue
+		}
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return request, selection, FromStoreError(err)
+		}
+		request.Observed = nil
+		selection.Name = name
+		selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+		return request, selection, nil
+	}
+	return request, selection, nil
+}
+
 func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequest) (renditionTextReceipt, error) {
 	sourceView, err := exactRenditionTextSource(ctx, d, request)
 	if err != nil {
@@ -145,6 +181,12 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		selection, err = selectCollectionProfile(d, request.Profile, true)
 		if err != nil {
 			return renditionTextReceipt{}, err
+		}
+		if d.Processing != nil {
+			request, selection, err = recordingTextSelection(ctx, d, request, selection)
+			if err != nil {
+				return renditionTextReceipt{}, err
+			}
 		}
 	}
 	profile, binding, coverage, err := renditionTextState(request, selection)

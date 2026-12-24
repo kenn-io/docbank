@@ -9,8 +9,7 @@ import (
 )
 
 func TestReadProfilesAreFixedAndHashStably(t *testing.T) {
-	dat, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
+	dat := mustReadProfile(t, "dat-concordance-v1")
 	assert.Equal(t, '\x14', dat.Field)
 	assert.Equal(t, 'þ', dat.Qualifier)
 	assert.Equal(t, '®', dat.NewlineInField)
@@ -43,19 +42,16 @@ func TestReadProfilesAreFixedAndHashStably(t *testing.T) {
 }
 
 func TestReadProfileReturnsIndependentColumns(t *testing.T) {
-	first, err := ReadProfile("opt-standard-v1")
-	require.NoError(t, err)
+	first := mustReadProfile(t, "opt-standard-v1")
 	first.Columns[0] = "mutated"
 	first.Columns = append(first.Columns, "extra")
 
-	second, err := ReadProfile("opt-standard-v1")
-	require.NoError(t, err)
+	second := mustReadProfile(t, "opt-standard-v1")
 	assert.Equal(t, []string{"ImageKey", "VolumeName", "ImagePath", "DocumentBreak", "FolderBreak", "BoxBreak", "PageCount"}, second.Columns)
 }
 
 func TestProfileHashCoversColumns(t *testing.T) {
-	profile, err := ReadProfile("opt-standard-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "opt-standard-v1")
 	original, err := profile.SHA256()
 	require.NoError(t, err)
 

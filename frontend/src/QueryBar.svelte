@@ -10,7 +10,12 @@
   } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
-  import { previewQuery, querySelection, type QueryPreview } from "./queryPreview.js";
+  import {
+    previewQuery,
+    queryErrorCodes,
+    querySelection,
+    type QueryPreview,
+  } from "./queryPreview.js";
   import type { ProcessingProfileSummary } from "./generated/docbank.js";
   import type { SnapshotOptions } from "./snapshots.js";
 
@@ -81,14 +86,6 @@
     ...[...new Set([...profiles.map((item) => item.name), ...(profile ? [profile] : [])])]
       .sort()
       .map((name) => ({ value: name, label: name })),
-  ]);
-  // Server validation codes whose 400/422 body may carry an expression byte span.
-  const positionedErrorCodes = new Set([
-    "invalid_query",
-    "unknown_query_reference",
-    "invalid_date",
-    "invalid_timezone",
-    "date_not_in_zone",
   ]);
   const directionOptions: SelectDropdownOption[] = [
     { value: "asc", label: "Ascending" },
@@ -175,7 +172,7 @@
             return;
           }
           failure = cause instanceof Error ? cause.message : String(cause);
-          if (cause instanceof APIError && positionedErrorCodes.has(cause.code))
+          if (cause instanceof APIError && queryErrorCodes.has(cause.code))
             position = cause.position;
         })
         .finally(() => {

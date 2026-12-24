@@ -23,9 +23,7 @@ func TestPackageContainerHTTPUploadAndSeal(t *testing.T) {
 	digest := hex.EncodeToString(hash[:])
 	declared := map[string]any{"container_id": "pkg-1", "sha256": digest, "size": len(raw)}
 	created := srv.call(t, http.MethodPost, "/api/v1/packages/containers", mustPackageJSON(t, declared), nil)
-	require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
-	var container api.PackageContainer
-	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &container))
+	container := decodeRecorded[api.PackageContainer](t, http.StatusCreated, created)
 	require.Equal(t, "pkg-1", container.ContainerID)
 	require.Equal(t, "zip", container.Format)
 	require.Equal(t, "uploading", container.State)
@@ -99,9 +97,7 @@ func TestPackageContainerSealRejectsWrongFullHash(t *testing.T) {
 	require.Equal(t, 409, seal.Code, seal.Body.String())
 	require.Contains(t, seal.Body.String(), "mailbox_conflict")
 	retained := srv.get(t, "/api/v1/packages/containers/wrong-hash-zip")
-	require.Equal(t, http.StatusOK, retained.Code, retained.Body.String())
-	var container api.PackageContainer
-	require.NoError(t, json.Unmarshal(retained.Body.Bytes(), &container))
+	container := decodeRecorded[api.PackageContainer](t, http.StatusOK, retained)
 	require.Equal(t, "uploading", container.State)
 }
 

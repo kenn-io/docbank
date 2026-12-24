@@ -294,7 +294,11 @@ func (state *resolutionState) lookup(
 	ref, err := state.resolver.Resolve(ctx, kind, key, byID)
 	if err != nil {
 		if errors.Is(err, ErrUnknownReference) {
-			return Reference{}, &ExpressionError{Offset: start, End: end, Message: fmt.Sprintf("unknown %s reference", kind), Cause: ErrUnknownReference}
+			message := fmt.Sprintf("unknown %s reference", kind)
+			if kind == ReferenceTag {
+				message += ": " + key
+			}
+			return Reference{}, &ExpressionError{Offset: start, End: end, Message: message, Cause: ErrUnknownReference}
 		}
 		return Reference{}, fmt.Errorf("resolve %s reference: %w", kind, err)
 	}

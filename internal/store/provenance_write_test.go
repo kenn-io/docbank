@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,8 +11,7 @@ func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "/source")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "/source")
 	node, err := s.IngestFileExact(ctx, run, s.RootID(), "report.txt", fakeHash("a1"),
 		7, "text/plain", "/source/report.txt", "")
 	require.NoError(t, err)
@@ -63,8 +61,7 @@ func TestAppendNodeProvenanceAppendsAndFencesHistory(t *testing.T) {
 		SourceDescription: "dir", OriginalPath: "dir",
 	})
 	require.ErrorIs(t, err, ErrNotFile)
-	other, err := s.CreateFile(ctx, s.RootID(), "other.txt", fakeHash("b2"), 7, "text/plain")
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "other.txt", fakeHash("b2"), 7, "text/plain")
 	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 		NodeID: other.ID, IfRevision: other.Revision, SourceKind: "agent",
 		SourceDescription: "cross-node", OriginalPath: "other", Supersedes: &second.Fact.Identity,
@@ -86,8 +83,7 @@ func TestAppendNodeProvenanceWatchKindStaysEvidenceOnly(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "/source")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "/source")
 	node, err := s.IngestFileExact(ctx, run, s.RootID(), "watched.txt", fakeHash("w1"),
 		4, "text/plain", "/source/watched.txt", "")
 	require.NoError(t, err)
@@ -111,10 +107,9 @@ func TestAppendNodeProvenanceRejectsMissingPredecessor(t *testing.T) {
 	// CreateFile leaves the node with no provenance facts at all, so the
 	// supersedes target cannot exist anywhere; the append must fail before
 	// writing and leave node revision and history untouched.
-	node, err := s.CreateFile(ctx, s.RootID(), "bare.txt", fakeHash("c3"), 5, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "bare.txt", fakeHash("c3"), 5, "text/plain")
 	missing := fakeHash("no-such-fact")
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "orphan correction", OriginalPath: "laptop/bare.txt",
 		Supersedes: &missing,
@@ -122,8 +117,7 @@ func TestAppendNodeProvenanceRejectsMissingPredecessor(t *testing.T) {
 	require.ErrorIs(t, err, ErrProvenanceMismatch)
 	require.ErrorContains(t, err, "was not found")
 
-	refreshed, err := s.NodeByID(ctx, node.ID)
-	require.NoError(t, err)
+	refreshed := mustNode(t, s, node.ID)
 	assert.Equal(t, node.Revision, refreshed.Revision, "failed append must not advance the revision")
 	page, err := s.NodeProvenance(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
@@ -136,8 +130,7 @@ func TestAppendNodeProvenancePreservesOperationalIngest(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			run, err := s.BeginIngest(ctx, kind, "source")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, kind, "source")
 			originalPath := "/source/report.txt"
 			if kind == "watch" {
 				originalPath = "report.txt"
@@ -150,8 +143,7 @@ func TestAppendNodeProvenancePreservesOperationalIngest(t *testing.T) {
 			page, err := s.NodeProvenance(ctx, node.ID, 10, 0)
 			require.NoError(t, err)
 			require.Len(t, page.Items, 1)
-			var before bytes.Buffer
-			require.NoError(t, s.ExportMetadata(ctx, &before))
+			before := exportMetadata(t, s)
 
 			_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 				NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
@@ -159,9 +151,8 @@ func TestAppendNodeProvenancePreservesOperationalIngest(t *testing.T) {
 				Supersedes: &page.Items[0].Identity,
 			})
 			require.ErrorIs(t, err, ErrProvenanceMismatch)
-			var after bytes.Buffer
-			require.NoError(t, s.ExportMetadata(ctx, &after))
-			assert.Equal(t, before.String(), after.String(), "rejection must leave all metadata unchanged")
+			after := exportMetadata(t, s)
+			assert.Equal(t, string(before), string(after), "rejection must leave all metadata unchanged")
 
 			appended, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 				NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
@@ -174,8 +165,7 @@ func TestAppendNodeProvenancePreservesOperationalIngest(t *testing.T) {
 				Supersedes: &appended.Fact.Identity,
 			})
 			require.NoError(t, err)
-			retryRun, err := s.BeginIngest(ctx, kind, "source")
-			require.NoError(t, err)
+			retryRun := mustIngestRun(t, s, kind, "source")
 			retry, added, err := s.IngestFile(ctx, retryRun, s.RootID(), "report.txt", fakeHash("a1"),
 				7, "text/plain", originalPath, "")
 			require.NoError(t, err)
@@ -190,10 +180,8 @@ func TestAppendNodeProvenanceReturnsEmptyPathForTrashedNodes(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	trashRoot, err := s.CreateFile(ctx, s.RootID(), "trash-root.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	trashedRoot, _, err := s.Trash(ctx, trashRoot.ID, trashRoot.Revision)
-	require.NoError(t, err)
+	trashRoot := mustFile(t, s, s.RootID(), "trash-root.txt", fakeHash("a1"), 1, "text/plain")
+	trashedRoot := mustTrash(t, s, trashRoot.ID, trashRoot.Revision)
 	appendedRoot, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 		NodeID: trashedRoot.ID, IfRevision: trashedRoot.Revision, SourceKind: "agent",
 		SourceDescription: "trash-root", OriginalPath: "opaque://trash-root",
@@ -202,16 +190,11 @@ func TestAppendNodeProvenanceReturnsEmptyPathForTrashedNodes(t *testing.T) {
 	assert.Empty(t, appendedRoot.Path)
 	assert.NotNil(t, appendedRoot.Node.TrashedAt)
 
-	directory, err := s.Mkdir(ctx, s.RootID(), "trash-parent")
-	require.NoError(t, err)
-	child, err := s.CreateFile(ctx, directory.ID, "child.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
-	directory, err = s.NodeByID(ctx, directory.ID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, directory.ID, directory.Revision)
-	require.NoError(t, err)
-	trashedChild, err := s.NodeByID(ctx, child.ID)
-	require.NoError(t, err)
+	directory := mustDir(t, s, s.RootID(), "trash-parent")
+	child := mustFile(t, s, directory.ID, "child.txt", fakeHash("b2"), 1, "text/plain")
+	directory = mustNode(t, s, directory.ID)
+	mustTrash(t, s, directory.ID, directory.Revision)
+	trashedChild := mustNode(t, s, child.ID)
 	appendedChild, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 		NodeID: trashedChild.ID, IfRevision: trashedChild.Revision, SourceKind: "agent",
 		SourceDescription: "trash-child", OriginalPath: "opaque://trash-child",
@@ -224,10 +207,9 @@ func TestAppendNodeProvenanceReturnsEmptyPathForTrashedNodes(t *testing.T) {
 func TestAppendNodeProvenanceRejectsInvalidOriginalMTime(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "report.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 1, "text/plain")
 	for _, value := range []string{"not-a-time", "2026-08-26T14:00:00+02:00", ""} {
-		_, err = s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+		_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
 			NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 			SourceDescription: "invalid-time", OriginalPath: "opaque://report", OriginalMTime: &value,
 		})
@@ -239,10 +221,8 @@ func TestAppendNodeProvenanceAuditedRoundTrips(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	target, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	scope := mustNodeAt(t, s, "/Projects")
+	target := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
 
 	appended, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
@@ -251,10 +231,8 @@ func TestAppendNodeProvenanceAuditedRoundTrips(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	require.NoError(t, restored.ValidateMetadata(t.Context()))
 	page, err := restored.NodeProvenance(t.Context(), target.ID, 10, 0)
 	require.NoError(t, err)
@@ -265,15 +243,12 @@ func TestImportedMixedCaseEmbeddedProvenanceCanBeCorrected(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	run, err := source.BeginIngest(ctx, "Embedded:agent", "Synthetic application evidence")
-	require.NoError(t, err)
+	run := mustIngestRun(t, source, "Embedded:agent", "Synthetic application evidence")
 	node, err := source.IngestFileExact(ctx, run, source.RootID(), "report.txt", fakeHash("a1"),
 		7, "text/plain", "/synthetic/report.txt", "")
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, source)
+	target := restoreMetadata(t, exported)
 	seedInitialAuditAuthority(t, target, target.RootID())
 	_, err = target.CollectionByID(ctx, run.ID())
 	require.ErrorIs(t, err, ErrNotFound)
