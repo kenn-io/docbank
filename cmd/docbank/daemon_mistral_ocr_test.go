@@ -197,7 +197,7 @@ func TestDaemonRestartsInterruptedMistralOCR(t *testing.T) {
 	if os.Getenv(child) == "1" {
 		mistralOCRTestClient = func(client *http.Client) *http.Client {
 			client.Transport = mistralProbeTransport(func(*http.Request) (*http.Response, error) {
-				// Exit inside the request so shutdown cannot release the lease.
+				// Exit inside the request, as a kill would.
 				os.Exit(interrupted)
 				return nil, nil
 			})

@@ -595,26 +595,21 @@ const requeueRenditionSQL = `
 	selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
 	authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1`
 
-// ExpireInterruptedRenditionLeases requires the exclusive vault lock and must
-// run before any workers start. A local lock can't exclude other PostgreSQL clients.
+// ExpireInterruptedRenditionLeases requires the exclusive SQLite vault lock and
+// must run before any workers start.
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return s.recoverInterruptedRenditions(ctx, tx, at.UTC().Format(timestampLayout))
+		now := at.UTC().Format(timestampLayout)
+		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
+			WHERE state='running' AND provider_started=1 AND provider_resume_handle IS NULL
+			  AND phase NOT IN ('build_staged','generation_staged')
+			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($2,$3,$4,$5)`,
+			now, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
+			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
+		return err
 	})
-}
-
-func (s *Store) recoverInterruptedRenditions(ctx context.Context, tx *sql.Tx, at string) error {
-	if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
-		WHERE state='running' AND provider_started=1 AND provider_resume_handle IS NULL
-		  AND phase NOT IN ('build_staged','generation_staged')
-		  AND `+metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.provider_id")+` IN ($2,$3,$4,$5)`,
-		at, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
-		return fmt.Errorf("requeueing interrupted provider calls: %w", err)
-	}
-	_, err := tx.ExecContext(ctx, `
-		UPDATE rendition_jobs SET lease_expires_at=$1
-		WHERE state='running' AND lease_expires_at>$1`, at)
-	return err
 }
 
 // ClaimRenditionJob claims or reclaims one exact job. An expired provider
@@ -671,12 +666,9 @@ func (s *Store) ClaimRenditionJob(
 				return ErrRenditionJobLeaseHeld
 			}
 			if renditionJobProviderBoundaryAmbiguous(phase, providerStarted, resume.Valid) {
-				// Only replay work that is safe even if the previous worker is still running.
+				// Photo descriptions, local text, and durable worker jobs can safely run again.
 				var repeatable bool
-				dialect := metadataJSONDialect{s.postgresSchema != ""}
-				if err := tx.QueryRowContext(ctx, `SELECT `+dialect.text("execution_identity_json", "upload.input_kind")+`='derived_upload'
-					OR `+dialect.text("execution_identity_json", "authorization.provider_id")+` IN ($1,$2)
-					FROM rendition_jobs WHERE job_id=$3`, document.PDFTextProviderID, document.WorkerProviderID, jobID).Scan(&repeatable); err != nil {
+				if err := tx.QueryRowContext(ctx, `SELECT `+metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "upload.input_kind")+`='derived_upload' OR `+metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.provider_id")+` IN ('`+document.PDFTextProviderID+`','`+document.WorkerProviderID+`') FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&repeatable); err != nil {
 					return fmt.Errorf("reading rendition job input kind: %w", err)
 				}
 				if repeatable {

@@ -542,27 +542,6 @@ func TestRenditionJobWorkRejectsNonOriginalWaiterAuthority(t *testing.T) {
 	require.ErrorIs(t, err, ErrRenditionJobStaleAuthority)
 }
 
-func recoveryJobRequest(t *testing.T, s *Store, provider string) RenditionJobRequest {
-	t.Helper()
-	versions := seedRenditionCatalogVersions(t, s)
-	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
-		if provider != "" {
-			profile.Rendition.Descriptor.ID = provider
-			switch provider {
-			case document.PDFPagesProviderID:
-				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-			case document.ImageUnderstandingProviderID:
-				profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
-			}
-		}
-	})
-	request := renditionJobTestRequest(versions[0], profile)
-	if provider != "" {
-		request.ExecutionIdentity.Authorization.ProviderID = provider
-	}
-	return request
-}
-
 func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*testing.T) *Store, startupRecovery bool) {
 	t.Helper()
 	t.Parallel()
@@ -579,7 +558,22 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 	} {
 		check := func(t *testing.T, restart bool) {
 			s := open(t)
-			request := recoveryJobRequest(t, s, test.provider)
+			versions := seedRenditionCatalogVersions(t, s)
+			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+				if test.provider != "" {
+					profile.Rendition.Descriptor.ID = test.provider
+					switch test.provider {
+					case document.PDFPagesProviderID:
+						profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+					case document.ImageUnderstandingProviderID:
+						profile.Rendition.AdapterContract = document.ImageUnderstandingAdapterContract
+					}
+				}
+			})
+			request := renditionJobTestRequest(versions[0], profile)
+			if test.provider != "" {
+				request.ExecutionIdentity.Authorization.ProviderID = test.provider
+			}
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker-a")
 			beginRendition(t, s, claim, waiter.ID, request, now)
