@@ -164,8 +164,8 @@ func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.St
 	if lookupErr != nil {
 		return lookupErr
 	}
-	refusal, _ := errors.AsType[*pdfstamp.SourceRefusal](err)
-	return &BatesRefusal{Name: name, Source: refusal}
+	refusal, _ := errors.AsType[*pdfstamp.SourceRefusalError](err)
+	return &BatesRefusalError{Name: name, Source: refusal}
 }
 
 func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []store.BatesPageInput) (store.BatesPageInput, error) {
@@ -193,22 +193,22 @@ func inspectBatesSources(ctx context.Context, blobs *blob.Store, pages []store.B
 	}
 	// Let earlier sources finish so refusals follow page order.
 	group.Wait()
-	for i, err := range results {
-		if err != nil {
-			return pages[i], err
+	for i, page := range pages {
+		if results[i] != nil {
+			return page, results[i]
 		}
 	}
 	return store.BatesPageInput{}, ctx.Err()
 }
 
-type BatesRefusal struct {
+type BatesRefusalError struct {
 	Name   string
-	Source *pdfstamp.SourceRefusal
+	Source *pdfstamp.SourceRefusalError
 }
 
-func (r *BatesRefusal) Unwrap() error { return store.ErrBatesSourceUnstampable }
+func (r *BatesRefusalError) Unwrap() error { return store.ErrBatesSourceUnstampable }
 
-func (r *BatesRefusal) Error() string {
+func (r *BatesRefusalError) Error() string {
 	prefix := fmt.Sprintf("Cannot Bates-stamp %q: ", r.Name)
 	var reason string
 	if r.Source != nil {
@@ -240,7 +240,7 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if _, ok := errors.AsType[*pdfstamp.SourceRefusal](err); ok {
+	if _, ok := errors.AsType[*pdfstamp.SourceRefusalError](err); ok {
 		return errors.Join(store.ErrBatesSourceUnstampable, err)
 	}
 	slog.WarnContext(ctx, "Bates PDF inspection failed", "source", sourceSHA256, "error", err)

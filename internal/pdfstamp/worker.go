@@ -176,7 +176,7 @@ func runWorker(ctx context.Context, request workerRequest, sources [][]byte) (in
 		if ctx.Err() != nil {
 			return 0, nil, ctx.Err()
 		}
-		var refusal SourceRefusal
+		var refusal SourceRefusalError
 		if request.Operation == "inspect" && json.Unmarshal(stdout.Bytes(), &refusal) == nil {
 			return 0, nil, stampFailure("inspect source", &refusal)
 		}
@@ -235,7 +235,7 @@ func RunWorker(ctx context.Context, input io.Reader, output io.Writer) error {
 	case "inspect":
 		pageCount, err = Inspect(ctx, bytes.NewReader(sources[0]))
 		// On refusal, send only the feature and page back on the private pipe.
-		if refusal, ok := errors.AsType[*SourceRefusal](err); ok {
+		if refusal, ok := errors.AsType[*SourceRefusalError](err); ok {
 			if writeErr := json.MarshalWrite(output, refusal); writeErr != nil {
 				return writeErr
 			}

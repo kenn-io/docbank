@@ -346,7 +346,7 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 
 	failed, err := inspectBatesSources(t.Context(), env.blobs, inputs)
 
-	var refusal *pdfstamp.SourceRefusal
+	var refusal *pdfstamp.SourceRefusalError
 	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, written.Hash, failed.UnstampedSHA256)
 	require.ErrorContains(t, err, "flatten annotations")

@@ -391,13 +391,13 @@ func Inspect(ctx context.Context, source io.ReadSeeker) (int, error) {
 	return pdfContext.PageCount, nil
 }
 
-// SourceRefusal identifies a source feature that prevents stamping.
-type SourceRefusal struct {
+// SourceRefusalError identifies a source feature that prevents stamping.
+type SourceRefusalError struct {
 	Reason string
 	Page   int
 }
 
-func (r *SourceRefusal) Error() string {
+func (r *SourceRefusalError) Error() string {
 	switch r.Reason {
 	case "annotations":
 		return fmt.Sprintf("page %d contains annotations; flatten annotations before stamping", r.Page)
@@ -426,7 +426,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 		return nil, nil, stampFailure("inspect source structure", err)
 	}
 	if structure != nil {
-		return nil, nil, stampFailure("inspect source structure", &SourceRefusal{Reason: "tagged"})
+		return nil, nil, stampFailure("inspect source structure", &SourceRefusalError{Reason: "tagged"})
 	}
 	count := pdfContext.PageCount
 	if count < 1 {
@@ -453,7 +453,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 		// cover a stamp regardless of its page graphics state or layer settings.
 		if len(annotations) != 0 {
 			return nil, nil, stampFailure("inspect source annotations",
-				&SourceRefusal{Reason: "annotations", Page: index + 1})
+				&SourceRefusalError{Reason: "annotations", Page: index + 1})
 		}
 		cropBox := boundary.CropBox()
 		if cropBox == nil {
@@ -471,7 +471,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 			return nil, nil, stampFailure("inspect source watermarks", err)
 		}
 		if pdfContext.Watermarked {
-			return nil, nil, stampFailure("inspect source watermarks", &SourceRefusal{Reason: "watermark"})
+			return nil, nil, stampFailure("inspect source watermarks", &SourceRefusalError{Reason: "watermark"})
 		}
 	}
 	return pdfContext, dimensions, nil
