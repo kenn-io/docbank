@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -107,7 +108,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 	switch {
 	case encoding == "", encoding == "br" && ext == ".br", encoding == "zstd" && ext == ".zst":
 	case encoding == "gzip" || encoding == "x-gzip":
-		if ext != ".gz" && ext != ".tgz" && ext != ".svgz" {
+		if !slices.Contains([]string{".gz", ".gzip", ".tgz", ".taz", ".svgz", ".emz", ".wmz", ".vgz"}, ext) {
 			reader, err := gzip.NewReader(http.MaxBytesReader(nil, resp.Body, maxBytes))
 			if err != nil {
 				return nil, fmt.Errorf("downloading: server marked the response as gzip, but it could not be decompressed: %w", err)
