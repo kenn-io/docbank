@@ -805,7 +805,6 @@ func planWebPhotos(
 }
 
 type webPhotoImport struct {
-	sourceID    uuid.UUID
 	done        map[int]bool
 	id          string
 	files       []webPhotoFile
@@ -813,20 +812,6 @@ type webPhotoImport struct {
 	groups      [][]int
 	run         store.IngestRun
 	destination store.IngestDirectoryPlan
-}
-
-func (p *webPhotoImport) finish(ctx context.Context, d Deps) {
-	if p.run.ID() != "" {
-		d.clearPhotoImport(p.run.ID())
-		return
-	}
-	// A resume that skipped every group may have recorded no new provenance.
-	item, found, err := d.Store.BrowserPhotoImport(ctx, p.sourceID.String())
-	if err != nil {
-		d.Logger.Warn("find resumed photo import", "error", err)
-	} else if found {
-		d.clearPhotoImport(item.IngestID)
-	}
 }
 
 func (p *webPhotoImport) sourceDescription() string {
@@ -1017,16 +1002,12 @@ func handleWebPhotoPlan(
 		}
 	}
 	photoImport := &webPhotoImport{
-		sourceID: sourceID, done: make(map[int]bool),
+		done:  make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
 	}
 	for _, group := range present {
 		photoImport.done[group] = true
-	}
-	// Without a checkpoint, another selection may include only part of the original import.
-	if begin.Checkpointed && len(present) > 0 && len(present) == len(groups) {
-		photoImport.finish(ctx, d)
 	}
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
@@ -1141,8 +1122,8 @@ func handleWebPhotoGroup(
 		return reader == nil || reader.ended
 	}
 	photoImport.done[begin.Group] = true
-	if len(photoImport.done) == len(photoImport.groups) {
-		photoImport.finish(ctx, d)
+	if len(photoImport.done) == len(photoImport.groups) && photoImport.run.ID() != "" {
+		d.clearPhotoImport(photoImport.run.ID())
 	}
 	status := "skipped"
 	if result.Ambiguity != nil {

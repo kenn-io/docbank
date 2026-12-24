@@ -45,7 +45,7 @@ func (d Deps) clearPhotoImport(id string) {
 
 func (d Deps) photoImportUnfinished(id string) bool {
 	_, err := os.Stat(d.photoImportMarker(id))
-	return !errors.Is(err, os.ErrNotExist)
+	return err == nil
 }
 
 const photoCheckpointPath = "/api/daemon/photo-import-checkpoint"

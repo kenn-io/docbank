@@ -916,16 +916,6 @@ func TestBrowserPhotoLoneSidecarSelections(t *testing.T) {
 
 func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	t.Parallel()
-	testBrowserPhotoRecovery(t, false)
-}
-
-func TestBrowserPhotoRecoveryAllPresent(t *testing.T) {
-	t.Parallel()
-	testBrowserPhotoRecovery(t, true)
-}
-
-func testBrowserPhotoRecovery(t *testing.T, allPresent bool) {
-	t.Helper()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
 	const source = "20000000-0000-4000-8000-000000000001"
@@ -962,14 +952,6 @@ func testBrowserPhotoRecovery(t *testing.T, allPresent bool) {
 	require.NoError(t, err)
 	_, _, err = catalog.Move(t.Context(), node.ID, archive.ID, node.Name, node.Revision)
 	require.NoError(t, err)
-
-	if allPresent {
-		plan["recovering"], plan["files"] = true, files[:1]
-		require.NoError(t, wsjson.Write(t.Context(), conn, plan))
-		require.Equal(t, []int{0}, readPhotoResponse(t, conn).Present)
-		require.Contains(t, getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports"), "import")
-		return
-	}
 
 	reconnected := browserUploadSocket(t, ts)
 	plan["recovering"], plan["checkpointed"] = true, true
