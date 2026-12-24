@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"context"
 	"testing"
 	_ "time/tzdata"
 
@@ -28,7 +29,12 @@ func TestPackageTermReportPostgres(t *testing.T) {
 
 func importReportRecords(t *testing.T, open openPackageImportCatalog, families ...loadfile.Family) *packageImportTestEnv {
 	t.Helper()
-	env := buildPackageImportPages(t, open, 3, false, 0, true, "", nil, packageReportDates, families...)
+	return importReportRecordsDated(t, open, packageReportDates, families...)
+}
+
+func importReportRecordsDated(t *testing.T, open openPackageImportCatalog, dates func([]loadfile.Record, *loadfile.Mapping), families ...loadfile.Family) *packageImportTestEnv {
+	t.Helper()
+	env := buildPackageImportPages(t, open, 3, false, 0, true, "", nil, dates, families...)
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(t.Context())
@@ -91,7 +97,7 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 	require.Equal(t, int64(3), march.Counts[0].Hits)
 	for _, m := range march.Frame.Members {
 		for _, c := range m.Candidates {
-			require.NotContains(t, []string{"PRIVATE_DATE", "PRIVATE_TIME"}, c.SourceField)
+			require.NotContains(t, c.SourceField, "PRIVATE")
 		}
 	}
 	req.Timezone = "America/New_York"
@@ -201,4 +207,50 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 		result = packageReport(t, env, req)
 		require.Equal(t, int64(2), result.Frame.Coverage.IncompleteFamilies)
 	}
+}
+
+func TestPackageTermReportRepeatedDateColumn(t *testing.T) {
+	t.Parallel()
+	env := importReportRecordsDated(t, sqlitePackageImportCatalog, func(records []loadfile.Record, _ *loadfile.Mapping) {
+		for i := range records {
+			for _, ordinal := range []int{1, 2} {
+				claim, _ := loadfile.ParseTimeClaim("2024-03-01", loadfile.Profile{})
+				records[i].Fields = append(records[i].Fields, loadfile.Field{Column: "DATESENT", Canonical: "loadfile.date.sent", Ordinal: ordinal, Raw: "2024-03-01", Value: loadfile.Value{Kind: "time", Time: &claim}})
+			}
+		}
+	})
+	require.Equal(t, int64(3), packageReport(t, env, packageReportRequest("synthetic")).Counts[0].Hits)
+}
+
+type recordingBudget struct {
+	report.Budget
+
+	reserved map[int64]int
+}
+
+func (b recordingBudget) Reserve(ctx context.Context, bytes int64) (func(), error) {
+	b.reserved[bytes]++
+	return b.Budget.Reserve(ctx, bytes)
+}
+
+func TestPackageTermReportDateBudget(t *testing.T) {
+	t.Parallel()
+	env := importReportRecords(t, sqlitePackageImportCatalog)
+	budget := recordingBudget{Budget: report.NewBudget(32 << 20), reserved: map[int64]int{}}
+	defer func() { _ = budget.Close() }()
+	text := budget.Child()
+	defer func() { _ = text.Close() }()
+	frame, err := env.Catalog.MaterializeTermReportFrame(t.Context(), packageReportRequest("synthetic"), report.CoverageSelection{}, budget, text)
+	require.NoError(t, err)
+	loaded := 0
+	for _, f := range frame.RawDateFields {
+		if f.Namespace != "loadfile" {
+			continue
+		}
+		size := int64(1024 + len(f.Raw) + len(f.Normalized))
+		require.Positive(t, budget.reserved[size], "unreserved %s", f.SourceField)
+		budget.reserved[size]--
+		loaded++
+	}
+	require.Positive(t, loaded)
 }

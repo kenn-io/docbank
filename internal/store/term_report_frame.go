@@ -178,7 +178,7 @@ func (s *Store) MaterializeTermReportFrame(
 			return err
 		}
 		for _, r := range records {
-			if err := r.addDates(&frame); err != nil {
+			if err := r.addDates(ctx, budget, &frame); err != nil {
 				return err
 			}
 		}
