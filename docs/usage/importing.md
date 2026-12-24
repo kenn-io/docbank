@@ -154,7 +154,7 @@ sent:
 
 | `Content-Encoding` | Saved as sent when the filename ends in |
 |--------------------|-----------------------------------------|
-| `gzip` | `.gz`, `.tgz`, or `.svgz` |
+| `gzip` | `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`, `.emz`, `.wmz`, or `.vgz` |
 | `br` (Brotli) | `.br` |
 | `zstd` | `.zst` |
 
