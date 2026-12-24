@@ -155,7 +155,11 @@ async function startImport() {
   await fireEvent.click(await screen.findByRole("button", { name: "Import messages" }));
 }
 it("asks before importing a completed mailbox again, including one on a later page", async () => {
-  const others = Array.from({ length: 20 }, (_, index) => ({ ...job, id: `partial-${index}` }));
+  const others = Array.from({ length: 20 }, (_, index) => ({
+    ...job,
+    id: `partial-${index}`,
+    container_sha256: "c".repeat(64),
+  }));
   const requests = await previewMailbox(1, [], (after) =>
     after === "partial-19" ? [completed] : others,
   );
