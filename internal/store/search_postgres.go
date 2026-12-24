@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"go.kenn.io/kit/search/lexical"
 	pgsearch "go.kenn.io/kit/search/postgres"
 	"go.kenn.io/kit/search/sqlquery"
 )
@@ -43,6 +44,14 @@ const anonymousSearchParameters = -1
 
 // PostgreSQL shares the natural-query policy; native constructors own tokenization.
 func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
+	natural, quotes, err := analyzeSearch(query)
+	if err != nil {
+		quotes = query
+	}
+	return postgresNaturalExpression(natural, quotes, offset, err != nil)
+}
+
+func postgresNaturalExpression(natural lexical.Natural, quotes string, offset int, literal bool) sqlquery.Predicate {
 	args := []any{}
 	bind := func(value string) string {
 		args = append(args, value)
@@ -51,9 +60,8 @@ func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
 		}
 		return "$" + strconv.Itoa(offset+len(args))
 	}
-	natural, quotes, err := analyzeSearch(query)
-	if err != nil {
-		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple',lexical_text(" + bind(query) + "))", Args: args}
+	if literal {
+		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple',lexical_text(" + bind(quotes) + "))", Args: args}
 	}
 	typed := strings.Fields(strings.ReplaceAll(strings.ToLower(quotes), `"`, " "))
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
@@ -97,10 +105,7 @@ func postgresNameSearch(query string, opts SearchOptions, limit int, filesOnly b
 }
 
 func postgresContentSearch(terms contentTerms, generation string, opts SearchOptions) (sqlquery.Query, error) {
-	var expression sqlquery.Predicate
-	if terms.query != "" {
-		expression = postgresSearchExpression(terms.query, anonymousSearchParameters)
-	}
+	expression := terms.postgresExpression()
 	table, key := "extracted_text", "id"
 	relation := `content_versions cv
  JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id

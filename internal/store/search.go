@@ -3159,6 +3159,10 @@ func prepareSearch(query string) (string, []string, bool) {
 	if err != nil {
 		return ftsQuery(query), strings.Fields(query), false
 	}
+	return sqliteNaturalExpression(natural, quotes)
+}
+
+func sqliteNaturalExpression(natural lexical.Natural, quotes string) (string, []string, bool) {
 	analyzer := lexical.Literal()
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
 	var groups, terms []string

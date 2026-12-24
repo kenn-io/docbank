@@ -275,6 +275,16 @@ func checkUnspacedContentSearch(t *testing.T, open func(*testing.T) *Store) {
 				check("がっこう", node.ID)
 				check("か")
 			}
+			for _, term := range []string{"what 東京", "the, 東京"} {
+				hits, _, err := s.SearchPageWithOptions(ctx, term, 10, SearchOptions{})
+				require.NoError(t, err)
+				assert.Len(t, hits, 1, term)
+			}
+			if s.postgresSchema != "" {
+				stmt, err := postgresContentSearch(prepareContentTerms("がっこう", ""), "", SearchOptions{})
+				require.NoError(t, err)
+				assert.NotContains(t, stmt.SQL, "normalize(d.search_text")
+			}
 			for _, term := range []string{"北京", "北京 photo", "北京 travel"} {
 				hits, _, err := s.SearchExplainedLexicalCandidates(ctx, term, 10, SearchOptions{}, false)
 				require.NoError(t, err)

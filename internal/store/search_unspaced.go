@@ -9,27 +9,42 @@ import (
 	pgsearch "go.kenn.io/kit/search/postgres"
 	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
+	"golang.org/x/text/unicode/norm"
 )
 
 type contentTerms struct {
 	query, match string
 	words        []string
+	natural      lexical.Natural
 }
 
 func prepareContentTerms(query, match string) contentTerms {
 	if !lexical.ContainsUnspaced(query) {
 		return contentTerms{query: query, match: match}
 	}
-	rest, words := splitContentWords(strings.Fields(query))
-	if len(words) == 0 {
+	natural, quotes, err := analyzeSearch(query)
+	if err != nil {
 		return contentTerms{query: query, match: match}
 	}
-	query = strings.Join(rest, " ")
-	match = ""
-	if query != "" {
-		match, _, _ = prepareSearch(query)
+	return naturalContentTerms(natural, quotes)
+}
+
+func naturalContentTerms(natural lexical.Natural, quotes string) contentTerms {
+	var words []string
+	natural.Words = slices.DeleteFunc(natural.Words, func(term lexical.Term) bool {
+		_, parts := splitContentWords([]string{term.Text})
+		words = append(words, parts...)
+		return len(parts) > 0
+	})
+	match, _, _ := sqliteNaturalExpression(natural, quotes)
+	return contentTerms{query: quotes, match: match, words: words, natural: natural}
+}
+
+func (terms contentTerms) postgresExpression() sqlquery.Predicate {
+	if len(terms.words) == 0 {
+		return postgresSearchExpression(terms.query, anonymousSearchParameters)
 	}
-	return contentTerms{query: query, match: match, words: words}
+	return postgresNaturalExpression(terms.natural, terms.query, anonymousSearchParameters, false)
 }
 
 func splitContentWords(fields []string) (rest, words []string) {
@@ -79,11 +94,26 @@ func andContent(index, term sqlquery.Predicate) sqlquery.Predicate {
 }
 
 func postgresContentCondition(index sqlquery.Predicate, alias string, words []string) sqlquery.Predicate {
-	normalize := func(s string) string { return "normalize(" + s + ",NFC)" }
 	for _, word := range words {
-		index = andContent(index, pgsearch.Contains(alias+".search_text", word, normalize))
+		index = andContent(index, postgresWordCondition(alias+".search_text", word))
 	}
 	return index
+}
+
+func postgresWordCondition(column, word string) sqlquery.Predicate {
+	composed, decomposed := norm.NFC.String(word), norm.NFD.String(word)
+	match := pgsearch.Contains(column, composed, nil)
+	if composed != decomposed {
+		other := pgsearch.Contains(column, decomposed, nil)
+		match.SQL = "(" + match.SQL + " OR " + other.SQL + ")"
+		match.Args = append(match.Args, other.Args...)
+	}
+	// A bare kana must not match the base of a voiced kana.
+	if !norm.NFC.IsNormalString(composed+"\u3099") || !norm.NFC.IsNormalString(composed+"\u309a") {
+		match.SQL = "(" + match.SQL + " AND " + column + " ~ ?)"
+		match.Args = append(match.Args, "("+composed+"|"+decomposed+")(?![\u3099\u309a])")
+	}
+	return match
 }
 
 func (terms contentTerms) sqliteCondition(table string) sqlquery.Predicate {
