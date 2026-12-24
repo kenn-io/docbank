@@ -70,7 +70,7 @@ const upgradingPage = `<!doctype html>
       <p>Docbank opens here when it's done.</p>
     </section>
     <section hidden>
-      <h1>Connection dropped during the upgrade</h1>
+      <h1>Connection dropped during the&nbsp;upgrade</h1>
       <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. Docbank opens here when it's&nbsp;ready.</p>
     </section>
   </main>
