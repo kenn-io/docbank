@@ -1273,7 +1273,7 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		names  []string
 	}{
 		{words.ID, []string{"invoice.pdf", "tax 2026.pdf", "tax draft 2026.pdf", "2026 tax.pdf", "case.pdf", "cased.pdf", "casing.pdf", "cases.pdf", "casework.pdf", "cash.pdf", "李·明.pdf", "café-receipt.pdf"}},
-		{stops.ID, []string{"the report.pdf", "the and.pdf", "tax.pdf", "of to and.pdf", "of to.pdf", "tax value.pdf", "the of.pdf"}},
+		{stops.ID, []string{"who.pdf", "who when.pdf", "the report.pdf", "the and.pdf", "tax.pdf", "of to and.pdf", "of to.pdf", "tax value.pdf", "the of.pdf"}},
 	} {
 		for _, name := range group.names {
 			_, err := s.CreateFile(t.Context(), group.parent, name, fakeHash(name), 1, "application/pdf")
@@ -1300,6 +1300,8 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		{"the refunds", 0, []string{"memo.txt"}, []string{"refunds"}},
 		{"When are the refunds?", 0, []string{"memo.txt"}, []string{"refunds"}},
 		{`"refunds take"`, 0, []string{"memo.txt"}, []string{`"refunds take"`}},
+		{`"who" when`, stops.ID, []string{"who when.pdf"}, []string{"when", `"who"`}},
+		{`"who" the`, stops.ID, []string{"who.pdf", "who when.pdf"}, []string{`"who"`}},
 		{`"the" and`, stops.ID, []string{"the and.pdf"}, []string{"and", `"the"`}},
 		{`"the +" and`, stops.ID, []string{"the and.pdf"}, []string{"and", `"the +"`}},
 		{`"the report" and`, stops.ID, []string{"the report.pdf"}, []string{`"the report"`}},
