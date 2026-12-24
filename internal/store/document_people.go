@@ -203,6 +203,7 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 		}
 		claimsByKey[claim.ActorKey] = append(claimsByKey[claim.ActorKey], claim)
 	}
+	provisioned := make(map[string]bool)
 	for _, actorKey := range orderedKeys {
 		if actorKey == "" {
 			continue
@@ -216,13 +217,12 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 		// Audited rebuilds may read authority, but cannot create it without an audit record.
 		if !audited {
 			if len(matches) == 0 && actorKeyAutoProvisionEligible(claim.ActorKey) {
-				// Provisioning an unbound exact key cannot change prior resolutions.
-				// Only authority edits need to advance the global binding epoch.
 				person, err := s.provisionActorPersonTx(ctx, tx, claim)
 				if err != nil {
 					return err
 				}
 				matches = []Person{person}
+				provisioned[actorKey] = true
 			} else if (len(matches) != 1 || strings.HasPrefix(claim.ActorKey, "name_alias:")) &&
 				// Older event generations stored metadata names with control characters,
 				// such as a trailing NUL. Review cannot hold those keys; skip them.
@@ -240,6 +240,11 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 			matches = nil
 		}
 		input.Bindings[actorKey] = matches
+	}
+	if len(provisioned) > 0 {
+		if err := invalidateMirroredSendersTx(ctx, tx, provisioned); err != nil {
+			return err
+		}
 	}
 	// Source evidence can match an explicitly bound identity but is never
 	// a reason to provision a person or mutate the review queue.
@@ -415,6 +420,14 @@ func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) (
 func actorKeyAutoProvisionEligible(key string) bool {
 	kind, value, ok := strings.Cut(key, ":")
 	return ok && (kind == "email" || (kind == "phone" && strings.HasPrefix(value, "+")))
+}
+
+// FoldPeopleClaims combines counts and dated evidence, ignoring missing dates.
+func FoldPeopleClaims(count int, first, last string, added int, start, end string) (int, string, string) {
+	if start != "" && (first == "" || start < first) {
+		first = start
+	}
+	return count + added, first, max(last, end)
 }
 
 func (s *Store) provisionActorPersonTx(ctx context.Context, tx *sql.Tx, claim DocumentPeopleActor) (Person, error) {

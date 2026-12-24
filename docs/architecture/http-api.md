@@ -1890,8 +1890,9 @@ list of other thread participants.
 3. Read the message's current sender from the archive and repeat the request
    with `sender`, using the `revision` from step 2. For example,
    `{"kind":"email","value":"sender@example.test","sent_at":"2026-01-02T03:04:05Z","revision":0}`.
-   Prefer `vcard_uid`, the archive's contact UID, when the sender has one.
-   Other supported kinds are `email`, `phone` and `handle` (`service/value`).
+   Send the sender's `email`, `phone`, or `handle` (`service/value`) whenever the
+   archive has one, including for curated contacts. Use `vcard_uid` only when
+   the archive has none. A UID matches only a person explicitly linked to it.
    Use UTC RFC 3339 with no trailing fractional zeros for `sent_at`, or omit it
    if unknown. Set `kind` to `withdrawn` with an empty value when the sender is
    no longer known.

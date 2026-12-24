@@ -111,14 +111,9 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 	for _, edge := range out.Edges {
 		if len(folded) > 0 && key(folded[len(folded)-1]) == key(edge) {
 			previous := &folded[len(folded)-1]
-			previous.ClaimCount += edge.ClaimCount
+			previous.ClaimCount, previous.FirstAxisKey, previous.LastAxisKey = store.FoldPeopleClaims(
+				previous.ClaimCount, previous.FirstAxisKey, previous.LastAxisKey, edge.ClaimCount, edge.FirstAxisKey, edge.LastAxisKey)
 			previous.Sensitive = previous.Sensitive || edge.Sensitive
-			if edge.FirstAxisKey != "" && (previous.FirstAxisKey == "" || edge.FirstAxisKey < previous.FirstAxisKey) {
-				previous.FirstAxisKey = edge.FirstAxisKey
-			}
-			if edge.LastAxisKey > previous.LastAxisKey {
-				previous.LastAxisKey = edge.LastAxisKey
-			}
 			continue
 		}
 		folded = append(folded, edge)

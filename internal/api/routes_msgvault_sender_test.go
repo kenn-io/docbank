@@ -133,16 +133,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.Contains(t, body, "vendor-uid")
 	require.Contains(t, body, `"first_sent_at":"2026-01-03T03:04:05Z"`)
 	require.Contains(t, body, `"last_sent_at":"2026-01-04T03:04:05.123Z"`)
-	search := func(name string) int {
-		t.Helper()
-		query, err := json.Marshal(map[string]any{"query": map[string]string{"syntax": "advanced", "text": `from:"` + name + `"`}})
-		require.NoError(t, err)
-		r, b := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", master, string(query))
-		require.Equal(t, http.StatusOK, r.StatusCode, b)
-		var page api.WorkspaceQueryResponse
-		require.NoError(t, json.Unmarshal([]byte(b), &page))
-		return len(page.Rows)
-	}
+	search := func(name string) int { return senderSearchCount(t, ts.URL, name) }
 	require.Equal(t, 1, search("Synthetic Vendor"))
 
 	// A second message still supports the sender until both are withdrawn.
@@ -234,4 +225,69 @@ func TestMsgvaultSenderOnSkippedUploadWithoutProvenance(t *testing.T) {
 	request := api.MsgvaultSenderRequest{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
 		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64), Sender: &api.MsgvaultSender{Kind: "email", Value: "sender@example.test"}}
 	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, map[string]string{"X-Api-Key": testAPIKey}, http.StatusOK))
+}
+
+func senderSearchCount(t *testing.T, url, name string) int {
+	t.Helper()
+	query, err := json.Marshal(map[string]any{"query": map[string]string{"syntax": "advanced", "text": `from:"` + name + `"`}})
+	require.NoError(t, err)
+	r, b := rawJSONRequest(t, url, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey}, string(query))
+	require.Equal(t, http.StatusOK, r.StatusCode, b)
+	var page api.WorkspaceQueryResponse
+	require.NoError(t, json.Unmarshal([]byte(b), &page))
+	return len(page.Rows)
+}
+
+func TestMsgvaultSenderResolvesAfterImport(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ kind, raw, normalized string }{
+		{"email", "ada@EXAMPLE.TEST", "ada@example.test"},
+		{"phone", "+1 (202) 555-0142", "+12025550142"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			ts, s := newTestServer(t, nil)
+			file, err := s.CreateFile(ctx, s.RootID(), "mirror.txt", testHash("mirror"), 6, "text/plain")
+			require.NoError(t, err)
+			req := api.MsgvaultSenderRequest{NodeID: file.ID, VersionID: file.CurrentVersionID, BlobHash: file.BlobHash, ArchiveID: strings.Repeat("a", 64)}
+			req.MessageRef = testHash(tc.kind)
+			req.Sender = &api.MsgvaultSender{Kind: tc.kind, Value: tc.raw}
+			sendMsgvaultSender(t, ts.URL, req, map[string]string{"X-Api-Key": testAPIKey}, http.StatusOK)
+			require.NoError(t, processing.RebuildDocumentEvents(ctx, s.Store))
+			people := func() api.VersionPeople {
+				t.Helper()
+				require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
+				resp, body := get(t, ts, "/api/v1/versions/"+file.CurrentVersionID+"/people", nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode, body)
+				var result api.VersionPeople
+				require.NoError(t, json.Unmarshal([]byte(body), &result))
+				require.Equal(t, "published", result.State)
+				return result
+			}
+			require.Len(t, people().Unresolved, 1)
+			_, err = s.CreateFile(ctx, s.RootID(), "later.txt", testHash("later"), 5, "text/plain")
+			require.NoError(t, err)
+			targets, err := s.MissingDocumentEventTargetsAfter(ctx, store.DocumentEventsDeriverFingerprint, "", 100)
+			require.NoError(t, err)
+			require.Len(t, targets, 1)
+			evidence, err := s.LoadDocumentEventEvidence(ctx, targets[0])
+			require.NoError(t, err)
+			events, _, err := processing.DeriveDocumentEvents(evidence)
+			require.NoError(t, err)
+			events.Events[0].Actors = []document.DocumentEventActorV1{
+				{Role: "author", ActorKey: tc.kind + ":" + tc.normalized, DisplayName: "Ada", Address: tc.normalized, Claim: `"Ada"`},
+			}
+			raw, _, err := document.MarshalDocumentEventsV1(events)
+			require.NoError(t, err)
+			_, err = s.PublishDocumentEvents(ctx, targets[0], store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, raw)
+			require.NoError(t, err)
+			_, err = s.PrepareDocumentPeopleInputs(ctx, targets[0].ContentVersionID)
+			require.NoError(t, err)
+			resolved := people()
+			require.Empty(t, resolved.Unresolved)
+			require.Len(t, resolved.Edges, 1)
+			require.Equal(t, 1, senderSearchCount(t, ts.URL, "Ada"))
+		})
+	}
 }

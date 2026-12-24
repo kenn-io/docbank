@@ -134,9 +134,6 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		if _, err := claim.actor(); err != nil {
 			return err
 		}
-		if sender.Revision < 0 {
-			return ErrInvalidPerson
-		}
 		if previous.Kind == sender.Kind && previous.Value == sender.Value && previous.SentAt == sender.SentAt {
 			return nil
 		}
@@ -211,11 +208,8 @@ func msgvaultSenderClaimsTx(ctx context.Context, tx *sql.Tx, versionID string) (
 		}
 		if i, ok := byEvidence[actor.EvidenceID]; ok {
 			previous := &claims.actors[i]
-			previous.ClaimCount++
-			if actor.AxisKey != "" && (previous.AxisKey == "" || actor.AxisKey < previous.AxisKey) {
-				previous.AxisKey = actor.AxisKey
-			}
-			previous.LastAxisKey = max(previous.LastAxisKey, actor.AxisKey)
+			previous.ClaimCount, previous.AxisKey, previous.LastAxisKey = FoldPeopleClaims(
+				previous.ClaimCount, previous.AxisKey, previous.LastAxisKey, actor.ClaimCount, actor.AxisKey, actor.LastAxisKey)
 			continue
 		}
 		byEvidence[actor.EvidenceID] = len(claims.actors)
@@ -225,6 +219,40 @@ func msgvaultSenderClaimsTx(ctx context.Context, tx *sql.Tx, versionID string) (
 		}
 	}
 	return claims, rows.Err()
+}
+
+// Mirrored senders can publish unresolved before an import creates their person.
+// Compare normalized identities because the archive retains the original spelling.
+func invalidateMirroredSendersTx(ctx context.Context, tx *sql.Tx, provisioned map[string]bool) error {
+	rows, err := tx.QueryContext(ctx, `SELECT m.content_version_id,m.sender_kind,m.sender_value
+		FROM msgvault_senders m JOIN document_people_heads h ON h.content_version_id=m.content_version_id
+		WHERE m.sender_kind IN ('email','phone')`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = rows.Close() }()
+	var versions []string
+	for rows.Next() {
+		var version, kind, value string
+		if err := rows.Scan(&version, &kind, &value); err != nil {
+			return err
+		}
+		identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(kind), value)
+		if err != nil {
+			return err
+		}
+		key, err := document.ActorKey(identity)
+		if err != nil {
+			return err
+		}
+		if provisioned[key] {
+			versions = append(versions, version)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return invalidateDocumentPeopleForVersionsTx(ctx, tx, versions)
 }
 
 func requireNoMsgvaultSenders(ctx context.Context, q metadataQuerier) error {
