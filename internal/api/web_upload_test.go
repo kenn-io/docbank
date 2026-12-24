@@ -676,6 +676,7 @@ func TestBrowserPhotoImportsScopeSourcesAndReuseRun(t *testing.T) {
 	require.Equal(t, "photo_group_receipt", b.Type)
 	require.Equal(t, "added", a.Receipt.Status)
 	require.Equal(t, "added", b.Receipt.Status)
+	require.NotContains(t, getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports"), "import")
 	collections, total, err := catalog.Collections(t.Context(), 100, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
@@ -971,6 +972,41 @@ func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	require.Equal(t, []int{resumedFirstGroup}, resumed.Present)
 	second := uploadBrowserPhoto(t, reconnected, resumed.ImportID, resumedSecondGroup, map[string]any{"expected_hash": testHash("two")}, []byte("two"))
 	require.Equal(t, "added", second.Receipt.Status)
+	const endpoint = "/api/v1/photos/browser-imports"
+	require.NotContains(t, getJSON[map[string]any](t, ts, endpoint), "import")
+	require.Contains(t, getJSON[map[string]any](t, ts, endpoint+"?source_id="+source), "import")
+}
+
+func TestBrowserPhotoRecoveryAllPresent(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	const source = "20000000-0000-4000-8000-000000000001"
+	const endpoint = "/api/v1/photos/browser-imports"
+	files := []map[string]any{
+		{"relative_path": "Trip/one.xmp", "size": 3, "expected_hash": testHash("one")},
+		{"relative_path": "Trip/two.xmp", "size": 3, "expected_hash": testHash("two")},
+	}
+	plan := map[string]any{"type": "plan_photo_import", "request_id": "plan", "destination": "/photos", "source_id": source, "files": files}
+	require.NoError(t, wsjson.Write(t.Context(), conn, plan))
+	initial := readPhotoResponse(t, conn)
+	require.Equal(t, "photo_import_plan", initial.Type)
+	firstGroup := 0
+	if initial.Groups[0][0] != 0 {
+		firstGroup = 1
+	}
+	first := uploadBrowserPhoto(t, conn, initial.ImportID, firstGroup, files[0], []byte("one"))
+	require.Equal(t, "added", first.Receipt.Status)
+
+	plan["recovering"], plan["files"] = true, files[:1]
+	require.NoError(t, wsjson.Write(t.Context(), conn, plan))
+	require.Equal(t, []int{0}, readPhotoResponse(t, conn).Present)
+	require.Contains(t, getJSON[map[string]any](t, ts, endpoint), "import")
+
+	plan["checkpointed"] = true
+	require.NoError(t, wsjson.Write(t.Context(), conn, plan))
+	require.Equal(t, []int{0}, readPhotoResponse(t, conn).Present)
+	require.NotContains(t, getJSON[map[string]any](t, ts, endpoint), "import")
 }
 
 func TestBrowserPhotoRecoveryRequiresEveryGroupMember(t *testing.T) {

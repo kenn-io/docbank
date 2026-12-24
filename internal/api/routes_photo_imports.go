@@ -55,7 +55,7 @@ func registerPhotoImportRoutes(api huma.API, d Deps, g *gate) {
 				Import *store.BrowserPhotoImport `json:"import,omitempty"`
 			}
 		}{}
-		if found {
+		if found && (in.SourceID != "" || d.photoImportUnfinished(item.IngestID)) {
 			out.Body.Import = &item
 		}
 		return out, nil

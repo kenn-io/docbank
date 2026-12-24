@@ -805,12 +805,27 @@ func planWebPhotos(
 }
 
 type webPhotoImport struct {
+	sourceID    uuid.UUID
+	done        map[int]bool
 	id          string
 	files       []webPhotoFile
 	paths       []string
 	groups      [][]int
 	run         store.IngestRun
 	destination store.IngestDirectoryPlan
+}
+
+func (p *webPhotoImport) finish(ctx context.Context, d Deps) {
+	if p.run.ID() != "" {
+		d.clearPhotoImport(p.run.ID())
+	}
+	// A resume that skipped every group may have recorded no new provenance.
+	item, found, err := d.Store.BrowserPhotoImport(ctx, p.sourceID.String())
+	if err != nil {
+		d.Logger.Warn("find resumed photo import", "error", err)
+	} else if found && item.IngestID != p.run.ID() {
+		d.clearPhotoImport(item.IngestID)
+	}
 }
 
 func (p *webPhotoImport) sourceDescription() string {
@@ -1001,8 +1016,16 @@ func handleWebPhotoPlan(
 		}
 	}
 	photoImport := &webPhotoImport{
+		sourceID: sourceID, done: make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
+	}
+	for _, group := range present {
+		photoImport.done[group] = true
+	}
+	// Only a checkpoint ties an already-present selection to the entire import.
+	if begin.Checkpointed && len(present) > 0 && len(present) == len(groups) {
+		photoImport.finish(ctx, d)
 	}
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
@@ -1088,11 +1111,15 @@ func handleWebPhotoGroup(
 			}
 			var err error
 			if photoImport.run.ID() == "" {
-				photoImport.run, err = d.Store.BeginIngest(ctx, "photo-import",
+				run, err := d.Store.BeginIngest(ctx, "photo-import",
 					photoImport.sourceDescription())
 				if err != nil {
 					return err
 				}
+				if err := d.markPhotoImport(run.ID()); err != nil {
+					return err
+				}
+				photoImport.run = run
 			}
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
@@ -1111,6 +1138,10 @@ func handleWebPhotoGroup(
 			return false
 		}
 		return reader == nil || reader.ended
+	}
+	photoImport.done[begin.Group] = true
+	if len(photoImport.done) == len(photoImport.groups) {
+		photoImport.finish(ctx, d)
 	}
 	status := "skipped"
 	if result.Ambiguity != nil {

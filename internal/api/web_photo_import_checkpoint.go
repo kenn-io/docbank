@@ -25,6 +25,29 @@ import (
 	"go.kenn.io/kit/safefileio"
 )
 
+func (d Deps) photoImportMarker(id string) string {
+	return filepath.Join(d.VaultRoot, "web-photo-imports", filepath.Base(id)+".unfinished")
+}
+
+func (d Deps) markPhotoImport(id string) error {
+	path := d.photoImportMarker(id)
+	if err := safefileio.EnsurePrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return atomicfile.WriteFile(path, nil, atomicfile.WithPrivate())
+}
+
+func (d Deps) clearPhotoImport(id string) {
+	if err := os.Remove(d.photoImportMarker(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		d.Logger.Warn("clear unfinished photo import", "error", err)
+	}
+}
+
+func (d Deps) photoImportUnfinished(id string) bool {
+	_, err := os.Stat(d.photoImportMarker(id))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 const photoCheckpointPath = "/api/daemon/photo-import-checkpoint"
 const photoProfileCookie = "docbank_photo_profile"
 
