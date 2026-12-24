@@ -124,12 +124,11 @@ func metadataAdapter(input DocumentEventInput) (
 	actors := make([]metadataActorClaim, 0)
 	diagnostics := make([]document.DocumentEventDiagnosticV1, 0)
 	for _, warning := range input.Metadata.Warnings {
-		if warning.Namespace == "calendar" && warning.Code == "calendar_dates_omitted" {
+		if warning.Code == "calendar_dates_omitted" {
 			diagnostics = append(diagnostics, document.DocumentEventDiagnosticV1{
 				Code: "calendar_dates_omitted", Detail: "this calendar has more dates than Docbank can store, so date searches may miss some events",
 				SourceKey: "metadata/" + generation.GenerationID + "/calendar",
 			})
-			break
 		}
 	}
 	for ordinal, field := range input.Metadata.Fields {

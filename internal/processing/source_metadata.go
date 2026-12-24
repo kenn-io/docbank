@@ -997,10 +997,8 @@ func (c *metadataCollector) timestamp(key, namespace, source, raw string) {
 		return
 	}
 	value := raw
-	if namespace == "pdf.info" && strings.HasPrefix(raw, "D:") {
-		if prefix, ok := strings.CutSuffix(raw, "Z00'00'"); ok {
-			value = prefix + "Z"
-		}
+	if prefix, ok := strings.CutSuffix(raw, "Z00'00'"); ok && namespace == "pdf.info" {
+		value = prefix + "Z"
 	}
 	stamp, ok := parseSourceTimestamp(value)
 	stamp.Raw = raw
@@ -1664,9 +1662,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 		}
 	}
 	if datesOmitted {
-		if len(c.record.Warnings) >= document.MaxSourceMetadataWarnings {
-			c.record.Warnings = c.record.Warnings[:document.MaxSourceMetadataWarnings-1]
-		}
+		c.record.Warnings = c.record.Warnings[:min(len(c.record.Warnings), document.MaxSourceMetadataWarnings-1)]
 		c.warn("calendar_dates_omitted", "calendar", "VEVENT", "additional calendar dates exceeded the metadata field limit")
 	}
 }
@@ -1680,7 +1676,7 @@ func (c *metadataCollector) extractID3(data []byte) {
 		return
 	}
 	tagEnd := 10 + tagSize
-	var year, date, clock string
+	frames := make(map[string]string)
 	for offset := 10; offset+10 <= tagEnd; {
 		id := string(data[offset : offset+4])
 		if strings.Trim(id, "\x00") == "" {
@@ -1706,24 +1702,13 @@ func (c *metadataCollector) extractID3(data []byte) {
 			continue
 		}
 		value, ok := decodeID3Text(data[3], payload)
-		if !ok {
-			continue
+		if ok {
+			c.addID3Frame(id, value)
+			frames[id] = value
 		}
-		if data[3] == 3 {
-			switch id {
-			case "TYER":
-				year = value
-			case "TDAT":
-				date = value
-			case "TIME":
-				clock = value
-			}
-		}
-
-		c.addID3Frame(id, value)
 	}
-	if year != "" {
-		c.id3RecordingDate(year, date, clock)
+	if data[3] == 3 && frames["TYER"] != "" {
+		c.id3RecordingDate(frames["TYER"], frames["TDAT"], frames["TIME"])
 	}
 }
 

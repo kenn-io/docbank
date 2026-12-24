@@ -67,16 +67,11 @@ Other callers must enforce their own disclosure boundary.
 
 For files with ID3v2.3 tags, Docbank reads the recording year from `TYER`, the
 day and month from `TDAT`, and the hour and minute from `TIME`. If only the year
-is present, Docbank records the year alone. If the tag also has a readable
-`TDRC` date, Docbank uses that instead.
+is present, Docbank records the year alone.
 
-Docbank stores up to 512 metadata fields per document. If a calendar has more
-dates than fit, Docbank leaves out the rest, and date searches can miss those
-events. Search results do not show that dates are missing. To check a calendar,
-run `docbank document dates`, which prints a diagnostic when dates were left
-out. With `--json`, its code is `calendar_dates_omitted`. Timeline coverage adds
-one to [`invalid_dates`](document-timeline.md#coverage-and-rebuild-apis) for
-each affected calendar.
+Docbank stores up to 512 metadata fields per document and leaves out calendar
+dates past that. Search results do not show that dates are missing, but
+`docbank document dates` prints a diagnostic when they are.
 
 ## PDF evidence
 
