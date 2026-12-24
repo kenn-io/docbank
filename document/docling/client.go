@@ -378,7 +378,9 @@ func (client *Client) submit(run *rendering, fields [][2]string) (taskResponse, 
 	filename := run.metadata.Filename
 	if filename == "" {
 		filename = "document"
-		if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
+		if run.metadata.MediaType == impressMediaType {
+			filename += ".odp"
+		} else if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
 			filename += extensions[0]
 		}
 	}

@@ -13,6 +13,7 @@ func TestSyntheticFilenameUsesInspectedContainerExtensions(t *testing.T) {
 	t.Parallel()
 	for mediaType, want := range map[string]string{
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   "document.docx",
+		"application/vnd.oasis.opendocument.presentation":                           "document.odp",
 		"application/vnd.oasis.opendocument.text":                                   "document.odt",
 		"application/epub+zip":                                                      "document.epub",
 		"application/vnd.oasis.opendocument.spreadsheet":                            "document.ods",

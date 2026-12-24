@@ -90,7 +90,12 @@ func doclingTestZIP(t *testing.T, entries []doclingTestZIPEntry) []byte {
 	var data bytes.Buffer
 	archive := zip.NewWriter(&data)
 	for _, entry := range entries {
-		file, err := archive.Create(entry.name)
+		method := uint16(zip.Deflate)
+		if entry.name == "mimetype" {
+			// ODF puts the uncompressed type first so ingest can sniff it on any host.
+			method = zip.Store
+		}
+		file, err := archive.CreateHeader(&zip.FileHeader{Name: entry.name, Method: method})
 		require.NoError(t, err)
 		_, err = file.Write([]byte(entry.body))
 		require.NoError(t, err)
@@ -291,14 +296,15 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		})
 	}
 	for _, test := range []struct {
-		name                 string
-		openDocument, review bool
-		filename             string
-		source               []byte
-		disclose             bool
-		failure              string
-		maxResponseBytes     int64
-		maxUnits             int
+		name             string
+		descriptor       func(document.RenditionTrustBoundary) (document.RenditionDescriptor, error)
+		review           bool
+		filename         string
+		source           []byte
+		disclose         bool
+		failure          string
+		maxResponseBytes int64
+		maxUnits         int
 	}{
 		{name: "filename withheld"},
 		{name: "plain text", filename: "report.txt", source: []byte("Synthetic source text\n")},
@@ -314,8 +320,12 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		{name: "DOCX web link", filename: "report.docx", source: word("https://example.invalid/report")},
 		{name: "DOCX file link", filename: "report.docx", source: word("file:///example.docx"), review: true},
 		{name: "ODT needs capable deployment", filename: "report.odt", source: odf("text", `<office:text/>`), failure: "unsupported"},
-		{name: "ODT email", filename: "report.odt", openDocument: true, source: odf("text", `<office:text><text:p><text:a xlink:href="mailto:test@example.invalid">Report</text:a></text:p></office:text>`)},
-		{name: "ODS linked image", filename: "report.ods", openDocument: true, review: true, source: odf("spreadsheet", `<office:spreadsheet><table:table><table:table-row><table:table-cell><draw:frame><draw:image xlink:href="https://example.invalid/picture.png"/></draw:frame></table:table-cell></table:table-row></table:table></office:spreadsheet>`)},
+		{name: "ODT email", filename: "report.odt", descriptor: docling.OpenDocumentDescriptor, source: odf("text", `<office:text><text:p><text:a xlink:href="mailto:test@example.invalid">Report</text:a></text:p></office:text>`)},
+		{name: "ODS linked image", filename: "report.ods", descriptor: docling.OpenDocumentDescriptor, review: true, source: odf("spreadsheet", `<office:spreadsheet><table:table><table:table-row><table:table-cell><draw:frame><draw:image xlink:href="https://example.invalid/picture.png"/></draw:frame></table:table-cell></table:table-row></table:table></office:spreadsheet>`)},
+		{name: "ODP needs Impress support", filename: "deck.odp", descriptor: docling.OpenDocumentDescriptor, source: odf("presentation", `<office:presentation><draw:page/></office:presentation>`), failure: "unsupported"},
+		{name: "ODP web link", filename: "deck.odp", descriptor: docling.ImpressDescriptor, source: odf("presentation", `<office:presentation><draw:page><draw:a xlink:href="https://example.invalid/report"><draw:frame/></draw:a></draw:page></office:presentation>`)},
+		{name: "ODP linked image", filename: "deck.odp", descriptor: docling.ImpressDescriptor, review: true, source: odf("presentation", `<office:presentation><draw:page><draw:frame><draw:image xlink:href="https://example.invalid/picture.png"/></draw:frame></draw:page></office:presentation>`)},
+		{name: "ODP slides exceed max units", filename: "deck.odp", descriptor: docling.ImpressDescriptor, maxUnits: 1, failure: "max-units", source: odf("presentation", `<office:presentation><draw:page/><draw:page/></office:presentation>`)},
 		{name: "redirect refused", failure: "redirect"},
 		{name: "missing secret", failure: "secret"},
 	} {
@@ -371,6 +381,9 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 					assert.Equal(t, source, uploaded)
 					if test.disclose {
 						assert.Equal(t, filename, header.Filename)
+					} else if filename == "deck.odp" {
+						assert.Equal(t, "document.odp", header.Filename)
+						assert.Equal(t, "application/vnd.oasis.opendocument.presentation", header.Header.Get("Content-Type"))
 					} else {
 						assert.NotEqual(t, filename, header.Filename)
 					}
@@ -396,8 +409,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			t.Cleanup(provider.Close)
 			cfg, _ := doclingDocumentProcessingConfig(t, provider.URL)
 			p := cfg.RenditionProfiles["documents"]
-			if test.openDocument {
-				descriptor, err := docling.OpenDocumentDescriptor(document.RenditionTrustOperatorNetwork)
+			if test.descriptor != nil {
+				descriptor, err := test.descriptor(document.RenditionTrustOperatorNetwork)
 				require.NoError(t, err)
 				p.DescriptorFingerprint = descriptor.Fingerprint
 				p.DisclosureFingerprint = docling.DocumentDisclosureFingerprint(descriptor, provider.URL, p.DeploymentFingerprint)

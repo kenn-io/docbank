@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-24
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -521,7 +521,8 @@ DOCX, DOC, ODT, and RTF. Keys use search `media_family` values: `email`,
 a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
 Docling document adapter accepts PDF, DOCX, PPTX, XLSX, plain text, Markdown,
-PNG, and JPEG. The OpenDocument descriptor adds ODT and ODS. Docbank's Docling ASR v1
+PNG, and JPEG. The OpenDocument descriptor adds ODT and ODS. The Impress
+descriptor also includes ODP. Docbank's Docling ASR v1
 adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
 QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
@@ -954,9 +955,14 @@ profile. Docling's own format support cannot override local inspection.
 
 If your Docling deployment can convert LibreOffice Writer (ODT) and Calc
 (ODS) files, use `docling.OpenDocumentDescriptor(boundary)` to add both
-formats. Select the matching `descriptor_fingerprint` below and recalculate
-`disclosure_fingerprint` when you change descriptors. Existing profiles can
-process DOCX without a configuration change.
+formats. If it also converts Impress (ODP), use `docling.ImpressDescriptor(boundary)`
+instead. Docbank counts slides in the presentation body of `content.xml`
+before upload. The same [per-run approval for linked resources](usage/document-processing.md)
+applies to all three formats.
+
+Select the matching `descriptor_fingerprint` below and recalculate
+`disclosure_fingerprint` when you change descriptors. Existing profiles keep
+their current formats and fingerprints.
 
 | Formats | Trust boundary | Descriptor fingerprint |
 | --- | --- | --- |
@@ -964,6 +970,8 @@ process DOCX without a configuration change.
 | Standard | `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
 | With ODT and ODS | `operator_network` | `7819019bc53eb3133389203a8dcfb38818f5ec19d85c0af22b5c69ea9961ea21` |
 | With ODT and ODS | `hosted_provider` | `d002dbec478b08025125959b206ac8703af302b9de8429f04dd12cf47ffe456a` |
+| With ODT, ODS, and ODP | `operator_network` | `c11189e11f072f47fc2b8175ba11aadcb48b91d9d66a1195c932606dbee57039` |
+| With ODT, ODS, and ODP | `hosted_provider` | `c3e75fd5dc040e119290914803fdfe824dcfde07c9349df5a89a86c4af1c8a42` |
 
 `disclosure_fingerprint` uses the same NUL-separated formula and Python command
 as ASR below, substituting the document adapter contract and descriptor. In Go,
