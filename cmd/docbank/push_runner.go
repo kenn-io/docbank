@@ -8,13 +8,11 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"uuid"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -118,12 +116,10 @@ type pusher struct {
 	claims     map[string]string   // Cursor reference to the file in another form that uses it.
 	cursorScan uint64
 	cursorErr  error
-	runScan    uint64
-	runID      string
 	offline    bool
 	waiting    map[string]struct{}
 	trashed    map[string]struct{}
-	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
+	uploads    daemonconn.PushUploads
 }
 
 func (p *pusher) waitingCount() int {
@@ -351,47 +347,12 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 	if known && cursor.Hash == digest && cursor.Size == file.Info.Size() {
 		return "skipped", nil
 	}
-	mimeType, err := detectMIME(file)
-	if err != nil {
-		return "", err
-	}
-	p.mu.Lock()
-	if file.Scan != p.runScan {
-		p.runScan, p.runID = file.Scan, uuid.NewV4().String()
-	}
-	runID := p.runID
-	p.mu.Unlock()
-	release, err := p.beginUpload(ctx, digest)
-	if err != nil {
-		return "", err
-	}
-	defer release()
 	previousCursor := store.PushSourceAbsent
 	if known {
 		previousCursor = cursor.Token
 	}
-	receipt, err := p.connection.PushUpload(ctx, store.PushSource{
-		Name: p.opts.Folder.Name, Ref: ref,
-		ModifiedAt: file.Info.ModTime().UTC().Format(time.RFC3339Nano),
-	}, store.PushContent{
-		RunID: runID, PreviousCursor: previousCursor,
-		ParentPath: path.Join(p.opts.Folder.Destination, path.Dir(file.Ref)),
-		Name:       path.Base(file.Ref), Hash: digest, Size: file.Info.Size(), MIMEType: mimeType,
-	}, contextReader{ctx: ctx, reader: file.File})
+	receipt, err := p.uploads.Upload(ctx, p.connection, p.opts.Folder, file, ref, digest, previousCursor)
 	if err != nil {
-		if code, ok := daemonconn.ProblemCode(err); ok && (code == "digest_mismatch" || code == "size_mismatch") {
-			// Metadata alone cannot detect an in-place edit that restores mtime.
-			if _, seekErr := file.File.Seek(0, io.SeekStart); seekErr != nil {
-				return "", &ingest.SourceAccessError{Err: fmt.Errorf("rewinding rejected source: %w", seekErr)}
-			}
-			current, hashErr := file.Digest(ctx)
-			if hashErr != nil {
-				return "", hashErr
-			}
-			if current != digest {
-				return "", ingest.ErrSourceChanged
-			}
-		}
 		return "", err
 	}
 	p.mu.Lock()
@@ -401,66 +362,4 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 	p.addForm(ref)
 	p.mu.Unlock()
 	return receipt.Status, nil
-}
-
-// beginUpload holds a bounded content stripe through the metadata receipt.
-// A duplicate must wait for the upload that restores missing physical authority.
-func (p *pusher) beginUpload(ctx context.Context, digest string) (func(), error) {
-	p.mu.Lock()
-	if p.uploads == nil {
-		p.uploads = make(map[string]chan struct{})
-	}
-	slot := p.uploads[digest[:2]]
-	if slot == nil {
-		slot = make(chan struct{}, 1)
-		p.uploads[digest[:2]] = slot
-	}
-	p.mu.Unlock()
-	select {
-	case slot <- struct{}{}:
-		release := func() { <-slot }
-		if err := ctx.Err(); err != nil {
-			release()
-			return nil, err
-		}
-		return release, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
-// detectMIME sniffs the file head and leaves the file positioned at its start.
-func detectMIME(file ingest.FolderFile) (string, error) {
-	if _, err := file.File.Seek(0, io.SeekStart); err != nil {
-		return "", &ingest.SourceAccessError{Err: fmt.Errorf("rewinding source: %w", err)}
-	}
-	head := make([]byte, ingest.MIMESniffBytes(file.Ref))
-	n, err := file.File.Read(head)
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", &ingest.SourceAccessError{Err: fmt.Errorf("reading file type: %w", err)}
-	}
-	if _, err := file.File.Seek(0, io.SeekStart); err != nil {
-		return "", &ingest.SourceAccessError{Err: fmt.Errorf("rewinding source: %w", err)}
-	}
-	return ingest.DetectMIME(file.Ref, head[:n]), nil
-}
-
-type contextReader struct {
-	ctx    context.Context
-	reader io.Reader
-}
-
-func (r contextReader) Read(p []byte) (int, error) {
-	if err := r.ctx.Err(); err != nil {
-		return 0, err
-	}
-	n, err := r.reader.Read(p)
-	if ctxErr := r.ctx.Err(); ctxErr != nil {
-		return n, ctxErr
-	}
-	if err != nil && !errors.Is(err, io.EOF) &&
-		!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		err = &ingest.SourceAccessError{Err: fmt.Errorf("reading source: %w", err)}
-	}
-	return n, err
 }
