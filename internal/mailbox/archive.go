@@ -19,13 +19,14 @@ import (
 
 // ArchiveEntry retains only directory metadata, never a handle to the blob.
 type ArchiveEntry struct {
-	Path        string    `json:"path"`
-	Size        int64     `json:"size"`
-	Modified    time.Time `json:"modified"`
-	Directory   bool      `json:"directory"`
-	Ambiguous   bool      `json:"ambiguous"`
-	Encrypted   bool      `json:"encrypted"`
-	Unsupported bool      `json:"unsupported"`
+	Path            string    `json:"path"`
+	Size            int64     `json:"size"`
+	Modified        time.Time `json:"modified"`
+	ModifiedIsLocal bool      `json:"modified_is_local,omitempty"`
+	Directory       bool      `json:"directory"`
+	Ambiguous       bool      `json:"ambiguous"`
+	Encrypted       bool      `json:"encrypted"`
+	Unsupported     bool      `json:"unsupported"`
 
 	offset, compressed int64
 	method             uint16
@@ -95,7 +96,10 @@ func ListArchive(ctx context.Context, r io.ReaderAt, size int64) ([]ArchiveEntry
 		}
 		entry := ArchiveEntry{
 			Path: archivePath(f.Name), Size: size64, Modified: modified,
-			Directory: f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
+			// archive/zip uses time.UTC for zone-less DOS times and a
+			// distinct location for extended timestamps, even at offset zero.
+			ModifiedIsLocal: f.Modified.Location() == time.UTC,
+			Directory:       f.Mode().IsDir(), Encrypted: f.Flags&1 != 0,
 			Unsupported: !f.Mode().IsRegular() || f.Flags&1 != 0 || (f.Method != zip.Store && f.Method != zip.Deflate),
 			method:      f.Method, crc: f.CRC32,
 		}
