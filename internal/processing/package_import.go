@@ -797,6 +797,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	var gaps []string
 	hasNative := false
+	stager.pdfs = make(map[string]store.ContentWriteReceipt)
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -814,18 +815,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
-			if input.source == nil {
-				staged, absent, stageErr := stager.next(ctx)
-				if stageErr != nil {
-					return store.PackageImportReceipt{}, stageErr
-				}
-				if !absent {
-					input.receipt = &staged
-				}
-			} else {
-				input.receipt = input.source.receipt
+			staged, absent, stageErr := stager.next(ctx)
+			if stageErr != nil {
+				return store.PackageImportReceipt{}, stageErr
 			}
-			if staged := input.receipt; staged == nil {
+			if absent {
 				representation.Status = "missing"
 				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 			} else {
@@ -966,8 +960,6 @@ type packageFileInput struct {
 	ordinal    int
 	ref        *loadfile.FileRef
 	page       *packageImageFile
-	source     *packageFileInput
-	receipt    *store.ContentWriteReceipt
 }
 
 type stagedPackageFile struct {
@@ -989,6 +981,7 @@ type packageStager struct {
 	destination store.Node
 	pending     []*packageFileInput
 	ready       []stagedPackageFile
+	pdfs        map[string]store.ContentWriteReceipt
 }
 
 func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
@@ -1001,22 +994,10 @@ func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages
 			files = append(files, packageFileInput{occurrence: occurrence, ordinal: len(record.Files) + i, ref: &pages[i].File, page: &pages[i]})
 		}
 	}
-	// A production can supply identical native and OPT PDFs under different paths.
-	pdfs := make(map[string]*packageFileInput)
 	for i := range files {
-		input := &files[i]
-		if input.ref.Status != packageStateAvailable {
-			continue
+		if files[i].ref.Status == packageStateAvailable {
+			s.pending = append(s.pending, &files[i])
 		}
-		if input.ref.SHA256 != "" && packageImportDocumentKind(*input.ref) == "pdf" {
-			key := input.ref.SHA256
-			if first, ok := pdfs[key]; ok {
-				input.source = first
-				continue
-			}
-			pdfs[key] = input
-		}
-		s.pending = append(s.pending, input)
 	}
 	return files
 }
@@ -1057,6 +1038,14 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // finds documents for later records. Maintenance can remove uncataloged bytes
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := packageImportDocumentKind(*f.ref) == "pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
 	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
 		return err
@@ -1070,7 +1059,13 @@ func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error
 			return err
 		}
 	}
-	return s.catalog(ctx, f)
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
 }
 
 func (s *packageStager) stage(ctx context.Context) {

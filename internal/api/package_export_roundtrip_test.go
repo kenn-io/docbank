@@ -422,3 +422,51 @@ func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root
 	require.NoError(t, err)
 	return pkg, members
 }
+
+func TestPackageImportPartialChecksEachPDFCopy(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"missing native", "changed page copy"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			root := syntheticPackageRoot(t)
+			volume := filepath.Join(root, "VOL001")
+			native := filepath.Join(volume, "NATIVES", "DOC-A.pdf")
+			page := filepath.Join(volume, "IMAGES", "copy.pdf")
+			pdf, err := os.ReadFile(native)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(page, pdf, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte("DOCID\x14NATIVE\nREC001\x14NATIVES/DOC-A.pdf\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.opt"), []byte("REC001,VOL001,IMAGES/copy.pdf,Y,,,2\nREC002,VOL001,IMAGES/copy.pdf,,,,\n"), 0o600))
+			srv, catalog := newPackageTestServer(t)
+			response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
+				SourceKind: "root", SourceRef: root, Profile: "dat-concordance-v1", Encoding: "utf-8",
+			}))
+			preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
+			require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
+			request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "partial", OperationID: uuid.NewString(), AcceptPartial: true}
+			response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
+			require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+			if scenario == "missing native" {
+				require.NoError(t, os.Remove(native))
+			} else {
+				pdf[len(pdf)-1] ^= 1
+				require.NoError(t, os.WriteFile(page, pdf, 0o600))
+			}
+			worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
+				Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
+			})
+			require.NoError(t, err)
+			_, err = worker.ProcessOnce(t.Context())
+			if scenario == "changed page copy" {
+				require.ErrorIs(t, err, store.ErrPackageConflict)
+				return
+			}
+			require.NoError(t, err)
+			job := decodeRecorded[api.PackageImportJob](t, http.StatusOK, srv.get(t, "/api/v1/packages/imports/"+request.OperationID))
+			pkg, err := catalog.Package(t.Context(), job.PackageID)
+			require.NoError(t, err)
+			require.Equal(t, "partial", pkg.State)
+			require.Equal(t, 1, pkg.MemberCount)
+		})
+	}
+}
