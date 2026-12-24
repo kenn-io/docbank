@@ -115,7 +115,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			if path == absRoot {
 				return walkErr
 			}
-			report.addFailure(path, walkErr)
+			report.addFailure(path, errors.Unwrap(walkErr))
 			return nil
 		}
 		if entry.IsDir() {

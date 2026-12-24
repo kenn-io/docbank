@@ -201,6 +201,7 @@ func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.StorageOperationFailed, finished.State)
 	assert.Contains(t, finished.Error, blocked+": ")
+	assert.Equal(t, 1, strings.Count(finished.Error, blocked), finished.Error)
 	assert.Contains(t, finished.Error, photo+": ")
 }
 
