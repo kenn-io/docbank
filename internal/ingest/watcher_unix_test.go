@@ -197,6 +197,33 @@ func TestWatcherInvalidFileName(t *testing.T) {
 	mustNodeAt(t, ing.Store, "/archive/fixed.md")
 }
 
+func TestWatcherRetriesFileDeniedAtImport(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	blocked := filepath.Join(source, "blocked.md")
+	require.NoError(t, os.WriteFile(blocked, []byte("held"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "later.md"), []byte("later"), 0o600))
+	watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
+		state, err := file.observe(withChange)
+		if file.ref == "blocked.md" {
+			require.NoError(t, err)
+			require.NoError(t, os.Chmod(blocked, 0))
+		}
+		return state, err
+	}
+	require.NoError(t, watcher.scan(t.Context(), root))
+	mustNodeAt(t, ing.Store, "/archive/later.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/blocked.md")
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	watcher.observeFile = nil
+	require.NoError(t, os.Chmod(blocked, 0o600))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	mustNodeAt(t, ing.Store, "/archive/blocked.md")
+}
+
 func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 files")

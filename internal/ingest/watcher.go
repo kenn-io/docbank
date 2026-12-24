@@ -208,7 +208,7 @@ func (source watchSource) open() (*os.File, error) {
 	return f, nil
 }
 
-var errWatchFileDenied = errors.New("cannot read watched file")
+var errWatchFileDenied = errors.New("cannot read file")
 
 func openWatchFile(root *os.Root, ref string) (*os.File, error) {
 	parts := strings.Split(ref, "/")
@@ -1939,7 +1939,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 }
 
 func retryWatchObservation(err error) bool {
-	return errors.Is(err, ErrSourceChanged) || errors.Is(err, ErrRetryLater) || transientWatchObservationError(err)
+	return errors.Is(err, ErrSourceChanged) || errors.Is(err, errWatchFileDenied) || errors.Is(err, ErrRetryLater) || transientWatchObservationError(err)
 }
 
 func (w *Watcher) finishObservation(ctx context.Context, rel string, state watchFileState, observation watchObservation, seen map[string]struct{}, result WatchResult, err error) error {
