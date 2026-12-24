@@ -3185,3 +3185,49 @@ func TestVerifyReportsUnsupportedCoverage(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreCR2PreviewRefresh(t *testing.T) {
+	for _, refreshed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refreshed=%t", refreshed), func(t *testing.T) {
+			ctx := t.Context()
+			root := t.TempDir()
+			// Open without startup maintenance to model a vault from before the refresh.
+			metadata, err := store.OpenForRestore(ctx, filepath.Join(root, "docbank.db"), store.DefaultSQLiteDriver())
+			require.NoError(t, err)
+			fixture := archiveFixtureWithStore(t, root, metadata)
+			if refreshed {
+				require.NoError(t, metadata.RefreshCR2Previews(ctx))
+			}
+			hash, size, err := fixture.blobs.WriteContext(ctx, strings.NewReader("photo bytes"))
+			require.NoError(t, err)
+			node, err := metadata.CreateFile(ctx, metadata.RootID(), "photo.cr2", hash, size, "image/x-canon-cr2")
+			require.NoError(t, err)
+			output, n, err := fixture.blobs.WriteContext(ctx, strings.NewReader("preview bytes"))
+			require.NoError(t, err)
+			recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+			require.NoError(t, err)
+			canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
+				ContractVersion: document.VisualPreviewContractV1, SourceSHA256: hash,
+				Recipe: recipe, State: document.VisualPreviewReady,
+				Output: &document.VisualPreviewOutputV1{BlobSHA256: output, Size: n, MediaType: "image/jpeg", Width: 320, Height: 240},
+			})
+			require.NoError(t, err)
+			preview, err := metadata.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, &store.BlobPhysical{Encoding: "raw", StoredBytes: n})
+			require.NoError(t, err)
+
+			repo := newBackupRepo(t)
+			mustBackup(t, repo, "test", metadata, fixture.blobs, backup.CreateOptions{})
+			target := filepath.Join(t.TempDir(), "restored")
+			mustRestoreBackup(t, repo, "test", backup.RestoreOptions{TargetDir: target})
+			restored := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+			t.Cleanup(func() { require.NoError(t, restored.Close()) })
+			got, err := restored.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, preview.RecipeFingerprint)
+			if !refreshed {
+				require.ErrorIs(t, err, store.ErrNotFound)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, preview.GenerationID, got.GenerationID)
+		})
+	}
+}
