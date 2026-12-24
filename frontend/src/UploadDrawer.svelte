@@ -328,6 +328,8 @@
     if (controller === active) {
       controller = null;
       running = false;
+      // A question about stopping has nothing left to stop.
+      confirmation?.dismiss();
       if (refreshNeeded && !authFailed) {
         try {
           await oncomplete();

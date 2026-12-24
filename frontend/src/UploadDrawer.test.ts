@@ -482,3 +482,44 @@ it("asks before closing stops a running upload, then says what was not uploaded"
     "Upload stopped. 1 file was not uploaded, and 1 could not be confirmed.",
   );
 });
+
+it("drops the question about stopping once the upload finishes", async () => {
+  vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
+  let finish!: (receipt: Awaited<ReturnType<upload.UploadTransport["uploadFile"]>>) => void;
+  const channel: upload.UploadTransport = {
+    uploadFile: vi.fn<upload.UploadTransport["uploadFile"]>(
+      () => new Promise((resolve) => (finish = resolve)),
+    ),
+  };
+  const close = vi.fn();
+
+  render(UploadDrawer, {
+    session: "session",
+    channel,
+    directory: {
+      id: 3,
+      name: "Reports",
+      path: "/Reports",
+      kind: "dir",
+      size: 0,
+      revision: 1,
+      created_at: "",
+      modified_at: "",
+    },
+    onclose: close,
+    oncomplete: vi.fn(),
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.change(screen.getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt")] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
+  await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledOnce());
+  await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+  const question = "Stop uploading 1 remaining file?";
+  await screen.findByRole("dialog", { name: question });
+
+  finish({ status: "added" } as Parameters<typeof finish>[0]);
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: question })).toBeNull());
+  expect(close).not.toHaveBeenCalled();
+});

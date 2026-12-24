@@ -21,7 +21,10 @@
     request?.resolve(confirmed);
     request = undefined;
   }
-  onDestroy(() => answer(false));
+  export function dismiss(): void {
+    answer(false);
+  }
+  onDestroy(dismiss);
 </script>
 
 {#if request}

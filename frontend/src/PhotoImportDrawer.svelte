@@ -630,6 +630,8 @@
       if (failedCause) reportFailure(session, "add", failedCause);
       running = false;
       controller = null;
+      // A question about stopping has nothing left to stop.
+      confirmation?.dismiss();
       if (refreshNeeded) {
         try {
           await oncomplete();
