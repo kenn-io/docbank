@@ -247,56 +247,6 @@ it.each(["", "/archive"])("downloads report CSV and bundles under mount %s", asy
   expect(formats).toEqual(["csv", "bundle"]);
 });
 
-it("binds a record's date choice to the file that holds the date", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
-  const textFile = { node_id: 2, version_id: "v2", sha256: "b".repeat(64) };
-  const candidate = {
-    id: "date-1",
-    document: textFile,
-    role: "document_date",
-    raw: "2026-01-15",
-    source_class: "content",
-    locator: { evidence_sha256: "c".repeat(64), start_byte: 0, end_byte: 10 },
-  };
-  const revisions: unknown[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
-    const path = String(url);
-    if (path.startsWith("/api/v1/collections?") || init?.method === "GET")
-      return json({ items: [], total: 0 });
-    if (path.endsWith("/dates"))
-      return json({
-        members: [{ document, selection: {}, candidates_complete: true, candidates: [candidate] }],
-      });
-    if (path.endsWith("/revisions")) {
-      revisions.push(JSON.parse(String(init?.body)));
-      return json(oldSummary);
-    }
-    return json({ ...oldSummary, state: "needs_review", unresolved_dates: 1 });
-  });
-  openReport("alpha");
-  await fireEvent.click(screen.getByRole("button", { name: "Create report" }));
-  const review = await screen.findByRole("button", { name: "Review dates" });
-  await waitFor(() => expect(review.hasAttribute("disabled")).toBe(false));
-  await fireEvent.click(review);
-  await fireEvent.click(await screen.findByRole("radio", { name: /2026-01-15/ }));
-  await fireEvent.input(screen.getByRole("textbox", { name: "Reason" }), {
-    target: { value: "Checked the source" },
-  });
-  await fireEvent.click(
-    screen.getByRole("button", { name: "Create report with these date choices" }),
-  );
-  await waitFor(() => expect(revisions).toHaveLength(1));
-  expect(revisions[0]).toMatchObject({ choices: [{ document: textFile }] });
-});
-
 it("merges continued date evidence into one document card and retains its choice", async () => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -395,7 +345,7 @@ it.each([false, true])(
     const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
     const candidate = {
       id: "date-1",
-      document,
+      document: { node_id: 2, version_id: "v2", sha256: "b".repeat(64) },
       role: "document_date",
       raw: rendition ? String.raw`01\/02\/2026` : "01/02/2026",
       source_class: "content",
@@ -472,6 +422,7 @@ it.each([false, true])(
     );
     await waitFor(() => expect(revisions).toHaveLength(1));
     expect(revisions[0].choices[0]).toMatchObject({
+      document: candidate.document,
       action: "interpret",
       reviewed_date: "2026-01-02",
       reviewed_timezone: "UTC",
@@ -499,7 +450,10 @@ it.each([false, true])(
       screen.getByRole("button", { name: "Create report with these date choices" }),
     );
     await waitFor(() => expect(revisions).toHaveLength(2));
-    expect(revisions[1].choices[0]).toMatchObject({ action: "select" });
+    expect(revisions[1].choices[0]).toMatchObject({
+      action: "select",
+      document: candidate.document,
+    });
     expect(revisions[1].choices[0]).not.toHaveProperty("reviewed_role");
   },
 );

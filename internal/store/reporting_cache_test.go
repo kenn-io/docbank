@@ -328,11 +328,12 @@ func TestCacheRecordDateChoices(t *testing.T) {
 	cache := NewReportCache(func() time.Time { return now }, budget)
 	defer cache.InvalidateAll()
 	members := []report.Member{testMember(), testMember()}
+	members[0].Identity.VersionID = "20000000-0000-4000-8000-000000000001"
 	members[1].Identity.NodeID = 2
-	members[1].Identity.VersionID = "v2"
+	members[1].Identity.VersionID = "20000000-0000-4000-8000-000000000002"
 	for i := range members {
-		members[i].RecordID = "v1"
-		members[i].FamilyID = "v1"
+		members[i].RecordID = members[0].Identity.VersionID
+		members[i].FamilyID = members[0].Identity.VersionID
 	}
 	fields := []report.RawDateField{}
 	for i, value := range []string{"2024-05-06", "2024-06-07", "2024-07-08"} {
@@ -368,14 +369,17 @@ func TestCacheRecordDateChoices(t *testing.T) {
 			t.Fatalf("page=%+v err=%v", page, err)
 		}
 	}
-}
 
-func TestDateReviewRowsSelectedDocuments(t *testing.T) {
-	t.Parallel()
-	members := []report.Member{testMember(), testMember()}
-	members[1].Identity.VersionID = "v2"
-	members[0].RecordID, members[1].RecordID = "v1", "v1"
-	rows, err := dateReviewRows(report.Frame{Members: members, Request: report.Request{SelectedDocuments: &report.SelectedDocuments{}}})
+	req := testRequest()
+	req.AllDocuments = false
+	req.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{members[0].Identity, members[1].Identity}}
+	selected, err := cache.Create(t.Context(), "owner", svc, req)
 	require.NoError(t, err)
-	require.Equal(t, [][]int{{0}, {1}}, rows)
+	page, err := cache.Dates(t.Context(), "owner", selected.ID, report.DatePageRequest{Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, page.Members, 2)
+	for i, row := range page.Members {
+		require.Equal(t, members[i].Identity, row.Document)
+		require.Len(t, row.Candidates, 2-i)
+	}
 }

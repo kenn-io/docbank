@@ -17,12 +17,17 @@ func TestDateFieldsMapNativeAuthorityFromNamespace(t *testing.T) {
 		{Document: identity, Namespace: "image.exif", SourceField: "DateTimeOriginal", Key: "created", Raw: "2024:01:02 03:04:05", Normalized: "2024-01-02T03:04:05", Precision: "second", GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64)},
 		{Document: identity, Namespace: "custom", SourceField: "created", Key: "created", Raw: "2020-01-01", Normalized: "2020-01-01", Precision: "date", GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64)},
 	}
+	wantRoles := []string{"sent", "created", "created", "captured", "unclassified"}
+	wantClasses := []string{"native", "native", "native", "native", "source_metadata"}
+	for _, key := range []string{"document", "sent", "received", "created"} {
+		fields = append(fields, RawDateField{Document: identity, Namespace: "loadfile", Key: "loadfile.date." + key, SourceField: "Custom column", Raw: "2024-01-02", Normalized: "2024-01-02", Precision: "date", GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64)})
+		wantClasses = append(wantClasses, "source_metadata")
+	}
+	wantRoles = append(wantRoles, "document_date", "sent", "received", "created")
 	got, err := AdaptDateFields(context.Background(), root, fields)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantRoles := []string{"sent", "created", "created", "captured", "unclassified"}
-	wantClasses := []string{"native", "native", "native", "native", "source_metadata"}
 	if len(got) != len(fields) {
 		t.Fatalf("candidate count=%d", len(got))
 	}
@@ -55,14 +60,5 @@ func TestDateFieldsRejectSensitiveUnfilteredEvidence(t *testing.T) {
 	}})
 	if err == nil {
 		t.Fatal("accepted date evidence that had not passed disclosure filtering")
-	}
-}
-
-func TestLoadFileDateRoles(t *testing.T) {
-	for key, want := range map[string]string{"document": "document_date", "sent": "sent", "received": "received", "created": "created"} {
-		role, class := classifyRawDateField(RawDateField{Namespace: "loadfile", Key: "loadfile.date." + key, SourceField: "Custom column"})
-		if role != want || class != "source_metadata" {
-			t.Errorf("%s: got %s/%s", key, role, class)
-		}
 	}
 }

@@ -19,7 +19,7 @@ type termPackageRecord struct {
 	captured            []int
 }
 
-// Prefer a captured native, then the main file, then the first captured file in node order.
+// Prefer the first captured native, then the main file, then the first captured file in node order.
 // A relative outside the report needs only a stable current identity.
 func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) ([]termPackageRecord, error) {
 	ids := make([]string, len(frame.Members))
@@ -103,7 +103,8 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 			record.representative = id
 		}
 		if i, ok := indexes[id.VersionID]; ok {
-			if len(record.captured) == 0 || role == "native" || (id.VersionID == record.member.ContentVersionID && !record.hasNative) {
+			main := id.VersionID == record.member.ContentVersionID
+			if len(record.captured) == 0 || role == "native" && (main || !record.hasNative) || main && !record.hasNative {
 				record.representative = id
 				record.representativeIndex = i
 			}
@@ -122,11 +123,11 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 	return records, rows.Err()
 }
 
-func (r termPackageRecord) bindMembers(frame *report.Frame) {
-	for _, i := range r.captured {
+func (record termPackageRecord) bindMembers(frame *report.Frame) {
+	for _, i := range record.captured {
 		member := &frame.Members[i]
-		member.RecordID = r.representative.VersionID
-		member.RequiredText = member.RequiredText || !r.hasNonPage
+		member.RecordID = record.representative.VersionID
+		member.RequiredText = member.RequiredText || !record.hasNonPage
 	}
 }
 

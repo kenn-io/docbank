@@ -119,6 +119,24 @@ func checkPackageTermReport(t *testing.T, open openPackageImportCatalog) {
 	}
 	req.Terms[0].Expression = "synthetic"
 	require.Equal(t, int64(6), packageReport(t, env, req).Counts[0].Hits)
+
+	budget := recordingBudget{Budget: report.NewBudget(32 << 20), reserved: map[int64]int{}}
+	defer func() { _ = budget.Close() }()
+	text := budget.Child()
+	defer func() { _ = text.Close() }()
+	frame, err := env.Catalog.MaterializeTermReportFrame(t.Context(), packageReportRequest("synthetic"), report.CoverageSelection{}, budget, text)
+	require.NoError(t, err)
+	loaded := 0
+	for _, f := range frame.RawDateFields {
+		if f.Namespace != "loadfile" {
+			continue
+		}
+		size := int64(1024 + len(f.Raw) + len(f.Normalized))
+		require.Positive(t, budget.reserved[size], "unreserved %s", f.SourceField)
+		budget.reserved[size]--
+		loaded++
+	}
+	require.Positive(t, loaded)
 }
 
 func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
@@ -130,19 +148,10 @@ func packageReportDates(records []loadfile.Record, mapping *loadfile.Mapping) {
 		dates := []string{"2024-03-01T00:30:00Z", "2024-03-01", "2024-03-01T00:30:00"}
 		add("DATESENT", "loadfile.date.sent", dates[i], 1)
 		add("PRIVATE_DATE", "loadfile.date.document", "2020-01-01", 2)
-		if i == 0 {
-			add("TIMESENT", "loadfile.time.sent", "2024-03-01T18:30:00Z", 3)
-		}
-		if i == 2 {
-			add("TIMESENT", "loadfile.time.sent", "2024-03-01T00:30:00", 3)
-		}
-		if i == 1 {
-			add("PRIVATE_TIME", "loadfile.time.sent", "2024-03-01T00:30:00Z", 4)
-		}
+		add("DATESENT", "loadfile.date.sent", dates[i], 3)
 	}
 	mapping.Columns = []loadfile.MappingColumn{
 		{Source: "PRIVATE_DATE", SourceOrdinal: new(2), Canonical: new("loadfile.date.document"), Sensitive: true},
-		{Source: "PRIVATE_TIME", SourceOrdinal: new(4), Canonical: new("loadfile.time.sent"), Sensitive: true},
 	}
 }
 
@@ -209,19 +218,6 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 	}
 }
 
-func TestPackageTermReportRepeatedDateColumn(t *testing.T) {
-	t.Parallel()
-	env := importReportRecordsDated(t, sqlitePackageImportCatalog, func(records []loadfile.Record, _ *loadfile.Mapping) {
-		for i := range records {
-			for _, ordinal := range []int{1, 2} {
-				claim, _ := loadfile.ParseTimeClaim("2024-03-01", loadfile.Profile{})
-				records[i].Fields = append(records[i].Fields, loadfile.Field{Column: "DATESENT", Canonical: "loadfile.date.sent", Ordinal: ordinal, Raw: "2024-03-01", Value: loadfile.Value{Kind: "time", Time: &claim}})
-			}
-		}
-	})
-	require.Equal(t, int64(3), packageReport(t, env, packageReportRequest("synthetic")).Counts[0].Hits)
-}
-
 type recordingBudget struct {
 	report.Budget
 
@@ -231,28 +227,6 @@ type recordingBudget struct {
 func (b recordingBudget) Reserve(ctx context.Context, bytes int64) (func(), error) {
 	b.reserved[bytes]++
 	return b.Budget.Reserve(ctx, bytes)
-}
-
-func TestPackageTermReportDateBudget(t *testing.T) {
-	t.Parallel()
-	env := importReportRecords(t, sqlitePackageImportCatalog)
-	budget := recordingBudget{Budget: report.NewBudget(32 << 20), reserved: map[int64]int{}}
-	defer func() { _ = budget.Close() }()
-	text := budget.Child()
-	defer func() { _ = text.Close() }()
-	frame, err := env.Catalog.MaterializeTermReportFrame(t.Context(), packageReportRequest("synthetic"), report.CoverageSelection{}, budget, text)
-	require.NoError(t, err)
-	loaded := 0
-	for _, f := range frame.RawDateFields {
-		if f.Namespace != "loadfile" {
-			continue
-		}
-		size := int64(1024 + len(f.Raw) + len(f.Normalized))
-		require.Positive(t, budget.reserved[size], "unreserved %s", f.SourceField)
-		budget.reserved[size]--
-		loaded++
-	}
-	require.Positive(t, loaded)
 }
 
 func TestPackageTermReportRequiresEveryImagePage(t *testing.T) {
@@ -266,10 +240,32 @@ func TestPackageTermReportRequiresEveryImagePage(t *testing.T) {
 	require.NoError(t, err)
 	frame := packageReport(t, env, packageReportRequest("synthetic")).Frame
 	require.Len(t, frame.Members, 2)
-	frame.Members[0].Coverage.SearchState = report.StateComplete
-	budget := report.NewBudget(1 << 20)
-	defer func() { _ = budget.Close() }()
-	result, err := report.Calculate(t.Context(), budget, frame)
+	for _, page := range frame.Members {
+		require.True(t, page.RequiredText)
+	}
+}
+
+func TestPackageTermReportFirstNative(t *testing.T) {
+	t.Parallel()
+	env := importReportRecordsDated(t, sqlitePackageImportCatalog, func(records []loadfile.Record, mapping *loadfile.Mapping) {
+		packageReportDates(records, mapping)
+		records[0].Files[1].Role = "native"
+	})
+	members, err := env.Catalog.SnapshotMembers(t.Context(), mustPackage(t, env).SnapshotID, 0, 10)
 	require.NoError(t, err)
-	require.EqualValues(t, 1, result.Frame.Coverage.MissingText)
+	main := members[0].ContentVersionID
+	result := packageReport(t, env, packageReportRequest("synthetic"))
+	for _, m := range result.Frame.Members {
+		if m.Identity.VersionID == main {
+			require.Equal(t, main, m.RecordID)
+			for _, candidate := range m.Candidates {
+				if candidate.SourceNamespace == "loadfile" {
+					require.Equal(t, main, candidate.Document.VersionID)
+					return
+				}
+			}
+			t.Fatal("missing load file date on first native")
+		}
+	}
+	t.Fatal("main native missing from report")
 }

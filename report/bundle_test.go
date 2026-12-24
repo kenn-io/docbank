@@ -14,23 +14,37 @@ import (
 )
 
 func TestBundleRoundTripRecomputesSevenDocumentOracle(t *testing.T) {
-	budget := NewBudget(4 << 20)
-	defer func() { _ = budget.Close() }()
-	result, err := Calculate(context.Background(), budget, oracleFrame())
-	if err != nil {
-		t.Fatal(err)
-	}
-	packet, err := BuildBundle(context.Background(), budget, result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	verification, err := VerifyBundle(context.Background(), budget, bytes.NewReader(packet), int64(len(packet)))
-	if err != nil || !verification.InternallyConsistent || verification.SourceVerified {
-		t.Fatalf("verification=%+v err=%v", verification, err)
-	}
-	again, err := BuildBundle(context.Background(), budget, result)
-	if err != nil || !bytes.Equal(packet, again) {
-		t.Fatalf("same frozen result produced different bytes: err=%v", err)
+	record := oracleFrame()
+	record.Members = record.Members[:3]
+	record.Members[0].RecordID = "v1"
+	record.Members[1].RecordID = "v1"
+	record.Relations = record.Relations[1:2]
+	record.Relations[0].Parent = record.Members[0].Identity
+	for _, tc := range []struct {
+		frame          Frame
+		hitsPlusFamily int64
+	}{{oracleFrame(), 6}, {record, 2}} {
+		budget := NewBudget(4 << 20)
+		defer func() { _ = budget.Close() }()
+		result, err := Calculate(t.Context(), budget, tc.frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Counts[0].HitsPlusFamily != tc.hitsPlusFamily {
+			t.Fatalf("counts=%+v", result.Counts)
+		}
+		packet, err := BuildBundle(context.Background(), budget, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		verification, err := VerifyBundle(context.Background(), budget, bytes.NewReader(packet), int64(len(packet)))
+		if err != nil || !verification.InternallyConsistent || verification.SourceVerified {
+			t.Fatalf("verification=%+v err=%v", verification, err)
+		}
+		again, err := BuildBundle(context.Background(), budget, result)
+		if err != nil || !bytes.Equal(packet, again) {
+			t.Fatalf("same frozen result produced different bytes: err=%v", err)
+		}
 	}
 }
 
@@ -357,26 +371,5 @@ func TestVerifyBundleSelectedMembership(t *testing.T) {
 				t.Fatalf("unequal selection accepted: verify=%v extract=%v", verifyErr, extractErr)
 			}
 		})
-	}
-}
-
-func TestBundleAttachmentOnOtherRecordFile(t *testing.T) {
-	frame := oracleFrame()
-	frame.Members = frame.Members[:3]
-	frame.Members[0].RecordID = "v1"
-	frame.Members[1].RecordID = "v1"
-	frame.Relations = frame.Relations[1:2]
-	budget := NewBudget(4 << 20)
-	defer func() { _ = budget.Close() }()
-	result, err := Calculate(t.Context(), budget, frame)
-	if err != nil || result.Counts[0].HitsPlusFamily != 2 {
-		t.Fatalf("counts=%+v err=%v", result.Counts, err)
-	}
-	packet, err := BuildBundle(t.Context(), budget, result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet))); err != nil {
-		t.Fatal(err)
 	}
 }
