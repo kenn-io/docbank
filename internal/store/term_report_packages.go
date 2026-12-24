@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"fmt"
+	"slices"
 
 	"go.kenn.io/docbank/report"
 )
@@ -116,7 +117,9 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 			if role == "supplied_text" && authority != "supplied" {
 				frame.Members[i].RequiredText = true
 			}
-			record.captured = append(record.captured, i)
+			if !slices.Contains(record.captured, i) {
+				record.captured = append(record.captured, i)
+			}
 		}
 	}
 	for _, r := range records {

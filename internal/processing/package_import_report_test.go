@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"os"
 	"strings"
 	"testing"
 	_ "time/tzdata"
@@ -244,6 +245,38 @@ func TestPackageTermReportRequiresEveryImagePage(t *testing.T) {
 	for _, page := range frame.Members {
 		require.True(t, page.RequiredText)
 	}
+}
+
+func TestPackageTermReportSharedPDF(t *testing.T) {
+	t.Parallel()
+	pdf, err := os.ReadFile("../../document/testdata/scanassessment/blank.pdf")
+	require.NoError(t, err)
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, false, 0, false, "A.pdf", pdf, func(records []loadfile.Record, mapping *loadfile.Mapping) {
+		packageReportDates(records, mapping)
+		produced := records[0].Files[0]
+		produced.Role = "produced_pdf"
+		records[0].Files = append(records[0].Files, produced)
+	})
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "complete", mustPackage(t, env).State)
+	dirs, err := env.Catalog.Children(t.Context(), env.Catalog.RootID())
+	require.NoError(t, err)
+	files, err := env.Catalog.Children(t.Context(), dirs[0].ID)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	n := files[0]
+	t.Run("grouped", func(t *testing.T) {
+		packageReport(t, env, packageReportRequest("synthetic"))
+	})
+	t.Run("selected", func(t *testing.T) {
+		req := packageReportRequest("synthetic")
+		req.AllDocuments = false
+		req.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash}}}
+		packageReport(t, env, req)
+	})
 }
 
 func TestPackageTermReportFirstNative(t *testing.T) {
