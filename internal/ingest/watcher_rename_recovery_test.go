@@ -375,6 +375,7 @@ func TestWatchRenameCollisionWithRollbackFailure(t *testing.T) {
 	b := filepath.Join(source, "b.md")
 	require.NoError(t, os.Remove(b))
 	require.NoError(t, watcher.scan(t.Context(), root))
+	requireRenameEvidence(t, filepath.Join(source, "a.md"))
 	require.NoError(t, os.Rename(filepath.Join(source, "a.md"), b))
 
 	rollback := errors.New("rollback failed")
