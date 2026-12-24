@@ -50,9 +50,9 @@ the whole file.
 - In the web app, Docbank asks when you select **Import messages**. Select
   **Import again** to add another copy, or **Cancel** to add nothing.
 
-If an import stopped at the segment limit, finish it with `mailbox continue
-<id>`, or **Continue import** in the web app, instead of importing the file
-again.
+If a `partial` import stopped before the end of the file, for example at the
+segment limit, finish it with `mailbox continue <id>`, or **Continue import** in
+the web app, instead of importing the file again.
 
 Docbank does not check queued, running, failed, or canceled imports. It starts a
 new import of that file without stopping or asking, and any messages the earlier
