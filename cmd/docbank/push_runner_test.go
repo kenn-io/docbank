@@ -1105,31 +1105,44 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 }
 
 func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
-	for _, replacement := range []string{"missing", "directory"} {
+	for _, replacement := range []string{"missing", "directory", "parent replaced by file"} {
 		t.Run(replacement, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				f := newFixture(t)
 				dir := t.TempDir()
-				file := filepath.Join(dir, "gone.txt")
+				parent := filepath.Join(dir, "sub")
+				require.NoError(t, os.Mkdir(parent, 0700))
+				file := filepath.Join(parent, "gone.txt")
 				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
 				opts := options(dir)
 				opts.Watch = true
 				f.unavailable.Store(http.StatusServiceUnavailable)
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
+				var report pushReport
 				done := make(chan error, 1)
-				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				go func() {
+					var err error
+					report, err = executePush(ctx, f.connection, opts)
+					done <- err
+				}()
 				time.Sleep(40 * time.Second)
 				require.EqualValues(t, 1, f.uploads.Load())
 				require.NoError(t, os.Remove(file))
 				if replacement == "directory" {
 					require.NoError(t, os.Mkdir(file, 0700))
+				} else if replacement == "parent replaced by file" {
+					require.NoError(t, os.Remove(parent))
+					require.NoError(t, os.WriteFile(parent, []byte("replacement"), 0600))
 				}
 				cancel()
 				err := <-done
 				require.ErrorIs(t, err, context.Canceled)
-				require.NotErrorIs(t, err, errPushFilesFailed)
+				require.Zero(t, report.Waiting)
+				if replacement != "parent replaced by file" {
+					require.NotErrorIs(t, err, errPushFilesFailed)
+				}
 			})
 		})
 	}
@@ -1176,6 +1189,36 @@ func TestPushWatchCountsInterruptedUpload(t *testing.T) {
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, errPushFilesFailed)
 		assert.Equal(t, 1, report.Waiting)
+	})
+}
+
+func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		_, err := executePush(t.Context(), f.connection, opts)
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/file.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		opts.Watch = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opts.Failure = func(string, error) error {
+			stall := func(int64) {
+				f.stallListings.Store(1)
+				cancel()
+			}
+			f.onListing.Store(&stall)
+			return nil
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, errPushFilesFailed)
+		assert.Equal(t, pushReport{Failed: 1}, report)
 	})
 }
 
