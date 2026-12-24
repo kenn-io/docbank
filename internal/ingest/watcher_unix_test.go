@@ -170,7 +170,7 @@ func TestWatcherRetriesUnreadableFile(t *testing.T) {
 		job := s.Snapshot()[0]
 		require.Equal(t, jobs.StatusRunning, job.Status)
 		require.Contains(t, job.Error, "unreadable.txt")
-		require.Contains(t, job.ErrorSummary, "read access")
+		require.Equal(t, watchBlockedFilesSummary, job.ErrorSummary)
 		mustNodeAt(t, ing.Store, "/archive/z.txt")
 		require.NoError(t, os.Chmod(blocked, 0o600))
 		time.Sleep(time.Second)
@@ -247,7 +247,7 @@ func TestWatcherFileAccessLostAfterObservation(t *testing.T) {
 		job := s.Snapshot()[0]
 		require.Equal(t, jobs.StatusRunning, job.Status)
 		require.Contains(t, job.Error, "second.txt")
-		require.Contains(t, job.ErrorSummary, "read access")
+		require.Equal(t, watchBlockedFilesSummary, job.ErrorSummary)
 		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
 	})
 }

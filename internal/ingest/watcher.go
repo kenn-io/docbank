@@ -1409,11 +1409,12 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 
 var errWatchBlocked = errors.New("other files are still imported, but renames and deletions wait until this is fixed")
 
-func (inventory *watchInventory) blockFile(rel, problem, fix, summary string) {
+const watchBlockedFilesSummary = "Docbank can't read one or more files. Other files are still imported. Give Docbank read access, or rename files or folders whose names it can't read, and it will retry automatically. Run docbank watch list to see them; a long list is cut off."
+
+func (inventory *watchInventory) blockFile(rel, problem, fix string) {
 	inventory.complete = false
 	err := fmt.Errorf("%s %q: %w. %s", problem, rel, errWatchBlocked, fix)
-	summary += " Other files are still imported. " + fix + " To see which files, run docbank watch list."
-	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, summary))
+	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, watchBlockedFilesSummary))
 }
 
 // blockWatchPath skips a known path whose structure changed and defers
@@ -1683,8 +1684,7 @@ func (w *Watcher) scanDirectory(
 		if err := validateSourcePath(rel); err != nil {
 			if inventory != nil {
 				inventory.blockFile(rel, "can't read the file name",
-					"Rename the file or folder, and Docbank will retry automatically.",
-					"Docbank can't read the names of one or more files.")
+					"Rename the file or folder, and Docbank will retry automatically.")
 				continue
 			}
 			if w.reject != nil {
@@ -1714,8 +1714,7 @@ func (w *Watcher) scanDirectory(
 		state, err := observe(w.process == nil || !w.immediate)
 		if inventory != nil && errors.Is(err, errWatchFileDenied) {
 			inventory.blockFile(rel, "can't open the file",
-				"Give Docbank read access, and it will retry automatically.",
-				"Docbank can't open one or more files.")
+				"Give Docbank read access, and it will retry automatically.")
 			continue
 		}
 		if err != nil {

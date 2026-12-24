@@ -122,8 +122,10 @@ Run these steps from `deploy/compose`:
 
    If the inbox was unreadable when Docbank started, grant access and run
    `docker compose restart docbank` so the watch resumes. Do the same after you
-   fix a later permission error on a folder. If Docbank can't read a single file,
-   the watch keeps running and imports the file once you grant access.
+   fix a later permission error on a folder. If Docbank isn't allowed to read a
+   file, or the name of a file or folder isn't valid UTF-8, the watch keeps
+   running. Grant access or rename it, and a later scan imports it without a
+   restart.
 
 Compose mounts the inbox read-only, so Docbank cannot change the original files.
 Each nested mount needs its own watch. See
