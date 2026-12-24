@@ -7,9 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-	"time"
 	"uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -19,40 +17,9 @@ import (
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
-
-func visionProcessingConfig(t *testing.T, endpoint, task string) config.Config {
-	t.Helper()
-	descriptor, err := vision.Descriptor(task, "synthetic-vision", document.RenditionTrustOperatorNetwork)
-	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.CredentialBindings["vision"] = config.CredentialBindingConfig{EnvironmentVariable: "DOCBANK_TEST_VISION_KEY"}
-	cfg.RenditionProfiles["vision"] = config.RenditionProfileConfig{
-		AdapterContract: vision.AdapterContract, Model: "synthetic-vision",
-		AuthorizationFingerprint: strings.Repeat("1", 64), CredentialBinding: "credential:vision",
-		DeploymentFingerprint: strings.Repeat("2", 64), DescriptorID: descriptor.ID, DescriptorFingerprint: descriptor.Fingerprint,
-		DisclosureFingerprint: vision.DisclosureFingerprint(descriptor, endpoint, strings.Repeat("2", 64)),
-		MaxDocumentBytes:      1 << 20, MaxResponseBytes: 1 << 20, MaxUnits: 100,
-		RequestedArtifacts: []string{string(document.EvidenceArtifactStructured)},
-		TrustBoundary:      string(document.RenditionTrustOperatorNetwork), UploadOptionsFingerprint: strings.Repeat("4", 64),
-		Runtime: &config.RenditionRuntimeConfig{
-			Endpoint: endpoint, RequestTimeout: config.Duration(10 * time.Second),
-			AllowedCIDRs: []string{"127.0.0.0/8"}, ProxyMode: "disabled",
-			ConnectTimeout: config.Duration(time.Second), KeepAlive: config.Duration(time.Second), TLSHandshakeTimeout: config.Duration(time.Second),
-		},
-	}
-	cfg.RetrievalProfiles["lexical"] = config.RetrievalProfileConfig{LexicalLimit: 20, VectorLimit: 20}
-	cfg.ProcessingProfiles["vision"] = config.ProcessingProfileConfig{
-		Rendition: "vision", Retrieval: "lexical", AttachmentPolicyFingerprint: strings.Repeat("5", 64),
-		CompletenessFingerprint: strings.Repeat("6", 64), ConsentFingerprint: strings.Repeat("7", 64),
-		LexicalSegmenterFingerprint: strings.Repeat("8", 64), MaxDocumentChars: 100_000, MaxSegmentRunes: 2000, MaxUnitRunes: 100_000,
-		NormalizerFingerprint: strings.Repeat("9", 64), SanitizerFingerprint: strings.Repeat("a", 64), TrustBoundary: "vault-primary",
-	}
-	require.NoError(t, cfg.Validate())
-	return cfg
-}
 
 func TestDaemonDescribesAPhotoWithAConfiguredVisionProfile(t *testing.T) {
 	daemon, _, asset := startVisionDaemonWithPhoto(t, vision.ProviderID, `{"caption":"A white panorama.","tags":["panorama"],"visible_text":""}`)
@@ -91,11 +58,11 @@ func startVisionDaemonWithPhoto(t *testing.T, task, reply string) (*daemonconn.C
 		_, _ = w.Write(mediatest.VisionCompletion(answer))
 	}))
 	t.Cleanup(provider.Close)
-	cfg := visionProcessingConfig(t, provider.URL, task)
+	cfg := modelruntimetest.VisionProcessingConfig(t, provider.URL, task)
 	cfg.Server.APIKey = "synthetic-vision-daemon-key"
 	t.Setenv("DOCBANK_TEST_VISION_KEY", "synthetic-vision-key")
 	root := t.TempDir()
-	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_HOME", root)
 	startServe(t)
 	runtime := waitForDaemon(t, root)

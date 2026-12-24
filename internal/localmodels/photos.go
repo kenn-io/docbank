@@ -1,4 +1,4 @@
-package main
+package localmodels
 
 import (
 	"context"
@@ -12,25 +12,28 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/consolewindow"
 	"go.kenn.io/kit/embedlocal"
 )
 
-func localPhotoProfile() (processing.ProfileConfig, error) {
+func PhotoProfile() (processing.ProfileConfig, error) {
 	profile, descriptor, err := config.LocalPhotos()
 	if err != nil {
 		return processing.ProfileConfig{}, err
 	}
-	provider, err := document.NewLocalPhotoProvider(descriptor, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, embedlocal.TextModel, nil) })
+	provider, err := document.NewLocalPhotoProvider(descriptor, func(ctx context.Context) (string, error) {
+		return modelruntime.LocalEmbeddingOrigin(ctx, embedlocal.TextModel, nil)
+	})
 	if err != nil {
 		return processing.ProfileConfig{}, err
 	}
 	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{profile.Embeddings[0].Name: provider}, EmbeddingSimilarityFloors: map[string]float64{profile.Embeddings[0].Name: config.LocalPhotosMinSimilarity}}, nil
 }
 
-func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
+func HasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			provider := profile.EmbeddingProviders[binding.Name]
@@ -42,7 +45,7 @@ func hasImageQueryBinding(profiles map[string]processing.ProfileConfig) bool {
 	return false
 }
 
-func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, *time.Time, error) {
+func HasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (bool, *time.Time, error) {
 	var latest *time.Time
 	consented := false
 	for _, profile := range profiles {
@@ -75,27 +78,27 @@ func hasConsentedTextQuery(ctx context.Context, catalog *store.Store, profiles m
 	return consented, latest, nil
 }
 
-var installPhotoRuntime = embedlocal.Install
-var resolvePhotoRuntimeModel = resolvePhotoModel
+var InstallPhotoRuntime = embedlocal.Install
+var ResolvePhotoRuntimeModel = resolvePhotoModel
 
-func (p *photoSetup) startModels(ctx context.Context, _ bool, _ string) error {
+func (p *PhotoSetup) StartModels(ctx context.Context, _ bool, _ string) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
 		return fmt.Errorf("find embeddings directory: %w", err)
 	}
-	installation, err := installPhotoRuntime(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { p.setState("models_downloading"); return true, nil }})
+	installation, err := InstallPhotoRuntime(ctx, embedlocal.InstallOptions{DataDir: dir, Model: embedlocal.TextModel, Confirm: func(context.Context, int64) (bool, error) { p.setState("models_downloading"); return true, nil }})
 	if err != nil {
 		return fmt.Errorf("install photo model runtime: %w", err)
 	}
 	p.setState("models_starting")
 	return resolveAndStartPhotos(ctx, installation, func(ctx context.Context, installation embedlocal.Installation) (string, error) {
-		return p.resolveModel(ctx, installation, resolvePhotoRuntimeModel)
+		return p.resolveModel(ctx, installation, ResolvePhotoRuntimeModel)
 	}, func(ctx context.Context) error {
-		return startWithRestart(ctx, localEmbeddingOrigin, stopOldEmbeddingServer, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
+		return StartWithRestart(ctx, modelruntime.LocalEmbeddingOrigin, StopOldEmbeddingServer, embedlocal.TextModel, func(context.Context, int64) (bool, error) { return true, nil })
 	})
 }
 
-func (p *photoSetup) resolveModel(ctx context.Context, installation embedlocal.Installation, resolve func(context.Context, embedlocal.Installation, bool) (string, error)) (string, error) {
+func (p *PhotoSetup) resolveModel(ctx context.Context, installation embedlocal.Installation, resolve func(context.Context, embedlocal.Installation, bool) (string, error)) (string, error) {
 	id, err := resolve(ctx, installation, true)
 	if err == nil || ctx.Err() != nil {
 		return id, err
@@ -136,23 +139,23 @@ func resolveAndStartPhotos(ctx context.Context, installation embedlocal.Installa
 	return start(ctx)
 }
 
-type photoSetup struct {
+type PhotoSetup struct {
 	mu             sync.Mutex
 	running, ready bool
 	state          string
-	eligible       func(context.Context) (bool, error)
-	active         func(context.Context) (bool, error)
-	initialize     func(context.Context) (bool, error)
-	jobs           *jobs.Supervisor
+	Eligible       func(context.Context) (bool, error)
+	Active         func(context.Context) (bool, error)
+	Initialize     func(context.Context) (bool, error)
+	Jobs           *jobs.Supervisor
 }
 
-func (p *photoSetup) setState(state string) {
+func (p *PhotoSetup) setState(state string) {
 	p.mu.Lock()
 	p.state = state
 	p.mu.Unlock()
 }
 
-func (p *photoSetup) status() string {
+func (p *PhotoSetup) Status() string {
 	if p == nil {
 		return ""
 	}
@@ -161,15 +164,15 @@ func (p *photoSetup) status() string {
 	return p.state
 }
 
-func (p *photoSetup) start(ctx context.Context) string {
-	eligible, err := p.eligible(ctx)
+func (p *PhotoSetup) Start(ctx context.Context) string {
+	eligible, err := p.Eligible(ctx)
 	if err != nil {
 		return "provider_unavailable"
 	}
 	if !eligible {
 		return "consent_required"
 	}
-	active, err := p.active(ctx)
+	active, err := p.Active(ctx)
 	if err != nil {
 		return "provider_unavailable"
 	}
@@ -191,8 +194,8 @@ func (p *photoSetup) start(ctx context.Context) string {
 	}
 	p.running = true
 	p.state = "models_starting"
-	err = p.jobs.StartTransient("setup:local-photos", func(ctx context.Context) error {
-		active, err := p.initialize(ctx)
+	err = p.Jobs.StartTransient("setup:local-photos", func(ctx context.Context) error {
+		active, err := p.Initialize(ctx)
 		p.mu.Lock()
 		p.running = false
 		p.ready = active && err == nil
@@ -202,7 +205,7 @@ func (p *photoSetup) start(ctx context.Context) string {
 		}
 		p.mu.Unlock()
 		if active && err == nil {
-			p.jobs.Wake()
+			p.Jobs.Wake()
 		}
 		return err
 	})

@@ -126,7 +126,7 @@ linters:
           # Packages above the limit of 30,000 lines. Lower a ceiling when a package shrinks; do not raise it.
           packagesize:
             ceilings:
-              - go.kenn.io/docbank/cmd/docbank=63000
+              - go.kenn.io/docbank/cmd/docbank=60000
               - go.kenn.io/docbank/internal/api=47000
               - go.kenn.io/docbank/internal/api_test=37000
               - go.kenn.io/docbank/internal/mcp=32000
@@ -255,6 +255,11 @@ linters:
       - linters: [gosec]
         path: _test\.go
         text: "G204|G704|G306|G301|G302|G101|G117|G703|G122|G403|G115"
+
+      # G101: this package holds synthetic processing profiles for tests.
+      - linters: [gosec]
+        path: internal/modelruntimetest/
+        text: "G101"
 
       # gosec's taint rules (G7xx) fire nondeterministically between runs, so
       # an inline //nolint fails nolintlint whenever the taint pass stays

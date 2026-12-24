@@ -1,4 +1,4 @@
-package main
+package modelruntime_test
 
 import (
 	json "encoding/json/v2"
@@ -12,10 +12,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestEmbeddingGemma2TextRuntime(t *testing.T) {
@@ -43,9 +44,9 @@ func TestEmbeddingGemma2TextRuntime(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	cfg, descriptor := embeddingGemma2Config(t, server.URL, variable)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 	require.NoError(t, err)
-	provider := bundle.providers["semantic"]
+	provider := bundle.Providers["semantic"]
 	assert.Equal(t, 768, descriptor.Dimension)
 	assert.Equal(t, document.VectorNormalizationUnitLength, descriptor.Normalization)
 	assert.Equal(t, []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}, descriptor.InputKinds)
@@ -113,7 +114,7 @@ func TestEmbeddingGemma2TextRuntime(t *testing.T) {
 			p.Runtime, p.Embedder = new(*p.Runtime), new(*p.Embedder)
 			mutate(&p)
 			changed.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": p}
-			_, err := configureEmbeddingRuntimeBundle(changed)
+			_, err := modelruntime.ConfigureEmbeddingRuntimeBundle(changed)
 			require.ErrorContains(t, err, "descriptor differs from portable binding")
 		})
 	}
@@ -127,7 +128,7 @@ func embeddingGemma2Config(t *testing.T, endpoint, variable string) (config.Conf
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), fragment, 0o600))
 	loaded, err := config.Load(root)
 	require.NoError(t, err)
-	cfg, _ := syntheticLoopbackOpenAIConfig(t, endpoint, variable)
+	cfg, _ := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, endpoint, variable)
 	p := cfg.EmbeddingProfiles["semantic"]
 	recipe := loaded.EmbeddingProfiles["semantic"]
 	p.Embedder, p.ModelInput, p.Normalization, p.CompatibilityID = recipe.Embedder, recipe.ModelInput, recipe.Normalization, recipe.CompatibilityID
@@ -140,12 +141,12 @@ func embeddingGemma2Config(t *testing.T, endpoint, variable string) (config.Conf
 	require.NoError(t, err)
 	contract, err := cfg.EmbeddingModelInput("semantic")
 	require.NoError(t, err)
-	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(openaicompat.Profile{
+	descriptor, _, err := modelruntime.FinalizeOpenAIEmbeddingDescriptor(openaicompat.Profile{
 		Origin: p.Runtime.Endpoint, Descriptor: config.EmbeddingDescriptor(p, contract), ModelInput: contract,
 		SecretBinding: p.CredentialBinding, DeploymentEpoch: p.Runtime.DeploymentEpoch,
 		RequestTimeout: p.Runtime.RequestTimeout.Std(), MaxBatchItems: p.MaxBatchItems,
 		MaxInputBytes: p.MaxInputBytes, MaxRequestBytes: p.Runtime.MaxRequestBytes,
-		MaxResponseBytes: p.MaxResponseBytes, EgressPolicy: providerEgressPolicy(p.Runtime.ProviderEgressConfig),
+		MaxResponseBytes: p.MaxResponseBytes, EgressPolicy: modelruntime.ProviderEgressPolicy(p.Runtime.ProviderEgressConfig),
 	})
 	require.NoError(t, err)
 	p.DescriptorFingerprint = descriptor.Fingerprint
@@ -168,6 +169,11 @@ func embeddingGemma2Response(t *testing.T, model string, values []float32) strin
 	return string(body)
 }
 
+func TestEmbeddingGemma2PreservesLegacyDescriptor(t *testing.T) {
+	_, descriptor := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, "http://127.0.0.1:11434", "DOCBANK_TEST_EMBEDDING_KEY")
+	assert.Equal(t, "a5676ecd219bb976928cab5c1556f1fd2e2fd4b5604cfa8a8c79953ae92a0500", descriptor.Fingerprint)
+}
+
 func TestEmbeddingGemma2UnsupportedKitSettingsAreRejected(t *testing.T) {
 	for _, key := range []string{"document_prefix", "document_suffix", "query_prefix", "query_suffix", "request_dimensions"} {
 		t.Run(key, func(t *testing.T) {
@@ -183,11 +189,6 @@ func TestEmbeddingGemma2UnsupportedKitSettingsAreRejected(t *testing.T) {
 			require.ErrorContains(t, err, key)
 		})
 	}
-}
-
-func TestEmbeddingGemma2PreservesLegacyDescriptor(t *testing.T) {
-	_, descriptor := syntheticLoopbackOpenAIConfig(t, "http://127.0.0.1:11434", "DOCBANK_TEST_EMBEDDING_KEY")
-	assert.Equal(t, "a5676ecd219bb976928cab5c1556f1fd2e2fd4b5604cfa8a8c79953ae92a0500", descriptor.Fingerprint)
 }
 
 func TestEmbeddingGemma2RecipeMatchesGuide(t *testing.T) {

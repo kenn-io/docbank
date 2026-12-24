@@ -1,4 +1,4 @@
-package main
+package modelruntime
 
 import (
 	"errors"
@@ -23,16 +23,16 @@ type rerankingRuntime struct {
 
 func configureRerankingProviders(cfg config.Config) (map[string]rerankingRuntime, error) {
 	runtimes := make(map[string]rerankingRuntime)
-	secrets := environmentCredentialSecrets{variables: make(map[string]string, len(cfg.CredentialBindings))}
+	secrets := EnvironmentCredentialSecrets{Variables: make(map[string]string, len(cfg.CredentialBindings))}
 	for name, binding := range cfg.CredentialBindings {
-		secrets.variables["credential:"+name] = binding.EnvironmentVariable
+		secrets.Variables["credential:"+name] = binding.EnvironmentVariable
 	}
 	for name, processingProfile := range cfg.ProcessingProfiles {
 		configured := processingProfile.Reranking
 		if configured == nil {
 			continue
 		}
-		if _, ok := secrets.variables[configured.CredentialBinding]; !ok {
+		if _, ok := secrets.Variables[configured.CredentialBinding]; !ok {
 			return nil, fmt.Errorf("reranking profile %q credential binding is not configured", name)
 		}
 		revision := configured.ModelRevision
@@ -55,7 +55,7 @@ func configureRerankingProviders(cfg config.Config) (map[string]rerankingRuntime
 				SecretBinding: configured.CredentialBinding, Latency: zeroentropy.LatencyAuto,
 				RequestTimeout: configured.Deadline.Std(), MaxCandidates: configured.CandidateCount,
 				MaxExcerptBytes: configured.ExcerptBytes, MaxTotalExcerptBytes: maxTotalExcerptBytes,
-				EgressPolicy: providerEgressPolicy(configured.ProviderEgressConfig)}
+				EgressPolicy: ProviderEgressPolicy(configured.ProviderEgressConfig)}
 			client, err := zeroentropy.New(profile, secrets, nil, &http.Client{})
 			if err != nil {
 				return nil, fmt.Errorf("configuring reranking profile %q: %w", name, err)
@@ -67,7 +67,7 @@ func configureRerankingProviders(cfg config.Config) (map[string]rerankingRuntime
 				SecretBinding: configured.CredentialBinding, RequestTimeout: configured.Deadline.Std(),
 				MaxCandidates: configured.CandidateCount, MaxExcerptBytes: configured.ExcerptBytes,
 				MaxTotalExcerptBytes: maxTotalExcerptBytes,
-				EgressPolicy:         providerEgressPolicy(configured.ProviderEgressConfig)}
+				EgressPolicy:         ProviderEgressPolicy(configured.ProviderEgressConfig)}
 			client, err := cohere.New(profile, secrets, nil, &http.Client{})
 			if err != nil {
 				return nil, fmt.Errorf("configuring reranking profile %q: %w", name, err)

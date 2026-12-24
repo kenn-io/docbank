@@ -14,20 +14,21 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/kit/embedlocal"
 )
 
 func TestLocalTextSetupPreservesAudioCeiling(t *testing.T) {
-	isolateUserHome(t)
+	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
 	provider := newDaemonDoclingServer(t)
-	local := httptest.NewServer(localTextDiscoveryHandler(embedlocal.TextModel))
+	local := httptest.NewServer(modelruntimetest.LocalTextDiscoveryHandler(embedlocal.TextModel))
 	t.Cleanup(local.Close)
-	registerLocalRuntime(t, local.URL)
-	cfg, _ := doclingASRProcessingConfig(t, provider.URL())
-	embeddings := localTextSourceConfig(t, local.URL, "source-revision", "prefix-free", "DOCBANK_TEST_AUDIO_EMBED_KEY")
+	modelruntimetest.RegisterLocalRuntime(t, local.URL)
+	cfg, _ := modelruntimetest.DoclingASRProcessingConfig(t, provider.URL())
+	embeddings := modelruntimetest.LocalTextSourceConfig(t, local.URL, "source-revision", "prefix-free", "DOCBANK_TEST_AUDIO_EMBED_KEY")
 	cfg.EmbeddingProfiles = embeddings.EmbeddingProfiles
 	maps.Copy(cfg.CredentialBindings, embeddings.CredentialBindings)
 	recipe := cfg.ProcessingProfiles["asr"]

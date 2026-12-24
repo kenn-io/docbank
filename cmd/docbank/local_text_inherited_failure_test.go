@@ -14,6 +14,8 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/localmodels"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
@@ -34,19 +36,19 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 		if r.URL.Path == "/v1/embeddings" {
 			embeddings.Add(1)
 		}
-		localTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
+		modelruntimetest.LocalTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	registerLocalRuntime(t, server.URL)
+	modelruntimetest.RegisterLocalRuntime(t, server.URL)
 	layout := home.Layout{Root: root}
 	require.NoError(t, layout.Ensure())
 	catalog, err := store.Open(t.Context(), layout.DBPath())
 	require.NoError(t, err)
 	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 	require.NoError(t, err)
-	cfg, err := localTextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.TextModel)
+	cfg, err := localmodels.TextCandidate(config.Default(), "local", config.LocalTextProfile, embedlocal.TextModel)
 	require.NoError(t, err)
-	profiles := runtimeProfiles(t, cfg)
+	profiles := modelruntimetest.RuntimeProfiles(t, cfg)
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 	require.NoError(t, err)
 	_, err = service.RevokeConsent(t.Context())
@@ -54,7 +56,7 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	service.Stop()
 	require.NoError(t, blobs.Close())
 	require.NoError(t, catalog.Close())
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+	require.NoError(t, localmodels.SaveTextChoice(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 	stop, _ := startServeReady(t)
 	defer stop()
 	settleDaemon(t)

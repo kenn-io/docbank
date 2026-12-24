@@ -1,4 +1,6 @@
-package main
+// Package modelruntime builds document processing providers from the vault configuration:
+// renditions, embeddings, rerankers, and the credentials and egress rules they run under.
+package modelruntime
 
 import (
 	"context"
@@ -30,23 +32,23 @@ import (
 )
 
 const (
-	openAIEmbeddingAdapter   = "docbank-openai-compatible-embeddings/v1"
-	voyageEmbeddingAdapter   = "docbank-voyage-embeddings/v1"
-	bridgeEmbeddingAdapterV2 = "docbank-standard-embedding-bridge/v2"
+	OpenAIEmbeddingAdapter   = "docbank-openai-compatible-embeddings/v1"
+	VoyageEmbeddingAdapter   = "docbank-voyage-embeddings/v1"
+	BridgeEmbeddingAdapterV2 = "docbank-standard-embedding-bridge/v2"
 )
 
-func recoverEmbeddingRuntimeSpool(ctx context.Context, spoolDirectory string) error {
+func RecoverEmbeddingRuntimeSpool(ctx context.Context, spoolDirectory string) error {
 	_, err := upload.RecoverStale(ctx, spoolDirectory)
 	return err
 }
 
-type environmentCredentialSecrets struct {
-	variables map[string]string
-	files     map[string]string
+type EnvironmentCredentialSecrets struct {
+	Variables map[string]string
+	Files     map[string]string
 }
 
-func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	if path := resolver.files[name]; path != "" {
+func (resolver EnvironmentCredentialSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
+	if path := resolver.Files[name]; path != "" {
 		value, err := config.ReadSecretFile(path)
 		if err != nil {
 			return "", err
@@ -56,7 +58,7 @@ func (resolver environmentCredentialSecrets) ResolveSecret(_ context.Context, na
 		}
 		return value, nil
 	}
-	variable, ok := resolver.variables[name]
+	variable, ok := resolver.Variables[name]
 	if !ok {
 		return "", errors.New("credential binding is unavailable")
 	}
@@ -94,44 +96,44 @@ func (resolver embeddingCredentialSecret) ResolveSecret(ctx context.Context, nam
 	return secret.Value, nil
 }
 
-type embeddingRuntimeBundle struct {
-	providers   map[string]document.EmbeddingProvider
-	classifiers map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration)
+type EmbeddingRuntimeBundle struct {
+	Providers   map[string]document.EmbeddingProvider
+	Classifiers map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration)
 }
 
-func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle, error) {
-	bundle := embeddingRuntimeBundle{
-		providers:   make(map[string]document.EmbeddingProvider),
-		classifiers: make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration))}
+func ConfigureEmbeddingRuntimeBundle(cfg config.Config) (EmbeddingRuntimeBundle, error) {
+	bundle := EmbeddingRuntimeBundle{
+		Providers:   make(map[string]document.EmbeddingProvider),
+		Classifiers: make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration))}
 	registered := make(map[string]document.EmbeddingProvider)
-	secrets := environmentCredentialSecrets{variables: make(map[string]string)}
+	secrets := EnvironmentCredentialSecrets{Variables: make(map[string]string)}
 	for name, binding := range cfg.CredentialBindings {
 		portable := "credential:" + name
-		secrets.variables[portable] = binding.EnvironmentVariable
+		secrets.Variables[portable] = binding.EnvironmentVariable
 	}
 	for name := range cfg.EmbeddingProfiles {
 		configured, err := cfg.EmbeddingProfile(name)
 		if err != nil {
-			return embeddingRuntimeBundle{}, err
+			return EmbeddingRuntimeBundle{}, err
 		}
 		if configured.Runtime == nil {
 			continue
 		}
-		if _, ok := secrets.variables[configured.CredentialBinding]; !ok && configured.Embedder == nil && !config.ManagedEmbedding(configured) && !configured.Runtime.Anonymous {
-			return embeddingRuntimeBundle{}, errors.New("embedding credential binding is not configured")
+		if _, ok := secrets.Variables[configured.CredentialBinding]; !ok && configured.Embedder == nil && !config.ManagedEmbedding(configured) && !configured.Runtime.Anonymous {
+			return EmbeddingRuntimeBundle{}, errors.New("embedding credential binding is not configured")
 		}
 		modelInput, err := cfg.EmbeddingModelInput(name)
 		if err != nil {
-			return embeddingRuntimeBundle{}, err
+			return EmbeddingRuntimeBundle{}, err
 		}
 		var descriptor document.EmbeddingDescriptor
 		var provider document.EmbeddingProvider
 		var classify func(error) (processing.EmbeddingProviderFailure, time.Duration)
 		switch configured.Runtime.AdapterContract {
-		case bridgeEmbeddingAdapterV2:
+		case BridgeEmbeddingAdapterV2:
 			descriptor = config.EmbeddingDescriptor(configured, modelInput)
 			profile := embeddingbridge.Profile{Origin: configured.Runtime.Endpoint, Descriptor: descriptor, SecretBinding: configured.CredentialBinding,
-				EgressPolicy: providerEgressPolicy(configured.Runtime.ProviderEgressConfig), RequestTimeout: configured.Runtime.RequestTimeout.Std(),
+				EgressPolicy: ProviderEgressPolicy(configured.Runtime.ProviderEgressConfig), RequestTimeout: configured.Runtime.RequestTimeout.Std(),
 				MaxBatchItems: configured.MaxBatchItems, MaxInputBytes: configured.MaxInputBytes, MaxRequestBytes: configured.Runtime.MaxRequestBytes, MaxResponseBytes: configured.MaxResponseBytes}
 			descriptor.PolicyFingerprint, err = embeddingbridge.PolicyFingerprint(profile)
 			if err == nil {
@@ -142,9 +144,9 @@ func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle,
 				provider, err = embeddingbridge.New(profile, secrets, nil, &http.Client{})
 			}
 			classify = classifyBridgeEmbeddingError
-		case openAIEmbeddingAdapter:
+		case OpenAIEmbeddingAdapter:
 			if config.ManagedEmbedding(configured) {
-				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, configured.Model, nil) })
+				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return LocalEmbeddingOrigin(ctx, configured.Model, nil) })
 				if profileErr != nil {
 					return bundle, profileErr
 				}
@@ -154,55 +156,55 @@ func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle,
 				break
 			}
 			var resolver openaicompat.SecretResolver = secrets
-			profile := openAIRuntimeProfile(configured, modelInput)
+			profile := OpenAIRuntimeProfile(configured, modelInput)
 			binding := profile.SecretBinding
 			if configured.Embedder != nil {
 				if !configured.Embedder.APIKey.IsZero() {
 					resolver = embeddingCredentialSecret{binding: binding, ref: configured.Embedder.APIKey}
-				} else if _, exists := secrets.variables[binding]; !exists && !configured.Runtime.Anonymous {
-					return embeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: credential source is not configured", name)
+				} else if _, exists := secrets.Variables[binding]; !exists && !configured.Runtime.Anonymous {
+					return EmbeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: credential source is not configured", name)
 				}
 			}
 			if configured.Runtime.Anonymous {
 				resolver = nil
 			}
-			descriptor, profile, err = finalizeOpenAIEmbeddingDescriptor(profile)
+			descriptor, profile, err = FinalizeOpenAIEmbeddingDescriptor(profile)
 			if err == nil {
 				profile.Descriptor = descriptor
 				provider, err = openaicompat.New(profile, resolver, &http.Client{})
 			}
 			classify = classifyOpenAIEmbeddingError
-		case voyageEmbeddingAdapter:
+		case VoyageEmbeddingAdapter:
 			provider, descriptor, err = configuredVoyageProvider(configured, modelInput, secrets)
 			classify = classifyVoyageEmbeddingError
 		default:
 			err = errors.New("unsupported embedding runtime adapter")
 		}
 		if err != nil {
-			return embeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: %w", name, err)
+			return EmbeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: %w", name, err)
 		}
 		if descriptor.Fingerprint != configured.DescriptorFingerprint ||
 			descriptor.ID != configured.DescriptorID || descriptor.ModelRevision != configured.Runtime.ModelRevision {
-			return embeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: descriptor differs from portable binding", name)
+			return EmbeddingRuntimeBundle{}, fmt.Errorf("configuring embedding runtime %q: descriptor differs from portable binding", name)
 		}
 		// Every profile is validated above, including its complete provider policy.
 		// Chunking and activation may differ without requiring another provider.
 		if shared, exists := registered[descriptor.Fingerprint]; exists {
-			bundle.providers[name] = shared
-			bundle.classifiers[name] = classify
+			bundle.Providers[name] = shared
+			bundle.Classifiers[name] = classify
 			continue
 		}
 		registered[descriptor.Fingerprint] = provider
-		bundle.providers[name] = provider
-		bundle.classifiers[name] = classify
+		bundle.Providers[name] = provider
+		bundle.Classifiers[name] = classify
 	}
 	return bundle, nil
 }
 
-func executableProcessingProfiles(cfg config.Config,
-	bundle embeddingRuntimeBundle,
+func ExecutableProcessingProfiles(cfg config.Config,
+	bundle EmbeddingRuntimeBundle,
 ) (map[string]processing.ProfileConfig, error) {
-	renditionProviders, renditionDisclosures, err := configureRenditionProviders(cfg)
+	renditionProviders, renditionDisclosures, err := ConfigureRenditionProviders(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -244,8 +246,8 @@ func executableProcessingProfiles(cfg config.Config,
 			configured.RenditionDisclosure = renditionDisclosures[portable.Rendition.Name]
 		}
 		for _, binding := range portable.Embeddings {
-			provider := bundle.providers[binding.Name]
-			classifier := bundle.classifiers[binding.Name]
+			provider := bundle.Providers[binding.Name]
+			classifier := bundle.Classifiers[binding.Name]
 			if provider == nil || classifier == nil {
 				executable = false
 				break
@@ -306,7 +308,7 @@ func executableProcessingProfiles(cfg config.Config,
 	return profiles, nil
 }
 
-func finalizeOpenAIEmbeddingDescriptor(profile openaicompat.Profile) (document.EmbeddingDescriptor, openaicompat.Profile, error) {
+func FinalizeOpenAIEmbeddingDescriptor(profile openaicompat.Profile) (document.EmbeddingDescriptor, openaicompat.Profile, error) {
 	temporary, err := document.NewEmbeddingDescriptor(profile.Descriptor)
 	if err != nil {
 		return document.EmbeddingDescriptor{}, profile, err
@@ -321,7 +323,7 @@ func finalizeOpenAIEmbeddingDescriptor(profile openaicompat.Profile) (document.E
 	return final, profile, err
 }
 
-func openAIRuntimeProfile(configured config.EmbeddingProfileConfig, modelInput document.ModelInputContract) openaicompat.Profile {
+func OpenAIRuntimeProfile(configured config.EmbeddingProfileConfig, modelInput document.ModelInputContract) openaicompat.Profile {
 	binding := configured.CredentialBinding
 	if configured.Runtime.Anonymous {
 		binding = ""
@@ -333,7 +335,7 @@ func openAIRuntimeProfile(configured config.EmbeddingProfileConfig, modelInput d
 		RequestTimeout:         configured.Runtime.RequestTimeout.Std(), MaxBatchItems: configured.MaxBatchItems,
 		MaxInputBytes: configured.MaxInputBytes, MaxRequestBytes: configured.Runtime.MaxRequestBytes,
 		MaxResponseBytes: configured.MaxResponseBytes,
-		EgressPolicy:     providerEgressPolicy(configured.Runtime.ProviderEgressConfig)}
+		EgressPolicy:     ProviderEgressPolicy(configured.Runtime.ProviderEgressConfig)}
 	if configured.Embedder != nil {
 		profile.API = configured.Embedder.API
 	}
@@ -341,9 +343,9 @@ func openAIRuntimeProfile(configured config.EmbeddingProfileConfig, modelInput d
 }
 
 func configuredVoyageProvider(profile config.EmbeddingProfileConfig, modelInput document.ModelInputContract,
-	secrets environmentCredentialSecrets,
+	secrets EnvironmentCredentialSecrets,
 ) (document.EmbeddingProvider, document.EmbeddingDescriptor, error) {
-	configured := voyageRuntimeProfile(profile, modelInput)
+	configured := VoyageRuntimeProfile(profile, modelInput)
 	if profile.InputKind != string(document.EmbeddingInputRenditionChunk) {
 		policy, manifest, err := voyageDirectFilePolicy(profile)
 		if err != nil {
@@ -356,7 +358,7 @@ func configuredVoyageProvider(profile config.EmbeddingProfileConfig, modelInput 
 		}
 		configured.Mode, configured.Policy, configured.CapabilityManifest = voyage.EmbeddingModeDirectFile, policy, manifest
 	}
-	configured, err := finalizeVoyageEmbeddingDescriptor(configured)
+	configured, err := FinalizeVoyageEmbeddingDescriptor(configured)
 	if err != nil {
 		return nil, document.EmbeddingDescriptor{}, err
 	}
@@ -364,11 +366,11 @@ func configuredVoyageProvider(profile config.EmbeddingProfileConfig, modelInput 
 	return provider, configured.Descriptor, err
 }
 
-// voyageRuntimeProfile builds the retained-text profile. Original-file
+// VoyageRuntimeProfile builds the retained-text profile. Original-file
 // profiles replace the mode and add their capability policy.
-func voyageRuntimeProfile(profile config.EmbeddingProfileConfig, modelInput document.ModelInputContract) voyage.EmbeddingProfile {
+func VoyageRuntimeProfile(profile config.EmbeddingProfileConfig, modelInput document.ModelInputContract) voyage.EmbeddingProfile {
 	return voyage.EmbeddingProfile{Mode: voyage.EmbeddingModeText, DeploymentEpoch: profile.Runtime.DeploymentEpoch,
-		Endpoint: profile.Runtime.Endpoint, EgressPolicy: providerEgressPolicy(profile.Runtime.ProviderEgressConfig),
+		Endpoint: profile.Runtime.Endpoint, EgressPolicy: ProviderEgressPolicy(profile.Runtime.ProviderEgressConfig),
 		Descriptor: config.EmbeddingDescriptor(profile, modelInput), ModelInput: modelInput, SecretBinding: profile.CredentialBinding,
 		RequestTimeout: profile.Runtime.RequestTimeout.Std(), MaxRetries: 1,
 		MaxBatchItems: profile.MaxBatchItems, MaxInputBytes: profile.MaxInputBytes,
@@ -401,7 +403,7 @@ func loadCapabilityManifest[T any](path, provider string, decode func(io.Reader)
 	return manifest, nil
 }
 
-func finalizeVoyageEmbeddingDescriptor(profile voyage.EmbeddingProfile) (voyage.EmbeddingProfile, error) {
+func FinalizeVoyageEmbeddingDescriptor(profile voyage.EmbeddingProfile) (voyage.EmbeddingProfile, error) {
 	descriptor, err := document.NewEmbeddingDescriptor(profile.Descriptor)
 	if err != nil {
 		return profile, err
@@ -416,8 +418,8 @@ func finalizeVoyageEmbeddingDescriptor(profile voyage.EmbeddingProfile) (voyage.
 	return profile, err
 }
 
-// providerEgressPolicy converts config after Config.Validate has checked it.
-func providerEgressPolicy(runtime config.ProviderEgressConfig) providerhttp.EgressPolicy {
+// ProviderEgressPolicy converts config after Config.Validate has checked it.
+func ProviderEgressPolicy(runtime config.ProviderEgressConfig) providerhttp.EgressPolicy {
 	parsed, _ := url.Parse(runtime.Endpoint)
 	port := uint16(443)
 	if parsed.Scheme == "http" {
@@ -479,11 +481,11 @@ func classifyVoyageEmbeddingError(err error) (processing.EmbeddingProviderFailur
 	return processing.EmbeddingProviderPermanent, 0
 }
 
-func localEmbeddingOrigin(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-	return localEmbeddingOriginWithRuntime(ctx, model, confirm, embedlocal.Endpoint, embedlocal.Install)
+func LocalEmbeddingOrigin(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+	return LocalEmbeddingOriginWithRuntime(ctx, model, confirm, embedlocal.Endpoint, embedlocal.Install)
 }
 
-func localEmbeddingOriginWithRuntime(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error),
+func LocalEmbeddingOriginWithRuntime(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error),
 	endpoint func(context.Context, embedlocal.Options) (string, error),
 	install func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error),
 ) (string, error) {

@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
@@ -29,7 +30,7 @@ func newDocumentInspectionFixture(t *testing.T) *documentInspectionFixture {
 	t.Helper()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: plaintext.MaxDocumentBytes})
 	require.NoError(t, err)
-	cfg := plaintextProcessingConfig(provider.Descriptor().Fingerprint)
+	cfg := modelruntimetest.PlaintextProcessingConfig(provider.Descriptor().Fingerprint)
 	cfg.ProcessingProfiles["archive"] = cfg.ProcessingProfiles["private-text"]
 	delete(cfg.ProcessingProfiles, "private-text")
 	other := cfg.ProcessingProfiles["archive"]

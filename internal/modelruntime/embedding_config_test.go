@@ -1,4 +1,4 @@
-package main
+package modelruntime_test
 
 import (
 	"fmt"
@@ -16,6 +16,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/safefileio"
 	"go.kenn.io/kit/secretref"
@@ -37,7 +39,7 @@ func TestKitEmbeddingConfigCredentialsPreserveDescriptorAndRequests(t *testing.T
 				_, _ = w.Write([]byte(`{"object":"list","model":"synthetic-model","data":[{"object":"embedding","index":0,"embedding":[2,0]}]}`))
 			}))
 			t.Cleanup(server.Close)
-			cfg, descriptor := syntheticLoopbackOpenAIConfig(t, server.URL, variable)
+			cfg, descriptor := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, server.URL, variable)
 			root := t.TempDir()
 			require.NoError(t, os.Chmod(root, 0o700))
 			keyFile := filepath.Join(root, "embedding.key")
@@ -71,9 +73,9 @@ api_key = %s
 			cfg.EmbeddingProfiles["semantic"] = p
 			cfg.CredentialBindings = nil
 			require.NoError(t, cfg.Validate())
-			bundle, err := configureEmbeddingRuntimeBundle(cfg)
+			bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 			require.NoError(t, err, "startup must not resolve file or environment secrets")
-			provider := bundle.providers["semantic"]
+			provider := bundle.Providers["semantic"]
 			assert.Equal(t, descriptor, provider.Descriptor())
 			inputs := []document.EmbeddingInput{{Key: "document-1", Role: document.EmbeddingRoleDocument,
 				Kind: document.EmbeddingInputRenditionChunk, Text: "passage"}}
@@ -117,7 +119,7 @@ api_key = %s
 					changed.Embedder.FingerprintSalt = "different-weights"
 				}
 				cfg.EmbeddingProfiles["semantic"] = changed
-				_, err = configureEmbeddingRuntimeBundle(cfg)
+				_, err = modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 				require.ErrorContains(t, err, "descriptor differs from portable binding")
 			}
 		})
@@ -127,7 +129,7 @@ api_key = %s
 func TestKitEmbeddingConfigRequiresCredentialSource(t *testing.T) {
 	const variable = "DOCBANK_TEST_UNAVAILABLE_KIT_KEY"
 	t.Setenv(variable, "")
-	cfg, descriptor := syntheticLoopbackOpenAIConfig(t, "http://127.0.0.1:11434", variable)
+	cfg, descriptor := modelruntimetest.SyntheticLoopbackOpenAIConfig(t, "http://127.0.0.1:11434", variable)
 	p := cfg.EmbeddingProfiles["semantic"]
 	p.Embedder = &embedconfig.Embedder{
 		BaseURL: p.Runtime.Endpoint + "/v1", Model: p.Model, Dims: p.Dimensions,
@@ -136,7 +138,7 @@ func TestKitEmbeddingConfigRequiresCredentialSource(t *testing.T) {
 	cfg.EmbeddingProfiles["semantic"] = p
 	cfg.CredentialBindings = nil
 	require.ErrorContains(t, cfg.Validate(), "runtime credential binding \"credential:semantic\" is not defined")
-	_, err := configureEmbeddingRuntimeBundle(cfg)
+	_, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 	require.EqualError(t, err, "configuring embedding runtime \"semantic\": credential source is not configured")
 	assert.Equal(t, "credential:semantic", cfg.EmbeddingProfiles["semantic"].CredentialBinding)
 
@@ -144,7 +146,7 @@ func TestKitEmbeddingConfigRequiresCredentialSource(t *testing.T) {
 	// the unavailable secret during startup.
 	p.Embedder.APIKey = secretref.Ref{Env: variable}
 	require.NoError(t, cfg.Validate())
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 	require.NoError(t, err)
-	assert.Equal(t, descriptor, bundle.providers["semantic"].Descriptor())
+	assert.Equal(t, descriptor, bundle.Providers["semantic"].Descriptor())
 }

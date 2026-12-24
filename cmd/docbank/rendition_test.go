@@ -16,29 +16,30 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestRenditionCLIEmitsExactSelfDescribingMarkdown(t *testing.T) {
 	body := []byte("# Synthetic report\n\nprivate fixture\n")
-	evidenceHash := sha256Hex("evidence")
+	evidenceHash := modelruntimetest.SHA256Hex("evidence")
 	rendering := document.RenditionV1{ContractVersion: document.RenditionContractV1,
 		Completeness: document.EvidenceComplete, EvidenceChecksum: evidenceHash,
-		Markdown: body, MarkdownChecksum: sha256HexBytes(body),
+		Markdown: body, MarkdownChecksum: modelruntimetest.SHA256HexBytes(body),
 		Units: []document.NormalizedUnitV1{{EvidenceUnitID: "page:000000", Order: 0, Text: string(body),
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
 				IndexOrigin: document.EvidenceIndexOriginZero}}}}
-	rendering.Checksum = sha256Hex("rendition")
-	buildID := sha256Hex("build")
+	rendering.Checksum = modelruntimetest.SHA256Hex("rendition")
+	buildID := modelruntimetest.SHA256Hex("build")
 	enveloped, _, err := document.EnvelopeRenditionV1(rendering, document.RenditionEnvelopeV1{
-		BuildID: buildID, SourceSHA256: sha256Hex("source"), SourceFormat: "pdf",
-		SourceMediaType: "application/pdf", RenditionRequestFingerprint: sha256Hex("request"),
-		EvidenceLexicalFingerprint: sha256Hex("lexical"),
+		BuildID: buildID, SourceSHA256: modelruntimetest.SHA256Hex("source"), SourceFormat: "pdf",
+		SourceMediaType: "application/pdf", RenditionRequestFingerprint: modelruntimetest.SHA256Hex("request"),
+		EvidenceLexicalFingerprint: modelruntimetest.SHA256Hex("lexical"),
 		NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, UnitKind: document.EvidenceUnitPage,
 	})
 	require.NoError(t, err)
 	artifact := enveloped.Markdown
-	attachmentID := sha256Hex("attachment")
-	artifactID := sha256Hex("artifact")
+	attachmentID := modelruntimetest.SHA256Hex("attachment")
+	artifactID := modelruntimetest.SHA256Hex("artifact")
 	artifactHash := sha256.Sum256(artifact)
 	digest := "sha-256=:" + base64.StdEncoding.EncodeToString(artifactHash[:]) + ":"
 
@@ -48,7 +49,7 @@ func TestRenditionCLIEmitsExactSelfDescribingMarkdown(t *testing.T) {
 		w.Header().Set(api.RenditionAttachmentHeader, attachmentID)
 		w.Header().Set(api.RenditionBuildHeader, buildID)
 		w.Header().Set(api.RenditionArtifactHeader, artifactID)
-		w.Header().Set(api.RenditionProfileHeader, sha256Hex("profile"))
+		w.Header().Set(api.RenditionProfileHeader, modelruntimetest.SHA256Hex("profile"))
 		w.Header().Set(api.RenditionCompletenessHeader, string(document.EvidenceComplete))
 		w.Header().Set(api.BlobHashHeader, hex.EncodeToString(artifactHash[:]))
 		w.Header().Set(api.BlobSizeHeader, strconv.Itoa(len(artifact)))
@@ -64,11 +65,4 @@ func TestRenditionCLIEmitsExactSelfDescribingMarkdown(t *testing.T) {
 	require.NoError(t, runRenditionGet(command, daemonconn.New(server.URL, "test-key"), attachmentID, 1<<20))
 	assert.True(t, bytes.Equal(artifact, output.Bytes()))
 	assert.True(t, bytes.HasPrefix(output.Bytes(), []byte("---\ndocbank:\n")))
-}
-
-func sha256Hex(value string) string { return sha256HexBytes([]byte(value)) }
-
-func sha256HexBytes(value []byte) string {
-	digest := sha256.Sum256(value)
-	return hex.EncodeToString(digest[:])
 }

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -29,7 +30,7 @@ type reportRenditionFixture struct {
 func newReportRenditionFixture(t *testing.T) reportRenditionFixture {
 	t.Helper()
 	f := reportRenditionFixture{config: config.Default(), name: "archive"}
-	hash := sha256Hex
+	hash := modelruntimetest.SHA256Hex
 	f.config.RenditionProfiles["primary"] = config.RenditionProfileConfig{
 		AdapterContract: "synthetic-pdf/v1", CredentialBinding: "credential:synthetic",
 		AuthorizationFingerprint: hash("authorization"), DeploymentFingerprint: hash("deployment"),
@@ -88,7 +89,7 @@ func (f reportRenditionFixture) publish(
 	rendition, err := document.BuildRenditionV1(normalized, renditionPolicy)
 	require.NoError(t, err)
 	publicationID := uuid.New().String()
-	buildID := sha256Hex("build:" + publicationID)
+	buildID := modelruntimetest.SHA256Hex("build:" + publicationID)
 	policy := jsontext.Value(`{"roles":[` +
 		`{"max_count":1,"min_count":1,"role":"normalized_evidence"},` +
 		`{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`)
@@ -96,8 +97,8 @@ func (f reportRenditionFixture) publish(
 		ID: buildID, VaultID: catalog.VaultID(),
 		SourceSHA256: node.BlobHash, RenditionRequestFingerprint: fingerprints.RenditionRequest,
 		EvidenceLexicalFingerprint: fingerprints.EvidenceLexical,
-		CapturedArtifactPolicy:     policy, CapturedArtifactPolicyFingerprint: sha256Hex(string(policy)),
-		AuthorizationChecksum: sha256Hex("authorization"), ProviderOperationID: "synthetic-pdf",
+		CapturedArtifactPolicy:     policy, CapturedArtifactPolicyFingerprint: modelruntimetest.SHA256Hex(string(policy)),
+		AuthorizationChecksum: modelruntimetest.SHA256Hex("authorization"), ProviderOperationID: "synthetic-pdf",
 		ProviderReceipt:  jsontext.Value(`{"provider":"synthetic"}`),
 		EvidenceChecksum: evidenceHash, RenditionChecksum: rendition.Checksum,
 		MarkdownChecksum: rendition.MarkdownChecksum, Completeness: document.EvidenceComplete,
@@ -121,7 +122,7 @@ func (f reportRenditionFixture) publish(
 			CharEnd: segment.CharEnd, Checksum: segment.Checksum, Text: segment.Text})
 	}
 	attachment := store.RenditionAttachmentRecord{
-		ID: sha256Hex("attachment:" + publicationID), VaultID: catalog.VaultID(),
+		ID: modelruntimetest.SHA256Hex("attachment:" + publicationID), VaultID: catalog.VaultID(),
 		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile,
 		AttachedAt: "2026-09-11T12:01:00.000000000Z",
 	}
