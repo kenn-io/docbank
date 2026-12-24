@@ -56,10 +56,17 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 		return result, err
 	}
 
-	parentPath := path.Join(destination, path.Dir(sourceRef))
-	parent, err := ing.Store.MkdirAll(ctx, parentPath)
+	parent, err := ing.Store.MkdirAll(ctx, destination)
 	if err != nil {
-		return result, fmt.Errorf("creating watched destination %q: %w", parentPath, err)
+		// A blocked watch root affects every file, so don't classify it as a file conflict.
+		return result, fmt.Errorf("creating watched destination %q: %v", destination, err)
+	}
+	if dir := path.Dir(sourceRef); dir != "." {
+		parentPath := path.Join(destination, dir)
+		parent, err = ing.Store.MkdirAll(ctx, parentPath)
+		if err != nil {
+			return result, fmt.Errorf("creating watched directory %q: %w", parentPath, err)
+		}
 	}
 	run, err := ing.Store.BeginIngest(ctx, "watch", watchName)
 	if err != nil {

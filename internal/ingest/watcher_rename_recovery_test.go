@@ -336,6 +336,23 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 	assert.True(t, watcher.observations["retained.md"].processed)
 }
 
+func TestWatchRenameOntoPushSource(t *testing.T) {
+	watcher, root, ing, source, _ := promptRenameFixture(t, runTestMutation)
+	sibling := mustNodeAt(t, ing.Store, "/archive/unstable/other.md")
+	push := store.PushSource{Name: "notes", Ref: "notes/final.md"}
+	_, _, err := ing.Store.AcceptPush(t.Context(), push, store.PushContent{
+		RunID: "32874149-2180-41fc-a926-49de41656b51", ParentPath: "/archive/notes", Name: "final.md",
+		Hash: sibling.BlobHash, Size: 5, MIMEType: "text/markdown",
+	})
+	require.NoError(t, err)
+	before := mustPushCursors(t, ing.Store)
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.Equal(t, before, mustPushCursors(t, ing.Store))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+}
+
 func TestWatchRenameOldPathReuseKeepsDistinctIdentity(t *testing.T) {
 	watcher, root, ing, source, id := promptRenameFixture(t, runTestMutation)
 	require.NoError(t, watcher.scan(t.Context(), root))

@@ -661,6 +661,17 @@ func TestWatcherRejectsVaultOverlapAndSkipsDestinationConflicts(t *testing.T) {
 	require.Equal(t, []string{"copy.txt"}, queued)
 }
 
+func TestWatchDocumentBlocksDestination(t *testing.T) {
+	for _, dest := range []string{"/archive/a.md", "/archive/a.md/subdir"} {
+		t.Run(dest, func(t *testing.T) {
+			watcher, root, _, source, _ := watcherFinalPair(t)
+			watcher.config.Destination = dest
+			require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+			require.ErrorContains(t, watcher.scan(t.Context(), root), "creating watched destination")
+		})
+	}
+}
+
 func TestWatchDocumentBlocksFolderOnly(t *testing.T) {
 	watcher, root, ing, source, _ := watcherFinalPair(t)
 	dir := filepath.Join(source, "a.md")
