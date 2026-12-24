@@ -2578,13 +2578,14 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			assert.Contains(t, top, "↑/↓ 1-")
 			assert.NotContains(t, top, "Open this help")
 
-			seen := top
+			var seen strings.Builder
+			seen.WriteString(top)
 			for range len(model.helpLines()) {
 				model, _ = updateModel(t, model, key(tea.KeyDown))
 				require.True(t, model.helpOpen)
 				assert.Contains(t, shown(), "Keyboard shortcuts")
 				assert.Equal(t, border(top), border(shown()), "dialog keeps its width")
-				seen += shown()
+				seen.WriteString(shown())
 			}
 			for _, row := range []string{
 				"J              Inspect daemon background jobs",
@@ -2596,7 +2597,7 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 				"?              Open this help",
 				"q              Quit",
 			} {
-				assert.Contains(t, seen, row)
+				assert.Contains(t, seen.String(), row)
 			}
 
 			bottom := shown()
@@ -2653,12 +2654,13 @@ func TestScrolledHelpKeepsLastSentence(t *testing.T) {
 			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
 			tt.open(&model)
 			model.helpOpen = true
-			seen := ansi.Strip(model.View().Content)
+			var seen strings.Builder
+			seen.WriteString(ansi.Strip(model.View().Content))
 			for range len(model.helpLines()) {
 				model, _ = updateModel(t, model, key(tea.KeyDown))
-				seen += ansi.Strip(model.View().Content)
+				seen.WriteString(ansi.Strip(model.View().Content))
 			}
-			assert.Contains(t, seen, tt.sentence)
+			assert.Contains(t, seen.String(), tt.sentence)
 		})
 	}
 }
