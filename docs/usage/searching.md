@@ -736,12 +736,6 @@ PDFs up to 500 MiB and 5,000 pages. When no profile is configured, the **Text**
 tab selects the built-in profile and shows its retained page text, while a
 configured profile keeps its own text and processing state.
 
-Upgrading Docbank does not change a stored file's type. If a PDF has readable
-text before its `%PDF-` header, and that header begins after roughly the first
-500 bytes, an earlier version may have stored it as plain text. You cannot
-search the text of that PDF until you add the `.pdf` file again under another
-folder. Adding it to the same folder skips it as unchanged.
-
 Office-document text, unpublished email attachments, and text from images
 through optical character recognition (OCR) require explicit processing. You
 can still find these files by name and read their stored bytes; see

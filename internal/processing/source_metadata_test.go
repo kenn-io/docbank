@@ -2070,6 +2070,20 @@ func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
 	}
 }
 
+func TestExtractSourceMetadataPDFBeyondEmailHeaderLimit(t *testing.T) {
+	t.Parallel()
+	data := append([]byte("\xef\xbb\xbf"), syntheticMetadataPDF(2)...)
+	comments := bytes.Repeat([]byte("% comment\n"), 4097)
+	data = bytes.Replace(data, []byte("startxref"), append(comments, "startxref"...), 1)
+
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+	require.NoError(t, err)
+	require.Empty(t, metadata.Warnings)
+	pages, found := sourceMetadataInteger(metadata, "page_count")
+	require.True(t, found)
+	require.Equal(t, int64(2), pages)
+}
+
 func TestExtractSourceMetadataTarContainingPDF(t *testing.T) {
 	t.Parallel()
 	var archive bytes.Buffer

@@ -1407,8 +1407,7 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 	}()
 	inventory := decoded.Evidence.Inventory
 	if inventory == nil || len(inventory.Parts) == 0 || len(inventory.Messages) == 0 {
-		c.warn("unparseable_metadata", "email", "message", "email metadata could not be read")
-		return true, nil
+		return false, nil
 	}
 	root := inventory.Parts[0]
 	for _, header := range root.Headers {
