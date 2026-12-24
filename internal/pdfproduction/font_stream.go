@@ -39,7 +39,7 @@ func storedFont(ctx context.Context, version string) ([]byte, error) {
 	if version == historicalWriterVersion {
 		return fontBytes, nil
 	}
-	if version != writerVersion {
+	if version != writerVersion && version != writerV3 {
 		return nil, ErrVerifierVersion
 	}
 	data, err := compressedFont()
@@ -53,7 +53,7 @@ func (f *freshIndex) verifyFont(ctx context.Context, version string) error {
 	prefix := fmt.Sprintf("3 0 obj\n<< /Length1 %d", len(fontBytes))
 	switch version {
 	case historicalWriterVersion:
-	case writerVersion:
+	case writerVersion, writerV3:
 		prefix += " /Filter /FlateDecode"
 	default:
 		return ErrVerifierVersion
@@ -86,7 +86,7 @@ func (f *freshIndex) verifyFont(ctx context.Context, version string) error {
 		return pdfIntegrity("invalid font stream length")
 	}
 	if version == historicalWriterVersion && length != int64(len(fontBytes)) ||
-		version == writerVersion && length > maxCompressedFontBytes {
+		version != historicalWriterVersion && length > maxCompressedFontBytes {
 		return pdfIntegrity("font stream length exceeds its qualified bounds")
 	}
 	const suffix = ">>\nstream\n"
@@ -97,7 +97,7 @@ func (f *freshIndex) verifyFont(ctx context.Context, version string) error {
 		return err
 	}
 	input := io.LimitReader(r, length)
-	if version == writerVersion {
+	if version != historicalWriterVersion {
 		err = verifyCompressedFont(input)
 	} else {
 		hash := sha256.New()

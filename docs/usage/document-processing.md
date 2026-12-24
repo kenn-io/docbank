@@ -671,12 +671,12 @@ verifier from the checked recipe before download, and a failed full check never
 retries a narrower one. Recovery without review files works after restart and
 backup/restore without a configured page runtime or the original renderer,
 writer, or font version; its assurance depends on the vault's retained record.
-Full verification requires a supported engine recipe. Both the original v2
-writer and the compressed-font v3 writer are supported for verification, and
-unfinished v2 reservations still render with their original review and numbers.
-To start a new reservation or plain render from an old v2 review, resolve again;
-otherwise the command exits 4. New reviews use v3, saving about 3.62 MB per PDF
-without changing its font or character coverage. Other unqualified engine
+Full verification requires a supported engine recipe. The original v2
+writer and the compressed-font v3 and v4 writers are supported for verification, and
+unfinished v2 and v3 reservations still render with their original review and numbers.
+To start a new reservation or plain render from an old v2 or v3 review, resolve again;
+otherwise the command exits 4. New reviews use v4, saving about 3.62 MB per PDF
+over v2 without changing its font or character coverage. Other unqualified engine
 identities report "verifier version differs" and exit 1, rather than reporting
 an integrity failure. Footer text and placement must match exactly. Docbank
 compares visible numbers against independently rendered expected labels: each
@@ -792,7 +792,7 @@ reviewed text file's size and SHA-256. It then reads each document's inputs
 again and requires the same review digest; a changed file is refused and never
 silently adopted. The command reads each input twice and keeps only one full
 review and one downloaded PDF in memory or staging at a time. You can mix
-supported v2 and v3 deliveries. The daemon must hold the completed artifacts,
+supported v2, v3, and v4 deliveries. The daemon must hold the completed artifacts,
 though a live source or configured page runtime is not needed. Embedded PDFium
 still performs full verification with no reduced-check fallback.
 

@@ -151,7 +151,7 @@ func verifySavedPage(ctx context.Context, e *pdfiumEngine, index *freshIndex, i 
 	// The index describes the complete caller-owned snapshot, not a mutable path.
 	return e.withInstanceContext(ctx, func(ctx context.Context, instance pdfium.Pdfium) (pageErr error) {
 		size := index.ends[len(index.ends)-1]
-		ref, err := openVerificationPage(instance, index.reader, size, verificationPage{i, plan.PageCount, a, parsed.advances})
+		ref, err := e.openVerificationPage(instance, index.reader, size, verificationPage{i, plan.PageCount, a, parsed.advances})
 		if err != nil {
 			return err
 		}
