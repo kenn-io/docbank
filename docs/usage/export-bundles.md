@@ -304,12 +304,11 @@ not free a slot. For a job ID you already know, check
 own, or wait for an expired job to be cleaned up. Without explicit release,
 completed CLI and API jobs stay retained for 24 hours.
 
-Each browser session can also hold two jobs, and the vault holds eight across
-all callers. When all eight slots are taken, a new export from any caller
-deletes one finished browser job and its ZIP to make room. Failed and canceled
-jobs usually go first, then the oldest ZIP. Docbank skips jobs with an active
-download or unused ticket and never deletes CLI or API jobs this way. If
-nothing can be deleted, the export returns `409 export_capacity`.
+The vault holds eight jobs across all callers. When all eight slots are taken, a
+new export from any caller deletes one finished browser job and its ZIP to make
+room, usually a failed or canceled job, then the oldest ZIP. Docbank skips jobs
+with an active download or unused ticket and never deletes CLI or API jobs this
+way.
 
 Docbank also deletes a browser session's finished jobs and ZIPs when that
 session is locked, signed out, revoked, or expires, and when Docbank restarts.

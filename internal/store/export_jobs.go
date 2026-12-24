@@ -278,10 +278,7 @@ func (s *Store) CancelExportJob(ctx context.Context, owner, id string) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var actual string
 		if err := tx.QueryRowContext(ctx, `SELECT owner FROM export_jobs WHERE id=$1`, id).Scan(&actual); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return ErrNotFound
-			}
-			return err
+			return ErrNotFound
 		}
 		if actual != owner {
 			return ErrNotFound

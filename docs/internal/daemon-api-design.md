@@ -216,10 +216,9 @@ retention from their admission deadlines and other jobs. Filesystem deletion
 and database commit are not atomic: a rollback can leave a retained job whose
 archive is already gone. Retrying release therefore tolerates a missing file.
 Release stays explicit for CLI and API jobs so callers can download again or
-recover after a local save error. Finished browser jobs are also released when
-their session ends, at daemon startup, and one at a time when all eight job
-slots are taken. Those paths call `Release` too, so they must run outside the
-gate and the browser-session lock. See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
+recover after a local save error. Finished browser jobs are also
+[released automatically](export-bundles.md#admission-retention-and-release).
+See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
 for caller-visible errors and recovery.
 
 ### Frozen report capture
