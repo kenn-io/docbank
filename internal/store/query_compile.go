@@ -95,8 +95,13 @@ type queryCompiler struct {
 	photoHidden          bool
 	safePeople           bool
 	checkPath            func(string) error
+	documentExists       func(compiledQueryFragment) (bool, error)
 	personNames          func(string) ([]string, error)
 	eventState           DocumentEventState
+}
+
+func documentExistsSQL(predicate compiledQueryFragment) string {
+	return `SELECT EXISTS (SELECT 1 FROM nodes n WHERE n.kind='file' AND n.trashed_at IS NULL AND ` + predicate.sql + `)`
 }
 
 func (c queryCompiler) compile(
@@ -110,6 +115,12 @@ func (c queryCompiler) compile(
 	if r, ok := resolver.(queryResolver); ok {
 		c.postgres = r.postgres
 		c.checkPath = func(path string) error { return r.checkPath(ctx, path) }
+		c.documentExists = func(predicate compiledQueryFragment) (bool, error) {
+			var found bool
+			statement := documentExistsSQL(predicate)
+			err := r.q.QueryRowContext(ctx, bindCompiledRead(statement, r.postgres), predicate.args...).Scan(&found)
+			return found, err
+		}
 		if !c.photoDisplayMetadata {
 			state, err := effectiveDocumentEventState(ctx, r.q, DocumentEventsDeriverFingerprint)
 			if err != nil {
@@ -354,6 +365,22 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 			return postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
 		}
 		return c.compileLexicalPredicate(quoteFTSOperand(syntax.Value, syntax.Prefix), field == ""), nil
+	case field == "id":
+		predicate := compiledQueryFragment{sql: "n.id=?", args: []any{syntax.Value}}
+		if strings.Contains(syntax.Value, "-") {
+			predicate.sql = "(n.id=(SELECT node_id FROM content_versions WHERE version_id=?) AND n.current_version_id=?)"
+			predicate.args = append(predicate.args, syntax.Value)
+		}
+		if c.documentExists != nil {
+			found, err := c.documentExists(predicate)
+			if err != nil {
+				return compiledQueryFragment{}, fmt.Errorf("checking query document: %w", err)
+			}
+			if !found {
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: syntax.Start, End: syntax.End, Message: "unknown document reference", Cause: query.ErrUnknownReference}
+			}
+		}
+		return predicate, nil
 	case field == "path":
 		if syntax.Prefix {
 			return compiledQueryFragment{}, compileExpressionError(syntax.Start, syntax.End, "path operands cannot use prefix matching")

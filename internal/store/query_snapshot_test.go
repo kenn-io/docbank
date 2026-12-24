@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,6 +24,77 @@ func snapshotTestQuery(tb testing.TB, raw string) query.Query {
 	value, err := query.Parse([]byte(raw))
 	require.NoError(tb, err)
 	return value
+}
+
+func checkQueryDocumentIDs(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	file, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("report"), 3, "text/plain")
+	require.NoError(t, err)
+	// A version ID must select only its document, even when another file has identical bytes.
+	_, err = s.CreateFile(ctx, s.RootID(), "copy.txt", fakeHash("report"), 3, "text/plain")
+	require.NoError(t, err)
+	t.Run("VersionLookupPlan", func(t *testing.T) {
+		checkDocumentVersionLookupPlan(t, s, file.CurrentVersionID)
+	})
+	nodeID := strconv.FormatInt(file.ID, 10)
+	for _, id := range []string{nodeID, file.CurrentVersionID} {
+		result, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: compilerQuery(t, "id:"+id)})
+		require.NoError(t, err)
+		require.Len(t, result.Rows, 1)
+		require.Equal(t, file.ID, result.Rows[0].NodeID)
+	}
+
+	unknown := func(id string) {
+		t.Helper()
+		value := compilerQuery(t, "NOT id:"+id)
+		_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value})
+		require.ErrorIs(t, err, query.ErrUnknownReference)
+		var positioned *query.ExpressionError
+		require.ErrorAs(t, err, &positioned)
+		require.Equal(t, id, value.Text[positioned.Offset:positioned.End])
+	}
+	unknown(strconv.FormatInt(s.RootID(), 10))
+	unknown("999999")
+	updated, _, err := s.ReplaceContent(ctx, file.ID, file.Revision, fakeHash("new"), 4, "text/plain")
+	require.NoError(t, err)
+	unknown(file.CurrentVersionID)
+	_, _, err = s.Trash(ctx, updated.ID, updated.Revision)
+	require.NoError(t, err)
+	unknown(nodeID)
+}
+
+func checkDocumentVersionLookupPlan(t *testing.T, s *Store, version string) {
+	t.Helper()
+	expr, err := query.ParseExpression("id:"+version, "advanced")
+	require.NoError(t, err)
+	predicate, err := (queryCompiler{}).compileExpressionLeaf(&query.ResolvedExpression{Syntax: expr.Children[0]}, "id")
+	require.NoError(t, err)
+	statement := documentExistsSQL(predicate)
+	if s.postgresSchema == "" {
+		plan := explainQueryPlan(t, s, statement, predicate.args...)
+		require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY")
+		require.Contains(t, plan, "SEARCH content_versions")
+		return
+	}
+	ctx := t.Context()
+	require.NoError(t, s.withReadTx(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "SET LOCAL enable_seqscan=off")
+		require.NoError(t, err)
+		rows, err := tx.QueryContext(ctx, "EXPLAIN (COSTS OFF) "+bindCompiledRead(statement, true), predicate.args...)
+		require.NoError(t, err)
+		defer func() { _ = rows.Close() }()
+		var lines []string
+		for rows.Next() {
+			var line string
+			require.NoError(t, rows.Scan(&line))
+			lines = append(lines, line)
+		}
+		plan := strings.Join(lines, "\n")
+		require.Regexp(t, `Index Cond: .*\(id =`, plan)
+		require.Contains(t, plan, "Index Cond: (version_id =")
+		return rows.Err()
+	}))
 }
 
 func checkQueryPathReferences(t *testing.T, s *Store) {

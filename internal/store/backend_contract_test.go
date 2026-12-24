@@ -3026,6 +3026,10 @@ var backendSuites = []backendSuite{
 		{"DocumentDatePublished", func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newPostgresQueryStore) }},
 		{"DocumentDatePendingSort", func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newPostgresQueryStore) }},
 		{"DocumentDateAllDay", func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newPostgresQueryStore) }},
+		{"QueryDocumentIDs", func(t *testing.T) { t.Helper(); checkQueryDocumentIDs(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQueryDocumentIDs(t, newPostgresQueryStore(t))
+		}},
 		{"QueryPathReferences", func(t *testing.T) { t.Helper(); checkQueryPathReferences(t, newTestStore(t)) }, func(t *testing.T) {
 			t.Helper()
 			checkQueryPathReferences(t, newPostgresQueryStore(t))
