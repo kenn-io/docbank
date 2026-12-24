@@ -230,8 +230,8 @@ func ProblemCode(err error) (string, bool) {
 
 // ProblemFacts is the safe, stable subset of a decoded daemon problem.
 // MappedError is the client's problem-code map entry: a package sentinel,
-// possibly wrapped with fixed client-side guidance. Detailed server text and
-// the original error are never returned.
+// possibly wrapped with fixed client-side guidance. Only BatesRefusal carries server
+// detail intended for display.
 type ProblemFacts struct {
 	BatesRefusal       string
 	Code               string
@@ -241,8 +241,7 @@ type ProblemFacts struct {
 	ApprovalURL string
 }
 
-// ExtractProblemFacts copies stable problem metadata without exposing the
-// daemon's detailed error text to longer-lived protocol boundaries.
+// ExtractProblemFacts copies stable problem metadata and displayable Bates refusals.
 func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	var problem *problemError
 	if !errors.As(err, &problem) || !validProblemCode(problem.code) {

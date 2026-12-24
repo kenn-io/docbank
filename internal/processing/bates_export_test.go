@@ -353,13 +353,27 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 
 func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
 	t.Parallel()
-	env := newBatesExportFixture(t)
-	written := mustWriteBlob(t, env.blobs, strings.NewReader("invalid PDF"))
-	mustFile(t, env.catalog, env.catalog.RootID(), "invalid.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	err := CheckBatesSources(t.Context(), env.blobs, env.catalog, store.BatesPlanRequest{Pages: []store.BatesPageInput{{UnstampedSHA256: written.Hash, SourcePage: 1}}})
-	require.ErrorIs(t, err, pdfstamp.ErrStampEngineFailure)
-	require.NotErrorIs(t, err, store.ErrBatesSourceUnstampable)
-	require.NotContains(t, err.Error(), written.Hash)
+	ctx := t.Context()
+	vault := t.TempDir()
+	dbPath := filepath.Join(vault, "docbank.db")
+	catalog := mustOpenStore(t, dbPath)
+	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(vault, "blobs"))
+	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
+	written := mustWriteBlob(t, blobs, strings.NewReader("invalid PDF"))
+	node := mustFile(t, catalog, catalog.RootID(), "invalid.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	batesPutPageDocument(t, dbPath, node.CurrentVersionID, written.Hash, written.Size, 1)
+	occurrence := strings.Repeat("e", 32)
+	snapshot, err := catalog.SealCollectionSnapshot(ctx, store.SnapshotSealRequest{SnapshotID: uuid.NewString(), Members: []store.CollectionSnapshotMember{{
+		Ordinal: 1, OccurrenceID: occurrence, NodeID: node.ID, ContentVersionID: node.CurrentVersionID,
+		BlobSHA256: written.Hash, Size: written.Size, FamilyID: occurrence, FamilyOrder: 1,
+		DisplayName: node.Name, FrozenFieldsJSON: "{}", DocumentKind: "other",
+		SelectedSourcePages: []int{1}, SelectedPDFSHA256: written.Hash, SourcePageCount: 1,
+	}}})
+	require.NoError(t, err)
+	err = CheckBatesSources(ctx, blobs, catalog, store.BatesPlanRequest{SnapshotID: snapshot.SnapshotID, Pages: []store.BatesPageInput{{OccurrenceID: occurrence, UnstampedSHA256: written.Hash, SourcePage: 1}}})
+	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	require.EqualError(t, err, `Cannot Bates-stamp "invalid.pdf": Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy and import the package again under a new package name.`)
 }
 
 type stalledBatesCatalog struct{ *store.PackCatalog }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -156,14 +157,14 @@ func stampBatesGroup(ctx context.Context, blobs *blob.Store, sourceSHA256 string
 // Sealed sources are content-addressed, so the result stays valid.
 func CheckBatesSources(ctx context.Context, blobs *blob.Store, catalog *store.Store, request store.BatesPlanRequest) error {
 	page, err := inspectBatesSources(ctx, blobs, request.Pages)
-	refusal, ok := errors.AsType[*pdfstamp.SourceRefusal](err)
-	if !ok {
+	if !errors.Is(err, store.ErrBatesSourceUnstampable) {
 		return err
 	}
 	name, lookupErr := catalog.BatesSourceName(ctx, request.SnapshotID, page)
 	if lookupErr != nil {
 		return lookupErr
 	}
+	refusal, _ := errors.AsType[*pdfstamp.SourceRefusal](err)
 	return &BatesRefusal{Name: name, Source: refusal}
 }
 
@@ -209,7 +210,11 @@ func (r *BatesRefusal) Unwrap() error { return store.ErrBatesSourceUnstampable }
 
 func (r *BatesRefusal) Error() string {
 	prefix := fmt.Sprintf("Cannot Bates-stamp %q: ", r.Name)
-	switch r.Source.Reason {
+	var reason string
+	if r.Source != nil {
+		reason = r.Source.Reason
+	}
+	switch reason {
 	case "annotations":
 		return prefix + fmt.Sprintf("page %d has annotations, such as clickable links, comments, or form fields, which can cover the Bates number. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again under a new package name.", r.Source.Page)
 	case "tagged":
@@ -217,7 +222,7 @@ func (r *BatesRefusal) Error() string {
 	case "watermark":
 		return prefix + "it already has a watermark or stamp, such as a Bates number. In the package files, replace this PDF with a copy from before it was marked, keep the same filename, and import the package again under a new package name."
 	default:
-		return r.Source.Error()
+		return prefix + "Docbank couldn't check this PDF. Try again; if it fails again, replace it with a freshly saved copy and import the package again under a new package name."
 	}
 }
 
@@ -229,7 +234,17 @@ func checkBatesSource(ctx context.Context, blobs *blob.Store, sourceSHA256 strin
 		return err
 	}
 	_, err = pdfstamp.InspectSupervised(workerContext, bytes.NewReader(source))
-	return err
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if _, ok := errors.AsType[*pdfstamp.SourceRefusal](err); ok {
+		return errors.Join(store.ErrBatesSourceUnstampable, err)
+	}
+	slog.WarnContext(ctx, "Bates PDF inspection failed", "source", sourceSHA256, "error", err)
+	return store.ErrBatesSourceUnstampable
 }
 
 // readVerifiedBatesSource reads a sealed source PDF through the hash-checking

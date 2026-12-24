@@ -518,8 +518,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
-	if facts, ok := toolProblemFacts(err); ok && facts.BatesRefusal != "" {
-		return toolErrorResult(toolErrorOutput{Code: facts.Code, Message: facts.BatesRefusal})
+	facts, ok := toolProblemFacts(err)
+	if ok && facts.BatesRefusal != "" {
+		return toolErrorResultWithLimit(toolErrorOutput{Code: facts.Code, Message: facts.BatesRefusal}, maxToolResponseBytes/4)
 	}
 	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
@@ -539,7 +540,7 @@ func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
 	if guidance, ok := errors.AsType[*searchProfileError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: guidance.code, Message: guidance.message})
 	}
-	code, observed := stableDomainError(err)
+	code, observed := stableDomainErrorWithFacts(err, facts, ok)
 	return domainToolErrorResult(code, observed)
 }
 
@@ -579,6 +580,11 @@ func toolProblemFacts(err error) (daemonconn.ProblemFacts, bool) {
 }
 
 func stableDomainError(err error) (string, int) {
+	facts, ok := toolProblemFacts(err)
+	return stableDomainErrorWithFacts(err, facts, ok)
+}
+
+func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok bool) (string, int) {
 	if err == nil {
 		return "", 0
 	}
@@ -670,7 +676,6 @@ func stableDomainError(err error) (string, int) {
 	case errors.Is(err, store.ErrInvalidBatesSelector):
 		return "invalid_bates_selector", 0
 	}
-	facts, ok := toolProblemFacts(err)
 	if !ok {
 		return "", 0
 	}
