@@ -441,6 +441,11 @@
       The preview includes retained versions and vault-wide metadata. Enabling protection can't be
       undone.
     </p>
+    <p>
+      Afterward, you can't create or change albums, hide or unhide photos, or add or change people
+      and face names anywhere in the vault, including inside protected folders. You can still tag
+      and rate photos inside protected folders.
+    </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>
 {/if}

@@ -469,6 +469,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
 	assert.Contains(t, humanPreview, "including outside the selected scope")
 	assert.Contains(t, humanPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
+	assert.Contains(t, humanPreview, "You also can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault, including inside audited folders.")
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken)
 	require.ErrorContains(t, err, "--acknowledge-permanent-retention")
@@ -491,6 +492,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	require.NoError(t, err, humanSecondPreview)
 	assert.Contains(t, humanSecondPreview, "this scope adds no second genesis")
 	assert.Contains(t, humanSecondPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
+	assert.Contains(t, humanSecondPreview, "You also can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault, including inside audited folders.")
 	out, err = runCLI(t, "audit", "enable", "--run", "--token", secondPreview.PreviewToken,
 		"--acknowledge-permanent-retention", "--json")
 	require.NoError(t, err, out)
