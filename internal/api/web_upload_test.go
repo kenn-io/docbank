@@ -971,6 +971,9 @@ func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	require.Equal(t, []int{resumedFirstGroup}, resumed.Present)
 	second := uploadBrowserPhoto(t, reconnected, resumed.ImportID, resumedSecondGroup, map[string]any{"expected_hash": testHash("two")}, []byte("two"))
 	require.Equal(t, "added", second.Receipt.Status)
+	const endpoint = "/api/v1/photos/browser-imports"
+	require.NotContains(t, getJSON[map[string]any](t, ts, endpoint), "import")
+	require.Contains(t, getJSON[map[string]any](t, ts, endpoint+"?source_id="+source), "import")
 }
 
 func TestBrowserPhotoRecoveryRequiresEveryGroupMember(t *testing.T) {
