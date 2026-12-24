@@ -9,15 +9,12 @@ import (
 	"github.com/gabriel-vasile/mimetype"
 )
 
-// MIMESniffBytes covers the full PDF marker search window.
-const MIMESniffBytes = 1024
-
-// sniffWindow keeps a PDF marker quoted past byte 512 from typing another file.
-func sniffWindow(extension string, head []byte) []byte {
-	if strings.EqualFold(extension, ".pdf") || !mimetype.Detect(head).Is("application/pdf") {
-		return head
+// MIMESniffBytes extends the usual prefix only for PDF filenames.
+func MIMESniffBytes(path string) int {
+	if strings.EqualFold(filepath.Ext(path), ".pdf") {
+		return 1024
 	}
-	return head[:min(len(head), 512)]
+	return 512
 }
 
 // DetectMIME resolves a MIME type from the file bytes and file extension.
@@ -39,7 +36,7 @@ func detectMimeWithExtension(
 		return "message/rfc822"
 	}
 
-	detected := mimetype.Detect(sniffWindow(extension, head))
+	detected := mimetype.Detect(head)
 	if len(head) == 0 || detected.Is("application/octet-stream") {
 		if strings.EqualFold(extension, ".raf") {
 			return "image/x-fuji-raf"

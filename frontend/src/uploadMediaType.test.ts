@@ -143,6 +143,11 @@ describe("detectMediaType", () => {
 });
 
 describe("detectUploadMediaType", () => {
+  it("keeps extensionless logs searchable with a late control byte", async () => {
+    const log = new File(["a".repeat(700) + "\x00"], "log");
+    await expect(detectUploadMediaType(log)).resolves.toBe("text/plain");
+  });
+
   it("recognizes a late PDF header only in a PDF upload", async () => {
     const data = " ".repeat(1019) + "%PDF-1.7\n";
     await expect(detectUploadMediaType(new File([data], "report.PDF"))).resolves.toBe(

@@ -35,7 +35,7 @@ func TestPutSourceMIMEUsesBytesFromHashPass(t *testing.T) {
 	source := &switchingReadSeeker{current: oldBytes, next: newBytes, switchOnRewind: true}
 
 	hash := sha256.New()
-	read, prefix, err := hashPutSource(source, hash)
+	read, prefix, err := hashPutSource("photo.jpg", source, hash)
 	require.NoError(t, err)
 	require.Equal(t, int64(len(oldBytes)), read)
 	wantHash := sha256.Sum256(oldBytes)
@@ -77,9 +77,18 @@ func (r *switchingReadSeeker) Seek(offset int64, whence int) (int64, error) {
 func TestPutPDFPrefix(t *testing.T) {
 	t.Parallel()
 	data := append(bytes.Repeat([]byte(" "), 1019), "%PDF-1.7\n"...)
-	_, prefix, err := hashPutSource(bytes.NewReader(data), io.Discard)
+	_, prefix, err := hashPutSource("report.pdf", bytes.NewReader(data), io.Discard)
 	require.NoError(t, err)
 	got, err := putSourceMIME("report.pdf", prefix, "")
 	require.NoError(t, err)
 	require.Equal(t, "application/pdf", got)
+}
+
+func TestPutExtensionlessLog(t *testing.T) {
+	data := append(bytes.Repeat([]byte("a"), 700), 0)
+	_, prefix, err := hashPutSource("log", bytes.NewReader(data), io.Discard)
+	require.NoError(t, err)
+	got, err := putSourceMIME("log", prefix, "")
+	require.NoError(t, err)
+	require.Equal(t, "text/plain; charset=utf-8", got)
 }

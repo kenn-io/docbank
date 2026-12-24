@@ -1,5 +1,4 @@
 const pdfMarker = "%PDF-";
-const uploadMediaSniffBytes = 1024;
 const mediaTypePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -337,7 +336,7 @@ export function detectMediaType(
 
 export async function detectUploadMediaType(file: File, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw abortError();
-  const length = Math.min(file.size, uploadMediaSniffBytes);
+  const length = Math.min(file.size, fileExtension(file.name) === ".pdf" ? 1024 : 512);
   const head =
     length > 0 ? new Uint8Array(await file.slice(0, length).arrayBuffer()) : new Uint8Array(0);
   if (signal?.aborted) throw abortError();

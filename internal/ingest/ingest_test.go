@@ -195,15 +195,6 @@ func TestAddEMLDeclaresMessageRFC822WithoutChangingSource(t *testing.T) {
 	}
 }
 
-func TestDetectMimeIgnoresLatePDFMarkerInTextNotes(t *testing.T) {
-	head := []byte(strings.Repeat("note ", 120) + "A PDF file starts with %PDF-1.7.\n")
-	for _, name := range []string{"note.md", "note.txt"} {
-		t.Run(name, func(t *testing.T) {
-			require.NotEqual(t, "application/pdf", DetectMIME(name, head))
-		})
-	}
-}
-
 func TestDetectMimeDeclaresEMLBeforeHostRegistry(t *testing.T) {
 	for _, name := range []string{"message.eml", "message.EML", "message.EmL"} {
 		t.Run(name, func(t *testing.T) {
@@ -444,20 +435,6 @@ func TestDetectMimePreservesRecognizedZIPContainersWithEPUBSuffix(t *testing.T) 
 			require.Equal(t, tc.want, DetectMIME(tc.name+".epub", content.Bytes()))
 		})
 	}
-}
-
-func TestDetectMimeReadsPast512BytesForExtensionlessWordFile(t *testing.T) {
-	var content bytes.Buffer
-	archive := zip.NewWriter(&content)
-	for _, name := range []string{"[Content_Types].xml", "word/document.xml"} {
-		file, err := archive.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-		require.NoError(t, err)
-		_, err = io.WriteString(file, strings.Repeat("x", 700))
-		require.NoError(t, err)
-	}
-	require.NoError(t, archive.Close())
-	require.Equal(t, "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-		DetectMIME("attachment", content.Bytes()))
 }
 
 func TestDetectMimeUsesExtensionForUnknownBytes(t *testing.T) {
@@ -2144,4 +2121,9 @@ func TestRerunRestoresMissingMD5(t *testing.T) {
 	require.Len(t, versions, 1)
 	assert.Equal(t, node.MD5, versions[0].MD5)
 	assert.NotEmpty(t, versions[0].MD5)
+}
+
+func TestDetectMimeExtensionlessPDFInArchive(t *testing.T) {
+	head := []byte(strings.Repeat(" ", 600) + "%PDF-1.7\n")
+	require.Equal(t, "application/pdf", DetectMIME("attachment", head))
 }

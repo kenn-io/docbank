@@ -310,7 +310,7 @@ func detectMIME(file ingest.FolderFile) (string, error) {
 	if _, err := file.File.Seek(0, io.SeekStart); err != nil {
 		return "", &ingest.SourceAccessError{Err: fmt.Errorf("rewinding source: %w", err)}
 	}
-	head := make([]byte, ingest.MIMESniffBytes)
+	head := make([]byte, ingest.MIMESniffBytes(file.Ref))
 	n, err := file.File.Read(head)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return "", &ingest.SourceAccessError{Err: fmt.Errorf("reading file type: %w", err)}
