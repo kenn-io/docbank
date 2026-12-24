@@ -580,7 +580,7 @@ func buildLoadFileRecord(ctx context.Context, catalog *store.Store, blobs *blob.
 			pdf := loadFileArchiveEntry{name: loadFileExportVolume + "/" + relPath, hash: rep.BlobSHA256, size: rep.Size}
 			pageCount := rep.VerifiedPageCount
 			if pageCount == 0 {
-				return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: PDF page count unavailable for %s", loadfile.ErrPackageIncomplete, member.DisplayName)
+				return loadfile.Record{}, nil, nil, nil, nil, fmt.Errorf("%w: the PDF for %s has no page count; it may be password-locked", loadfile.ErrPackageIncomplete, member.DisplayName)
 			}
 			if partialPages {
 				data, err := readExportBlob(ctx, blobs, rep.BlobSHA256, rep.Size, pdfstamp.MaxOutputBytes)
