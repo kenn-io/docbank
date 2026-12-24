@@ -1126,6 +1126,47 @@ func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
 	})
 }
 
+// A file deleted while waiting must not hold back the recovery line.
+func TestPushWatchReportsRecoveryAfterAWaitingFileIsDeleted(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"already pushed", "refused"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				kept, gone := filepath.Join(dir, "a.txt"), filepath.Join(dir, "b.txt")
+				require.NoError(t, os.WriteFile(kept, []byte("first"), 0600))
+				opts := options(dir)
+				_, err := executePush(t.Context(), f.connection, opts)
+				require.NoError(t, err)
+				opts.Watch = true
+				var status bytes.Buffer
+				opts.Status = &status
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				time.Sleep(time.Minute)
+				f.unavailable.Store(http.StatusServiceUnavailable)
+				require.NoError(t, os.WriteFile(gone, []byte("second"), 0600))
+				time.Sleep(40 * time.Second)
+				require.NoError(t, os.Remove(gone))
+				if answer == "refused" {
+					f.unavailable.Store(http.StatusUnprocessableEntity)
+					require.NoError(t, os.WriteFile(kept, []byte("changed"), 0600))
+				} else {
+					require.NoError(t, os.Chtimes(kept, time.Now(), time.Now()))
+				}
+				time.Sleep(time.Minute)
+				cancel()
+				require.Error(t, <-done)
+				assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
+			})
+		})
+	}
+}
+
 func TestPushWatchCountsInterruptedUpload(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

@@ -127,7 +127,7 @@ func (p *pusher) waitingCount() int {
 	count := 0
 	for ref := range p.waiting {
 		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
-		if err == nil && info.Mode().IsRegular() {
+		if !errors.Is(err, fs.ErrNotExist) && (err != nil || info.Mode().IsRegular()) {
 			count++
 		}
 	}
@@ -150,7 +150,7 @@ func (p *pusher) connectionStatus(err error) {
 // waiting, ends an outage. The caller holds mu.
 func (p *pusher) settle(ref string) {
 	delete(p.waiting, ref)
-	if len(p.waiting) == 0 {
+	if p.waitingCount() == 0 {
 		p.connectionStatus(nil)
 	}
 }
@@ -258,7 +258,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.waiting, file.Ref)
-	if outcome != "skipped" || len(p.waiting) == 0 {
+	if outcome != "skipped" || p.waitingCount() == 0 {
 		p.connectionStatus(nil)
 	}
 	if _, reported := p.trashed[file.Ref]; reported {

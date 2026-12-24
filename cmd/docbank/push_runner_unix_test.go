@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -74,6 +75,33 @@ func TestPushWatchReportsAnUnreadableFileOnceUntilItIsReadable(t *testing.T) {
 		assert.Equal(t, "added", next(t, events, "a.txt to be pushed once readable"))
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+	})
+}
+
+// A waiting file that can no longer be looked up has not been deleted.
+func TestPushWatchCountsAWaitingFileInAFolderItCannotSearch(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("permission bits do not restrict root")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		sub := filepath.Join(dir, "sub")
+		require.NoError(t, os.Mkdir(sub, 0o700))
+		require.NoError(t, os.WriteFile(filepath.Join(sub, "file.txt"), []byte("first"), 0o600))
+		t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+		opts := options(dir)
+		opts.Watch = true
+		f.unavailable.Store(http.StatusServiceUnavailable)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan pushReport, 1)
+		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
+		time.Sleep(40 * time.Second)
+		require.NoError(t, os.Chmod(sub, 0o600))
+		cancel()
+		assert.Equal(t, 1, (<-done).Waiting)
 	})
 }
 
