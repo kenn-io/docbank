@@ -76,6 +76,10 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if connection == nil {
 		return report, errors.New("push requires a daemon connection")
 	}
+	// Keep the exit count rooted in the directory the scanner watches.
+	if source, err := filepath.EvalSymlinks(opts.Folder.Source); err == nil {
+		opts.Folder.Source = source
+	}
 	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}, claims: map[string]string{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
 	if err != nil {
