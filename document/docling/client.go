@@ -178,9 +178,8 @@ func (client *Client) resume(ctx context.Context, upload document.AuthorizedUplo
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
-	bounded := client.boundResume(ctx, run, saved.accepted)
-	defer run.operation.Cancel()
-	task, result, err := bounded.finish(run, taskResponse{id: saved.id, status: "pending"})
+	defer func() { run.operation.Cancel() }() // boundResume replaces the operation
+	task, result, err := client.boundResume(ctx, run, saved.accepted).finish(run, taskResponse{id: saved.id, status: "pending"})
 	if err != nil {
 		return document.RenditionResult{}, err
 	}

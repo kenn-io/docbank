@@ -629,7 +629,6 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		// A native Docling task resumes only after a restart: a failed wait never repeats.
 		return true, worker.classifyProviderError(ctx, claim, work, err,
 			durableResume.Load() && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID, providerAttempt)
 	}
