@@ -303,6 +303,7 @@ type WatchEmbeddingConsentPlan struct {
 type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
 
 type pdfPasswordKey struct{}
+type officeExternalReferencesKey struct{}
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -310,6 +311,8 @@ type StartRequest struct {
 	PlanFingerprint string
 	Consent         bool
 	PDFPassword     string `json:"-"`
+
+	AllowOfficeExternalReferences bool
 }
 
 type ConsentGrantRequest struct {
@@ -1007,6 +1010,10 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
+	}
+	// Approval belongs only to this reviewed run. No grant is saved for watches or later builds.
+	if request.AllowOfficeExternalReferences {
+		ctx = context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
 	}
 	var prepared *preparedRendition
 	if request.PDFPassword != "" && profile.portable.Rendition != nil {
@@ -2964,6 +2971,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
+	if approved, ok := ctx.Value(officeExternalReferencesKey{}).(string); ok && approved == version.ID {
+		policy.AllowOfficeExternalReferences = true
+	}
 	switch {
 	case version.Size == 0:
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
@@ -3031,7 +3041,7 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported

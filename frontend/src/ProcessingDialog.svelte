@@ -64,6 +64,7 @@
   let job = $state<ProcessingJob | null>(null);
   let status = $state<ProcessingStatus | null>(null);
   let consented = $state(false);
+  let allowOfficeReferences = $state(false);
   let pdfPassword = $state("");
   let passwordError = $state("");
   let loading = $state(true);
@@ -80,12 +81,17 @@
   const done = $derived(status?.state === "completed");
   const failed = $derived(status?.state === "failed" || !!status?.failure_code);
   const passwordRequired = $derived(plan?.rendition_ineligible_reason === "pdf_password_required");
+  const officeReferences = $derived(
+    plan?.rendition_ineligible_reason === "office_external_reference",
+  );
   const askPassword = $derived(
     passwordRequired && !loading && !done && coverage?.state !== "complete",
   );
   const canRun = $derived(
     !!plan &&
-      (!plan.rendition_ineligible_reason || (askPassword && !!pdfPassword)) &&
+      (!plan.rendition_ineligible_reason ||
+        (askPassword && !!pdfPassword) ||
+        (officeReferences && allowOfficeReferences)) &&
       !running &&
       !loading &&
       (!plan.consent_required || consented),
@@ -139,6 +145,7 @@
   async function load(keep = ""): Promise<void> {
     const request = ++generation;
     cancelProcessing();
+    allowOfficeReferences = false;
     loading = true;
     error = "";
     pdfPassword = "";
@@ -204,6 +211,7 @@
     const request = ++generation;
     cancelProcessing();
     profileName = name;
+    allowOfficeReferences = false;
     pdfPassword = "";
     passwordError = "";
     consented = false;
@@ -238,7 +246,9 @@
         },
         undefined,
         pdfPassword,
+        officeReferences && allowOfficeReferences,
       );
+      allowOfficeReferences = false;
       onstart?.(run);
       const result = await run;
       if (processingController !== active) return;
@@ -443,7 +453,19 @@
           <ArchiveIcon size={15} aria-hidden="true" /><span>{keptSentence(plan, purpose)}</span>
         </li>
       </ul>
-      {#if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
+      {#if officeReferences}
+        {#if !done}
+          <p class="warning" data-kit-tone="warning">
+            This Office file links to other resources. The converter may contact external sites or
+            read linked files.
+          </p>
+          <Checkbox
+            bind:checked={allowOfficeReferences}
+            disabled={running}
+            label="Process this file with external references for this run only"
+          />
+        {/if}
+      {:else if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
         <p class="warning" data-kit-tone="warning">
           {ineligibleSentence(plan.rendition_ineligible_reason)}
         </p>
@@ -472,7 +494,7 @@
           />
         </form>
       {/if}
-      {#if (!plan.rendition_ineligible_reason || askPassword) && plan.consent_required}
+      {#if (!plan.rendition_ineligible_reason || askPassword || officeReferences) && plan.consent_required}
         <Checkbox
           bind:checked={consented}
           disabled={running}

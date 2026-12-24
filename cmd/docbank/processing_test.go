@@ -62,6 +62,39 @@ func TestProcessingCLIWatchEmbeddingConsent(t *testing.T) {
 	require.Contains(t, out, "Automatic watch text-chunk embedding consent granted for asr")
 }
 
+func TestProcessingCLIOfficeReferenceChoice(t *testing.T) {
+	fingerprint := strings.Repeat("a", 64)
+	selector := api.ProcessingSelector{NodeID: 42, ContentVersionID: processingTestVersionID, Profile: "office"}
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/v1/nodes/42":
+			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", CurrentVersionID: processingTestVersionID}))
+		case "POST /api/v1/processing/plans":
+			assert.NoError(t, json.MarshalWrite(w, api.ProcessingPlan{Selector: selector,
+				Fingerprint: fingerprint, ProfileFingerprint: fingerprint, RenditionIneligibleReason: "office_external_reference"}))
+		case "POST /api/v1/processing/jobs":
+			var request api.StartProcessingRequest
+			assert.NoError(t, json.UnmarshalRead(r.Body, &request))
+			assert.True(t, request.AllowOfficeExternalReferences)
+			assert.True(t, request.Consent)
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			job := api.ProcessingJob{ID: fingerprint, ProfileFingerprint: fingerprint, ContentVersionID: processingTestVersionID, EmbeddingJobIDs: []string{}}
+			assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}))
+			status := api.ProcessingStatus{JobID: job.ID, State: "completed", Phase: "published", EmbeddingJobIDs: []string{}}
+			assert.NoError(t, json.MarshalWrite(w, api.ProcessingJobEvent{Sequence: 2, Type: "status", Status: &status, Terminal: true}))
+		default:
+			t.Errorf("unexpected CLI request %s %s", r.Method, r.URL.Path)
+		}
+	})
+	const flag = "--allow-office-external-references"
+	require.Contains(t, mustCLI(t, "processing", "plan", "id:42", "--profile", "office"), flag)
+	args := []string{"processing", "build", "id:42", "--profile", "office", "--plan-fingerprint", fingerprint, "--consent"}
+	_, err := runCLI(t, args...)
+	require.ErrorContains(t, err, flag)
+	require.Contains(t, mustCLI(t, append(args, flag)...), "completed")
+}
+
 func TestProcessingCLIProfilesPlanBuildAndStatus(t *testing.T) {
 	jobID := strings.Repeat("a", 64)
 	profileFingerprint := strings.Repeat("b", 64)

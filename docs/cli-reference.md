@@ -1645,7 +1645,7 @@ docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
-docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
+docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--allow-office-external-references] [--json | --ndjson]
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
 docbank processing status <job-id> [--json]
 ```

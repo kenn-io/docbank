@@ -217,6 +217,28 @@ describe("processing dialog", () => {
     },
   );
 
+  it("requires separate approval for external Office resources even with provider consent", async () => {
+    const view = setup(
+      { docling: plan("docling", { rendition_ineligible_reason: "office_external_reference" }) },
+      undefined,
+      ["docling"],
+    );
+    const box = await screen.findByRole("checkbox", {
+      name: /external references for this run only/,
+    });
+    expect(screen.getByText(/may contact external sites/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    await fireEvent.click(box);
+    await fireEvent.click(await enabledRun());
+    expect(await screen.findByText("Text extracted.")).toBeTruthy();
+    expect(jobRequests(view.fetchMock)).toMatchObject([
+      { consent: false, allow_office_external_references: true },
+    ]);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  });
+
   it("unlocks a PDF after a wrong password and asks for consent", async () => {
     let attempts = 0;
     const view = setup(

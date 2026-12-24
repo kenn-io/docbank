@@ -1570,7 +1570,7 @@ func (provider *workerProvider) Render(
 		Evidence: document.SourceEvidenceV1{
 			ContractVersion: document.SourceEvidenceContractV1,
 			Completeness:    document.EvidenceDegradedProvenance,
-			Family:          "pdf", UnitKind: document.EvidenceUnitGeneric,
+			Family:          authorization.MediaFamily, UnitKind: document.EvidenceUnitGeneric,
 			Omissions: []document.SourceEvidenceOmissionV1{{
 				Kind: document.EvidenceOmissionField, Field: "natural_provenance",
 				Reason: "synthetic provider exposes generic provenance",

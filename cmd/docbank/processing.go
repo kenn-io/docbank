@@ -211,6 +211,8 @@ func runProcessingPlan(cmd *cobra.Command, c *daemonconn.Connection, rawSelector
 	return writeProcessingPlan(cmd, *plan)
 }
 
+const officeReferenceWarning = "the converter may contact external sites or read linked files. To proceed once, add --allow-office-external-references to processing build"
+
 func writeProcessingPlan(cmd *cobra.Command, plan api.ProcessingPlan) error {
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintf(w, "plan:\t%s\n", plan.Fingerprint)
@@ -234,6 +236,9 @@ func writeProcessingPlan(cmd *cobra.Command, plan api.ProcessingPlan) error {
 	_, _ = fmt.Fprintf(w, "backup:\t%s\n", plan.BackupConsequence)
 	if plan.RenditionIneligibleReason != "" {
 		_, _ = fmt.Fprintf(w, "ineligible:\t%s\n", plan.RenditionIneligibleReason)
+		if plan.RenditionIneligibleReason == "office_external_reference" {
+			_, _ = fmt.Fprintln(w, "warning:\t"+officeReferenceWarning)
+		}
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing processing plan: %w", err)
@@ -297,8 +302,16 @@ func runProcessingBuild(cmd *cobra.Command, c *daemonconn.Connection, rawSelecto
 	if plan.Selector != selector || plan.Fingerprint != fingerprint {
 		return daemonconn.ErrProcessingPlanChanged
 	}
+	allowOfficeReferences := false
+	if plan.RenditionIneligibleReason == "office_external_reference" {
+		allowOfficeReferences, err = cmd.Flags().GetBool("allow-office-external-references")
+		if err != nil || !allowOfficeReferences {
+			return errors.New(officeReferenceWarning)
+		}
+	}
 	stream, err := c.StartProcessingStream(cmd.Context(), api.StartProcessingRequest{
-		Selector: selector, PlanFingerprint: fingerprint, Consent: true,
+		AllowOfficeExternalReferences: allowOfficeReferences,
+		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true,
 	}, plan.ProfileFingerprint)
 	if err != nil {
 		return err
@@ -414,6 +427,7 @@ func init() {
 	processingPlanCmd.Flags().BoolVar(&processingPlanJSON, "json", false, "print JSON to stdout")
 	processingBuildCmd.Flags().StringVar(&processingBuildProfile, "profile", "", "named executable processing profile")
 	processingBuildCmd.Flags().StringVar(&processingBuildFingerprint, "plan-fingerprint", "", "exact reviewed plan fingerprint")
+	processingBuildCmd.Flags().Bool("allow-office-external-references", false, "process this version once even if the converter may contact external sites or read linked files")
 	processingBuildCmd.Flags().BoolVar(&processingBuildConsent, "consent", false, "consent to the exact reviewed provider flow")
 	processingBuildCmd.Flags().BoolVar(&processingBuildJSON, "json", false, "print JSON to stdout")
 	processingBuildCmd.Flags().BoolVar(&processingBuildNDJSON, "ndjson", false,

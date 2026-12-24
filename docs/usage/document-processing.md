@@ -207,6 +207,18 @@ format, the plan reports `unsupported_media_type`, and starting that plan fails
 with `rendition_source_ineligible`. The web app doesn't offer that profile for
 the file.
 
+Ordinary web and email hyperlinks in PowerPoint and Excel files (PPTX and
+XLSX) need no extra approval. A linked image, workbook, or other external
+resource can cause a converter to contact a website or read a file it can
+access. For these files, the plan reports `office_external_reference`.
+
+To proceed, check **Process this file with external references for this run
+only** in the web app or add `--allow-office-external-references` to the
+build command below. API clients set `allow_office_external_references` to
+`true` on the job request. This choice applies only to the reviewed version
+and profile for this run. It never enables automatic processing of other
+linked files. You can always keep and export the original without processing it.
+
 Run only the plan you reviewed:
 
 ```bash
