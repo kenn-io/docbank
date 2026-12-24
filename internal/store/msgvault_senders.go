@@ -14,8 +14,8 @@ import (
 // MsgvaultOccurrence identifies one message, not a hash-wide sender or thread.
 // The archive supplies an opaque message reference rather than a network ID.
 type MsgvaultOccurrence struct {
-	NodeID                                     int64
-	VersionID, BlobHash, ArchiveID, MessageRef string
+	NodeID                           int64
+	VersionID, ArchiveID, MessageRef string
 }
 
 // MsgvaultSender is source evidence, never an operator assertion. Revision is
@@ -92,11 +92,11 @@ func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	return a, nil
 }
 
-// MsgvaultSenderRevision checks an live file version and hash. Without a sender
+// MsgvaultSenderRevision checks a live file version. Without a sender
 // this is an authenticated probe; no message identity has to cross the wire
 // before the client knows the server supports this contract and owns the bytes.
 func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence, sender *MsgvaultSender) (int64, error) {
-	if o.NodeID <= 0 || validateUUIDv4(o.VersionID) != nil || validateCatalogSHA256(o.BlobHash, "blob") != nil ||
+	if o.NodeID <= 0 || validateUUIDv4(o.VersionID) != nil ||
 		validateCatalogSHA256(o.ArchiveID, "archive") != nil || validateCatalogSHA256(o.MessageRef, "message") != nil {
 		return 0, ErrInvalidPerson
 	}
@@ -115,7 +115,7 @@ func (s *Store) MsgvaultSenderRevision(ctx context.Context, o MsgvaultOccurrence
 		if err != nil {
 			return err
 		}
-		if node.CurrentVersionID != o.VersionID || node.BlobHash != o.BlobHash {
+		if node.CurrentVersionID != o.VersionID {
 			return ErrStaleRevision
 		}
 		var previous MsgvaultSender

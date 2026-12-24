@@ -276,7 +276,7 @@ func TestRebuildDocumentPeopleCountsMirroredMessages(t *testing.T) {
 	require.NoError(t, err)
 	_, err = catalog.AssertDocumentPerson(ctx, store.PersonDocumentAssertion{ContentVersionID: file.CurrentVersionID, PersonID: author.PersonID, Role: "author", Action: "assert", Revision: 1})
 	require.NoError(t, err)
-	o := store.MsgvaultOccurrence{NodeID: file.ID, VersionID: file.CurrentVersionID, BlobHash: file.BlobHash, ArchiveID: testDigest("archive")}
+	o := store.MsgvaultOccurrence{NodeID: file.ID, VersionID: file.CurrentVersionID, ArchiveID: testDigest("archive")}
 	claim := store.MsgvaultSender{Kind: "email", Value: "sender@example.test"}
 	for i := range document.MaxPersonEdgesPerVersion + 1 {
 		o.MessageRef = fmt.Sprintf("%064x", i)

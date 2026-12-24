@@ -11029,9 +11029,6 @@ components:
         archive_id:
           pattern: ^[a-f0-9]{64}$
           type: string
-        blob_hash:
-          pattern: ^[a-f0-9]{64}$
-          type: string
         content_version_id:
           format: uuid
           type: string
@@ -11047,7 +11044,6 @@ components:
       required:
         - node_id
         - content_version_id
-        - blob_hash
         - archive_id
         - message_ref
       type: object

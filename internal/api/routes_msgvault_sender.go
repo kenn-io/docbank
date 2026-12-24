@@ -13,7 +13,6 @@ import (
 type MsgvaultSenderRequest struct {
 	NodeID     int64           `json:"node_id" minimum:"1"`
 	VersionID  string          `json:"content_version_id" format:"uuid"`
-	BlobHash   string          `json:"blob_hash" pattern:"^[a-f0-9]{64}$"`
 	ArchiveID  string          `json:"archive_id" pattern:"^[a-f0-9]{64}$"`
 	MessageRef string          `json:"message_ref" pattern:"^[a-f0-9]{64}$"`
 	Sender     *MsgvaultSender `json:"sender,omitempty"`
@@ -43,7 +42,7 @@ func registerMsgvaultSenderRoute(api huma.API, d Deps, g *gate) {
 			return nil, NewError(http.StatusForbidden, "forbidden", "source sender sync requires a vault API key")
 		}
 		body := in.Body
-		o := store.MsgvaultOccurrence{NodeID: body.NodeID, VersionID: body.VersionID, BlobHash: body.BlobHash, ArchiveID: body.ArchiveID, MessageRef: body.MessageRef}
+		o := store.MsgvaultOccurrence{NodeID: body.NodeID, VersionID: body.VersionID, ArchiveID: body.ArchiveID, MessageRef: body.MessageRef}
 		var revision int64
 		var err error
 		if body.Sender == nil {

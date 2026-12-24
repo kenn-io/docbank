@@ -1876,12 +1876,11 @@ archive says without verifying the sender or creating a contact, so use this
 only with a trusted archive. The route does not accept a role, recipients, or a
 list of other thread participants.
 
-1. Check support without sending an identity. Send the file's `node_id`,
-   `content_version_id` and `blob_hash`, plus the archive's `archive_id` and a
-   stable opaque `message_ref`. The hash, archive and message keys are 64
-   lowercase hex digits. Leave out `sender`. Any file outside the trash works,
-   however it reached Docbank, if the version and hash are its current ones.
-   This request changes nothing.
+1. Check support without sending an identity. Send the file's `node_id` and
+   current `content_version_id`, plus the archive's `archive_id` and a stable,
+   opaque `message_ref`. Both archive and message keys are 64 lowercase hex
+   digits. Leave out `sender`. Any file outside the trash works, however it
+   reached Docbank. This request changes nothing.
 2. Check the response for `protocol: "msgvault-sender/v1"`, the same
    `content_version_id` and `message_ref`, and a nonnegative `revision` (zero
    when nothing is recorded for the message). Do not send an identity if this
@@ -1898,7 +1897,7 @@ list of other thread participants.
    no longer known.
 
 Docbank keeps one claim per file version, archive and message. An identical
-retry is a no-op. A request with an outdated revision, version or hash returns
+retry is a no-op. A request with an outdated revision or file version returns
 412. Reread the file and the message before retrying. Withdrawing a message that
 has no recorded sender still saves revision 1, so a delayed claim sent with
 revision 0 is rejected. A later claim can replace the withdrawal using its

@@ -4853,8 +4853,6 @@ export interface MsgvaultSenderRequest {
   readonly $schema?: string;
   /** @pattern ^[a-f0-9]{64}$ */
   archive_id: string;
-  /** @pattern ^[a-f0-9]{64}$ */
-  blob_hash: string;
   content_version_id: string;
   /** @pattern ^[a-f0-9]{64}$ */
   message_ref: string;

@@ -16,7 +16,7 @@ func checkMsgvaultSender(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "receipt.pdf", fakeHash("a1"), 11, "application/pdf", "receipt.pdf", "")
 	require.NoError(t, err)
-	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash, ArchiveID: fakeHash("b2"), MessageRef: fakeHash("c3")}
+	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, ArchiveID: fakeHash("b2"), MessageRef: fakeHash("c3")}
 	sender := MsgvaultSender{Kind: "email", Value: "sender@example.test", SentAt: "2026-01-01T00:00:00Z"}
 	rev, err := s.MsgvaultSenderRevision(ctx, o, nil)
 	require.NoError(t, err)
@@ -34,7 +34,7 @@ func checkMsgvaultSender(t *testing.T, s *Store) {
 		require.ErrorIs(t, err, ErrInvalidPerson)
 	}
 	stale := o
-	stale.BlobHash = fakeHash("d4")
+	stale.VersionID = "00000000-0000-4000-8000-000000000001"
 	_, err = s.MsgvaultSenderRevision(ctx, stale, &sender)
 	require.ErrorIs(t, err, ErrStaleRevision)
 	ordinary, err := s.CreateFile(ctx, s.RootID(), "other.pdf", node.BlobHash, node.Size, node.MimeType)
@@ -112,7 +112,7 @@ func TestMsgvaultSenderMetadata(t *testing.T) {
 	require.NoError(t, err)
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "receipt.txt", fakeHash("f1"), 15, "text/plain", "receipt.txt", "")
 	require.NoError(t, err)
-	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
+	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
 	_, err = s.MsgvaultSenderRevision(ctx, o, &MsgvaultSender{Kind: "email", Value: "example@example.test"})
 	require.NoError(t, err)
 	var buf bytes.Buffer
@@ -129,7 +129,7 @@ func TestMsgvaultSenderMetadata(t *testing.T) {
 func TestMsgvaultSenderAuditRejected(t *testing.T) {
 	t.Parallel()
 	s, _, node := newAuditedTagStore(t)
-	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
+	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
 	_, err := s.MsgvaultSenderRevision(t.Context(), o, nil)
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)
 	_, err = s.MsgvaultSenderRevision(t.Context(), o, &MsgvaultSender{Kind: "email", Value: "sender@example.test"})

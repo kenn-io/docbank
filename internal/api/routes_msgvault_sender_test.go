@@ -51,7 +51,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	_, err := s.PhotoAssetForNode(ctx, upload.Node.ID)
 	require.NoError(t, err)
 	archive := strings.Repeat("a", 64)
-	params := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: version, BlobHash: upload.Node.BlobHash,
+	params := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: version,
 		ArchiveID: archive, MessageRef: strings.Repeat("b", 64)}
 	master := map[string]string{"X-Api-Key": testAPIKey}
 	sendMsgvaultSender(t, ts.URL, params, nil, http.StatusUnauthorized)
@@ -194,7 +194,7 @@ func TestMsgvaultSenderWithdrawBeforeArrival(t *testing.T) {
 	require.Equal(t, http.StatusCreated, response.StatusCode, body)
 	var upload api.UploadReceipt
 	require.NoError(t, json.Unmarshal([]byte(body), &upload))
-	request := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: upload.Node.CurrentVersionID, BlobHash: upload.Node.BlobHash,
+	request := api.MsgvaultSenderRequest{NodeID: upload.Node.ID, VersionID: upload.Node.CurrentVersionID,
 		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64)}
 	master := map[string]string{"X-Api-Key": testAPIKey}
 	request.Sender = &api.MsgvaultSender{Kind: "withdrawn", Revision: 0}
@@ -222,7 +222,7 @@ func TestMsgvaultSenderOnSkippedUploadWithoutProvenance(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(body), &upload))
 	require.Equal(t, "skipped", upload.Status)
 	require.Equal(t, node.ID, upload.Node.ID)
-	request := api.MsgvaultSenderRequest{NodeID: node.ID, VersionID: node.CurrentVersionID, BlobHash: node.BlobHash,
+	request := api.MsgvaultSenderRequest{NodeID: node.ID, VersionID: node.CurrentVersionID,
 		ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64), Sender: &api.MsgvaultSender{Kind: "email", Value: "sender@example.test"}}
 	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, request, map[string]string{"X-Api-Key": testAPIKey}, http.StatusOK))
 }
@@ -250,7 +250,7 @@ func TestMsgvaultSenderResolvesAfterImport(t *testing.T) {
 			ts, s := newTestServer(t, nil)
 			file, err := s.CreateFile(ctx, s.RootID(), "mirror.txt", testHash("mirror"), 6, "text/plain")
 			require.NoError(t, err)
-			req := api.MsgvaultSenderRequest{NodeID: file.ID, VersionID: file.CurrentVersionID, BlobHash: file.BlobHash, ArchiveID: strings.Repeat("a", 64)}
+			req := api.MsgvaultSenderRequest{NodeID: file.ID, VersionID: file.CurrentVersionID, ArchiveID: strings.Repeat("a", 64)}
 			req.MessageRef = testHash(tc.kind)
 			req.Sender = &api.MsgvaultSender{Kind: tc.kind, Value: tc.raw}
 			sendMsgvaultSender(t, ts.URL, req, map[string]string{"X-Api-Key": testAPIKey}, http.StatusOK)
