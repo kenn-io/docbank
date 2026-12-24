@@ -39,7 +39,7 @@ const upgradingPage = `<!doctype html>
     div { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
     svg { box-sizing: border-box; width: 26px; height: 26px; padding: 5.5px; border-radius: 6px;
       background: #1d4ed8; color: #fafaf8; }
-    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
+    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; text-wrap: balance; }
     p { margin: 0; color: #42454c; }
     code { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
       font-size: 0.92em; }
@@ -70,7 +70,7 @@ const upgradingPage = `<!doctype html>
       <p>Docbank opens here when it's done.</p>
     </section>
     <section hidden>
-      <h1>Connection dropped during the&nbsp;upgrade</h1>
+      <h1>Connection dropped during the upgrade</h1>
       <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. Docbank opens here when it's&nbsp;ready.</p>
     </section>
   </main>
