@@ -518,6 +518,9 @@ type searchProfileError struct{ code, message string }
 func (e *searchProfileError) Error() string { return e.message }
 
 func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
+	if facts, ok := toolProblemFacts(err); ok && facts.BatesRefusal != "" {
+		return toolErrorResult(toolErrorOutput{Code: facts.Code, Message: facts.BatesRefusal})
+	}
 	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
 	}

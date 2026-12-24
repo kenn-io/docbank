@@ -201,6 +201,7 @@ func IsRetryableMutationError(err error) bool {
 }
 
 type problemError struct {
+	batesRefusal       string
 	code               string
 	observedScopeCount int
 	detail             string
@@ -233,6 +234,7 @@ func ProblemCode(err error) (string, bool) {
 // possibly wrapped with fixed client-side guidance. Detailed server text and
 // the original error are never returned.
 type ProblemFacts struct {
+	BatesRefusal       string
 	Code               string
 	MappedError        error
 	ObservedScopeCount int
@@ -248,7 +250,8 @@ func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 		return ProblemFacts{}, false
 	}
 	return ProblemFacts{
-		Code: problem.code, MappedError: codeToTypedErr[problem.code],
+		BatesRefusal: problem.batesRefusal,
+		Code:         problem.code, MappedError: codeToTypedErr[problem.code],
 		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
 	}, true
 }
@@ -573,6 +576,10 @@ func apiProblemError(e api.Error) error {
 		cause = errors.Join(cause, e.Redaction)
 	}
 	problem := &problemError{code: e.Code, observedScopeCount: observedScopeCount, detail: detail, err: cause}
+	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity {
+		problem.batesRefusal = processing.SafeBatesRefusal(e.Detail)
+		problem.detail = problem.batesRefusal
+	}
 	if e.BackupForget != nil || e.BackupPrune != nil {
 		return &BackupCleanupError{Forget: e.BackupForget, Prune: e.BackupPrune, err: problem}
 	}

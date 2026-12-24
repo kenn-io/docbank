@@ -211,7 +211,11 @@ func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 
 	require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
 	require.Contains(t, rejected.Body.String(), "bates_source_unstampable")
-	require.Contains(t, rejected.Body.String(), "flatten annotations")
+	require.Contains(t, rejected.Body.String(), "A.pdf")
+	require.Contains(t, rejected.Body.String(), "page 1")
+	require.Contains(t, rejected.Body.String(), "clickable links")
+	require.NotContains(t, rejected.Body.String(), pages[0].UnstampedSHA256)
+	require.NotContains(t, rejected.Body.String(), "stamp_engine_failure")
 	preview := srv.call(t, http.MethodPost, "/api/v1/bates/preview",
 		`{"namespace_id":"`+ns.NamespaceID+`","snapshot_id":"`+snapshot.SnapshotID+`","start_at":0}`, nil)
 	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, preview)

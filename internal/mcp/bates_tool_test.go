@@ -424,3 +424,25 @@ func TestFindBatesExportsHandlesTheLongestPossibleLabel(t *testing.T) {
 
 	assert.Len(t, objectField(t, found, "structuredContent")["items"], 1)
 }
+
+func TestBatesReserveExplainsRefusalWithoutWorkerOutput(t *testing.T) {
+	const message = `Cannot Bates-stamp "Linked0001.pdf": page 1 has annotations, such as clickable links or comments, that can cover the stamp. Flatten the annotations in a copy and import a new package with that copy.`
+	for _, detail := range []string{message, message + " supervised PDF worker: private"} {
+		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			writeDaemonJSON(t, w, api.NewError(422, "bates_source_unstampable", detail))
+		}))
+		t.Cleanup(daemon.Close)
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		result := callToolResult(t, server, "reserve_bates_range", batesReserveArguments(t))
+		require.Equal(t, true, result["isError"])
+		output := objectField(t, result, "structuredContent")
+		require.Equal(t, "bates_source_unstampable", output["code"])
+		if detail == message {
+			require.Equal(t, message, output["message"])
+		} else {
+			require.NotContains(t, output["message"], "private")
+		}
+	}
+}

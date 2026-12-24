@@ -455,7 +455,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	pages, err := freshCatalog.SnapshotBatesPages(ctx, freshPackage.SnapshotID)
 	require.NoError(t, err)
 	require.Len(t, pages, 3)
-	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, pages), store.ErrBatesSourceUnstampable,
+	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, freshCatalog, store.BatesPlanRequest{SnapshotID: freshPackage.SnapshotID, Pages: pages}), store.ErrBatesSourceUnstampable,
 		"imported stamped PDFs keep the parent's refusal to overwrite existing stamps")
 	var reexportedArchive bytes.Buffer
 	_, err = WriteLoadFileExport(ctx, freshCatalog, freshBlobs, LoadFileExportRequest{

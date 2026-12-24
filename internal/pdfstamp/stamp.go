@@ -391,6 +391,24 @@ func Inspect(ctx context.Context, source io.ReadSeeker) (int, error) {
 	return pdfContext.PageCount, nil
 }
 
+// SourceRefusal identifies a source feature that prevents stamping.
+type SourceRefusal struct {
+	Reason string
+	Page   int
+}
+
+func (r *SourceRefusal) Error() string {
+	switch r.Reason {
+	case "annotations":
+		return fmt.Sprintf("page %d contains annotations; flatten annotations before stamping", r.Page)
+	case "tagged":
+		return "tagged PDFs are not supported: stamping cannot preserve their accessibility structure"
+	case "watermark":
+		return "source already contains a pdfcpu watermark"
+	}
+	return "unsupported PDF"
+}
+
 func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool) (*model.Context, []types.Dim, error) {
 	if _, err := source.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, stampFailure("rewind source", err)
@@ -408,7 +426,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 		return nil, nil, stampFailure("inspect source structure", err)
 	}
 	if structure != nil {
-		return nil, nil, stampFailure("inspect source structure", errors.New("tagged PDFs are not supported: stamping cannot preserve their accessibility structure"))
+		return nil, nil, stampFailure("inspect source structure", &SourceRefusal{Reason: "tagged"})
 	}
 	count := pdfContext.PageCount
 	if count < 1 {
@@ -435,7 +453,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 		// cover a stamp regardless of its page graphics state or layer settings.
 		if len(annotations) != 0 {
 			return nil, nil, stampFailure("inspect source annotations",
-				fmt.Errorf("page %d contains annotations; flatten annotations before stamping", index+1))
+				&SourceRefusal{Reason: "annotations", Page: index + 1})
 		}
 		cropBox := boundary.CropBox()
 		if cropBox == nil {
@@ -453,7 +471,7 @@ func inspectSource(ctx context.Context, source io.ReadSeeker, allowRestamp bool)
 			return nil, nil, stampFailure("inspect source watermarks", err)
 		}
 		if pdfContext.Watermarked {
-			return nil, nil, stampFailure("inspect source watermarks", errors.New("source already contains a pdfcpu watermark"))
+			return nil, nil, stampFailure("inspect source watermarks", &SourceRefusal{Reason: "watermark"})
 		}
 	}
 	return pdfContext, dimensions, nil
