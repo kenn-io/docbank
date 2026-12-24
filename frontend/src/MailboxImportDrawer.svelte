@@ -259,7 +259,10 @@
         await refreshJobs();
       } else {
         if (containerID && !container) {
-          await abortMailboxContainer(containerID, { session });
+          await abortMailboxContainer(containerID, { session }).catch((cause: unknown) => {
+            // The canceled create request may never have reached the server.
+            if (!(cause instanceof APIError && cause.status === 404)) throw cause;
+          });
           containerID = "";
           stage = "Upload canceled";
         }

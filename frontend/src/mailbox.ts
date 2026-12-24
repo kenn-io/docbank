@@ -89,6 +89,7 @@ export async function uploadMailboxArchive(
       unfinished.find((u) => u.sha256 === hash && u.size === file.size && u.format === format)
         ?.id ?? randomUUID();
   }
+  onsource(id);
   const c = await mailboxJSON<MailboxContainer>(
     session,
     "/containers",
@@ -97,7 +98,6 @@ export async function uploadMailboxArchive(
   );
   if (c.id !== id || c.sha256 !== hash || c.size !== file.size || c.format !== format)
     throw new Error("Container identity did not match the selected file.");
-  onsource(id);
   const chunks: MailboxChunk[] = [];
   const saved = new Map(c.chunks.map((chunk) => [chunk.index, chunk]));
   const chunkBytes = 64 * 1024 ** 2;

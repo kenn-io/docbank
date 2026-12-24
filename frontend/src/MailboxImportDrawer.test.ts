@@ -258,6 +258,30 @@ it("cancels a resumed upload under its original ID", async () => {
     }),
   );
 });
+it("discards an upload canceled before its create request is answered", async () => {
+  const deleted: string[] = [];
+  let declared = "";
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (options.method === "DELETE") {
+      deleted.push(path);
+      throw new api.APIError("mailbox container not found", 404, "not_found");
+    }
+    if (!path.endsWith("/containers") || options.method !== "POST") return [];
+    declared = (JSON.parse(options.body as string) as { id: string }).id;
+    return new Promise((_, reject) =>
+      options.signal?.addEventListener("abort", () =>
+        reject(new DOMException("Aborted", "AbortError")),
+      ),
+    );
+  });
+  render(MailboxImportDrawer, props);
+  await chooseAndUpload(new File(["abc"], "mail.mbox"));
+  await vi.waitFor(() => expect(declared).not.toBe(""));
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel upload" }));
+  await vi.waitFor(() => expect(deleted).toEqual([`/api/v1/mailbox/containers/${declared}`]));
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 it.each([
   [
     'you already have 2 unfinished uploads: "a", "b"; finish or discard one',
