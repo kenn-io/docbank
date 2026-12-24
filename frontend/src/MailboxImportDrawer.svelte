@@ -421,10 +421,8 @@
             {@const source = item.sha256.slice(0, 8)}
             <li>
               <span class="tool-row-main">
-                <span class="tool-row-wrap"
-                  >{item.format.toUpperCase()} · {source} ·
-                  <span class="mailbox-size">{size}</span></span
-                >
+                <strong>{item.format.toUpperCase()} · {source}</strong>
+                <span>{size}</span>
                 <small>Started {formatDate(item.created_at)}</small>
               </span>
               <div class="tool-row-actions">
@@ -469,8 +467,5 @@
   progress {
     width: 100%;
     height: 4px;
-  }
-  .mailbox-size {
-    white-space: nowrap;
   }
 </style>

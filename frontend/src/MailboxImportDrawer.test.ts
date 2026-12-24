@@ -226,8 +226,8 @@ it("discards an unfinished upload and removes its row", async () => {
   render(MailboxImportDrawer, props);
   const rows = await screen.findAllByRole("listitem");
   expect(rows.map((row) => row.textContent?.replace(/\s+/g, " "))).toEqual([
-    expect.stringContaining("MBOX · ba7816bf · 0 B of 64.0 MiB"),
-    expect.stringContaining("MBOX · 3f9a1c2e · 0 B of 64.0 MiB"),
+    expect.stringContaining("MBOX · ba7816bf 0 B of 64.0 MiB"),
+    expect.stringContaining("MBOX · 3f9a1c2e 0 B of 64.0 MiB"),
   ]);
   expect(screen.getByRole("button", { name: /^Discard upload 3f9a1c2e,/ })).toBeTruthy();
   // Each click is on a row whose ID now belongs to another upload.
