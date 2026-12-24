@@ -796,6 +796,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
+	hasNative := false
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -827,7 +828,8 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
 				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					representation.Role == "native" && member.SourcePageCount == 0 {
+					representation.Role == "native" && !hasNative && member.SourcePageCount == 0 {
+					hasNative = representation.Role == "native"
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash

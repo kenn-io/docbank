@@ -716,6 +716,15 @@ receipts.
 5. Resolve any blocking diagnostics, name the package and sending party, then
    choose **Import package**.
 
+Docbank finds document IDs and files by the column names in the DAT or CSV.
+Uppercase and lowercase both work:
+
+| Column contents | Recognized names |
+| --- | --- |
+| Document ID | `DOCID` or `BEGDOC`; `BEGBATES` if the file has neither |
+| Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
+| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK` |
+
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
 imported, gap, and total counts along with the operation ID.

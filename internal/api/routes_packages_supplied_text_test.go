@@ -34,7 +34,8 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
 			dat := "þDOCIDþ\x14þTEXTþ\r\nþDOC-Aþ\x14þA.txtþ\r\n"
 			if testCase.native {
-				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.xlsxþ\r\n"
+				dat = "þDOCIDþ\x14þTEXTþ\x14þNATIVEþ\x14þNATIVELINKþ\x14þTEXTPRECEDENCEþ\r\nþDOC-Aþ\x14þA.txtþ\x14þA.xlsxþ\x14þB.native.txtþ\x14þOCRþ\r\n"
+				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "B.native.txt"), []byte("second native"), 0o600))
 				require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "A.xlsx"), []byte("PK\x03\x04\x00sheet"), 0o600))
 			}
 			require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "records.dat"), []byte(dat), 0o600))
@@ -56,6 +57,15 @@ func TestPackageImportIndexesSuppliedTextWithOrWithoutNative(t *testing.T) {
 			require.NotNil(t, supplied)
 			if testCase.native {
 				require.NotEqual(t, members[0].ContentVersionID, supplied.ContentVersionID)
+				var originals []store.CollectionSnapshotRepresentation
+				for _, rep := range members[0].Representations {
+					if rep.Role == "native" && rep.Status == "available" {
+						originals = append(originals, rep)
+					}
+				}
+				require.Len(t, originals, 2)
+				require.Equal(t, int64(len("PK\x03\x04\x00sheet")), members[0].Size)
+				require.NotEqual(t, originals[0].ContentVersionID, originals[1].ContentVersionID)
 			} else {
 				require.Equal(t, members[0].ContentVersionID, supplied.ContentVersionID)
 			}

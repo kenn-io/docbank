@@ -265,3 +265,19 @@ func TestPackagePreflightSourceRejectsMissingPathAndFile(t *testing.T) {
 	_, err = packagePreflightSource(path)
 	require.ErrorContains(t, err, "must be a directory")
 }
+
+func TestPackagePreflightCLIShowsWarnings(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.PackagePreflight{
+			PreflightID: uuid.NewString(), DiagnosticCount: 5,
+			Diagnostics: []api.PackageDiagnostic{
+				{Severity: "warning", Detail: "Map the original files."},
+				{Severity: "warning", Detail: "Map the text files."},
+			},
+		}))
+	})
+	out, err := runCLI(t, "package", "preflight", t.TempDir(), "--profile", "dat-concordance-v1", "--encoding", "utf-8")
+	require.NoError(t, err)
+	require.Contains(t, out, "blocking=false\nwarning: Map the original files.\nwarning: Map the text files.\n3 more diagnostics not shown")
+}

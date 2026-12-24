@@ -162,6 +162,35 @@ func TestValidateRejectsSourceGrowth(t *testing.T) {
 	}
 }
 
+func TestValidateVendorFileColumns(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
+	records := []Record{{Fields: []Field{
+		{Column: "BEGBATES", Raw: "DOC-A"},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: `NATIVES\DOC-A.pdf`},
+		{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
+		{Column: "OTHER", Ordinal: 3, Raw: `.\vol001\text\doc-b.TXT`},
+		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
+		{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
+		{Column: "FILEPATH", Ordinal: 6, Raw: "VOL001/NATIVES/DOC-A.pdf"},
+		{Column: "IMAGEPATH", Ordinal: 7, Raw: "IMAGES/001/DOC-A-1.tif"},
+	}}}
+	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	NormalizeFileReferences(records, volumes)
+	images := []ImageRef{{ImageKey: "DOC-A", DocumentBreak: true, Volume: "VOL001", RelPath: "IMAGES/001/DOC-A-1.tif"}}
+	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+	require.NoError(t, err)
+	require.Len(t, files, 3)
+	assert.Equal(t, "native", files[0].Role)
+	assert.Equal(t, "supplied_text", files[1].Role)
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "OTHER", diagnostics[0].Column)
+	assert.Equal(t, "warning", diagnostics[0].Severity)
+}
+
 func TestValidateHashesFilesAndRejectsCancellation(t *testing.T) {
 	root := syntheticRoot(t)
 	resolver, err := NewResolver(t.Context(), root, nil)
@@ -313,4 +342,38 @@ func TestFamilyCycleDiagnosticsAreDeterministicAndNameOnlyCycleMembers(t *testin
 	require.Equal(t, first, second)
 	require.Len(t, first, 2)
 	assert.Equal(t, []string{"row-a", "row-b"}, []string{first[0].RowID, first[1].RowID})
+}
+
+func TestValidateUnmappedFilePaths(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	for _, raw := range []string{`TEXT\DOC-B.txt`, `\VOL001\TEXT\DOC-B.txt`, "/VOL001/TEXT/DOC-B.txt"} {
+		t.Run(raw, func(t *testing.T) {
+			_, diagnostics, err := Validate(t.Context(), ValidateInput{
+				Resolver: resolver,
+				Volumes:  []Volume{{Name: "VOL002", DeclaredRoot: "VOL002"}, {Name: "VOL001", DeclaredRoot: "VOL001"}},
+				Records:  []Record{{DocID: "A", Fields: []Field{{Column: "OTHER", Raw: raw}}}},
+			})
+			require.NoError(t, err)
+			require.Len(t, diagnostics, 1)
+			assert.Equal(t, "unmapped_file", diagnostics[0].Code)
+		})
+	}
+}
+
+func TestValidateExplicitMappingWarning(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	records := []Record{{Fields: []Field{{Column: "ID", Raw: "A"}, {Column: "OTHER", Ordinal: 1, Raw: "TEXT/DOC-B.txt"}}}}
+	_, err = ApplyMapping(records, Mapping{Columns: []MappingColumn{{SourceOrdinal: new(0), Canonical: new("loadfile.document.id")}}}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}, Records: records})
+	require.NoError(t, err)
+	require.NotEmpty(t, diagnostics)
+	assert.Contains(t, diagnostics[0].Detail, "--map")
+	assert.Contains(t, diagnostics[0].Detail, "NATIVELINK")
+	assert.Contains(t, diagnostics[0].Detail, "TEXTLINK")
+	assert.NotContains(t, diagnostics[0].Detail, "rename the column")
 }
