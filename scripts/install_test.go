@@ -150,14 +150,30 @@ func TestInstallerVerifiesBeforeReplacingBinary(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			t.Setenv("SHELL", "/bin/bash")
-			dir := filepath.Join(home, ".local", "bin")
+			script, err := filepath.Abs("install.sh")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(script, filepath.Join(home, "install.sh")); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(home)
+			const dir = "Local Apps/bin"
 			output, err := runInstaller(t, server.URL, dir, "DOCBANK_NO_MODIFY_PATH=0")
 			if err != nil {
 				t.Fatalf("install: %v\n%s", err, output)
 			}
-			cmd := exec.CommandContext(t.Context(), "bash", "-c", `PATH=/usr/bin:/bin; source ~/.bashrc; command -v docbank`)
-			if got, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(got)) != filepath.Join(dir, binaryName) {
-				t.Fatalf("lookup: %v: %s\n%s", err, got, output)
+			_, instructions, ok := strings.Cut(output, "To use docbank in this terminal, run:\n")
+			if !ok {
+				t.Fatalf("missing PATH instructions:\n%s", output)
+			}
+			line, _, _ := strings.Cut(instructions, "\n")
+			for _, setup := range []string{"source ~/.bashrc", line} {
+				cmd := exec.CommandContext(t.Context(), "bash", "-c", "PATH=/usr/bin:/bin\n"+setup+"\ncommand -v docbank")
+				cmd.Dir = t.TempDir()
+				if got, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(got)) != filepath.Join(home, dir, binaryName) {
+					t.Fatalf("lookup after %q: %v: %s\n%s", setup, err, got, output)
+				}
 			}
 		})
 	}
