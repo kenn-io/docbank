@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"uuid"
 
@@ -130,8 +129,7 @@ type pusher struct {
 func (p *pusher) waitingCount() int {
 	count := 0
 	for ref := range p.waiting {
-		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
-		if _, failed := p.trashed[ref]; !failed && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) && (err != nil || info.Mode().IsRegular()) {
+		if _, failed := p.trashed[ref]; !failed && ingest.FolderHolds(p.opts.Folder.Source, ref) {
 			count++
 		}
 	}

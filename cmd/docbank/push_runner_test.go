@@ -1105,7 +1105,7 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 }
 
 func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
-	for _, replacement := range []string{"missing", "directory", "parent replaced by file"} {
+	for _, replacement := range []string{"missing", "directory", "parent replaced by file", "parent replaced by symlink"} {
 		t.Run(replacement, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -1129,7 +1129,15 @@ func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
 				}()
 				time.Sleep(40 * time.Second)
 				require.EqualValues(t, 1, f.uploads.Load())
-				require.NoError(t, os.Remove(file))
+				if replacement == "parent replaced by symlink" {
+					moved := filepath.Join(t.TempDir(), "moved")
+					require.NoError(t, os.Rename(parent, moved))
+					if err := os.Symlink(moved, parent); err != nil {
+						t.Skipf("cannot create symlink: %v", err)
+					}
+				} else {
+					require.NoError(t, os.Remove(file))
+				}
 				if replacement == "directory" {
 					require.NoError(t, os.Mkdir(file, 0700))
 				} else if replacement == "parent replaced by file" {
