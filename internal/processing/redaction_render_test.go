@@ -199,6 +199,11 @@ func TestNativeRedactionWrappedHyphen(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "Secret name. An exam-\nple well-known 555-1234.")
 	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
+	t.Run("mask ends after visible hyphen", func(t *testing.T) {
+		span := redaction.Span{Start: int64(len("Secret name. An ")), End: int64(len("Secret name. An exam-"))}
+		masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &span}}}
+		mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
+	})
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
 	review := mustResolveNativePDF(t, f.service, RedactionResolveRequest{Preparation: prep, Masks: masks}, runtime)
 	request := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
