@@ -70,8 +70,8 @@ const upgradingPage = `<!doctype html>
       <p>Docbank opens here when it's done.</p>
     </section>
     <section hidden>
-      <h1>Connection dropped during the upgrade</h1>
-      <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. Docbank opens here when it's&nbsp;ready.</p>
+      <h1>Upgrade may have been interrupted</h1>
+      <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. If Docbank comes back at this address, it opens&nbsp;here.</p>
     </section>
   </main>
   <script>
@@ -118,7 +118,7 @@ type StartupDeps struct {
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
 // Web application addresses answer with a page that opens the application then.
-// Once the connection drops, the page says what to do until Docbank is ready.
+// Once a check gets no upgrade answer, the page says what to do until Docbank is ready.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
