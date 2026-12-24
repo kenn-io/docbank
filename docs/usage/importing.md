@@ -661,6 +661,8 @@ If you save a watched file while its document is in trash, the watcher skips
 that file and logs a warning with the document's `id:N`. Other files keep
 syncing. To resume, run
 [`docbank document restore <id:N>`](../cli-reference.md#docbank-document-restore).
+If the document was trashed along with its folder, restore the folder instead,
+using the folder's `id:N` from `docbank trash list`.
 The watcher then imports the file's current content as a new version if it
 changed.
 
