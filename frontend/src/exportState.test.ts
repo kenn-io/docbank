@@ -277,6 +277,19 @@ it.each(["job", "events"])("retains admission when the %s read expires", async (
   h.session.dispose();
 });
 
+it("drops a held job the server has deleted", async () => {
+  const h = await harness();
+  await h.session.preview();
+  await h.session.start();
+  expect(h.state().active?.job?.state).toBe("queued");
+  h.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await h.session.reconnect();
+  expect(h.state().active).toBeUndefined();
+  expect(h.state().reviewed).toBeUndefined();
+  expect(h.state().status).toBe("error");
+  h.session.dispose();
+});
+
 it("validates download filenames and retains completed exports through ticket retries and pending downloads", async () => {
   const h = await harness();
   const original = h.fetcher.getMockImplementation()!;

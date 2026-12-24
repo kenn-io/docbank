@@ -354,8 +354,10 @@ Docbank keeps a finished ZIP for up to 24 hours. It deletes the ZIP sooner if
 you lock or sign out, your session expires, or Docbank restarts. It can also
 delete the oldest finished browser ZIP when all eight export slots are taken
 and someone starts another export. A ZIP that is still downloading is not
-interrupted by any of these except a restart. If a ZIP is gone, choose
-**New export** to build it again.
+interrupted by any of these except a restart. If you lock, sign out, or your
+session expires during a download, Docbank keeps that ZIP until the slots fill,
+it restarts, or the ZIP expires. If a ZIP is gone, choose **New export** to build
+it again.
 
 ![A verified bundle ready to download from the reviewed frozen selection](https://docbank.ai/assets/generated/web-export-ready.png)
 

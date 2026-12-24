@@ -88,8 +88,9 @@ uncertain. Raising owner capacity alone would leave global capacity and archive
 cleanup unresolved.
 
 Finished browser jobs are released automatically because a closed tab cannot
-release its own. `ReleaseBrowserExports` runs when a session ends, after a
-download that outlived its session, and at worker startup. At the global limit
+release its own. `ReleaseBrowserExports` runs when a session ends and at worker
+startup. A ZIP in use when its session ends stays until the slots fill, the
+daemon restarts, or it expires. At the global limit
 of eight, admission releases one finished browser job from any session, earliest
 expiry first, and tries once more. It skips jobs with a ticket or active
 download. The two-job owner limit is checked first and never triggers a release.

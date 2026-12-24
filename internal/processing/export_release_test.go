@@ -1,9 +1,11 @@
 package processing_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -201,12 +203,7 @@ func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixture
 	require.NoError(t, err)
 	n, err := s.NodeByPath(ctx, "/synthetic.txt")
 	require.NoError(t, err)
-	source, err := s.CreateExportSource(ctx, "browser", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
-	require.NoError(t, err)
-	plan, err := s.CreateExportPlan(ctx, "browser", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
-	require.NoError(t, err)
-	job, err := s.QueueExportJob(ctx, "browser", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
-	require.NoError(t, err)
+	job := queueExportJob(t, s, "browser", n)
 	_, err = w.RunOne(ctx)
 	require.NoError(t, err)
 	archive := filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
@@ -220,4 +217,28 @@ func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixture
 	require.FileExists(t, filepath.Join(root, processing.ExportArchiveDirectory, cli.ID+".zip"))
 	_, err = s.ExportJob(ctx, "master", cli.ID)
 	require.NoError(t, err)
+}
+
+//nolint:paralleltest // captures the process default logger
+func TestReleaseBrowserExportsLogsUndeletableArchive(t *testing.T) {
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	w, s, _, root := sqliteArchiveWorkerFixture(t, api.NewOperationGate())
+	ctx := t.Context()
+	n, err := s.NodeByPath(ctx, "/synthetic.txt")
+	require.NoError(t, err)
+	job := queueExportJob(t, s, "browser", n)
+	for range 2 {
+		_, err = w.RunOne(ctx)
+		require.NoError(t, err)
+	}
+	archive := filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	require.NoError(t, os.Remove(archive))
+	require.NoError(t, os.MkdirAll(filepath.Join(archive, "keep"), 0o700))
+	released, err := w.ReleaseBrowserExports(ctx, "", 0)
+	require.NoError(t, err)
+	require.Zero(t, released)
+	require.Contains(t, logged.String(), job.ID)
 }

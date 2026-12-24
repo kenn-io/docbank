@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -39,13 +40,12 @@ func (w *ExportWorker) ReleaseBrowserExports(ctx context.Context, owner string, 
 	}
 	released := 0
 	for _, job := range jobs {
-		err := w.Release(ctx, job.Owner, job.ID)
-		var pathErr *os.PathError
-		if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) || errors.As(err, &pathErr) {
-			continue
-		}
+		freed, err := w.releaseIfFree(ctx, job)
 		if err != nil {
 			return released, err
+		}
+		if !freed {
+			continue
 		}
 		released++
 		if released == limit {
@@ -53,4 +53,17 @@ func (w *ExportWorker) ReleaseBrowserExports(ctx context.Context, owner string, 
 		}
 	}
 	return released, nil
+}
+
+// releaseIfFree releases a job unless it is in use, gone, or its ZIP cannot be deleted.
+func (w *ExportWorker) releaseIfFree(ctx context.Context, job store.BrowserExportJob) (bool, error) {
+	err := w.Release(ctx, job.Owner, job.ID)
+	if errors.Is(err, bundle.ErrRetained) || errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if _, ok := errors.AsType[*os.PathError](err); ok {
+		slog.WarnContext(ctx, "skip browser export with an undeletable ZIP", "job", job.ID, "error", err)
+		return false, nil
+	}
+	return err == nil, err
 }

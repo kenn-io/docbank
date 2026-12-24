@@ -313,8 +313,8 @@ nothing can be deleted, the export returns `409 export_capacity`.
 
 Docbank also deletes a browser session's finished jobs and ZIPs when that
 session is locked, signed out, revoked, or expires, and when Docbank restarts.
-If a ZIP is still downloading when its session ends, Docbank deletes it after
-the download. Closing or reloading a tab does not end its session.
+A ZIP that is still downloading when its session ends stays until the slots fill,
+Docbank restarts, or it expires. Closing or reloading a tab does not end its session.
 
 After you save an archive or decide you no longer need it, run
 `docbank export release <job-id>`, or call `DELETE /api/v1/exports/jobs/{id}`

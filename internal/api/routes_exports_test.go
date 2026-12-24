@@ -546,31 +546,9 @@ func TestDocumentDateHTTPErrorMapping(t *testing.T) {
 	}
 }
 
-type exportDownloadRecorder struct {
-	*httptest.ResponseRecorder
-	onStart func()
-}
-
-func (r *exportDownloadRecorder) WriteHeader(status int) {
-	r.ResponseRecorder.WriteHeader(status)
-	r.onStart()
-}
-
-type exportTicketBody struct {
-	io.Reader
-	beforeRead func()
-}
-
-func (b *exportTicketBody) Read(p []byte) (int, error) {
-	if b.beforeRead != nil {
-		b.beforeRead()
-		b.beforeRead = nil
-	}
-	return b.Reader.Read(p)
-}
-
 func TestExportBrowserSlotRecovery(t *testing.T) {
-	for _, scenario := range []string{"ninth browser", "CLI skips ticket", "blocked ZIP", "session ends before ticket issuance", "session ends during download", "session ends after completion"} {
+	t.Parallel()
+	for _, scenario := range []string{"ninth browser", "CLI skips ticket", "blocked ZIP", "session ends after completion"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			var worker *processing.ExportWorker
@@ -607,24 +585,6 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 			first := browser()
 			oldest := queue(first, http.StatusOK)
 			require.FileExists(t, archive(oldest))
-			signOut := func() {
-				resp, body := do(t, ts, http.MethodDelete, "/api/daemon/web-session", first, nil)
-				require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
-			}
-			download := func(beforeGET, onStart func()) {
-				t.Helper()
-				ticket := doJSON[struct {
-					URL string `json:"url"`
-				}](t, ts, http.MethodPost, "/api/v1/exports/jobs/"+oldest.ID+"/download", first, bundle.DownloadRequest{}, http.StatusOK)
-				beforeGET()
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+ticket.URL, nil)
-				req.RemoteAddr = "127.0.0.1:12345"
-				rec := &exportDownloadRecorder{httptest.NewRecorder(), onStart}
-				s.Server.Handler().ServeHTTP(rec, req)
-				require.Equal(t, http.StatusOK, rec.Code)
-				_, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
-				require.NoError(t, err)
-			}
 			switch scenario {
 			case "ninth browser", "CLI skips ticket", "blocked ZIP":
 				jobs := []bundle.Job{oldest}
@@ -649,7 +609,17 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 						require.FileExists(t, archive(job))
 					}
 					victim = 1
-					download(func() { queue(nil, http.StatusOK) }, func() {})
+					ticket := doJSON[struct {
+						URL string `json:"url"`
+					}](t, ts, http.MethodPost, "/api/v1/exports/jobs/"+oldest.ID+"/download", first, bundle.DownloadRequest{}, http.StatusOK)
+					queue(nil, http.StatusOK)
+					req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+ticket.URL, nil)
+					req.RemoteAddr = "127.0.0.1:12345"
+					rec := httptest.NewRecorder()
+					s.Server.Handler().ServeHTTP(rec, req)
+					require.Equal(t, http.StatusOK, rec.Code)
+					_, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+					require.NoError(t, err)
 				}
 				for i, job := range jobs {
 					if scenario == "blocked ZIP" && i == 0 {
@@ -660,33 +630,10 @@ func TestExportBrowserSlotRecovery(t *testing.T) {
 						require.FileExists(t, archive(job))
 					}
 				}
-			case "session ends before ticket issuance":
-				jobs, err := s.FinishedBrowserExportJobs(t.Context(), "")
-				require.NoError(t, err)
-				require.Len(t, jobs, 1)
-				// Pin the ZIP through sign-out after authentication, before the route issues its ticket.
-				_, _, release, err := worker.Lease(t.Context(), jobs[0].Owner, oldest.ID)
-				require.NoError(t, err)
-				defer release()
-				body := &exportTicketBody{strings.NewReader("{}"), func() {
-					signOut()
-					require.FileExists(t, archive(oldest))
-					release()
-				}}
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/exports/jobs/"+oldest.ID+"/download", body)
-				req.RemoteAddr = "127.0.0.1:12345"
-				req.Header.Set(api.WebSessionHeader, first[api.WebSessionHeader])
-				req.Header.Set("Content-Type", "application/json")
-				rec := httptest.NewRecorder()
-				s.Server.Handler().ServeHTTP(rec, req)
-				require.Equal(t, http.StatusRequestTimeout, rec.Code, rec.Body.String())
-				require.NoFileExists(t, archive(oldest))
-			case "session ends during download":
-				download(func() {}, func() { signOut(); require.FileExists(t, archive(oldest)) })
-				require.NoFileExists(t, archive(oldest))
 			case "session ends after completion":
 				cli := queue(nil, http.StatusOK)
-				signOut()
+				resp, body := do(t, ts, http.MethodDelete, "/api/daemon/web-session", first, nil)
+				require.Equal(t, http.StatusNoContent, resp.StatusCode, body)
 				require.NoFileExists(t, archive(oldest))
 				require.FileExists(t, archive(cli))
 				require.FileExists(t, archive(queue(nil, http.StatusOK)))
