@@ -829,6 +829,24 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 	}
 }
 
+func TestPhotoPreviewDisplayRepair(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := newTestStore(t)
+	importDisplayPhoto(t, s, "unsupported", ".CR3", ".heic")
+	images := importDisplayPhoto(t, s, "image", ".heic")
+	jpeg := importDisplayPhoto(t, s, "other", ".jpg")
+	mustDetach(t, s, jpeg.ID, jpeg.Revision, jpeg.Files[0].ID, PhotoDetachOptions{})
+	mustAttach(t, s, images.ID, images.Revision, jpeg.Files[0].NodeID, PhotoRoleImage, nil)
+	_, err := s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, images.Files[0].ID, images.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.refreshPhotoDisplays(ctx))
+	require.Equal(t, jpeg.Files[0].ID, *mustAsset(t, s, images.ID).DisplayFileID)
+	ids, err := stalePhotoDisplays(ctx, s.db)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+}
+
 func TestPhotoPreviewDisplayRestore(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

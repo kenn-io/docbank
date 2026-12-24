@@ -44,23 +44,27 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 	return completePhotoAsset(asset, settings)
 }
 
-// Older vaults ranked RAW files by role alone. Read candidates before
-// starting a write transaction so a corrected vault opens without a writer.
+// Older vaults ranked files by role alone. Only an unsupported display
+// with a previewable alternative needs a write transaction.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
-	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,'')
+	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,'')
   FROM photo_assets a
   JOIN photo_files f ON f.file_id=a.display_file_id AND f.asset_id=a.asset_id
   JOIN nodes n ON n.id=f.node_id
   JOIN content_versions v ON v.version_id=n.current_version_id
-  WHERE a.display_override_file_id IS NULL AND f.role='raw'
-    AND EXISTS (SELECT 1 FROM photo_files other WHERE other.asset_id=a.asset_id
-                AND other.file_id<>f.file_id AND other.role IN ('raw','image'))`, nil, func(rows *sql.Rows) error {
-		var id, mime string
-		if err := rows.Scan(&id, &mime); err != nil {
+  JOIN photo_files other ON other.asset_id=a.asset_id AND other.file_id<>f.file_id
+  JOIN nodes o ON o.id=other.node_id
+  JOIN content_versions ov ON ov.version_id=o.current_version_id
+  WHERE a.display_override_file_id IS NULL AND f.role IN ('raw','image')
+    AND other.role IN ('raw','image')
+    AND NOT EXISTS (SELECT 1 FROM photo_library_settings WHERE singleton=1 AND preference='image')
+  ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
+		var id, mime, alternative string
+		if err := rows.Scan(&id, &mime, &alternative); err != nil {
 			return err
 		}
-		if photoHasNoPreview(mime) {
+		if !photoPreviewable(mime) && photoPreviewable(alternative) && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil
@@ -429,7 +433,7 @@ func scanPhotoFile(row scanner) (PhotoFile, error) {
 	var file PhotoFile
 	var mediaType sql.NullString
 	err := row.Scan(&file.ID, &file.AssetID, &file.NodeID, &file.Role, &file.SidecarOfID, &file.CreatedAt, &file.Revision, &file.Rating, &file.Flag, &file.Label, &file.Caption, &file.Creator, &file.Copyright, &file.Rotation, &file.Confirmed, &file.flagOwner, &mediaType)
-	file.noPreview = photoHasNoPreview(mediaType.String)
+	file.previewable = photoPreviewable(mediaType.String)
 	return file, err
 }
 

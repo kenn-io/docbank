@@ -46,28 +46,28 @@ const (
 
 // PhotoSource describes the stable policy for one source filename.
 type PhotoSource struct {
-	NoPreview bool
-	Kind      PhotoSourceKind
-	MediaType string
-	Role      string
-	AssetKind string
+	Previewable bool
+	Kind        PhotoSourceKind
+	MediaType   string
+	Role        string
+	AssetKind   string
 }
 
 var photoSourceExtensions = map[string]PhotoSource{
-	".arw":  {Kind: PhotoSourceRAW, MediaType: "image/x-sony-arw", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".raf":  {Kind: PhotoSourceRAW, MediaType: "image/x-fuji-raf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".dng":  {Kind: PhotoSourceRAW, MediaType: "image/x-adobe-dng", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".cr2":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".nef":  {Kind: PhotoSourceRAW, MediaType: "image/x-nikon-nef", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".cr3":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr3", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
-	".orf":  {Kind: PhotoSourceRAW, MediaType: "image/x-olympus-orf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
-	".rw2":  {Kind: PhotoSourceRAW, MediaType: "image/x-panasonic-rw2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto, NoPreview: true},
-	".jpg":  {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".jpeg": {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".png":  {Kind: PhotoSourceImage, MediaType: "image/png", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".gif":  {Kind: PhotoSourceImage, MediaType: "image/gif", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".webp": {Kind: PhotoSourceImage, MediaType: "image/webp", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".heic": {Kind: PhotoSourceImage, MediaType: "image/heic", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto, NoPreview: true},
+	".arw":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-sony-arw", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".raf":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-fuji-raf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".dng":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-adobe-dng", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".cr2":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".nef":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-nikon-nef", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".cr3":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr3", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".orf":  {Kind: PhotoSourceRAW, MediaType: "image/x-olympus-orf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".rw2":  {Kind: PhotoSourceRAW, MediaType: "image/x-panasonic-rw2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".jpg":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".jpeg": {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".png":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/png", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".gif":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/gif", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".webp": {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/webp", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".heic": {Kind: PhotoSourceImage, MediaType: "image/heic", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".mp4":  {Kind: PhotoSourceVideo, MediaType: "video/mp4", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
 	".mov":  {Kind: PhotoSourceVideo, MediaType: "video/quicktime", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
 	".m4v":  {Kind: PhotoSourceVideo, MediaType: "video/x-m4v", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
@@ -105,17 +105,17 @@ type PhotoNodeFacts struct {
 
 // PhotoFile is one role-bearing reference to an ordinary Docbank file node.
 type PhotoFile struct {
-	noPreview bool
-	flagOwner string
-	Confirmed PhotoAuthoredFields `json:"confirmed_fields"`
-	Revision  int64               `json:"revision"`
-	Rating    int                 `json:"rating"`
-	Flag      string              `json:"flag"`
-	Label     string              `json:"label"`
-	Caption   string              `json:"caption"`
-	Creator   string              `json:"creator"`
-	Copyright string              `json:"copyright"`
-	Rotation  int                 `json:"rotation"`
+	previewable bool
+	flagOwner   string
+	Confirmed   PhotoAuthoredFields `json:"confirmed_fields"`
+	Revision    int64               `json:"revision"`
+	Rating      int                 `json:"rating"`
+	Flag        string              `json:"flag"`
+	Label       string              `json:"label"`
+	Caption     string              `json:"caption"`
+	Creator     string              `json:"creator"`
+	Copyright   string              `json:"copyright"`
+	Rotation    int                 `json:"rotation"`
 
 	ID          string  `json:"id"`
 	AssetID     string  `json:"asset_id"`
@@ -275,10 +275,10 @@ func validatePhotoRoleForAsset(kind, role string) error {
 	return nil
 }
 
-func photoHasNoPreview(mediaType string) bool {
+func photoPreviewable(mediaType string) bool {
 	normalized := query.NormalizeMediaType(mediaType)
 	for _, source := range photoSourceExtensions {
-		if source.NoPreview && source.MediaType == normalized {
+		if source.Previewable && source.MediaType == normalized {
 			return true
 		}
 	}
@@ -302,15 +302,13 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
-	preferPreview := roles[0] == PhotoRoleRAW && slices.ContainsFunc(files, func(f PhotoFile) bool {
-		return f.Role == PhotoRoleRAW && f.noPreview
-	})
+	preferPreview := roles[0] == PhotoRoleRAW
 	for {
 		for _, role := range roles {
 			var best *PhotoFile
 			for index := range files {
 				file := &files[index]
-				if file.Role != role || preferPreview && file.noPreview {
+				if file.Role != role || preferPreview && !file.previewable && role != PhotoRoleVideo {
 					continue
 				}
 				if best == nil || file.ID < best.ID {
@@ -411,7 +409,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int
 		if err := validatePhotoRoleForAsset(kind, role); err != nil {
 			return fmt.Errorf("member %s: %w", fileID, err)
 		}
-		file := PhotoFile{noPreview: photoHasNoPreview(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
+		file := PhotoFile{previewable: photoPreviewable(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
 		if sidecar.Valid {
 			if validateUUIDv4(sidecar.String) != nil {
 				return fmt.Errorf("%w: malformed sidecar pointer %s", ErrInvalidPhotoAsset, fileID)
