@@ -19,6 +19,7 @@
   import LocalFilePicker from "./LocalFilePicker.svelte";
   import { localFilePath, type PickerKind } from "./localFiles.js";
   import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
+  import { holdTransfer, transferCloser } from "./runningTransfer.js";
 
   import { randomUUID } from "./crypto.js";
   import {
@@ -137,6 +138,8 @@
   let interruptedPlan = $state.raw<PhotoImportTransport>();
   let plannedDestination = $state("");
   let running = $state(false);
+  let remaining = $state(0);
+  let run: Promise<void> | undefined;
   let planning = $state(false);
   let hashProgress = $state<TransferProgress>();
   let stopping = $state(false);
@@ -212,6 +215,24 @@
     controller?.abort();
     lifecycle.abort();
   });
+  const close = transferCloser({
+    words: ["group", "import", "importing", "added"],
+    remaining: () => remaining,
+    confirm: (message, label, detail, keepLabel) =>
+      confirmation?.confirm(message, label, detail, stopping ? "Cancel" : keepLabel),
+    note: () => (sessionOnly ? "" : " You can resume this import later."),
+    stop: async () => {
+      controller?.abort();
+      await run;
+    },
+    outcome: () => ({
+      missed: items.length - counts.added - counts.skipped - counts.ambiguous - counts.unconfirmed,
+      unconfirmed: counts.unconfirmed,
+    }),
+    destroyed: () => destroyed,
+    onclose: () => onclose(),
+  });
+  $effect(() => (remaining ? holdTransfer(() => void close()) : undefined));
 
   // A saved checkpoint names its import; otherwise the latest recorded import is offered.
   // Until that lookup answers, a fresh import could take a new ID and add an interrupted import's sidecars again.
@@ -260,13 +281,18 @@
     picker.choose(recovery.pickerKind);
   }
 
-  function clearSelection(): void {
+  // Forgets the planned groups, so the destination they were planned for is planned again.
+  function clearPlan(): void {
     items = [];
     for (const state of Object.keys(counts) as Item["state"][]) counts[state] = 0;
     unsupported = [];
+    plannedDestination = "";
+  }
+
+  function clearSelection(): void {
+    clearPlan();
     selectedFiles = [];
     sourceID = "";
-    plannedDestination = "";
   }
 
   async function settle(): Promise<void> {
@@ -342,11 +368,7 @@
     const active = new AbortController();
     controller = active;
     planning = true;
-    if (!reconnect) {
-      items = [];
-      for (const state of Object.keys(counts) as Item["state"][]) counts[state] = 0;
-      unsupported = [];
-    }
+    if (!reconnect) clearPlan();
     error = "";
     try {
       const { digest } = photoImportManifest(files);
@@ -480,7 +502,7 @@
   }
 
   async function start(): Promise<void> {
-    if (running || planning || disabledReason || !checkpointReady || !pending) return;
+    if (planning || disabledReason || !checkpointReady || !pending) return;
     const runChannel = channel;
     if (plannedDestination !== destination || plannedChannel !== runChannel || counts.unconfirmed) {
       await plan(false, plannedDestination === destination && Boolean(sourceID));
@@ -500,6 +522,7 @@
       return;
     const runImportID = importID;
     running = true;
+    remaining = pending;
     stopping = false;
     controller = new AbortController();
     let refreshNeeded = false;
@@ -574,7 +597,10 @@
           )
             break;
         }
+        remaining--;
       }
+      // Only the final bookkeeping is left, so a question about stopping is moot.
+      if (!remaining) confirmation?.dismiss();
       if (items.every((item) => ["added", "skipped", "ambiguous"].includes(item.state)))
         await settle();
     } catch (cause) {
@@ -583,8 +609,9 @@
     } finally {
       if (added) reportAction(session, "document_added");
       if (failedCause) reportFailure(session, "add", failedCause);
-      running = false;
-      controller = null;
+      remaining = 0;
+      // A question about stopping has nothing left to stop.
+      confirmation?.dismiss();
       if (refreshNeeded) {
         try {
           await oncomplete();
@@ -592,6 +619,9 @@
           showError(cause);
         }
       }
+      // The selection stays fixed until the library has refreshed, so a stop reports what it left.
+      running = false;
+      controller = null;
     }
   }
 </script>
@@ -601,7 +631,7 @@
 {/snippet}
 
 {#snippet addActions()}
-  {#if running}<Button disabled={stopping} onclick={() => (stopping = true)}
+  {#if running}<Button disabled={stopping || !remaining} onclick={() => (stopping = true)}
       >{stopping ? "Stopping after this group" : "Stop after this group"}</Button
     >{/if}
   {#if pending}<Button
@@ -609,8 +639,9 @@
       tone="info"
       surface="solid"
       disabled={!checkpointReady || running || planning || !!disabledReason}
-      onclick={() => void start()}
-      >Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}</Button
+      onclick={() => {
+        if (!running) run = start();
+      }}>Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}</Button
     >{/if}
 {/snippet}
 
@@ -653,7 +684,7 @@
 <DrawerShell
   title="Add photos"
   closeLabel="Close add photos"
-  {onclose}
+  onclose={() => void close()}
   footer={disabledReason ? channelFooter : undefined}
 >
   <div
@@ -667,7 +698,7 @@
         ariaLabel="Destination"
         bind:value={destination}
         onchange={() => {
-          if (!items.length && destination !== plannedDestination) void plan();
+          if (destination !== plannedDestination) void plan();
         }}
         disabled={!checkpointReady || running || planning || started}
         block
