@@ -58,10 +58,7 @@ func readPDFTextPages(ctx context.Context, data []byte, first int, maxPages int6
 		if first < 0 || first >= pages {
 			return errors.New("PDF text page limit exceeded")
 		}
-		form, err := openSearchForm(instance, doc)
-		if err != nil {
-			return err
-		}
+		form := openSearchForm(instance, doc)
 		defer func() { formErr = errors.Join(formErr, form.close(instance)) }()
 		for index := first; index < pages; index++ {
 			if index != first {

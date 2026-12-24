@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/safefileio"
@@ -257,6 +258,17 @@ func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
 	mustServiceRevoke(t, service)
 	require.NoError(t, runner.Initialize(t.Context()))
 	active, err = service.ProfileConsentActive(t.Context(), name)
+	require.NoError(t, err)
+	require.False(t, active)
+
+	// An upgrade can change the built-in profile, but not the user's decision.
+	provider, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: PDFTextMaxDocumentBytes, MaxPages: 4_999})
+	require.NoError(t, err)
+	profile.Profile.Rendition.Descriptor.Fingerprint = provider.Descriptor().Fingerprint
+	profile.RenditionProvider = provider
+	upgraded := newPDFTextService(t, fixture, profile)
+	require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
+	active, err = upgraded.ProfileConsentActive(t.Context(), name)
 	require.NoError(t, err)
 	require.False(t, active)
 }

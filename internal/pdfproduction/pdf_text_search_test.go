@@ -101,6 +101,9 @@ func TestPDFSearchTextFormValues(t *testing.T) {
 	filled := readSearchText(t, label, nil, catalog, annots, fields...)
 	assert.Equal(t, "Name\r\nPrinted\nAda Example\nIceland\n", filled.Text)
 
+	damaged := strings.Replace(annots, "[", "[99 0 R (junk) << /Subtype /Widget /FT /Tx /V 5 >> ", 1)
+	assert.Equal(t, filled.Text, readSearchText(t, label, nil, catalog, damaged, fields...).Text, "a damaged field must not cost the page")
+
 	bare := readSearchText(t, "", nil, catalog, annots, fields...)
 	assert.Equal(t, "Ada Example\nIceland\nPrinted\n", bare.Text)
 	assert.Positive(t, bare.Characters)

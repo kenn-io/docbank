@@ -206,19 +206,18 @@ type searchForm struct {
 	present bool
 }
 
-func openSearchForm(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT) (searchForm, error) {
+// openSearchForm treats a form PDFium can't open as no form, so that the page
+// text stays readable.
+func openSearchForm(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT) searchForm {
 	kind, err := instance.FPDF_GetFormType(&requests.FPDF_GetFormType{Document: doc})
-	if err != nil {
-		return searchForm{}, fmt.Errorf("read PDF form type: %w", err)
-	}
-	if kind.FormType == enums.FPDF_FORMTYPE_NONE {
-		return searchForm{}, nil
+	if err != nil || kind.FormType == enums.FPDF_FORMTYPE_NONE {
+		return searchForm{}
 	}
 	env, err := instance.FPDFDOC_InitFormFillEnvironment(&requests.FPDFDOC_InitFormFillEnvironment{Document: doc, FormFillInfo: inertFormCallbacks()})
 	if err != nil {
-		return searchForm{}, fmt.Errorf("read PDF form: %w", err)
+		return searchForm{}
 	}
-	return searchForm{handle: env.FormHandle, present: true}, nil
+	return searchForm{handle: env.FormHandle, present: true}
 }
 
 // close releases the binding's process-wide entry for the form.
@@ -248,24 +247,24 @@ func inertFormCallbacks() structs.FPDF_FORMFILLINFO {
 }
 
 // values returns the filled values the page's own text does not already show,
-// one per line. Password, hidden, button and signature fields are left out.
+// one per line. Password, hidden, button and signature fields are left out, and
+// so is a damaged field: it must not cost the reader the rest of the document.
 func (f searchForm) values(instance pdfium.Pdfium, page requests.Page, text references.FPDF_TEXTPAGE, maxBytes int) (string, error) {
 	count, err := instance.FPDFPage_GetAnnotCount(&requests.FPDFPage_GetAnnotCount{Page: page})
 	if err != nil {
-		return "", fmt.Errorf("count PDF annotations: %w", err)
+		return "", nil //nolint:nilerr // The page text is still worth indexing.
 	}
 	var out strings.Builder
 	for i := range count.Count {
 		annot, err := instance.FPDFPage_GetAnnot(&requests.FPDFPage_GetAnnot{Page: page, Index: i})
 		if err != nil {
-			return "", fmt.Errorf("read PDF annotation: %w", err)
+			continue
 		}
 		value, err := f.value(instance, text, annot.Annotation)
-		_, closeErr := instance.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: annot.Annotation})
-		if err = errors.Join(err, closeErr); err != nil {
-			return "", err
+		if _, closeErr := instance.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: annot.Annotation}); closeErr != nil {
+			return "", fmt.Errorf("close PDF annotation: %w", closeErr)
 		}
-		if value == "" {
+		if err != nil || value == "" {
 			continue
 		}
 		if out.Len()+len(value) >= maxBytes {
