@@ -265,7 +265,7 @@ help:
 
 .PHONY: install-scripts check-install-scripts
 install-scripts check-install-scripts:
-	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint@$(shell go list -m -f '{{.Version}}' go.kenn.io/kit) install-scripts $(if $(filter check-install-scripts,$@),-check)
+	GOOS= GOARCH= go run go.kenn.io/kit/cmd/kennlint install-scripts $(if $(filter check-install-scripts,$@),-check)
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:
