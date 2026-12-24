@@ -38,7 +38,7 @@ func TestArchiveDOSTime(t *testing.T) {
 	t.Parallel()
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
-	_, err := w.CreateHeader(&zip.FileHeader{Name: "dos.txt", ModifiedDate: 46<<9 | 7<<5 | 1, ModifiedTime: 9 << 11})
+	_, err := w.CreateHeader(&zip.FileHeader{Name: "dos.txt", ModifiedDate: 46<<9 | 7<<5 | 1, ModifiedTime: 9 << 11}) //nolint:staticcheck // DOS-only time needs the deprecated fields; Modified would add an extended timestamp.
 	require.NoError(t, err)
 	// Extended timestamp field (0x5455) with a Unix modification time and no DOS date.
 	extra := binary.LittleEndian.AppendUint32([]byte{0x55, 0x54, 5, 0, 1}, 1800000000)
