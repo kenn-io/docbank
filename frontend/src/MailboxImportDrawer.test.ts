@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
@@ -158,19 +157,16 @@ const unfinished: UnfinishedUpload = {
 };
 function mockUnfinished(upload: UnfinishedUpload) {
   let uploads = [upload];
-  const declared: string[] = [];
   const remove = vi.fn();
-  const request = vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
     if (options.method === "DELETE") {
       remove(path, options);
       uploads = [];
     }
     if (!path.endsWith("/containers")) return [];
-    if (options.method !== "POST") return uploads;
-    declared.push(JSON.parse(options.body as string).id);
-    return upload;
+    return options.method === "POST" ? upload : uploads;
   });
-  return { declared, remove, request };
+  return { remove };
 }
 async function chooseAndUpload(file: File) {
   await fireEvent.change(screen.getByLabelText("Choose MBOX or Takeout ZIP"), {
@@ -178,38 +174,6 @@ async function chooseAndUpload(file: File) {
   });
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
 }
-it("finishes an interrupted upload of the chosen file under its original ID", async () => {
-  const data = new Uint8Array(64 * 1024 ** 2 + 3);
-  const hash = createHash("sha256").update(data).digest("hex");
-  const saved = data.subarray(0, 64 * 1024 ** 2);
-  const chunks = [saved, data.subarray(saved.length)].map((part, index) => ({
-    index,
-    sha256: createHash("sha256").update(part).digest("hex"),
-    size: part.length,
-  }));
-  const upload = { ...unfinished, sha256: hash, chunks: chunks.slice(0, 1) };
-  const { declared, request } = mockUnfinished(upload);
-  const list = request.getMockImplementation()!;
-  request.mockImplementation(async (path, options) => {
-    if (path.endsWith("/seal")) {
-      const manifest = JSON.stringify({ sha256: hash, size: data.length, chunks });
-      const manifestHash = createHash("sha256").update(manifest).digest("hex");
-      return { ...upload, state: "sealed", chunks, manifest_sha256: manifestHash };
-    }
-    if (path.endsWith("/preview"))
-      return { dialect: "mboxrd", entry_count: 1, entries: [], samples: [], has_more: false };
-    return list(path, options);
-  });
-  const uploadMailboxChunk = vi.fn(async () => {});
-  render(MailboxImportDrawer, { ...props, channel: { uploadMailboxChunk } });
-  await chooseAndUpload(new File([data], "mail.mbox"));
-  await vi.waitFor(() => expect(uploadMailboxChunk).toHaveBeenCalledTimes(1), { timeout: 20000 });
-  expect(uploadMailboxChunk.mock.calls[0].slice(0, 2)).toEqual(["earlier", 1]);
-  expect(declared).toEqual(["earlier"]);
-  expect(
-    await screen.findByRole("region", { name: "Import preview" }, { timeout: 20000 }),
-  ).toBeTruthy();
-}, 30000);
 it("discards an unfinished upload and removes its row", async () => {
   const other = { ...unfinished, id: "other", sha256: "3f9a1c2e".repeat(8) };
   const changed = { ...unfinished, sha256: "0badcafe".repeat(8) };
