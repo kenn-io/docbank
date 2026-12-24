@@ -605,7 +605,7 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 	assert.Equal(t, "document.txt", node.Name)
 }
 
-func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
+func TestWatcherRejectsVaultOverlapAndSkipsDestinationConflicts(t *testing.T) {
 	ing := newTestIngester(t)
 	ctx := t.Context()
 
@@ -635,10 +635,11 @@ func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
 	_, err = ing.Store.PhysicalContent(ctx, hash)
 	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
 
+	var logs bytes.Buffer
 	watcher, err := NewWatcher(ing, vaultRoot, config.WatchConfig{
 		Name: "conflict", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
+	}, runTestMutation, slog.New(slog.NewTextHandler(&logs, nil)))
 	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	var queued []string
@@ -648,10 +649,29 @@ func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
 	}
 	now := time.Now()
 	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
-	require.ErrorIs(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Second)), store.ErrExists)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Second)))
+	require.Contains(t, logs.String(), "source=conflict.txt")
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(2*time.Second)))
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+	require.Equal(t, hash, mustNodeAt(t, ing.Store, "/inbox/conflict.txt").BlobHash)
+	_, err = ing.Store.NodeByPath(ctx, "/inbox/conflict (2).txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, err = ing.Store.PhysicalContent(ctx, hash)
 	require.NoError(t, err)
 	require.Equal(t, []string{"copy.txt"}, queued)
+}
+
+func TestWatchDocumentBlocksFolderOnly(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	dir := filepath.Join(source, "a.md")
+	require.NoError(t, os.Remove(dir))
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "child.md"), []byte("blocked"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+	require.True(t, watcher.observations["a.md/child.md"].processed)
+	require.Nil(t, watcher.observations["a.md/child.md"].accepted)
 }
 
 func TestPathsOverlapUsesFilesystemIdentityForAliases(t *testing.T) {
@@ -1631,6 +1651,7 @@ func TestOnlyHeldWatchErrorsKeepsJoinedFailures(t *testing.T) {
 	assert.True(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing))))
 	assert.False(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing, cleanup))))
 	assert.False(t, onlyHeldWatchErrors(errors.Join(store.ErrWatchSourceTrashed, cleanup)))
+	assert.False(t, onlyHeldWatchErrors(errors.Join(store.ErrExists, cleanup)))
 	assert.False(t, onlyHeldWatchErrors(cleanup))
 }
 

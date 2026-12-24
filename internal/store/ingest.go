@@ -407,16 +407,15 @@ func (s *Store) IngestFilePlanned(ctx context.Context, run IngestRun, plan Inges
 	return receipt.Node, added, err
 }
 
-// IngestFileExact imports one already-durable blob under exactly name. Unlike
-// bulk migration it never suffixes or adopts an existing same-content node;
-// a watched source needs its configured source identity to remain one-to-one.
+// IngestFileExact creates a new document without adopting an existing node.
+// Only a watch reusing a name it already owns gets a numbered suffix.
 func (s *Store) IngestFileExact(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
 		originalPath, originalMtime, ingestFileOptions{exact: true}, physical...)
 	return receipt.Node, err
 }
 
-// IngestFileExactTagged imports a new document and assigns existing tags atomically.
+// IngestFileExactTagged uses IngestFileExact naming and assigns existing tags atomically.
 func (s *Store) IngestFileExactTagged(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, tags []string, queue bool, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
 		originalPath, originalMtime, ingestFileOptions{exact: true, tags: tags, queue: queue}, physical...)
@@ -530,8 +529,21 @@ func (s *Store) ingestFileTx(
 			parentID, name).Scan(&existingID)
 		switch {
 		case err == nil:
-			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("creating exact ingest %q under node %d: %w",
-				name, parentID, ErrExists)
+			var sameWatch bool
+			if run.operationalWatch {
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watch_sources WHERE node_id=$1 AND watch_name=$2)`,
+					existingID, storedString(s.postgresSchema != "", run.record.SourceDesc)).Scan(&sameWatch)
+				if err != nil {
+					return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("checking watch for node %d: %w", existingID, err)
+				}
+			}
+			if !sameWatch {
+				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("creating exact ingest %q under node %d: %w", name, parentID, ErrExists)
+			}
+			finalName, err = nextFreeNameTx(ctx, tx, parentID, name)
+			if err != nil {
+				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+			}
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("checking exact ingest name %q: %w", name, err)

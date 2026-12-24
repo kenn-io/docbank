@@ -1416,7 +1416,7 @@ func (w *Watcher) blockWatchPath(inventory *watchInventory, rel, reason string) 
 // Only hold files for missing tags or trashed documents. A joined rollback
 // or cleanup failure must still fail the scan.
 func onlyHeldWatchErrors(err error) bool {
-	if err == store.ErrWatchSourceTrashed { //nolint:errorlint // Inspect each joined cause separately.
+	if err == store.ErrWatchSourceTrashed || err == store.ErrExists || err == store.ErrNotDir { //nolint:errorlint // Inspect each joined cause separately.
 		return true
 	}
 	if _, ok := err.(*store.TagResolutionError); ok { //nolint:errorlint // errors.As would also match a tag failure joined with others.
@@ -1877,6 +1877,12 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 			finishCtx = admission
 		}
 		fileErr := pending[i].err
+		if (errors.Is(fileErr, store.ErrExists) || errors.Is(fileErr, store.ErrNotDir)) && onlyHeldWatchErrors(fileErr) {
+			w.logger.Warn("skipping watched file because its destination is taken", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
+			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
+			w.observations[f.source.ref] = f.observation
+			continue
+		}
 		if errors.Is(fileErr, store.ErrWatchSourceTrashed) && onlyHeldWatchErrors(fileErr) {
 			if f.observation.retryAt.IsZero() {
 				w.logger.Warn("skipping this watched file while its document is in trash; restore the document to resume", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)

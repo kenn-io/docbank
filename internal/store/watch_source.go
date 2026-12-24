@@ -53,7 +53,7 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 		case retry && (err != nil || destination.nodeID != expectedNodeID):
 			return fmt.Errorf("watched source %q/%q: %w", watchName, oldRef, ErrNotFound)
 		case err == nil && !retry:
-			return fmt.Errorf("watched destination %q/%q is occupied", watchName, newRef)
+			return fmt.Errorf("watched destination %q/%q is occupied: %w", watchName, newRef, ErrExists)
 		}
 		node, err = nodeByIDTx(ctx, tx, expectedNodeID)
 		if err != nil {
