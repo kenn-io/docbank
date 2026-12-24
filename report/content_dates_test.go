@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +45,7 @@ func TestContentDatesKeepSemanticRoleAndExactByteSpan(t *testing.T) {
 
 func TestContentDatesReadEscapedRenditionDatesWithoutChangingEvidence(t *testing.T) {
 	text := []byte(`Résumé. Document dated\: 2024\-05\-06. Document dated 2024\-06\-07.
-Signed on June 3\, 2024. Document dated 03\/04\/2020. Mentioned 2024\-08\-09.`)
+Signed on June 3\, 2024. Document dated 03\/04\/2020. Mentioned 2024\-08\-09 and 9th Jan\. 2024.`)
 	identity := Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)}
 	digest := sha256.Sum256(text)
 	binding := TextBinding{Kind: "rendition", Document: identity, Size: int64(len(text)),
@@ -52,7 +53,7 @@ Signed on June 3\, 2024. Document dated 03\/04\/2020. Mentioned 2024\-08\-09.`)
 	budget := NewBudget(1 << 20)
 	defer func() { _ = budget.Close() }()
 	got, err := ExtractContentDates(t.Context(), budget, identity, binding, text, "")
-	if err != nil || len(got) != 5 {
+	if err != nil || len(got) != 6 {
 		t.Fatalf("candidates=%+v err=%v", got, err)
 	}
 	for i, want := range []struct{ raw, value, role, rejection string }{
@@ -61,6 +62,7 @@ Signed on June 3\, 2024. Document dated 03\/04\/2020. Mentioned 2024\-08\-09.`)
 		{`June 3\, 2024`, "2024-06-03", "signed", ""},
 		{`03\/04\/2020`, "", "document_date", "ambiguous_numeric_date"},
 		{`2024\-08\-09`, "2024-08-09", "unclassified", ""},
+		{`9th Jan\. 2024`, "2024-01-09", "unclassified", ""},
 	} {
 		candidate := got[i]
 		if candidate.Raw != want.raw || candidate.Value != want.value ||
@@ -195,5 +197,28 @@ func TestContentDateLimitIdentifiesDocument(t *testing.T) {
 	}
 	if budget.Used() != 0 {
 		t.Fatalf("failed extraction retained %d bytes", budget.Used())
+	}
+}
+
+func TestContentDatesReadDayFirstOrdinalAndAbbreviatedMonths(t *testing.T) {
+	identity := Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)}
+	text := []byte("Signed on 3 March 2024. Then 3rd Mar 2024, Jan. 9 2024, 21 Sept. 2024 " +
+		"and March 4th, 2024. Section 12 May 2024 and 4.3 May 2024 are headings.")
+	root := NewBudget(1 << 20)
+	defer func() { _ = root.Close() }()
+	got, err := ExtractContentDates(t.Context(), root, identity, nativeDateBinding(identity, text), text, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := make([]string, len(got))
+	for i, candidate := range got {
+		values[i] = candidate.Value
+		if quoted := string(text[candidate.Locator.StartByte:candidate.Locator.EndByte]); quoted != candidate.Locator.Quote {
+			t.Fatalf("quote %q differs from span %q", candidate.Locator.Quote, quoted)
+		}
+	}
+	want := []string{"2024-03-03", "2024-03-03", "2024-01-09", "2024-09-21", "2024-03-04"}
+	if !slices.Equal(values, want) || got[0].Role != "signed" {
+		t.Fatalf("values=%v candidates=%+v", values, got)
 	}
 }

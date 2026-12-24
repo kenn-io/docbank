@@ -188,6 +188,10 @@ func automaticDateTier(kind string, candidate DateCandidate) int {
 			if candidate.Role == "captured" {
 				return 0
 			}
+		case "calendar":
+			if candidate.Role == "started" {
+				return 0
+			}
 		default:
 			if candidate.Role == "authored" {
 				return 5

@@ -39,6 +39,7 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			}
 		}
 	}()
+	calendarStarts := primaryCalendarStarts(fields)
 	for _, field := range fields {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -64,6 +65,9 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 		}
 		releases = append(releases, release)
 		role, sourceClass := classifyRawDateField(field)
+		if isCalendarStart(field) && calendarStarts[field.Document] == field.Key {
+			role, sourceClass = "started", "native"
+		}
 		candidate := DateCandidate{
 			Document: field.Document,
 			Role:     role, SourceClass: sourceClass,
@@ -74,7 +78,17 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			Locator: Locator{EvidenceID: strings.Clone(field.GenerationID), EvidenceSHA256: strings.Clone(field.GenerationSHA256)},
 		}
 		candidate.ID = dateCandidateID(field, role)
+		local, zone, isLocal := calendarLocalTime(field)
+		if isLocal {
+			candidate.Value, candidate.Timezone, candidate.Precision = local, zone, "second"
+			if !strings.Contains(local, "T") {
+				candidate.Precision = "date"
+			}
+		}
 		candidate.Rejection = rawFieldRejection(candidate)
+		if isLocal && zone != "omitted" {
+			candidate.Rejection = ""
+		}
 		result = append(result, candidate)
 	}
 	return result, nil
