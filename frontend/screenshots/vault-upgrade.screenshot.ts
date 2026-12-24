@@ -34,7 +34,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     response.end(body);
   };
   const upgrading = page.getByRole("heading", { name: "Upgrading your vault" });
-  const stopped = page.getByRole("heading", { name: "Docbank couldn't finish starting" });
+  const stopped = page.getByRole("heading", { name: "Can't reach Docbank" });
   let server = await serve(0, respond);
   try {
     const address = server.address();
