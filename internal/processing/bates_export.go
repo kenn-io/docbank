@@ -214,14 +214,14 @@ func (r *BatesRefusal) Error() string {
 	if r.Source != nil {
 		switch r.Source.Reason {
 		case "annotations":
-			return prefix + fmt.Sprintf("page %d has annotations, such as clickable links or comments, that can cover the stamp. Flatten the annotations in a copy and import a new package with that copy.", r.Source.Page)
+			return prefix + fmt.Sprintf("page %d has annotations, such as clickable links, comments, or form fields, which can cover the Bates number. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again.", r.Source.Page)
 		case "tagged":
-			return prefix + "stamping would remove accessibility tags. Export an untagged copy and import a new package with that copy."
+			return prefix + "it has accessibility tags, which stamping can't preserve. In the package files, replace this PDF with an untagged copy, keep the same filename, and import the package again."
 		case "watermark":
-			return prefix + "the PDF already has a watermark. Import a new package with an unwatermarked copy."
+			return prefix + "it already has a watermark or stamp, such as a Bates number. In the package files, replace this PDF with a copy from before it was marked, keep the same filename, and import the package again."
 		}
 	}
-	return prefix + "Docbank could not read the PDF. Save a new PDF copy and import a new package with that copy."
+	return prefix + "Docbank couldn't process it, and the file may be damaged. In the package files, replace this PDF with a newly saved copy, keep the same filename, and import the package again."
 }
 
 // SafeBatesRefusal accepts only a filename and a known refusal, never arbitrary
