@@ -594,7 +594,7 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 
 const requeueRenditionSQL = `
 	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
-	lease_expires_at=NULL,provider_started=0,execution_snapshot_json=NULL,
+	lease_expires_at=NULL,provider_started=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
 	selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
 	authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1`
 
@@ -1152,6 +1152,17 @@ func (s *Store) CheckpointRenditionProvider(
 			return ErrRenditionJobFenced
 		}
 		return nil
+	})
+}
+
+// RequeueRenditionJob drops a forgotten task and requires fresh authorization for the next upload.
+func (s *Store) RequeueRenditionJob(ctx context.Context, claim RenditionJobClaim, at time.Time) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := requireRenditionClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, requeueRenditionSQL+" WHERE job_id=$2", at.UTC().Format(timestampLayout), claim.JobID)
+		return err
 	})
 }
 

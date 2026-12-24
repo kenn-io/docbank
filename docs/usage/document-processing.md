@@ -956,7 +956,8 @@ PDFs, or an image reader is reading a document or image, the daemon retries
 the job at startup if it has made fewer than three attempts. A retry may send
 the file or its pages again, so a hosted service may bill you again. After
 three attempts, you must resolve the interrupted job. A Docling job with a
-saved task handle resumes instead.
+saved task handle resumes instead. If Docling no longer has the task, Docbank
+sends the file again only if it has made fewer than three attempts.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.

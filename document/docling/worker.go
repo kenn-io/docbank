@@ -147,17 +147,23 @@ type workerResume struct {
 	id, authorization, filenameSHA256 string
 	started, accepted                 time.Time
 	durationMS                        int64
+	uploadSHA256                      string
+	inputBytes                        int64
 }
 
 func encodeWorkerResume(value workerResume) string {
-	return strings.Join([]string{"cw1", value.id, value.authorization, strconv.FormatInt(value.started.UnixNano(), 10), strconv.FormatInt(value.accepted.UnixNano(), 10), value.filenameSHA256, strconv.FormatInt(value.durationMS, 10)}, ".")
+	handle := strings.Join([]string{"cw1", value.id, value.authorization, strconv.FormatInt(value.started.UnixNano(), 10), strconv.FormatInt(value.accepted.UnixNano(), 10), value.filenameSHA256, strconv.FormatInt(value.durationMS, 10)}, ".")
+	if value.uploadSHA256 != "" {
+		handle += "." + value.uploadSHA256 + "." + strconv.FormatInt(value.inputBytes, 10)
+	}
+	return handle
 }
-func parseWorkerResume(value string) (workerResume, error) {
+func parseTaskResume(value string, worker bool) (workerResume, error) {
 	if len(value) > 512 {
 		return workerResume{}, errors.New("worker handle exceeds bound")
 	}
 	parts := strings.Split(value, ".")
-	if len(parts) != 7 || parts[0] != "cw1" || !workerHex(parts[1], 32) || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
+	if (len(parts) != 7 && (worker || len(parts) != 9)) || parts[0] != "cw1" || providerutil.ValidateJobID(parts[1]) != nil || (worker && !workerHex(parts[1], 32)) || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
 		return workerResume{}, errors.New("worker handle identity is invalid")
 	}
 	numbers := make([]int64, 3)
@@ -171,7 +177,15 @@ func parseWorkerResume(value string) (workerResume, error) {
 	if numbers[0] <= 0 || numbers[1] < numbers[0] || numbers[2] > time.Hour.Milliseconds() {
 		return workerResume{}, errors.New("worker handle acceptance facts are invalid")
 	}
-	return workerResume{id: parts[1], authorization: parts[2], started: time.Unix(0, numbers[0]).UTC(), accepted: time.Unix(0, numbers[1]).UTC(), filenameSHA256: parts[5], durationMS: numbers[2]}, nil
+	saved := workerResume{id: parts[1], authorization: parts[2], started: time.Unix(0, numbers[0]).UTC(), accepted: time.Unix(0, numbers[1]).UTC(), filenameSHA256: parts[5], durationMS: numbers[2]}
+	if len(parts) == 9 {
+		size, err := strconv.ParseInt(parts[8], 10, 64)
+		if !workerHex(parts[7], 64) || err != nil || size <= 0 || strconv.FormatInt(size, 10) != parts[8] {
+			return workerResume{}, errors.New("invalid decrypted upload")
+		}
+		saved.uploadSHA256, saved.inputBytes = parts[7], size
+	}
+	return saved, nil
 }
 func workerHex(value string, length int) bool {
 	if len(value) != length {
@@ -184,6 +198,31 @@ func workerHex(value string, length int) bool {
 		return false
 	}
 	return true
+}
+
+func (client *Client) resumeRendering(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, fingerprint string, worker bool) (*rendering, workerResume, error) {
+	if !providerutil.IsNil(upload) {
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume must not receive source", nil)
+	}
+	saved, err := parseTaskResume(resume.Value, worker)
+	if err != nil {
+		if !worker {
+			return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid Docling task handle", err)
+		}
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorUnknownJob, "worker handle is invalid", err)
+	}
+	start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
+	expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
+	audio := authorization.MediaFamily == mediaFamilyAudio
+	if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
+	}
+	// These are the original adapter's acceptance facts, not a reconstructed capability.
+	run := &rendering{operation: providerutil.NewResumedOperation(ctx, provider, client.totalTimeout), authorization: authorization, metadata: document.AuthorizedUploadMetadata{SHA256: authorization.SourceSHA256, ByteLength: authorization.SourceBytes, MediaType: authorization.MediaType, MediaFamily: authorization.MediaFamily, InputKind: authorization.InputKind}, started: saved.started, completed: saved.accepted, inputBytes: authorization.SourceBytes, expectedFilenameSHA256: saved.filenameSHA256, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, workerProtocol: worker}
+	if saved.uploadSHA256 != "" {
+		run.uploadSHA256, run.inputBytes = saved.uploadSHA256, saved.inputBytes
+	}
+	return run, saved, nil
 }
 
 type workerResultBuilder func(*rendering, taskResponse, doclingResult, int64) (document.RenditionResult, error)
@@ -200,21 +239,11 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 	var task taskResponse
 	checkpointed := resume != nil
 	if resume != nil {
-		if !providerutil.IsNil(upload) {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume must not receive source", nil)
-		}
-		saved, err := parseWorkerResume(resume.Value)
+		var saved workerResume
+		run, saved, err = client.resumeRendering(ctx, upload, authorization, resume, fingerprint, true)
 		if err != nil {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorUnknownJob, "worker handle is invalid", err)
+			return document.RenditionResult{}, err
 		}
-		start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
-		expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
-		audio := authorization.MediaFamily == mediaFamilyAudio
-		if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
-		}
-		// These are the original adapter's acceptance facts, not a reconstructed capability.
-		run = &rendering{operation: providerutil.NewResumedOperation(ctx, provider, client.totalTimeout), authorization: authorization, metadata: document.AuthorizedUploadMetadata{SHA256: authorization.SourceSHA256, ByteLength: authorization.SourceBytes, MediaType: authorization.MediaType, MediaFamily: authorization.MediaFamily, InputKind: authorization.InputKind}, started: saved.started, completed: saved.accepted, inputBytes: authorization.SourceBytes, expectedFilenameSHA256: saved.filenameSHA256, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, workerProtocol: true}
 		duration = saved.durationMS
 		task = taskResponse{id: saved.id, status: "pending"}
 	} else {
@@ -259,7 +288,6 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 			run.operation.Cancel()
 			return document.RenditionResult{}, err
 		}
-		run.expectedFilenameSHA256 = providerutil.SHA256Hex([]byte(metadata.Filename))
 		if run.metadata.Filename == "" {
 			run.metadata.Filename = workerFilename(metadata.MediaType)
 		}

@@ -71,5 +71,5 @@ func TestConfiguredWorkerPreservesResumeAndAllowlist(t *testing.T) {
 	providers, _, err = configureRenditionProviders(native)
 	require.NoError(t, err)
 	_, ok = providers["documents"].(document.ResumableRenditionProvider)
-	require.False(t, ok, "native clients must not acquire an unqualified durable protocol")
+	require.True(t, ok, "native Docling must resume saved tasks")
 }
