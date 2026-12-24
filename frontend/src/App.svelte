@@ -204,6 +204,8 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
+  import { MissingTagError } from "./snapshotState.js";
+  import { queryErrorCodes, querySelection } from "./queryPreview.js";
   import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
@@ -211,7 +213,11 @@
     selectedSourceFromSnapshot,
     type SelectedSource,
   } from "./selectedSource.js";
-  import { listSavedQueries, refreshDefinitionViews } from "./savedQueries.js";
+  import {
+    listSavedQueries,
+    refreshDefinitionViews,
+    subscribeSavedQueries,
+  } from "./savedQueries.js";
   import type { RenditionObservation } from "./renditionText.js";
   import {
     clearSelection,
@@ -2024,26 +2030,30 @@
 
   $effect(() => {
     const session = webSession;
-    const controller = new AbortController();
-    let current = true;
     inspectorHighlightSets = [];
-    if (!session || hostedRoute) return () => controller.abort();
-    void listSavedQueries(session, "highlight_set", 0, 1000)
-      .then((page) => {
-        if (!current) return;
+    if (!session || hostedRoute) return;
+    let generation = 0;
+    async function refresh(changed: string) {
+      if (changed !== session) return;
+      const request = ++generation;
+      try {
+        const page = await listSavedQueries(changed, "highlight_set", 0, 1000);
+        if (request !== generation) return;
         inspectorHighlightSets = page.items.flatMap((item) =>
           item.kind === "highlight_set"
             ? [{ id: item.id, name: item.name, terms: item.payload.terms }]
             : [],
         );
-      })
-      .catch((cause: unknown) => {
-        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+      } catch (cause) {
+        if (request !== generation) return;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-      });
+      }
+    }
+    void refresh(session);
+    const unsubscribe = subscribeSavedQueries(refresh);
     return () => {
-      current = false;
-      controller.abort();
+      generation++;
+      unsubscribe();
     };
   });
 
@@ -5777,6 +5787,24 @@
                   </div>
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
+                {:else if snapshot.state.error instanceof MissingTagError}
+                  <div class="banner error" data-kit-tone="danger" role="alert">
+                    {snapshot.state.error.message}
+                  </div>
+                {:else if snapshot.state.error instanceof APIError && queryErrorCodes.has(snapshot.state.error.code)}
+                  {@const text = snapshot.state.query?.text ?? ""}
+                  {@const span = querySelection(text, snapshot.state.error.position)}
+                  <div class="banner error rejected-search" data-kit-tone="danger" role="alert">
+                    <span>This search can't run: {snapshot.state.error.message}</span>
+                    {#if span}
+                      <!-- An empty span, such as a missing ")", still shows where it is. -->
+                      <code
+                        >{text.slice(0, span.start)}<mark
+                          >{text.slice(span.start, span.end) || "\u00a0"}</mark
+                        >{text.slice(span.end)}</code
+                      >
+                    {/if}
+                  </div>
                 {:else}
                   <LoadError
                     title="Can't load documents"

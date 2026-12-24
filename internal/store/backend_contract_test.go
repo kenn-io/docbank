@@ -911,6 +911,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPackageTimelineInputsPreserveRawDateAndDeclaredZone(t, newPostgresQueryStore)
 		}},
+		{"PackageLabelCandidatesPublishedBates", func(t *testing.T) { t.Helper(); checkPackageLabelCandidatesPublishedBates(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPackageLabelCandidatesPublishedBates(t, newPostgresQueryStore) }},
 		{"PackageLabelCandidatesPreserveByteKeys", func(t *testing.T) { t.Helper(); checkPackageLabelCandidatesPreserveByteKeys(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPackageLabelCandidatesPreserveByteKeys(t, newPostgresQueryStore) }},
 		{"PackageLabelCandidatesPageAmbiguousSenderLabels", func(t *testing.T) { t.Helper(); checkPackageLabelCandidatesPageAmbiguousSenderLabels(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2593,10 +2594,10 @@ var backendSuites = []backendSuite{
 		}},
 		{"RenditionJobsRecoverAmbiguousProviderWork", func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newTestStore, true)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore)
+			checkRenditionJobsRecoverAmbiguousProviderWork(t, newPostgresQueryStore, false)
 		}},
 		{"RenditionJobNoHandleRetryKeepsAdmissionAuthority", func(t *testing.T) { t.Helper(); checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()

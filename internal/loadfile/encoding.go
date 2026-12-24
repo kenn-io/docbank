@@ -3,8 +3,10 @@ package loadfile
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"unicode/utf8"
 
 	"golang.org/x/text/encoding"
@@ -48,6 +50,51 @@ func Decoder(name string) (func(io.Reader) io.Reader, error) {
 		validated := &validatingReader{source: bomChecked, kind: codec.kind}
 		return codec.input.NewDecoder().Reader(validated)
 	}, nil
+}
+
+// FileEncoding finds the encoding of one package file, which can differ from
+// the encoding declared for the load file. A byte order mark decides. Without
+// one, the first of the declared encoding, UTF-8 and Windows-1252 that reads
+// the whole file applies. A declared UTF-16 comes after UTF-8 for a file that
+// starts without NUL bytes, because UTF-16 text almost always holds some.
+func FileEncoding(declared string, file *io.SectionReader) (string, error) {
+	head := make([]byte, validationReadSize)
+	n, err := file.ReadAt(head, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read the start of a package file: %w", err)
+	}
+	head = head[:n]
+	candidates := []string{encodingNameUTF8, "windows-1252"}
+	switch {
+	case bytes.HasPrefix(head, []byte{0xef, 0xbb, 0xbf}):
+		candidates = []string{encodingNameUTF8}
+	case bytes.HasPrefix(head, []byte{0xff, 0xfe}):
+		candidates = []string{"utf-16le"}
+	case bytes.HasPrefix(head, []byte{0xfe, 0xff}):
+		candidates = []string{"utf-16be"}
+	case declared == "iso-8859-1", strings.HasPrefix(declared, "utf-16") && bytes.IndexByte(head, 0) >= 0:
+		candidates = []string{declared}
+	case declared == "windows-1252":
+		candidates = []string{declared, encodingNameUTF8}
+	case strings.HasPrefix(declared, "utf-16"):
+		// Without NUL bytes this is a plain companion file, which reads as UTF-8,
+		// or UTF-16 text that has no Latin characters.
+		candidates = []string{encodingNameUTF8, declared, "windows-1252"}
+	}
+	for _, name := range candidates {
+		decode, err := Decoder(name)
+		if err != nil {
+			return "", err
+		}
+		_, err = io.Copy(io.Discard, decode(io.NewSectionReader(file, 0, file.Size())))
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, ErrMalformedInput) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%w: file cannot be read as %s", ErrMalformedInput, strings.Join(candidates, " or "))
 }
 
 type bomReader struct {
@@ -121,8 +168,11 @@ func (r *bomReader) initialize() error {
 		}
 		prefix = prefix[3:]
 	case encodingNameUTF8:
-		if hasBOM {
+		if utf16LEBOM || utf16BEBOM {
 			return fmt.Errorf("%w: BOM disagrees with declared UTF-8", ErrMalformedInput)
+		}
+		if utf8BOM {
+			prefix = prefix[3:]
 		}
 	case "utf-16le":
 		if utf8BOM || utf16BEBOM {

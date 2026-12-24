@@ -92,7 +92,10 @@ func mailboxError(err error) *Error {
 	case errors.Is(err, store.ErrNotFound):
 		status = 404
 		code = "not_found"
-	case errors.Is(err, store.ErrMailboxConflict), errors.Is(err, store.ErrStaleRevision):
+	case errors.Is(err, store.ErrStaleRevision):
+		status = 412
+		code = "stale_revision"
+	case errors.Is(err, store.ErrMailboxConflict):
 		status = 409
 		code = "mailbox_conflict"
 	case errors.Is(err, store.ErrMailboxLimit):

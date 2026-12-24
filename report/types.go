@@ -279,6 +279,7 @@ type Artifact struct {
 type Summary struct {
 	ID              string     `json:"id"`
 	ParentID        string     `json:"parent_id,omitempty"`
+	ImportsOnly     bool       `json:"imports_only,omitempty"` // Scoped by CollectionIDs.
 	State           string     `json:"state"`
 	ObservedAt      time.Time  `json:"observed_at"`
 	ExpiresAt       time.Time  `json:"expires_at"`

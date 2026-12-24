@@ -11,6 +11,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -473,6 +474,16 @@ func TestClientDistinguishesRequestTimeoutFromCallerCancellationAfterSubmission(
 			assertProviderCode(t, err, document.RenditionErrorCanceled)
 		})
 	})
+}
+
+func TestClientRetriesUnsentUpload(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", testPDF(1))
+	client := newClient(t, fixture.profile, mediatest.Secrets{"marker-front": "secret"}, server.Client().Transport)
+	client.executor.Origin = server.URL
+	_, err := client.Render(t.Context(), fixture.upload(), fixture.authorization)
+	assertProviderCode(t, err, document.RenditionErrorCapacity)
 }
 
 func TestClientClassifiesAuthCapacityTransportExpiryAndCancellation(t *testing.T) {

@@ -30,9 +30,9 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		selected.Names = append(selected.Names, key)
 	}
 	sort.Strings(selected.Names)
-	if d.Processing != nil && (name != "" || builtin && len(selected.Names) == 0) {
+	if _, configured := cfg.ProcessingProfiles[name]; !configured && d.Processing != nil && (name != "" || builtin && len(selected.Names) == 0) {
 		for _, profile := range d.Processing.Profiles() {
-			if profile.Name == processing.PDFTextProfileName && (profile.Name == name || name == "") {
+			if profile.Name == name || name == "" && profile.Name == processing.PDFTextProfileName {
 				selected.Name = profile.Name
 				selected.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
 				if len(selected.Names) == 0 {

@@ -22523,6 +22523,8 @@ components:
           type: string
         id:
           type: string
+        imports_only:
+          type: boolean
         observed_at:
           format: date-time
           type: string
@@ -30404,7 +30406,7 @@ paths:
           name: label
           required: true
           schema:
-            maxLength: 256
+            maxLength: 266
             minLength: 1
             type: string
         - explode: false
@@ -30455,7 +30457,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Find every package-scoped candidate for an exact label
+      summary: Find every candidate for an exact label, with or without a package
   /api/v1/packages/preflights:
     post:
       operationId: createPackagePreflight

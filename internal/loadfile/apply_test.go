@@ -99,6 +99,13 @@ func TestApplyMappingDerivesParentsFromAttachmentLists(t *testing.T) {
 	assert.Equal(t, "DOC-B", records[2].Family.ParentDocID, "an explicit parent column wins")
 }
 
+func TestApplyMappingKeepsDocumentIDAlongsideBatesLabel(t *testing.T) {
+	records := []Record{{Fields: []Field{{Column: "BEGBATES", Raw: "B001"}, {Column: "DOCID", Ordinal: 1, Raw: "A"}}}}
+	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	assert.Equal(t, "A", records[0].DocID)
+}
+
 func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
 	for _, columns := range [][]string{{"DOCID", "BEGDOC"}, {"PARENT", "PARENTID"}} {
 		t.Run(columns[0], func(t *testing.T) {
@@ -109,5 +116,34 @@ func TestApplyMappingRejectsConflictingConventionalColumns(t *testing.T) {
 			_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
 			require.ErrorIs(t, err, ErrMappingAmbiguous)
 		})
+	}
+}
+
+func TestNormalizeFileReferencesDeduplicatesPathsWithinRole(t *testing.T) {
+	records := []Record{{Fields: []Field{
+		{Column: "NATIVE", Raw: `files\a.txt`},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: "DISC/files/a.txt"},
+		{Column: "TEXTLINK", Ordinal: 2, Raw: "files/a.txt"},
+	}}}
+	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	NormalizeFileReferences(records, []Volume{{Name: "DISC"}})
+	require.Len(t, records[0].Files, 2)
+	assert.Equal(t, `files\a.txt`, records[0].Files[0].Declared)
+	assert.Equal(t, "supplied_text", records[0].Files[1].Role)
+}
+
+func TestApplyMappingKeepsAllFileColumns(t *testing.T) {
+	records := []Record{{Fields: []Field{
+		{Column: "NATIVE", Raw: "a.xls"},
+		{Column: "NATIVELINK", Ordinal: 1, Raw: "b.xls"},
+		{Column: "TEXTLINK", Ordinal: 2, Raw: "a.txt"},
+		{Column: "TEXTPATH", Ordinal: 3, Raw: "b.txt"},
+	}}}
+	_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+	require.NoError(t, err)
+	require.Len(t, records[0].Files, 4)
+	for i, field := range records[0].Fields {
+		assert.Equal(t, field.Raw, records[0].Files[i].Declared)
 	}
 }

@@ -39,7 +39,7 @@ are reported and skipped, and then the exit code is nonzero.`,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if captureOnChange && !watch {
-				return errors.New("--capture-on-change requires --watch")
+				return usageError(errors.New("--capture-on-change requires --watch"))
 			}
 			key, err := readPushKey(keyFile)
 			if err != nil {

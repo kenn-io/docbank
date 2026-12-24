@@ -716,6 +716,15 @@ receipts.
 5. Resolve any blocking diagnostics, name the package and sending party, then
    choose **Import package**.
 
+Docbank finds document IDs and files by the column names in the DAT or CSV.
+Uppercase and lowercase both work:
+
+| Column contents | Recognized names |
+| --- | --- |
+| Document ID | `DOCID` or `BEGDOC`; `BEGBATES` if the file has neither |
+| Path to the original document | `NATIVE`, `NATIVEFILE`, `NATIVEPATH`, `NATIVELINK`, `NATIVE LINK` |
+| Path to the document's extracted text | `TEXT`, `TEXTPATH`, `TEXTLINK`, `TEXT LINK` |
+
 The ZIP travels over the authenticated upload channel and is stored as a sealed
 container before preflight reads it. As the job runs, the drawer shows
 imported, gap, and total counts along with the operation ID.
@@ -724,7 +733,8 @@ imported, gap, and total counts along with the operation ID.
 referenced files become unavailable after preflight, though blocking preflight
 diagnostics must still be resolved. Without this option, the worker verifies
 every declared file before creating document entries. **Index package-supplied
-text** makes the sender's text files searchable.
+text** makes the sender's text files searchable. A text file that can't be
+indexed is kept and reported as a gap.
 
 Browser source metadata omits fields marked sensitive by the retained mapping,
 and compact Map-projection rows include latitude and longitude when map tiles

@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bytes"
 	"context"
@@ -727,7 +728,7 @@ func TestExtractSourceMetadataUsesSharedEmailInterpretation(t *testing.T) {
 			date := strings.TrimSpace("Tue, 2 Jan 2024 03:04:05 " + zone)
 			payload := []byte("From: =?UTF-8?Q?Ad=C3=A1?= <ada@example.test>\r\n" +
 				"Subject: =?UTF-8?Q?Synthetic_caf=C3=A9?=\r\nDate: " + date + "\r\n" +
-				"Received: from sender.example.test\r\n\tby receiver.example.test\r\n\r\nbody")
+				"Received: from sender.example.test\r\n\tby receiver.example.test\r\n\r\nLook for %PDF-")
 			digest := sha256.Sum256(payload)
 			decoded, err := emailmime.Decode(t.Context(), hex.EncodeToString(digest[:]),
 				int64(len(payload)), bytes.NewReader(payload), sourceMetadataTestSpool(t))
@@ -2055,4 +2056,40 @@ func TestExifCR3CaptureCompanions(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
 	require.Empty(t, metadata.Warnings)
+}
+
+func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
+	t.Parallel()
+	for _, prefix := range []string{"\n", "\xef\xbb\xbf"} {
+		data := append([]byte(prefix), syntheticMetadataPDF(2)...)
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), data)
+		require.NoError(t, err)
+		pages, found := sourceMetadataInteger(metadata, "page_count")
+		require.True(t, found, "%v", metadata.Warnings)
+		require.Equal(t, int64(2), pages)
+	}
+}
+
+func TestExtractSourceMetadataTarContainingPDF(t *testing.T) {
+	t.Parallel()
+	var archive bytes.Buffer
+	writer := tar.NewWriter(&archive)
+	pdf := syntheticMetadataPDF(2)
+	require.NoError(t, writer.WriteHeader(&tar.Header{Name: "report.pdf", Size: int64(len(pdf))}))
+	_, err := writer.Write(pdf)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), archive.Bytes())
+	require.NoError(t, err)
+	require.Empty(t, metadata.Fields)
+}
+
+func TestExtractSourceMetadataPDFMention(t *testing.T) {
+	t.Parallel()
+	for _, text := range []string{"Look for %PDF-", "# Header\nLook for %PDF-", "format,marker\npdf,%PDF-"} {
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(text))
+		require.NoError(t, err)
+		assert.Contains(t, sourceMetadataWarningCodes(metadata), "unsupported_format")
+	}
 }

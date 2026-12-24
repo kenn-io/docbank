@@ -486,6 +486,7 @@ var codeToTypedErr = map[string]error{
 	"snapshot_too_large":              store.ErrQuerySnapshotTooLarge,
 	"invalid_saved_query_run":         store.ErrInvalidSavedQueryRun,
 
+	"backup_snapshot_not_found":        store.ErrNotFound,
 	"backup_repository_owner_conflict": backupapp.ErrRepositoryOwnerConflict,
 	"backup_repository_claim_required": backupapp.ErrRepositoryClaimRequired,
 	"backup_claim_changed":             backupapp.ErrRepositoryClaimChanged,
@@ -2234,7 +2235,7 @@ func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error
 // CreateTag defines a tag with a server-allocated stable ID.
 func (c *Connection) CreateTag(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2266,7 +2267,7 @@ func (c *Connection) RenameTag(ctx context.Context, id string, revision int64, n
 	if revision < 1 {
 		return tag, errors.New("tag revision must be positive")
 	}
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2929,7 +2930,7 @@ func streamUpload(
 		var err error
 		eof := false
 		if mimeType == "" {
-			var head [512]byte
+			head := make([]byte, ingest.MIMESniffBytes(name))
 			var n int
 			for n < len(head) {
 				readN, readErr := content.Read(head[n:])

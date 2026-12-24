@@ -1,6 +1,7 @@
 package api
 
 import (
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,6 +19,58 @@ import (
 
 // ProblemVaultUpgrading identifies requests rejected while the vault upgrades.
 const ProblemVaultUpgrading = "vault_upgrading"
+
+// upgradingPage stands in for the web application during an upgrade. It copies
+// the card of the application's sign-in screen in the default theme.
+const upgradingPage = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Docbank</title>
+  <style>
+    body { display: grid; place-items: center; min-height: 100vh; box-sizing: border-box;
+      margin: 0; padding: 16px; background: #f0f0ee; color: #17191c;
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+    main { width: min(100%, 520px); box-sizing: border-box; padding: 12px 16px;
+      background: #fafaf8; border: 1px solid #d0d0ca; border-radius: 8px;
+      box-shadow: 0 1px 2px #0000000d; }
+    div { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
+    svg { box-sizing: border-box; width: 26px; height: 26px; padding: 5.5px; border-radius: 6px;
+      background: #1d4ed8; color: #fafaf8; }
+    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
+    p { margin: 0; color: #42454c; }
+    @media (hover: none) and (pointer: coarse) {
+      body { font-size: 16px; }
+      div { font-size: 17px; }
+      h1 { font-size: 20px; }
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #0c0d10; color: #f2f2f4; }
+      main { background: #181a20; border-color: #2a2c35; box-shadow: 0 1px 2px #00000080; }
+      svg { background: #6cb0ff; color: #14151a; }
+      p { color: #b2b7c4; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/>
+      </svg>
+      Docbank
+    </div>
+    <h1>Upgrading your vault</h1>
+    <p>Docbank opens here when it's done.</p>
+  </main>
+  <!-- A Refresh header only jumps within the page when the address has a fragment. -->
+  <script>setTimeout(() => location.reload(), 2000);</script>
+</body>
+</html>
+`
 
 // StartupDeps configures the lightweight readiness server used while a daemon
 // runs a released-schema database upgrade in the background before the full
@@ -42,6 +95,7 @@ type StartupDeps struct {
 // NewStartupServer builds an HTTP server that serves daemon readiness,
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
+// Web application addresses answer with a page that reloads itself until then.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
@@ -102,24 +156,37 @@ func NewStartupServer(d StartupDeps) *Server {
 		})
 		writeJSON(w, http.StatusOK, list)
 	})
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if d.Status != nil {
-			if failed, code, detail := d.Status(); failed {
-				if code == "" {
-					code = "vault_upgrade_failed"
+	unavailable := func(page bool) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if d.Status != nil {
+				if failed, code, detail := d.Status(); failed {
+					if code == "" {
+						code = "vault_upgrade_failed"
+					}
+					auth, _ := r.Context().Value(authenticationContextKey{}).(string)
+					if auth != "master" || detail == "" {
+						detail = "vault startup failed; inspect daemon logs or /api/v1/jobs for details"
+					}
+					writeError(w, NewError(http.StatusServiceUnavailable, code, detail))
+					return
 				}
-				auth, _ := r.Context().Value(authenticationContextKey{}).(string)
-				if auth != "master" || detail == "" {
-					detail = "vault startup failed; inspect daemon logs or /api/v1/jobs for details"
-				}
-				writeError(w, NewError(http.StatusServiceUnavailable, code, detail))
+			}
+			w.Header().Set("Retry-After", "2")
+			if page {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "text/html; charset=utf-8")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = io.WriteString(w, upgradingPage)
 				return
 			}
+			writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
+				"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
 		}
-		w.Header().Set("Retry-After", "2")
-		writeError(w, NewError(http.StatusServiceUnavailable, ProblemVaultUpgrading,
-			"vault database schema upgrade is running in the background; check /api/v1/jobs and retry once ready"))
-	})
+	}
+	mux.HandleFunc("/", unavailable(false))
+	if d.Cfg.Web.Enabled {
+		handleWebPages(mux, unavailable(true))
+	}
 
 	var h http.Handler = mux
 	h = authMiddleware(h, d.Cfg.Server.APIKey, s.webSessions, s.masterOwner)
