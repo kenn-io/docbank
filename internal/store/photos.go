@@ -77,6 +77,16 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
 	return ids, err
 }
 
+// repairPhotoDisplays fixes display pointers stored by an earlier release. It
+// reads every multi-file photo, so it is skipped once the re-projection that
+// follows has recorded the current recipe.
+func (s *Store) repairPhotoDisplays(ctx context.Context) error {
+	if current, err := photoTechnicalRecipeCurrent(ctx, s.db); err != nil || current {
+		return err
+	}
+	return s.refreshPhotoDisplays(ctx)
+}
+
 func (s *Store) refreshPhotoDisplays(ctx context.Context) error {
 	ids, err := stalePhotoDisplays(ctx, s.db)
 	if err != nil || len(ids) == 0 {

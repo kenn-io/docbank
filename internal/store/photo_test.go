@@ -790,14 +790,7 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 	for _, backend := range []string{"sqlite", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "docbank.db")
-			open := func() (*Store, error) {
-				return OpenWithOptions(ctx, path, OpenOptions{DeferBackgroundMaintenance: true})
-			}
-			if backend == "postgres" {
-				_, cfg, login := pgstoretest.NewDatabase(t)
-				open = func() (*Store, error) { return OpenPostgres(ctx, login, cfg, filepath.Dir(path)) }
-			}
+			open := photoBackendOpener(t, backend, OpenOptions{DeferBackgroundMaintenance: true})
 			s, err := open()
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
@@ -818,7 +811,7 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(asset.Files, PhotoRoleRAW).ID, asset.ID)
 			require.NoError(t, err)
-			require.NoError(t, s.Close())
+			closeAsOlderVault(t, s)
 			reopened, err := open()
 			require.NoError(t, err)
 			s = reopened
@@ -836,6 +829,62 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			require.Equal(t, raw.ID, *mustAsset(t, s, picked.ID).DisplayFileID)
 		})
 	}
+}
+
+// Repairing display pointers reads every multi-file photo, so only the first
+// open after an upgrade may do it.
+func TestPhotoPreviewDisplayRepairsOnce(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			open := photoBackendOpener(t, backend, OpenOptions{})
+			s, err := open()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := importDisplayPhoto(t, s, "pair", ".CR3", ".jpg")
+			raw := fileByRole(asset.Files, PhotoRoleRAW)
+			pointAtRAW := func() {
+				mustExec(t, s.writeDB, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, raw.ID, asset.ID)
+			}
+			pointAtRAW()
+			closeAsOlderVault(t, s)
+			reopened, err := open()
+			require.NoError(t, err)
+			s = reopened
+			require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
+
+			pointAtRAW()
+			require.NoError(t, s.Close())
+			reopened, err = open()
+			require.NoError(t, err)
+			s = reopened
+			var display string
+			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT display_file_id FROM photo_assets WHERE asset_id=$1`, asset.ID).Scan(&display))
+			require.Equal(t, raw.ID, display, "a repaired vault must not be rescanned")
+		})
+	}
+}
+
+// photoBackendOpener returns a function that reopens one vault on the backend.
+func photoBackendOpener(t *testing.T, backend string, opts OpenOptions) func() (*Store, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if backend == "postgres" {
+		_, cfg, login := pgstoretest.NewDatabase(t)
+		return func() (*Store, error) { return OpenPostgres(t.Context(), login, cfg, dir) }
+	}
+	return func() (*Store, error) {
+		return OpenWithOptions(t.Context(), filepath.Join(dir, "docbank.db"), opts)
+	}
+}
+
+// closeAsOlderVault closes s as a vault last written by an earlier release.
+func closeAsOlderVault(t *testing.T, s *Store) {
+	t.Helper()
+	mustExec(t, s.writeDB, `INSERT INTO photo_technical_metadata_state(singleton,projection_recipe)
+		VALUES(1,'photo-technical/v3') ON CONFLICT(singleton) DO UPDATE SET projection_recipe=excluded.projection_recipe`)
+	require.NoError(t, s.Close())
 }
 
 func TestPhotoPreviewDisplayTrash(t *testing.T) {

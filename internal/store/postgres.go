@@ -57,10 +57,19 @@ func OpenPostgres(ctx context.Context, connection *pgx.ConnConfig, cfg pgschema.
 		Scan(&s.rootID, &s.vaultID, &s.primaryStoreID, &s.postgresPrimaryBound); err != nil {
 		return nil, fmt.Errorf("reading postgres vault roots: %w", err)
 	}
-	if err := s.refreshPhotoDisplays(ctx); err != nil {
+	if err := s.repairPostgresPhotos(ctx); err != nil {
 		return nil, err
 	}
 	return s, nil
+}
+
+// repairPostgresPhotos repairs displays, then re-projects photo metadata, which
+// records the recipe. PostgreSQL has no background job to do the latter.
+func (s *Store) repairPostgresPhotos(ctx context.Context) error {
+	if err := s.repairPhotoDisplays(ctx); err != nil {
+		return err
+	}
+	return s.refreshPhotoTechnicalMetadata(ctx)
 }
 
 // PostgresPrimaryBound reports whether initialization or restore published
