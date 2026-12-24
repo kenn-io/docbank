@@ -75,7 +75,7 @@ const upgradingPage = `<!doctype html>
   <script>
     const sections = document.querySelectorAll("section");
     async function check() {
-      const answer = await fetch(location.href, { redirect: "manual" }).catch(() => null);
+      const answer = await fetch(location.href, { redirect: "manual", signal: AbortSignal.timeout(10000) }).catch(() => null);
       // A Refresh header only jumps within the page when the address has a fragment.
       if (answer?.ok || answer?.type === "opaqueredirect") return location.reload();
       // Retry-After means upgrading.

@@ -38,7 +38,9 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
   let headers: Record<string, string> = { "Retry-After": "2" };
   let body = upgradingPage;
   let location = "";
+  let hang = false;
   const respond: RequestListener = (_, response) => {
+    if (hang) return;
     if (location) {
       response.writeHead(302, { Location: location });
       response.end();
@@ -66,6 +68,12 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await expect(stopped).toBeVisible();
 
     server = await serve(address.port, respond);
+    await expect(upgrading).toBeVisible();
+
+    // No response headers: the page has to give up on the request itself.
+    hang = true;
+    await expect(stopped).toBeVisible({ timeout: 20_000 });
+    hang = false;
     await expect(upgrading).toBeVisible();
 
     status = 200;
