@@ -1104,8 +1104,8 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 	require.False(t, read, "the trash refusal must precede hashing")
 }
 
-func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
-	for _, replacement := range []string{"missing", "directory", "parent replaced by file", "parent replaced by symlink"} {
+func TestPushWatchCountsWaitingAfterPathChanges(t *testing.T) {
+	for _, replacement := range []string{"missing", "directory", "parent replaced by file", "parent replaced by symlink", "source link changed"} {
 		t.Run(replacement, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -1115,6 +1115,13 @@ func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
 				require.NoError(t, os.Mkdir(parent, 0700))
 				file := filepath.Join(parent, "gone.txt")
 				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+				if replacement == "source link changed" {
+					link := filepath.Join(t.TempDir(), "source")
+					if err := os.Symlink(dir, link); err != nil {
+						t.Skipf("cannot link the source directory: %v", err)
+					}
+					dir = link
+				}
 				opts := options(dir)
 				opts.Watch = true
 				f.unavailable.Store(http.StatusServiceUnavailable)
@@ -1129,23 +1136,32 @@ func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
 				}()
 				time.Sleep(40 * time.Second)
 				require.EqualValues(t, 1, f.uploads.Load())
-				if replacement == "parent replaced by symlink" {
+				switch replacement {
+				case "source link changed":
+					require.NoError(t, os.Remove(dir))
+					require.NoError(t, os.Symlink(t.TempDir(), dir))
+				case "parent replaced by symlink":
 					moved := filepath.Join(t.TempDir(), "moved")
 					require.NoError(t, os.Rename(parent, moved))
 					if err := os.Symlink(moved, parent); err != nil {
 						t.Skipf("cannot create symlink: %v", err)
 					}
-				} else {
+				case "missing":
 					require.NoError(t, os.Remove(file))
-				}
-				if replacement == "directory" {
+				case "directory":
+					require.NoError(t, os.Remove(file))
 					require.NoError(t, os.Mkdir(file, 0700))
-				} else if replacement == "parent replaced by file" {
+				case "parent replaced by file":
+					require.NoError(t, os.Remove(file))
 					require.NoError(t, os.Remove(parent))
 					require.NoError(t, os.WriteFile(parent, []byte("replacement"), 0600))
 				}
 				cancel()
 				err := <-done
+				if replacement == "source link changed" {
+					assert.Equal(t, 1, report.Waiting)
+					return
+				}
 				require.ErrorIs(t, err, context.Canceled)
 				require.Zero(t, report.Waiting)
 				if replacement != "parent replaced by file" {
@@ -1156,48 +1172,40 @@ func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
 	}
 }
 
-func TestPushWatchCountsWaitingFilesAfterSourceLinkChanges(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		link := filepath.Join(t.TempDir(), "source")
-		if err := os.Symlink(dir, link); err != nil {
-			t.Skipf("cannot link the source directory: %v", err)
-		}
-		opts := options(link)
-		opts.Watch = true
-		f.unavailable.Store(http.StatusServiceUnavailable)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan pushReport, 1)
-		go func() { report, _ := executePush(ctx, f.connection, opts); done <- report }()
-		time.Sleep(40 * time.Second)
-		require.EqualValues(t, 1, f.uploads.Load())
-		require.NoError(t, os.Remove(link))
-		require.NoError(t, os.Symlink(t.TempDir(), link))
-		cancel()
-		assert.Equal(t, 1, (<-done).Waiting)
-	})
-}
-
-func TestPushWatchCountsInterruptedUpload(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		stop := func() { cancel() }
-		f.onUpload.Store(&stop)
-		report, err := executePush(ctx, f.connection, opts)
-		require.ErrorIs(t, err, errPushFilesFailed)
-		assert.Equal(t, 1, report.Waiting)
-	})
+func TestPushWatchCountsInterruptedFile(t *testing.T) {
+	for _, stage := range []string{"upload", "cursors"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stage == "upload" {
+					stop := func() { cancel() }
+					f.onUpload.Store(&stop)
+				} else {
+					// The first listing is the startup read; the second belongs to a scan.
+					stall := func(listings int64) {
+						if listings == 2 {
+							f.stallListings.Store(1)
+							cancel()
+						}
+					}
+					f.onListing.Store(&stall)
+				}
+				report, err := executePush(ctx, f.connection, opts)
+				require.ErrorIs(t, err, errPushFilesFailed)
+				assert.Equal(t, pushReport{Waiting: 1}, report)
+				if stage == "cursors" {
+					assert.Zero(t, f.uploads.Load())
+				}
+			})
+		})
+	}
 }
 
 func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
@@ -1227,31 +1235,6 @@ func TestPushWatchDoesNotCountTrashedRetryAsWaiting(t *testing.T) {
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, errPushFilesFailed)
 		assert.Equal(t, pushReport{Failed: 1}, report)
-	})
-}
-
-func TestPushWatchCountsAFileInterruptedWhileReadingCursors(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		// The first listing is the startup read; the second belongs to a scan.
-		stall := func(listings int64) {
-			if listings == 2 {
-				f.stallListings.Store(1)
-				cancel()
-			}
-		}
-		f.onListing.Store(&stall)
-		report, err := executePush(ctx, f.connection, opts)
-		require.ErrorIs(t, err, errPushFilesFailed)
-		assert.Equal(t, pushReport{Waiting: 1}, report)
-		assert.Zero(t, f.uploads.Load())
 	})
 }
 
