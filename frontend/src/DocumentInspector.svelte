@@ -445,8 +445,11 @@
       Once protection is on, documents outside protected folders can't be added, changed, moved, or
       removed.
     </p>
-    <p>Afterward, anywhere in the vault, including inside protected folders, you can't:</p>
+    <p>Anywhere in the vault, even in protected folders, you can't:</p>
     <ul class="protect-limits">
+      <li>
+        <strong>Documents:</strong> set replacement links or effective dates, empty trash, or prune versions
+      </li>
       <li><strong>Albums:</strong> create or change them</li>
       <li>
         <strong>Hidden photos and passcode:</strong> hide or unhide photos, or set, change, remove, or
