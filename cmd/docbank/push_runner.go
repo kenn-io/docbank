@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"uuid"
@@ -36,18 +37,28 @@ var errPushFilesFailed = errors.New("some files were not pushed")
 type pushOptions struct {
 	Folder   config.WatchConfig
 	Watch    bool
+	Status   io.Writer
 	Progress func(ref, outcome string) error
 	Failure  func(ref string, err error) error
 }
 
-// pushReport counts only independently acknowledged file outcomes, plus the files
-// the run skipped after a rejection. Failed runs return their partial report
-// and an error; callers may safely run again.
+// pushReport counts acknowledged outcomes, rejections, and outstanding retries.
 type pushReport struct {
 	Added   int
 	Updated int
 	Skipped int
 	Failed  int
+	Waiting int
+}
+
+func (r pushReport) failure() error {
+	if r.Waiting > 0 {
+		return fmt.Errorf("%w: %d failed, %d waiting", errPushFilesFailed, r.Failed, r.Waiting)
+	}
+	if r.Failed > 0 {
+		return fmt.Errorf("%w: %d failed", errPushFilesFailed, r.Failed)
+	}
+	return nil
 }
 
 // executePush executes a folder push without discovering or starting a local daemon.
@@ -76,12 +87,15 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	}
 	p.setCursors(cursors)
 	if opts.Watch {
+		p.waiting = make(map[string]struct{})
+		p.connectionStatus(err)
 		err = scanner.Run(ctx)
+		report.Waiting = p.waitingCount()
 	} else {
 		err = scanner.ScanOnce(ctx, 32)
 	}
-	if report.Failed > 0 {
-		err = errors.Join(err, fmt.Errorf("%w: %d failed", errPushFilesFailed, report.Failed))
+	if failure := report.failure(); failure != nil {
+		err = errors.Join(err, failure)
 	}
 	return report, err
 }
@@ -103,8 +117,33 @@ type pusher struct {
 	cursorErr  error
 	runScan    uint64
 	runID      string
+	offline    bool
+	waiting    map[string]struct{}
 	trashed    map[string]struct{}
 	uploads    map[string]chan struct{} // First digest byte bounds this to 256 slots.
+}
+
+func (p *pusher) waitingCount() int {
+	count := 0
+	for ref := range p.waiting {
+		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
+		if err == nil && info.Mode().IsRegular() {
+			count++
+		}
+	}
+	return count
+}
+
+func (p *pusher) connectionStatus(err error) {
+	if p.opts.Status == nil || p.offline == (err != nil) {
+		return
+	}
+	p.offline = err != nil
+	if p.offline {
+		_, _ = fmt.Fprintf(p.opts.Status, "cannot push to the daemon, will keep trying: %s\n", strings.Join(strings.Fields(err.Error()), " "))
+	} else {
+		_, _ = fmt.Fprintln(p.opts.Status, "daemon is responding again, resuming push")
+	}
 }
 
 // reject reports a file or subdirectory the scanner could not read. The
@@ -112,6 +151,7 @@ type pusher struct {
 func (p *pusher) reject(_ context.Context, ref string, err error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	delete(p.waiting, ref)
 	p.report.Failed++
 	if p.opts.Failure != nil {
 		return p.opts.Failure(ref, err)
@@ -197,6 +237,10 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	delete(p.waiting, file.Ref)
+	if outcome == "added" || outcome == "updated" {
+		p.connectionStatus(nil)
+	}
 	if _, reported := p.trashed[file.Ref]; reported {
 		delete(p.trashed, file.Ref)
 		p.report.Failed--
@@ -227,6 +271,9 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		return err
 	}
 	if retryable(err) {
+		if p.opts.Watch {
+			p.connectionStatus(err)
+		}
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
 	}
 	if changed := file.Unchanged(); changed != nil {
@@ -237,6 +284,7 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	}
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
 		p.mu.Lock()
+		delete(p.waiting, file.Ref)
 		_, reported := p.trashed[file.Ref]
 		p.trashed[file.Ref] = struct{}{}
 		p.mu.Unlock()
@@ -275,6 +323,7 @@ func (p *pusher) push(ctx context.Context, file ingest.FolderFile) (string, erro
 		return "", fmt.Errorf("source exceeds upload limit of %d bytes", blob.MaxIngestBytes)
 	}
 	if p.opts.Watch {
+		p.waiting[file.Ref] = struct{}{}
 		if err := p.refreshCursors(ctx, file.Scan); err != nil {
 			return "", err
 		}

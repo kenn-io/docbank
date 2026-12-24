@@ -440,6 +440,8 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		f.truncateReceipt.Store(true)
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -452,6 +454,8 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		}
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, context.Canceled, "watch must recover by refreshing the committed cursor")
+		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 0, strings.Count(status.String(), "daemon is responding again, resuming push"))
 		assert.Equal(t, []string{"skipped"}, outcomes)
 		assert.Equal(t, pushReport{Skipped: 1}, report)
 		assert.EqualValues(t, 1, f.uploads.Load(), "the committed upload must not be repeated")
@@ -763,6 +767,8 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
 				opts := options(dir)
 				opts.Watch = true
+				var status bytes.Buffer
+				opts.Status = &status
 				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
 				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
 				events := make(chan string, 4)
@@ -776,6 +782,8 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				assert.Empty(t, done, "a failed upload does not end watch mode")
 				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
+				assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+				assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
 			})
 		})
 	}
@@ -1094,6 +1102,73 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 	require.False(t, read, "the trash refusal must precede hashing")
 }
 
+func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		file := filepath.Join(dir, "gone.txt")
+		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		f.unavailable.Store(http.StatusServiceUnavailable)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		time.Sleep(40 * time.Second)
+		require.EqualValues(t, 1, f.uploads.Load())
+		require.NoError(t, os.Remove(file))
+		cancel()
+		err := <-done
+		require.ErrorIs(t, err, context.Canceled)
+		require.NotErrorIs(t, err, errPushFilesFailed)
+	})
+}
+
+func TestPushWatchCountsInterruptedUpload(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		stop := func() { cancel() }
+		f.onUpload.Store(&stop)
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, errPushFilesFailed)
+		assert.Equal(t, 1, report.Waiting)
+	})
+}
+
+func TestPushWatchCountsAFileInterruptedWhileReadingCursors(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Watch = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		// The first listing is the startup read; the second belongs to a scan.
+		stall := func(listings int64) {
+			if listings == 2 {
+				f.stallListings.Store(1)
+				cancel()
+			}
+		}
+		f.onListing.Store(&stall)
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, errPushFilesFailed)
+		assert.Equal(t, pushReport{Waiting: 1}, report)
+		assert.Zero(t, f.uploads.Load())
+	})
+}
+
 func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 	t.Parallel()
 	for _, timing := range []struct{ settle, scan time.Duration }{{100 * time.Millisecond, 20 * time.Millisecond}, {1500 * time.Millisecond, 100 * time.Millisecond}} {
@@ -1153,7 +1228,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				assert.Equal(t, before+1, f.uploads.Load())
 				assert.Empty(t, failures)
 				cancel()
-				assert.Equal(t, 1, (<-done).Failed)
+				assert.Equal(t, pushReport{Failed: 1, Updated: 1}, <-done)
 			})
 		})
 	}
@@ -1424,6 +1499,8 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		events := make(chan string, 4)
@@ -1437,6 +1514,8 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		assert.Empty(t, done)
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
 	})
 }
 
