@@ -218,8 +218,9 @@ It then finishes as `partial`, even without `--accept-partial`, and `status`
 lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`. A
 password-locked produced PDF still blocks the import. `export-dat-pdf-v1` needs a
 page count for every PDF, so it refuses a document whose only PDF is locked with
-`package_incomplete` and names the document. To extract the PDF's text after the
-import, see
+`package_incomplete` and names the document. Bates numbering a package that
+includes such a document fails with `bates_page_count_mismatch`, which doesn't
+name the document. To extract the PDF's text after the import, see
 [Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
 
 `cancel` stops a queued or running job. It keeps records already committed with
