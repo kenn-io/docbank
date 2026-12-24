@@ -265,18 +265,19 @@ mode starts, push keeps running and reads those hashes on the first scan that
 has files to push. When the daemon does answer at startup, a wrong key or a push
 name still used by a configured daemon watch still fails immediately.
 
-If push cannot reach the daemon, gets a server error, or loses a response, watch
-mode prints one line to standard error and keeps trying:
+Watch mode reads those hashes at startup and on each scan that has files to
+push. If that read fails because push cannot reach the daemon, gets a server
+error, or loses the response, push prints one line to standard error and keeps
+trying:
 
 ```text
 cannot push to the daemon, will keep trying: <error>
 ```
 
-It does not repeat the line for later errors in the same outage. Push prints
-`daemon is responding again, resuming push` the next time a file is uploaded,
-found unchanged or in trash, or rejected by the daemon.
-Push contacts the daemon only at startup and when it has a file to
-check, so an outage while your folder is unchanged prints nothing.
+It does not repeat the line while the read keeps failing. Push prints
+`daemon is responding again, resuming push` when the read next succeeds. A
+failed upload prints neither line. An outage while your folder is unchanged
+prints nothing.
 
 To stop a watch, press Ctrl+C. The final count then includes the files push
 tried but could not finish, including any it was checking or uploading when you

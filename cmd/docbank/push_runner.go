@@ -81,14 +81,13 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	if err != nil {
 		return report, err
 	}
-	cursors, err := connection.PushCursors(ctx, opts.Folder.Name)
+	cursors, err := p.readCursors(ctx)
 	if err != nil && (!opts.Watch || stopsRun(err) || !retryable(err)) {
 		return report, err
 	}
 	p.setCursors(cursors)
 	if opts.Watch {
 		p.waiting = make(map[string]struct{})
-		p.connectionStatus(err)
 		err = scanner.Run(ctx)
 		report.Waiting = p.waitingCount()
 	} else {
@@ -146,6 +145,16 @@ func (p *pusher) connectionStatus(err error) {
 	}
 }
 
+// readCursors reads the upload history. In watch mode, only this read reports
+// an outage or a recovery, so one failing upload cannot make the two alternate.
+func (p *pusher) readCursors(ctx context.Context) (map[string]api.PushSourceCursor, error) {
+	cursors, err := p.connection.PushCursors(ctx, p.opts.Folder.Name)
+	if p.opts.Watch && (err == nil || ctx.Err() == nil && !stopsRun(err) && retryable(err)) {
+		p.connectionStatus(err)
+	}
+	return cursors, err
+}
+
 // reject reports a file or subdirectory the scanner could not read. The
 // scanner reports it once and continues with the rest of the folder.
 func (p *pusher) reject(_ context.Context, ref string, err error) error {
@@ -167,7 +176,7 @@ func (p *pusher) refreshCursors(ctx context.Context, scan uint64) error {
 	if scan == p.cursorScan {
 		return p.cursorErr
 	}
-	cursors, err := p.connection.PushCursors(ctx, p.opts.Folder.Name)
+	cursors, err := p.readCursors(ctx)
 	p.cursorScan, p.cursorErr = scan, err
 	if err == nil {
 		p.setCursors(cursors)
@@ -238,7 +247,6 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.waiting, file.Ref)
-	p.connectionStatus(nil)
 	if _, reported := p.trashed[file.Ref]; reported {
 		delete(p.trashed, file.Ref)
 		p.report.Failed--
@@ -269,9 +277,6 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		return err
 	}
 	if retryable(err) {
-		if p.opts.Watch {
-			p.connectionStatus(err)
-		}
 		return fmt.Errorf("%w: %w", ingest.ErrRetryLater, err)
 	}
 	if changed := file.Unchanged(); changed != nil {
@@ -283,7 +288,6 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
 		p.mu.Lock()
 		delete(p.waiting, file.Ref)
-		p.connectionStatus(nil)
 		_, reported := p.trashed[file.Ref]
 		p.trashed[file.Ref] = struct{}{}
 		p.mu.Unlock()
@@ -293,11 +297,6 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 			}
 		}
 		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
-	}
-	if _, answered := daemonconn.ResponseStatus(err); answered {
-		p.mu.Lock()
-		p.connectionStatus(nil)
-		p.mu.Unlock()
 	}
 	return p.reject(ctx, file.Ref, err)
 }
