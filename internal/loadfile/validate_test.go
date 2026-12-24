@@ -104,6 +104,12 @@ func TestPreflightRefusesEveryHostileReference(t *testing.T) {
 		_, err = resolver.Open(volume, relPath)
 		require.ErrorIs(t, err, ErrUnsafeReference, name)
 	}
+	for _, declared := range []string{`\\VOL001\a.pdf`, "//VOL001/a.pdf", "/../VOL001/a.pdf", "/VOL001/../a.pdf", "/C:/a.pdf", ".//a.pdf"} {
+		records := []Record{{Files: []FileRef{{RelPath: declared}}}}
+		NormalizeFileReferences(records, []Volume{volume})
+		_, err = resolver.Open(volume, records[0].Files[0].RelPath)
+		require.ErrorIs(t, err, ErrUnsafeReference, declared)
+	}
 	// A page map may start a path with ".\"; no other dot segment gets through.
 	for declared, safe := range map[string]bool{
 		`.\a.pdf`: true, `./.\a.pdf`: true,
@@ -163,32 +169,98 @@ func TestValidateRejectsSourceGrowth(t *testing.T) {
 }
 
 func TestValidateVendorFileColumns(t *testing.T) {
-	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
-	require.NoError(t, err)
+	resolver := mustResolver(t, syntheticRoot(t))
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
 	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
-	records := []Record{{Fields: []Field{
-		{Column: "BEGBATES", Raw: "DOC-A"},
-		{Column: "NATIVELINK", Ordinal: 1, Raw: `NATIVES\DOC-A.pdf`},
-		{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
-		{Column: "OTHER", Ordinal: 3, Raw: `.\vol001\text\doc-b.TXT`},
-		{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
-		{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
-		{Column: "FILEPATH", Ordinal: 6, Raw: "VOL001/NATIVES/DOC-A.pdf"},
-		{Column: "IMAGEPATH", Ordinal: 7, Raw: "IMAGES/001/DOC-A-1.tif"},
-	}}}
-	_, err = ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
-	require.NoError(t, err)
+	mappedRecords := func(t *testing.T, fields ...Field) []Record {
+		t.Helper()
+		records := []Record{{Fields: fields}}
+		_, err := ApplyMapping(records, Mapping{}, Profile{}, func(int64) error { return nil })
+		require.NoError(t, err)
+		NormalizeFileReferences(records, volumes)
+		return records
+	}
+
+	t.Run("vendor columns", func(t *testing.T) {
+		records := mappedRecords(t,
+			Field{Column: "BEGBATES", Raw: "DOC-A"},
+			Field{Column: "NATIVELINK", Ordinal: 1, Raw: `NATIVES\DOC-A.pdf`},
+			Field{Column: "TEXTLINK", Ordinal: 2, Raw: "VOL001/TEXT/DOC-A.txt"},
+			Field{Column: "OTHER", Ordinal: 3, Raw: `.\vol001\text\doc-b.TXT`},
+			Field{Column: "NOTES", Ordinal: 4, Raw: "absent.txt"},
+			Field{Column: "FOLDER", Ordinal: 5, Raw: "VOL001/NATIVES"},
+			Field{Column: "FILEPATH", Ordinal: 6, Raw: "VOL001/NATIVES/DOC-A.pdf"},
+			Field{Column: "IMAGEPATH", Ordinal: 7, Raw: "IMAGES/001/DOC-A-1.tif"},
+		)
+		images := []ImageRef{{ImageKey: "DOC-A", DocumentBreak: true, Volume: "VOL001", RelPath: "IMAGES/001/DOC-A-1.tif"}}
+		files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+		require.NoError(t, err)
+		require.Len(t, files, 3)
+		assert.Equal(t, "native", files[0].Role)
+		assert.Equal(t, "supplied_text", files[1].Role)
+		require.Len(t, diagnostics, 1)
+		assert.Equal(t, "OTHER", diagnostics[0].Column)
+		assert.Equal(t, "warning", diagnostics[0].Severity)
+	})
+
+	t.Run("package root references", func(t *testing.T) {
+		records := mappedRecords(t,
+			Field{Column: "DOCID", Raw: "DOC-A"},
+			Field{Column: "NATIVE", Ordinal: 1, Raw: `\VOL001\NATIVES\DOC-A.pdf`},
+			Field{Column: "NATIVELINK", Ordinal: 2, Raw: "/VOL001/NATIVES/DOC-A.pdf"},
+			Field{Column: "TEXTLINK", Ordinal: 3, Raw: "/VOL001/TEXT/DOC-A.txt"},
+		)
+		files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records})
+		require.NoError(t, err)
+		require.Empty(t, diagnostics)
+		require.Len(t, files, 2)
+		assert.Equal(t, `\VOL001\NATIVES\DOC-A.pdf`, files[0].Declared)
+		assert.Equal(t, "NATIVES/DOC-A.pdf", files[0].RelPath)
+		assert.Equal(t, "TEXT/DOC-A.txt", files[1].RelPath)
+
+		opt, diagnostics, err := ParseOPT(strings.NewReader("DOC-A,VOL001,/VOL001/IMAGES/001/DOC-A-1.tif,Y,,,1\n"), mustReadProfile(t, "opt-standard-v1"))
+		require.NoError(t, err)
+		require.Empty(t, diagnostics)
+		var lfp []ImageRef
+		require.NoError(t, ScanLFP(t.Context(), strings.NewReader("IM,DOC-A,D,0,@VOL001;\\VOL001\\IMAGES\\001;DOC-A-1.tif;2,0\n"), mustReadProfile(t, "lfp-ipro-v1"), func(image ImageRef) error {
+			lfp = append(lfp, image)
+			return nil
+		}))
+		for format, images := range map[string][]ImageRef{"OPT": opt, "LFP": lfp} {
+			files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+			require.NoError(t, err, format)
+			require.Empty(t, diagnostics, format)
+			require.Len(t, files, 3, format)
+			assert.Equal(t, "IMAGES/001/DOC-A-1.tif", files[2].RelPath, format)
+		}
+	})
+}
+
+func TestValidateRootedPathsWithColonInVolumeName(t *testing.T) {
+	resolver := mustResolver(t, syntheticRoot(t))
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "Case:1", DeclaredRoot: "VOL001"}}
+	records := []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "native", RelPath: `\Case:1\NATIVES\DOC-A.pdf`}}}}
 	NormalizeFileReferences(records, volumes)
-	images := []ImageRef{{ImageKey: "DOC-A", DocumentBreak: true, Volume: "VOL001", RelPath: "IMAGES/001/DOC-A-1.tif"}}
+	images := []ImageRef{{ImageKey: "DOC-A", Volume: "Case:1", DocumentBreak: true, RelPath: "/Case:1/IMAGES/001/DOC-A-1.tif"}}
 	files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
 	require.NoError(t, err)
-	require.Len(t, files, 3)
-	assert.Equal(t, "native", files[0].Role)
-	assert.Equal(t, "supplied_text", files[1].Role)
-	require.Len(t, diagnostics, 1)
-	assert.Equal(t, "OTHER", diagnostics[0].Column)
-	assert.Equal(t, "warning", diagnostics[0].Severity)
+	require.Empty(t, diagnostics)
+	require.Len(t, files, 2)
+}
+
+func TestValidateRejectsRootedPathsWithInvalidPrefix(t *testing.T) {
+	resolver := mustResolver(t, syntheticRoot(t))
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	for prefix, volume := range map[string]string{"/": "VOL001", "//VOL001/": "VOL001"} {
+		volumes := []Volume{{Name: volume, DeclaredRoot: "VOL001"}}
+		records := []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "native", RelPath: prefix + "NATIVES/DOC-A.pdf"}}}}
+		NormalizeFileReferences(records, volumes)
+		images := []ImageRef{{ImageKey: "DOC-A", Volume: volume, DocumentBreak: true, RelPath: prefix + "IMAGES/001/DOC-A-1.tif"}}
+		_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"file_missing", "image_missing"}, diagnosticCodes(diagnostics), prefix)
+	}
 }
 
 func TestValidateHashesFilesAndRejectsCancellation(t *testing.T) {

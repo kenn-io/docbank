@@ -187,8 +187,9 @@ file: the `--encoding` value, UTF-8, then Windows-1252. With a UTF-16
 value, a file that starts without NUL bytes is tried as UTF-8 first. With
 `--encoding windows-1252`, a UTF-8 file without a mark is read as Windows-1252.
 
-Paths in the load files can start with `.\` or `./`. Docbank refuses absolute
-paths, drive letters, `..`, and other dot segments.
+Paths in the load files can start with `.\` or `./`, or with a single `\` or `/`
+before the volume's name. Docbank refuses other absolute paths, drive
+letters, `..`, and other dot segments.
 
 In a `--map` file, a date column's `date_format` can be `DD/MM/YYYY`,
 `MM/DD/YYYY`, `YYYY-MM-DD`, or `YYYYMMDD`. Days and months in slash dates can
