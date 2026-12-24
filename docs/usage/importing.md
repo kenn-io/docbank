@@ -38,13 +38,8 @@ preview**.
 
 You can have two unfinished uploads at a time. Docbank refuses a third and names
 the two in the error. To make room, finish one by importing its file with that
-`--id`, or discard it. An unfinished upload expires 24 hours after it starts.
-
-Not in the latest release yet
-
-```bash
-docbank email mailbox discard mail-export
-```
+`--id`, or [discard it](../cli-reference.md#docbank-email-mailbox). An
+unfinished upload expires 24 hours after it starts.
 
 Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 `--dialect mboxo`. Preview mode samples up to three messages, reads at most

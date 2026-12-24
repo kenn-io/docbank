@@ -282,23 +282,6 @@ it("discards an upload canceled before its create request is answered", async ()
   await new Promise((resolve) => setTimeout(resolve));
   expect(screen.queryByRole("alert")).toBeNull();
 });
-it.each([
-  [
-    'you already have 2 unfinished uploads: "a", "b"; finish or discard one',
-    "Finish or discard an unfinished upload below, then try again.",
-  ],
-  [
-    "2 mailbox imports are already queued or running; try again when one finishes",
-    "2 mailbox imports are already queued or running; try again when one finishes",
-  ],
-])("shows a refused upload as: %s", async (refusal, shown) => {
-  mockUnfinished(unfinished);
-  vi.spyOn(mailbox, "uploadMailboxArchive").mockRejectedValue(new Error(refusal));
-  render(MailboxImportDrawer, props);
-  await screen.findByText("Unfinished uploads");
-  await chooseAndUpload(new File(["abc"], "mail.mbox"));
-  await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
-});
 it("lists unfinished uploads below the current preview", async () => {
   await previewMailbox(1, [unfinished]);
   const preview = await screen.findByRole("region", { name: "Import preview" });

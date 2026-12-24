@@ -73,12 +73,6 @@
   const active = $derived(
     [job, ...prior].some((item) => item && ["running", "queued"].includes(item.state)),
   );
-  // The server names upload IDs for the command line; here the list identifies them.
-  const shownError = $derived(
-    unfinished.length && /unfinished uploads:/.test(error)
-      ? "Finish or discard an unfinished upload below, then try again."
-      : error,
-  );
   $effect(() => {
     if (!active) return;
     const timer = setInterval(() => void refreshJobs(), 1000);
@@ -317,7 +311,7 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{shownError}</p>{/if}
+      {#if error}<p role="alert" class="tool-error">{error}</p>{/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}
@@ -421,10 +415,7 @@
             {@const source = item.sha256.slice(0, 8)}
             <li>
               <span class="tool-row-main">
-                <span class="tool-row-wrap"
-                  >{item.format.toUpperCase()} · {source} ·
-                  <span class="mailbox-size">{size}</span></span
-                >
+                <span class="tool-row-wrap">{item.format.toUpperCase()} · {source} · {size}</span>
                 <small>Started {formatDate(item.created_at)}</small>
               </span>
               <div class="tool-row-actions">
@@ -469,8 +460,5 @@
   progress {
     width: 100%;
     height: 4px;
-  }
-  .mailbox-size {
-    white-space: nowrap;
   }
 </style>
