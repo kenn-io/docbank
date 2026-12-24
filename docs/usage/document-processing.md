@@ -940,7 +940,7 @@ Alternatively, configure a
 automatically.
 
 If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
-PDFs, or an image reader is reading a PDF or image, the job starts again when the daemon
+PDFs, or an image reader is reading a document or image, the job starts again when the daemon
 next starts. Each time, the file or its pages are sent again, so a hosted
 service may bill you again. A Docling job that already saved its task handle
 resumes instead.
