@@ -414,14 +414,12 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	jpeg := browsePhotoNode(t, s, "small.jpg", browseHash("small"), "image/jpeg")
 	grid := seedPreviewSize(t, s, old, "grid", 160, 120)
 	large := seedPreviewSize(t, s, old, "large", 160, 120)
-	keep := []VisualPreviewGeneration{
-		seedPreviewSize(t, s, full, "grid", 512, 342),
-		seedPreviewSize(t, s, jpeg, "grid", 160, 120),
-	}
+	thumbnail := seedPreviewSize(t, s, full, "grid", 320, 240)
+	keep := seedPreviewSize(t, s, jpeg, "grid", 160, 120)
 	for _, node := range []Node{old, full, jpeg} {
 		require.NoError(t, s.PublishPhotoQualitySignals(ctx, qualityTarget(node), document.PhotoQualitySignals{Focus: .7, FaceReports: []document.PhotoFaceReport{}}, ""))
 	}
-	_, err := s.writeDB.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES($1,'detector'),($2,'detector')`, old.CurrentVersionID, full.CurrentVersionID)
+	_, err := s.writeDB.ExecContext(ctx, `INSERT INTO photo_face_scans(content_version_id,detector_fingerprint) VALUES($1,'detector'),($2,'detector'),($3,'detector')`, old.CurrentVersionID, full.CurrentVersionID, jpeg.CurrentVersionID)
 	require.NoError(t, err)
 	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
@@ -434,27 +432,25 @@ func checkRefreshCR2Previews(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, s.RefreshCR2Previews(ctx))
 	var scanned string
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT MIN(content_version_id) FROM photo_face_scans HAVING COUNT(*)=1`).Scan(&scanned))
-	require.Equal(t, full.CurrentVersionID, scanned)
-	for _, g := range []VisualPreviewGeneration{grid, large} {
-		_, err := s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, g.RecipeFingerprint)
+	require.Equal(t, jpeg.CurrentVersionID, scanned)
+	for _, g := range []VisualPreviewGeneration{grid, large, thumbnail} {
+		_, err := s.VisualPreviewGenerationByRecipe(ctx, g.ContentVersionID, g.RecipeFingerprint)
 		require.ErrorIs(t, err, ErrNotFound)
 	}
-	for _, g := range keep {
-		got, err := s.VisualPreviewGenerationByRecipe(ctx, g.ContentVersionID, g.RecipeFingerprint)
-		require.NoError(t, err)
-		require.Equal(t, g.GenerationID, got.GenerationID)
-	}
+	got, err := s.VisualPreviewGenerationByRecipe(ctx, keep.ContentVersionID, keep.RecipeFingerprint)
+	require.NoError(t, err)
+	require.Equal(t, keep.GenerationID, got.GenerationID)
 	scores, err := s.photoQualityForVersions(ctx, s.db, []string{old.CurrentVersionID, full.CurrentVersionID, jpeg.CurrentVersionID})
 	require.NoError(t, err)
 	require.NotContains(t, scores.signals, old.CurrentVersionID)
-	require.Contains(t, scores.signals, full.CurrentVersionID)
+	require.NotContains(t, scores.signals, full.CurrentVersionID)
 	require.Contains(t, scores.signals, jpeg.CurrentVersionID)
 	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(ctx, grid.RecipeFingerprint, "", 100)
 	require.NoError(t, err)
-	require.Len(t, targets, 3)
+	require.Len(t, targets, 4)
 	rebuilt := seedPreviewSize(t, s, old, "grid", 160, 120)
 	require.NoError(t, s.RefreshCR2Previews(ctx))
-	got, err := s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, grid.RecipeFingerprint)
+	got, err = s.VisualPreviewGenerationByRecipe(ctx, old.CurrentVersionID, grid.RecipeFingerprint)
 	require.NoError(t, err)
 	require.Equal(t, rebuilt.GenerationID, got.GenerationID)
 }

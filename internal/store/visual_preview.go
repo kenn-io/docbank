@@ -570,9 +570,8 @@ func photoPreviewGenerations(ctx context.Context, q metadataQuerier, versions []
 
 const cr2RefreshFile = "cr2-preview-refresh"
 
-// RefreshCR2Previews drops results from the old picker, which found only
-// the camera's thumbnail or failed to find a preview. A restored vault
-// gets a new processing incarnation, so an old marker won't hide stale results.
+// RefreshCR2Previews drops all CR2 preview results once per vault because
+// thumbnail dimensions vary by camera. Restoring a vault resets its incarnation.
 func (s *Store) RefreshCR2Previews(ctx context.Context) error {
 	incarnation, err := s.CurrentProcessingIncarnation(ctx)
 	if err != nil {
@@ -587,8 +586,7 @@ func (s *Store) RefreshCR2Previews(ctx context.Context) error {
 		return nil
 	}
 	postgres := s.postgresSchema != ""
-	stale := `(state<>'ready' OR (output_width<=160 AND output_height<=160))
-		AND content_version_id IN (SELECT v.version_id FROM content_versions v WHERE ` + mimeBaseSQL(postgres, "v.mime_type") + `='image/x-canon-cr2')`
+	stale := `content_version_id IN (SELECT v.version_id FROM content_versions v WHERE ` + mimeBaseSQL(postgres, "v.mime_type") + `='image/x-canon-cr2')`
 	versions := `SELECT content_version_id FROM visual_preview_generations WHERE ` + stale
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if err := invalidateVectorMembershipTx(ctx, tx, postgres, `SELECT vector_space_id FROM embedding_heads WHERE content_version_id IN (`+versions+`)`); err != nil {
