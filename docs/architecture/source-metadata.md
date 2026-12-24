@@ -65,15 +65,18 @@ Docbank marks GPS coordinate fields, `image.exif.body_serial_number`, and
 trusted application code, while browser-session reads remove sensitive fields.
 Other callers must enforce their own disclosure boundary.
 
-For ID3v2.3 recordings, Docbank reads the year from `TYER`, the day and month
-from `TDAT`, and the hour and minute from `TIME`. A year alone keeps year
-precision. A readable `TDRC` takes precedence.
+For files with ID3v2.3 tags, Docbank reads the recording year from `TYER`, the
+day and month from `TDAT`, and the hour and minute from `TIME`. If only the year
+is present, Docbank records the year alone. If the tag also has a readable
+`TDRC` date, Docbank uses that instead.
 
-Docbank keeps up to 512 metadata fields per document. If a calendar has more
-dates than fit, `docbank document dates` prints a diagnostic. With `--json`, the
-diagnostic's code is `calendar_dates_omitted`. Timeline coverage counts the file
-in [`invalid_dates`](document-timeline.md#coverage-and-rebuild-apis). Date
-searches can miss the events left out, and search results don't flag it.
+Docbank stores up to 512 metadata fields per document. If a calendar has more
+dates than fit, Docbank leaves out the rest, and date searches can miss those
+events. Search results do not show that dates are missing. To check a calendar,
+run `docbank document dates`, which prints a diagnostic when dates were left
+out. With `--json`, its code is `calendar_dates_omitted`. Timeline coverage adds
+one to [`invalid_dates`](document-timeline.md#coverage-and-rebuild-apis) for
+each affected calendar.
 
 ## PDF evidence
 
