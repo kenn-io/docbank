@@ -19,10 +19,10 @@ async function readUpgradingPage(): Promise<string> {
   return (await readFile(source, "utf8")).match(/const upgradingPage = `([^`]*)`/)![1]!;
 }
 
-function origin(server: Server): string {
+function listenerPort(server: Server): number {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("missing listener address");
-  return `http://127.0.0.1:${address.port}`;
+  return address.port;
 }
 
 function stop(server: Server): Promise<void> {
@@ -60,15 +60,20 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
   let server: Server | undefined;
   try {
     server = await serve(0, respond);
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("missing listener address");
-    await page.goto(`${origin(server)}/#view=trash`);
+    const port = listenerPort(server);
+    await page.goto(`http://127.0.0.1:${port}/#view=trash`);
     await expect(upgrading).toBeVisible();
 
     await stop(server);
     await expect(stopped).toBeVisible();
+    const advice = page.getByRole("paragraph").filter({ visible: true });
+    await expect(advice).toContainText(
+      "Docbank may have stopped during the upgrade, or the connection may be lost.",
+    );
+    await expect(advice).toContainText("The daemon logs may say why.");
+    await expect(advice).toContainText("To try again, run docbank web on the computer it runs on");
 
-    server = await serve(address.port, respond);
+    server = await serve(port, respond);
     await expect(upgrading).toBeVisible();
 
     // A reverse proxy answering for a stopped Docbank may also send Retry-After.
@@ -89,13 +94,26 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await expect(signIn).toBeVisible();
     expect(new URL(page.url()).hash).toBe("#view=trash");
 
+    // A sign-in proxy that refuses the check instead of redirecting it.
+    for (const refusal of [401, 403]) {
+      status = 503;
+      headers = upgradingHeaders;
+      body = upgradingPage;
+      await page.reload();
+      await expect(upgrading).toBeVisible();
+      status = refusal;
+      headers = {};
+      body = "<!doctype html><h1>Sign in</h1>";
+      await expect(signIn).toBeVisible();
+    }
+
     // Another origin's sign-in page, as behind a login proxy.
     status = 503;
     headers = upgradingHeaders;
     body = upgradingPage;
     await page.reload();
     await expect(upgrading).toBeVisible();
-    location = origin(login);
+    location = `http://127.0.0.1:${listenerPort(login)}`;
     await expect(signIn).toBeVisible();
   } finally {
     if (server) await stop(server);

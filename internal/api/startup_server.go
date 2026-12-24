@@ -77,7 +77,7 @@ const upgradingPage = `<!doctype html>
     async function check() {
       const answer = await fetch(location.href, { redirect: "manual", signal: AbortSignal.timeout(10000) }).catch(() => null);
       // A Refresh header only jumps within the page when the address has a fragment.
-      if (answer?.ok || answer?.type === "opaqueredirect") return location.reload();
+      if (answer?.ok || answer?.type === "opaqueredirect" || [401, 403].includes(answer?.status)) return location.reload();
       // A reverse proxy's own 503 may carry Retry-After, so look for Docbank's header.
       const shown = answer?.headers.has("Docbank-Upgrading") ? 0 : 1;
       sections.forEach((section, i) => (section.hidden = i !== shown));
