@@ -46,7 +46,7 @@ reachable permanently, so garbage collection cannot remove that content.
     can still add a picture to an audited folder with `docbank document add`,
     but it never appears in Photos.
 
-!!! warning "Albums, hidden photos, and people can no longer be changed"
+!!! warning "Albums, hidden photos, people, and saved searches can no longer be changed"
     After you enable the first scope, these actions fail anywhere in the vault,
     including for photos inside audited folders, and this cannot be undone:
 
@@ -54,16 +54,19 @@ reachable permanently, so garbage collection cannot remove that content.
       its cover, or add and remove photos.
     - **Hidden photos:** hide or unhide a photo, or set, change, or remove the
       Hidden passcode. Photos that are already hidden stay hidden, and your
-      current passcode still opens **Hidden**.
+      current passcode still opens **Hidden**. If you forget the passcode, you
+      can't reset it or open **Hidden** again.
     - **People:** create, rename, merge, split, or retire a person, draw, name,
       or remove a face, or mark a person in a photo.
     - **Photo files:** exclude a photo from Photos, choose which of its files to
       show, attach or detach a file, or create writable copies.
+    - **Saved searches:** save, change, or delete a search, including a Smart
+      set, or freeze a Smart set's results. Existing ones still open and run.
 
     You can still browse albums and people. Inside audited folders, you can
     still tag, rate, flag, label, caption, and rotate photos, pick frames from a
-    burst, and move photos to trash. Finish your albums, hidden photos, and
-    names before you enable audit.
+    burst, and move photos to trash. Finish your albums, hidden photos,
+    names, and saved searches before you enable audit.
 
 For the evidence format, see
 [Audited history](../architecture/audited-history.md). For verification limits,
@@ -311,7 +314,8 @@ a stale rename or deletion cannot overwrite a newer assignment set.
 Scopes cannot overlap or nest, and there is no command to disable a scope or
 erase its protected history. Documents outside every scope can't be added,
 changed, moved or removed. Photos can't take new pictures anywhere in the
-vault, and albums, hidden photos, and people can't be changed, including inside
-a scope. The vault-wide execution restrictions on
+vault, and albums, hidden photos, people, and saved searches can't be changed,
+including inside a scope. Existing saved searches still open and run. The
+vault-wide execution restrictions on
 `trash empty` and `versions prune` apply once audit records exist, including
 outside a selected scope.

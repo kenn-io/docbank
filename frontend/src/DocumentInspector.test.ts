@@ -70,8 +70,15 @@ it("opens folder protection from its actions and copies the command", async () =
   expect(menu.querySelectorAll('[role="menuitem"]')[1]?.textContent).toContain("Move to trash");
   await fireEvent.click(screen.getByRole("menuitem", { name: "Protect permanently…" }));
   const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
-  expect(dialog.textContent?.replace(/\s+/g, " ")).toContain(
+  const warning = dialog.textContent?.replace(/\s+/g, " ");
+  expect(warning).toContain(
     "you can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault",
+  );
+  expect(warning).toContain(
+    "You also can't exclude photos, attach or detach their files, choose which file a photo shows, or make writable copies.",
+  );
+  expect(warning).toContain(
+    "Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing ones still open and run, but you can't freeze their results.",
   );
   await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");

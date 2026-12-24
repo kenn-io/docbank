@@ -443,8 +443,13 @@
     </p>
     <p>
       Afterward, you can't create or change albums, hide or unhide photos, or add or change people
-      and face names anywhere in the vault, including inside protected folders. You can still tag
-      and rate photos inside protected folders.
+      and face names anywhere in the vault, including inside protected folders. You also can't
+      exclude photos, attach or detach their files, choose which file a photo shows, or make
+      writable copies. You can still tag and rate photos inside protected folders.
+    </p>
+    <p>
+      Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing
+      ones still open and run, but you can't freeze their results.
     </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>

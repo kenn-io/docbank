@@ -194,6 +194,8 @@ func writeAuditPreview(w io.Writer, preview api.AuditEnrollmentPreview) error {
 		"After this step, documents outside an audited folder can't be added, changed, moved or removed.",
 		"Photos also stops taking new pictures anywhere in the vault, including inside audited folders.",
 		"You also can't create or change albums, hide or unhide photos, or add or change people and face names anywhere in the vault, including inside audited folders.",
+		"You also can't exclude photos, attach or detach their files, choose which file a photo shows, or make writable copies.",
+		"Saved searches, including Smart sets, can no longer be saved, changed, or deleted. Existing ones still open and run, but you can't freeze their results.",
 		"Inside audited folders, you can still tag, rate, flag, caption, and rotate photos.",
 		"Preview expires: "+preview.ExpiresAt,
 		"To enable exactly this reviewed scope:",
