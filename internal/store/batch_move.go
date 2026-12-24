@@ -306,6 +306,11 @@ func canonicalBatchMoveDestination(destination string) (string, error) {
 	if canonical == "/" {
 		return "", fmt.Errorf("destination %q: %w", destination, ErrIsRoot)
 	}
+	// A trailing slash reads as "into this folder", but a plan names each final
+	// path. Without this, the folder name would replace the file's own name.
+	if strings.HasSuffix(destination, "/") {
+		return "", fmt.Errorf("destination %q ends with \"/\"; add the item's new name: %w", destination, ErrInvalidBatchMove)
+	}
 	return canonical, nil
 }
 

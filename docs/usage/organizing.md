@@ -178,8 +178,8 @@ docbank document move batch reorganization.json
 Docbank resolves every source against the tree at the start of the transaction.
 Each batch destination is the exact final path, and an existing directory is not
 shorthand for moving into that directory. To move a document into `/filed` and
-keep the name `a.pdf`, give `/filed/a.pdf` as the destination. That full-path
-rule keeps file and directory swaps unambiguous. Destination parents resolve in
+keep the name `a.pdf`, give `/filed/a.pdf` as the destination. A destination
+that ends with `/` is refused. That full-path rule keeps file and directory swaps unambiguous. Destination parents resolve in
 the planned final tree, so one item can move beneath a directory that another
 item moves in the same batch.
 
