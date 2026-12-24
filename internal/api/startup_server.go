@@ -26,14 +26,13 @@ const upgradingPage = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Docbank</title>
   <style>
     body { display: grid; place-items: center; min-height: 100vh; box-sizing: border-box;
-      margin: 0; padding: 16px; background: #f0f0ee; color: #17191c; line-height: 1.55;
-      font: 14px -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+      margin: 0; padding: 16px; background: #f0f0ee; color: #17191c;
+      font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
     main { width: min(100%, 520px); box-sizing: border-box; padding: 12px 16px;
       background: #fafaf8; border: 1px solid #d0d0ca; border-radius: 8px;
       box-shadow: 0 1px 2px #0000000d; }
