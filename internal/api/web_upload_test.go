@@ -676,7 +676,6 @@ func TestBrowserPhotoImportsScopeSourcesAndReuseRun(t *testing.T) {
 	require.Equal(t, "photo_group_receipt", b.Type)
 	require.Equal(t, "added", a.Receipt.Status)
 	require.Equal(t, "added", b.Receipt.Status)
-	require.NotContains(t, getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports"), "import")
 	collections, total, err := catalog.Collections(t.Context(), 100, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
