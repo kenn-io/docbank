@@ -144,6 +144,14 @@ Downloads default to a 100,000,000-byte limit, which you can adjust by setting
 response exceeds the cap, finishes incomplete, or returns any status other than
 HTTP 200, the command fails before import.
 
+Some servers compress a file for transfer and mark the response with a
+`Content-Encoding` header. Docbank decompresses gzip responses, so a
+`data.csv` sent this way is saved as readable CSV. If the chosen filename ends
+in `.gz` or `.tgz`, Docbank saves the bytes as sent. `--max-bytes` counts the
+saved bytes, after any decompression. Any other encoding, such as `br` (Brotli),
+or more than one layer of compression fails before import. Download that file
+with another tool, then add the local copy.
+
 Docbank chooses the filename from a valid `Content-Disposition` filename first,
 then the final URL's decoded last path component, then the requested URL's, or
 `download`. Query strings stay out of filenames. If you repeat the exact
