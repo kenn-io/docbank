@@ -72,10 +72,9 @@ it("opens folder protection from its actions and copies the command", async () =
   const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
   const text = (element: Element) => element.textContent?.replace(/\s+/g, " ").trim();
   expect(text(dialog)).toContain(
-    "Afterward, anywhere in the vault, including inside protected folders, you can't:",
+    "Once protection is on, documents outside protected folders can't be added, changed, moved, or removed. Afterward, anywhere in the vault, including inside protected folders, you can't:",
   );
   expect([...dialog.querySelectorAll("li")].map(text)).toEqual([
-    "Documents: add, change, move, or remove any outside protected folders",
     "Albums: create or change them",
     "Hidden photos and passcode: hide or unhide photos, or set, change, remove, or reset the passcode. If you forget it, Hidden can never be opened again.",
     "People: add or change people and face names",
