@@ -1949,7 +1949,7 @@ func (w *Watcher) finishObservation(ctx context.Context, rel string, state watch
 		return fmt.Errorf("ingesting %q: %w", rel, w.ingestDenied(err))
 	}
 	delete(w.rejected, rel)
-	observation.processed = true
+	observation.processed, observation.retryAt = true, time.Time{}
 	if w.process == nil {
 		observation.accepted = &watchAcceptedSource{nodeID: result.Node.ID, identity: state.identity, info: state.info}
 	}
