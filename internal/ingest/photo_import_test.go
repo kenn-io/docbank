@@ -157,14 +157,20 @@ func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
 	return node
 }
 
-func TestPhotoImportUnreadableDirectory(t *testing.T) {
-	root := writeTree(t, map[string]string{"DCIM/a.jpg": "first", "other/b.jpg": "second"})
+func unreadablePhotoDirectory(t *testing.T, root string) string {
+	t.Helper()
 	blocked := filepath.Join(root, "lost+found")
 	require.NoError(t, os.Mkdir(blocked, 0o000))
 	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
 	if _, err := os.ReadDir(blocked); err == nil {
 		t.Skip("can read directories without permission")
 	}
+	return blocked
+}
+
+func TestPhotoImportUnreadableDirectory(t *testing.T) {
+	root := writeTree(t, map[string]string{"DCIM/a.jpg": "first", "other/b.jpg": "second"})
+	blocked := unreadablePhotoDirectory(t, root)
 
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
@@ -181,13 +187,8 @@ func TestPhotoImportUnreadableDirectory(t *testing.T) {
 
 func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
 	root := t.TempDir()
-	blocked := filepath.Join(root, "lost+found")
+	blocked := unreadablePhotoDirectory(t, root)
 	photo := filepath.Join(root, "broken.jpg")
-	require.NoError(t, os.Mkdir(blocked, 0o000))
-	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
-	if _, err := os.ReadDir(blocked); err == nil {
-		t.Skip("can read directories without permission")
-	}
 	require.NoError(t, os.WriteFile(photo, []byte("jpeg"), 0o000))
 
 	ing := newTestIngester(t)
@@ -198,7 +199,6 @@ func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
 	require.NoError(t, runner.Run(t.Context(), operation.ID))
 	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
 	require.NoError(t, err)
-	t.Log(finished.Error)
 	assert.Equal(t, store.StorageOperationFailed, finished.State)
 	assert.Contains(t, finished.Error, blocked+": ")
 	assert.Contains(t, finished.Error, photo+": ")
