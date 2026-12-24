@@ -89,8 +89,11 @@ func NewRecord(addr, apiKey, token, webAddress string) kitdaemon.RuntimeRecord {
 // current user (mode 0600) from the moment it appears. Kit's
 // RuntimeStore.Write publishes 0644, so WriteRecord prepares the directory
 // (mode 0700, current owner) and writes the same record through the same store
-// path and format with a private file. This works around a gap in Kit: delete
-// it once RuntimeStore.Write can publish a private file.
+// path and format with a private file. It secures only the vault root, never
+// its contents: on Windows the shallow variant rewrites a protected ACL only
+// when it differs, so startup does not slow as the vault grows. This works
+// around a gap in Kit: delete it once RuntimeStore.Write can publish a private
+// file.
 // A canceled ctx stops the write before it publishes anything.
 func WriteRecord(ctx context.Context, root string, rec kitdaemon.RuntimeRecord) (string, error) {
 	if err := ctx.Err(); err != nil {
@@ -107,7 +110,7 @@ func WriteRecord(ctx context.Context, root string, rec kitdaemon.RuntimeRecord) 
 	if err != nil {
 		return "", fmt.Errorf("resolving daemon runtime path: %w", err)
 	}
-	if err := safefileio.EnsurePrivateDir(root); err != nil {
+	if err := safefileio.EnsurePrivateDirShallow(root); err != nil {
 		return "", fmt.Errorf("prepare runtime dir: %w", err)
 	}
 	body, err := json.Marshal(rec, jsontext.WithIndent("  "))

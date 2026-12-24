@@ -63,3 +63,26 @@ func TestWriteRecordCanceledPublishesNothing(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, listed)
 }
+
+// Starting a daemon must secure only the vault directory. Walking the vault on
+// every start would make startup slower as it grows, so existing contents keep
+// their own permissions.
+func TestWriteRecordLeavesExistingContentsAlone(t *testing.T) {
+	root := t.TempDir()
+	sub := filepath.Join(root, "blobs")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	require.NoError(t, os.Chmod(sub, 0o755))
+	file := filepath.Join(sub, "blob")
+	require.NoError(t, os.WriteFile(file, []byte("synthetic"), 0o644))
+	require.NoError(t, os.Chmod(file, 0o644))
+
+	_, err := WriteRecord(t.Context(), root, NewRecord("127.0.0.1:4100", "k", "t", ""))
+	require.NoError(t, err)
+
+	subInfo, err := os.Stat(sub)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o755), subInfo.Mode().Perm())
+	fileInfo, err := os.Stat(file)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), fileInfo.Mode().Perm())
+}
