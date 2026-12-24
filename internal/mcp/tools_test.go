@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -42,8 +43,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 168_266
-	allWriteToolCatalogBudget = 266_457
+	defaultToolCatalogBudget  = 168_289
+	allWriteToolCatalogBudget = 266_480
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -518,6 +519,7 @@ func TestExpectedDomainErrorsAreBoundedToolResults(t *testing.T) {
 		message   string
 	}{
 		{name: "not found", err: store.ErrNotFound, code: "not_found"},
+		{name: "unknown query reference", err: daemonProblem("unknown_query_reference"), code: "unknown_query_reference", message: "Correct the report request, query, profile, or scope."},
 		{name: "not directory", err: fmt.Errorf("private scope detail: %w", store.ErrNotDir),
 			code: "not_dir", redaction: "private scope detail", message: "The requested node is not a directory."},
 		{name: "daemon not directory", err: daemonProblem("not_dir"), code: "not_dir", message: "The requested node is not a directory."},
@@ -795,4 +797,15 @@ func TestRenditionReferenceSchemas(t *testing.T) {
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0, "node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "after_node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "limit": 1})
+}
+
+func TestEveryRegisteredToolIsNamedInTheGuide(t *testing.T) {
+	page, err := os.ReadFile("../../docs/usage/mcp.md")
+	require.NoError(t, err)
+	for _, tool := range toolCatalog(ServerOptions{
+		AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true,
+		AllowExportWrites: true, AllowReportWrites: true, AllowKataWrites: true,
+	}) {
+		assert.Contains(t, string(page), "`"+tool.Name+"`")
+	}
 }

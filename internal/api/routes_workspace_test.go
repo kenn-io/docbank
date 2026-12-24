@@ -137,17 +137,17 @@ func TestWorkspaceQueryRoutesStrictBodiesAndStableErrors(t *testing.T) {
 func TestWorkspaceQueryErrorsOnlyPositionExpressionOperands(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	for _, payload := range []string{
-		`{"text":"alpha","filters":{"paths":["relative"]}}`,
-		`{"filters":{"size_min":2,"size_max":1}}`,
-		`{"filters":{"tag_ids":["11111111-1111-4111-8111-111111111111"]}}`,
+	for _, tc := range []struct{ payload, code string }{
+		{`{"text":"alpha","filters":{"paths":["relative"]}}`, "invalid_query"},
+		{`{"filters":{"size_min":2,"size_max":1}}`, "invalid_query"},
+		{`{"filters":{"tag_ids":["11111111-1111-4111-8111-111111111111"]}}`, "unknown_query_reference"},
 	} {
-		t.Run(payload, func(t *testing.T) {
+		t.Run(tc.payload, func(t *testing.T) {
 			resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries",
-				map[string]string{"X-Api-Key": testAPIKey}, `{"query":`+payload+`}`)
+				map[string]string{"X-Api-Key": testAPIKey}, `{"query":`+tc.payload+`}`)
 			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 			problem := decodeProblem(t, body)
-			assert.Equal(t, "invalid_query", problem.Code)
+			assert.Equal(t, tc.code, problem.Code)
 			assert.Nil(t, problem.Position, body)
 		})
 	}

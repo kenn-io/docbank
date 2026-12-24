@@ -20,10 +20,8 @@ func TestEmailDocumentsMetadataRoundTripAndTamper(t *testing.T) {
 	request := attachmentRequest(t, s, view, "portable-receipt")
 	receipt, err := s.PublishEmailDocuments(t.Context(), request)
 	require.NoError(t, err)
-	var out bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &out))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(out.Bytes())))
+	out := exportMetadata(t, s)
+	restored := restoreMetadata(t, out)
 	again, err := restored.PublishEmailDocuments(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, receipt, again)
@@ -31,12 +29,11 @@ func TestEmailDocumentsMetadataRoundTripAndTamper(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), page.Total)
 	require.Equal(t, receipt.Relations[0], page.Items[0].Relation)
-	var roundtrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundtrip))
-	require.Equal(t, out.String(), roundtrip.String())
+	roundtrip := exportMetadata(t, restored)
+	require.Equal(t, string(out), string(roundtrip))
 	for _, mutation := range []string{"child", "part", "outcome", "inventory", "request", "extra"} {
 		t.Run(mutation, func(t *testing.T) {
-			lines := bytes.Split(out.Bytes(), []byte("\n"))
+			lines := bytes.Split(out, []byte("\n"))
 			for i, line := range lines {
 				if !bytes.Contains(line, []byte(`"type":"email_document_publication"`)) {
 					continue
@@ -91,8 +88,7 @@ func checkEmailDocumentsDuplicateNamesBytesPartialAndAuditedCreation(t *testing.
 	require.Equal(t, a.Child.SHA256, b.Child.SHA256)
 	require.NotEqual(t, a.Child.NodeID, b.Child.NodeID)
 	for _, r := range receipt.Relations {
-		node, err := s.NodeByID(t.Context(), r.Child.NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, r.Child.NodeID)
 		require.NotContains(t, node.Name, "/")
 		require.NotContains(t, node.Name, `\`)
 	}
@@ -118,10 +114,8 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	receipt, err := s.PublishEmailDocuments(t.Context(), attachmentRequest(t, s, view, "retained"))
 	require.NoError(t, err)
 	child := receipt.Relations[0].Child
-	trashed, _, err := s.Trash(t.Context(), view.Version.NodeID, UnconditionalRev)
-	require.NoError(t, err)
-	node, err := s.NodeByID(t.Context(), child.NodeID)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, view.Version.NodeID, UnconditionalRev)
+	node := mustNode(t, s, child.NodeID)
 	require.Nil(t, node.TrashedAt)
 	empty, err := s.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
@@ -137,8 +131,7 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	newer, err := s.PublishEmailGeneration(t.Context(), pub)
 	require.NoError(t, err)
 	require.NotEqual(t, view.Generation.ID, newer.Generation.ID)
-	head, _, err := s.ReplaceContent(t.Context(), view.Version.NodeID, UnconditionalRev, fakeHash("dd"), 3, "message/rfc822")
-	require.NoError(t, err)
+	head, _ := mustReplace(t, s, view.Version.NodeID, UnconditionalRev, fakeHash("dd"), 3, "message/rfc822")
 	_, err = s.PruneContentVersions(t.Context(), head.ID, head.Revision, VersionPruneSelector{VersionIDs: []string{view.Version.ID}}, true)
 	require.ErrorIs(t, err, ErrEmailDocumentConflict)
 	require.ErrorContains(t, err, receipt.OperationID)
@@ -148,8 +141,7 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	require.NoError(t, err)
 	require.Equal(t, view.Generation.ID, page.Items[0].Relation.GenerationID)
 	require.Equal(t, view.Version.ID, page.Items[0].Relation.Parent.VersionID)
-	childHead, _, err := s.ReplaceContent(t.Context(), child.NodeID, UnconditionalRev, fakeHash("de"), 4, "text/plain")
-	require.NoError(t, err)
+	childHead, _ := mustReplace(t, s, child.NodeID, UnconditionalRev, fakeHash("de"), 4, "text/plain")
 	_, err = s.PruneContentVersions(t.Context(), childHead.ID, childHead.Revision, VersionPruneSelector{VersionIDs: []string{child.VersionID}}, true)
 	require.ErrorIs(t, err, ErrEmailDocumentConflict)
 	require.ErrorContains(t, err, receipt.OperationID)
@@ -157,17 +149,14 @@ func checkEmailDocumentsRetainReferencesAcrossTrashReprocessPruneAndPurge(t *tes
 	require.NoError(t, s.RemoveEmailDocumentPublication(t.Context(), receipt.OperationID, receipt.RequestDigest))
 	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
 	require.NoError(t, err)
-	_, err = s.ContentVersionByID(t.Context(), child.VersionID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), head.ID, head.Revision)
-	require.NoError(t, err)
+	mustVersion(t, s, child.VersionID)
+	mustTrash(t, s, head.ID, head.Revision)
 	empty, err = s.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, empty.Deleted)
 	_, err = s.NodeByID(t.Context(), head.ID)
 	require.ErrorIs(t, err, ErrNotFound)
-	node, err = s.NodeByID(t.Context(), child.NodeID)
-	require.NoError(t, err)
+	node = mustNode(t, s, child.NodeID)
 	require.Nil(t, node.TrashedAt)
 
 	checkRetentionMetadata(t, s)
@@ -216,8 +205,7 @@ func checkEmailDocumentsConcurrentReplayBoundedPagesAndRollback(t *testing.T, op
 	} // PostgreSQL late-write failure has its own grant fixture.
 	// Fail only after the ordinary child was inserted: all audit, node, version,
 	// queue and relation writes must roll back with the failed receipt.
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_email_documents BEFORE INSERT ON email_document_publications BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `CREATE TRIGGER fail_email_documents BEFORE INSERT ON email_document_publications BEGIN SELECT RAISE(ABORT,'synthetic receipt failure'); END`)
 	var before, after int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
 	next = attachmentRequest(t, s, view, "rollback")

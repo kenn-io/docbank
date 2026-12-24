@@ -62,11 +62,8 @@ func TestMailboxMutationPreservesMaintenanceResponse(t *testing.T) {
 		require.NoError(t, <-done)
 	}()
 	<-entered
-	response, body := do(t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil,
-		api.MailboxContainerInput{ID: "synthetic-container", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
-	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/mailbox/containers", nil,
+		api.MailboxContainerInput{ID: "synthetic-container", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"}, http.StatusServiceUnavailable)
 	require.Equal(t, "maintenance_busy", problem.Code)
 }
 

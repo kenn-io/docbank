@@ -114,14 +114,6 @@ function setup(
   onauthfailure?: (cause: unknown) => void,
   tiles: Partial<{ host: string; attribution: string; provider: string }> = {},
 ) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const props = {
     items,
     session: "tab",
@@ -192,14 +184,6 @@ it("recomputes visible rows when the map moves", () => {
   expect(props.onvisible).toHaveBeenLastCalledWith([second]);
 });
 it("restores and reports the map view", () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onview = vi.fn();
   render(PhotoMap, {
     items: [{ ...mapPhoto(1), latitude: 1, longitude: 1 }],
@@ -453,14 +437,6 @@ it("keeps unfinished marker batches when another page appends", async () => {
 it.each(["append", "hide", "trash"])(
   "shows page one before page two resolves and recomputes after %s",
   async (action) => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
     vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
     const first = mapPhoto(1),

@@ -2,7 +2,6 @@ package datalab
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -25,6 +24,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 //go:embed testdata/convert-complete.json
@@ -41,16 +41,6 @@ type testUpload struct {
 
 func (*testUpload) Close() error                                       { return nil }
 func (upload *testUpload) Metadata() document.AuthorizedUploadMetadata { return upload.metadata }
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, name string) (string, error) {
-	value, ok := secrets[name]
-	if !ok {
-		return "", errors.New("missing test secret")
-	}
-	return value, nil
-}
 
 func TestClientRendersVerifiedPagesThroughFixedRoutes(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("synthetic PDF bytes"))
@@ -229,7 +219,7 @@ func TestClientEnforcesInputAndResponseLimits(t *testing.T) {
 		Origin: server.URL, Descriptor: fixture.descriptor, SecretBinding: "datalab-api",
 		RequestTimeout: time.Second, TotalTimeout: 2 * time.Second, PollInterval: time.Millisecond,
 		MaxPollAttempts: 2, MaxResponseBytes: 1024, MaxDocumentBytes: 3,
-	}, testSecrets{"datalab-api": "synthetic-secret"}, server.Client())
+	}, mediatest.Secrets{"datalab-api": "synthetic-secret"}, server.Client())
 	require.NoError(t, err)
 	_, err = client.Render(t.Context(), fixture.upload(), fixture.authorization)
 	assertProviderCode(t, err, document.RenditionErrorPolicyRejected)
@@ -432,12 +422,12 @@ func TestClientRejectsIdentityBoundsRedirectsAndAmbientCookies(t *testing.T) {
 
 func TestClientRequiresHostedHTTPSNamedSecretAndCanonicalProfile(t *testing.T) {
 	fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("source"))
-	_, err := New(Profile{Origin: "http://www.datalab.to", Descriptor: fixture.descriptor, SecretBinding: "datalab-api"}, testSecrets{"datalab-api": "x"}, http.DefaultClient)
+	_, err := New(Profile{Origin: "http://www.datalab.to", Descriptor: fixture.descriptor, SecretBinding: "datalab-api"}, mediatest.Secrets{"datalab-api": "x"}, http.DefaultClient)
 	require.ErrorContains(t, err, "HTTPS")
 
 	descriptor := fixture.descriptor
 	descriptor.Fingerprint = strings.Repeat("0", 64)
-	_, err = New(Profile{Origin: "https://www.datalab.to", Descriptor: descriptor, SecretBinding: "datalab-api"}, testSecrets{"datalab-api": "x"}, http.DefaultClient)
+	_, err = New(Profile{Origin: "https://www.datalab.to", Descriptor: descriptor, SecretBinding: "datalab-api"}, mediatest.Secrets{"datalab-api": "x"}, http.DefaultClient)
 	require.ErrorContains(t, err, "descriptor")
 
 	_, err = New(Profile{Origin: "https://www.datalab.to", Descriptor: fixture.descriptor}, nil, http.DefaultClient)
@@ -454,7 +444,7 @@ func TestClientAcceptanceSyntheticUpload(t *testing.T) {
 		Origin: "https://www.datalab.to", Descriptor: fixture.descriptor, SecretBinding: "datalab-api", Mode: "fast",
 		RequestTimeout: 30 * time.Second, TotalTimeout: 10 * time.Minute, PollInterval: 2 * time.Second,
 		MaxPollAttempts: 300, MaxResponseBytes: 32 << 20, MaxDocumentBytes: 1 << 20,
-	}, testSecrets{"datalab-api": key}, http.DefaultClient)
+	}, mediatest.Secrets{"datalab-api": key}, http.DefaultClient)
 	require.NoError(t, err)
 	result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
 	require.NoError(t, err)
@@ -517,7 +507,7 @@ func newClientWithBounds(t *testing.T, origin string, descriptor document.Rendit
 		Origin: origin, Descriptor: descriptor, SecretBinding: "datalab-api", Mode: "balanced",
 		ExpectedVersions: versions,
 		PollInterval:     time.Millisecond, MaxPollAttempts: 4, MaxResponseBytes: maximum, MaxDocumentBytes: 1 << 20,
-	}, testSecrets{"datalab-api": "synthetic-secret"}, httpClient)
+	}, mediatest.Secrets{"datalab-api": "synthetic-secret"}, httpClient)
 	require.NoError(t, err)
 	return client
 }

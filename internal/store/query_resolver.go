@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,6 +17,23 @@ import (
 type queryResolver struct {
 	q        rowQuerier
 	postgres bool
+}
+
+func (r queryResolver) checkPath(ctx context.Context, path string) error {
+	segments := splitPath(path)
+	encoded, err := json.Marshal(segments)
+	if err != nil {
+		return err
+	}
+	var found bool
+	if err := r.q.QueryRowContext(ctx, livePathCTE(r.postgres)+`
+		SELECT EXISTS (SELECT 1 FROM resolved WHERE depth = $2)`, string(encoded), len(segments)).Scan(&found); err != nil {
+		return fmt.Errorf("checking query path: %w", err)
+	}
+	if !found {
+		return query.ErrUnknownReference
+	}
+	return nil
 }
 
 func (r queryResolver) photoMetadataHeadsFirst(ctx context.Context, value string) (bool, error) {

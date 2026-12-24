@@ -18,8 +18,7 @@ func TestSelectedMediaEmbeddingProfileConfiguration(t *testing.T) {
 	require.NoError(t, toml.NewEncoder(&encoded).Encode(map[string]any{"rendition_profiles": cfg.RenditionProfiles, "embedding_profiles": cfg.EmbeddingProfiles, "retrieval_profiles": cfg.RetrievalProfiles, "processing_profiles": cfg.ProcessingProfiles}))
 	root := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0o600))
-	loaded, err := Load(root)
-	require.NoError(t, err)
+	loaded := mustLoad(t, root)
 	require.Equal(t, "archive", loaded.SuppliedMediaEmbeddingProfile)
 	require.NoError(t, loaded.Validate())
 }

@@ -65,17 +65,14 @@ func TestRedactionVerifyCLI(t *testing.T) {
 	t.Setenv("TMP", scratch)
 	t.Setenv("TEMP", scratch)
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
-	output, err := runCLI(t, append(f.args, "--json")...)
-	require.NoError(t, err)
-	var result processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	output := mustCLI(t, append(f.args, "--json")...)
+	result := decodeJSON[processing.RedactionArchive](t, output)
 	require.EqualValues(t, len(data), result.Size)
 	require.Equal(t, digest, result.SHA256)
 	require.Equal(t, f.review.SHA256, result.Receipt.ReviewSHA256)
 	require.Equal(t, f.review.Selection, result.Receipt.Selection)
 	require.Equal(t, redactionFixtureDigest([]byte("[REDACTED] KEEP SECRET\f")), result.Receipt.Text)
-	output, err = runCLI(t, f.args...)
-	require.NoError(t, err)
+	output = mustCLI(t, f.args...)
 	require.Contains(t, output, digest)
 	require.Contains(t, output, strconv.Itoa(len(data)))
 	require.Contains(t, output, "PDF masks and text match the supplied review.")
@@ -101,10 +98,7 @@ func TestRedactionVerifyV2(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(f.args[4], data, 0600))
 	f.archive(t, "valid")
-	output, err := runCLI(t, append(f.args, "--json")...)
-	require.NoError(t, err)
-	var result processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	result := cliJSON[processing.RedactionArchive](t, append(f.args, "--json")...)
 	require.Equal(t, f.review.SHA256, result.Receipt.ReviewSHA256)
 }
 

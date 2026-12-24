@@ -50,26 +50,17 @@ func TestRecipientPackageLabelBoundary(t *testing.T) {
 			t.Setenv("DOCBANK_HOME", home)
 			startServe(t)
 			waitForDaemon(t, home)
-			out, err := runCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1",
+			out := mustCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1",
 				"--encoding", "utf-8", "--map", filepath.Join(root, "mapping.json"), "--json")
-			require.NoError(t, err, out)
-			var preflight api.PackagePreflight
-			require.NoError(t, json.Unmarshal([]byte(out), &preflight))
+			preflight := decodeJSON[api.PackagePreflight](t, out)
 			require.False(t, preflight.Blocking, out)
-			out, err = runCLI(t, "package", "import", preflight.PreflightID, "--name", "label-boundary", "--json")
-			require.NoError(t, err, out)
-			var job api.PackageImportJob
-			require.NoError(t, json.Unmarshal([]byte(out), &job))
+			job := cliJSON[api.PackageImportJob](t, "package", "import", preflight.PreflightID, "--name", "label-boundary", "--json")
 			settleDaemon(t)
-			out, err = runCLI(t, "package", "import", "status", job.OperationID, "--json")
-			require.NoError(t, err, out)
+			out = mustCLI(t, "package", "import", "status", job.OperationID, "--json")
 			require.NoError(t, json.Unmarshal([]byte(out), &job))
 			require.Equal(t, "complete", job.State, out)
 			for _, set := range []string{"received", document.NamespaceID} {
-				out, err = runCLI(t, "labels", "lookup", label, "--package", job.PackageID, "--label-set", set, "--json")
-				require.NoError(t, err, out)
-				var matches api.PackageLabelCandidatePage
-				require.NoError(t, json.Unmarshal([]byte(out), &matches))
+				matches := cliJSON[api.PackageLabelCandidatePage](t, "labels", "lookup", label, "--package", job.PackageID, "--label-set", set, "--json")
 				require.NotEmpty(t, matches.Items)
 				for _, match := range matches.Items {
 					require.Equal(t, label, match.Label)

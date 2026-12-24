@@ -2,7 +2,6 @@ package store
 
 import (
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,10 +12,9 @@ func TestAuditHistoryListingErrorsIdentifyTarget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	_, err := s.db.ExecContext(t.Context(), `UPDATE audit_records SET record_json='invalid' WHERE kind='event'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE audit_records SET record_json='invalid' WHERE kind='event'`)
 
-	_, err = s.AuditHistory(t.Context(), s.RootID(), 1, "")
+	_, err := s.AuditHistory(t.Context(), s.RootID(), 1, "")
 	require.ErrorContains(t, err, fmt.Sprintf("listing audit history for node %d", s.RootID()))
 	_, err = s.AuditScopeHistory(t.Context(), testAuditScopeID, 1, "")
 	require.ErrorContains(t, err, "listing audit scope "+testAuditScopeID+" history")
@@ -24,13 +22,9 @@ func TestAuditHistoryListingErrorsIdentifyTarget(t *testing.T) {
 
 func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	taxes, err := s.Mkdir(t.Context(), s.RootID(), "Taxes")
-	require.NoError(t, err)
-	outside, err := s.Mkdir(t.Context(), s.RootID(), "Outside")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	taxes := mustDir(t, s, s.RootID(), "Taxes")
+	outside := mustDir(t, s, s.RootID(), "Outside")
 	plan, err := s.PreviewInitialAudit(t.Context(), taxes.ID, "cli", nil)
 	require.NoError(t, err)
 	status, err := s.EnableInitialAudit(t.Context(), plan)
@@ -41,14 +35,9 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 	require.Len(t, enrollment.Items, 1)
 	assert.Equal(t, "audit_enroll", enrollment.Items[0].Kind)
 
-	destination, err := s.Mkdir(t.Context(), taxes.ID, "2027")
-	require.NoError(t, err)
-	file, err := s.CreateFile(
-		t.Context(), taxes.ID, "return.txt", fakeHash("a710"), 7, "text/plain",
-	)
-	require.NoError(t, err)
-	moved, _, err := s.Move(t.Context(), file.ID, destination.ID, file.Name, file.Revision)
-	require.NoError(t, err)
+	destination := mustDir(t, s, taxes.ID, "2027")
+	file := mustFile(t, s, taxes.ID, "return.txt", fakeHash("a710"), 7, "text/plain")
+	moved := mustMove(t, s, file.ID, destination.ID, file.Name, file.Revision)
 
 	first, err := s.AuditHistory(t.Context(), file.ID, 2, "")
 	require.NoError(t, err)
@@ -118,27 +107,20 @@ func TestAuditHistoryPagesCanonicalNodeEvents(t *testing.T) {
 
 func TestAuditHistoryCursorRemainsStableWhenNewEventsArrive(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	taxes, err := s.Mkdir(t.Context(), s.RootID(), "Taxes")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	taxes := mustDir(t, s, s.RootID(), "Taxes")
 	plan, err := s.PreviewInitialAudit(t.Context(), taxes.ID, "cli", nil)
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
-	file, err := s.CreateFile(
-		t.Context(), taxes.ID, "return.txt", fakeHash("a712"), 6, "text/plain",
-	)
-	require.NoError(t, err)
+	file := mustFile(t, s, taxes.ID, "return.txt", fakeHash("a712"), 6, "text/plain")
 
 	first, err := s.AuditHistory(t.Context(), file.ID, 1, "")
 	require.NoError(t, err)
 	require.Len(t, first.Items, 1)
 	require.NotEmpty(t, first.NextCursor)
 	firstID := first.Items[0].ID
-	_, _, err = s.Move(t.Context(), file.ID, taxes.ID, "renamed.txt", file.Revision)
-	require.NoError(t, err)
+	mustMove(t, s, file.ID, taxes.ID, "renamed.txt", file.Revision)
 
 	second, err := s.AuditHistory(t.Context(), file.ID, 10, first.NextCursor)
 	require.NoError(t, err)
@@ -151,25 +133,17 @@ func TestAuditHistoryCursorRemainsStableWhenNewEventsArrive(t *testing.T) {
 
 func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	taxes, err := s.Mkdir(t.Context(), s.RootID(), "Taxes")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	taxes := mustDir(t, s, s.RootID(), "Taxes")
 	plan, err := s.PreviewInitialAudit(t.Context(), taxes.ID, "cli", nil)
 	require.NoError(t, err)
 	status, err := s.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
 	require.Len(t, status.Scopes, 1)
 	scopeID := status.Scopes[0].ID
-	destination, err := s.Mkdir(t.Context(), taxes.ID, "2027")
-	require.NoError(t, err)
-	file, err := s.CreateFile(
-		t.Context(), taxes.ID, "return.txt", fakeHash("a719"), 13, "text/plain",
-	)
-	require.NoError(t, err)
-	_, _, err = s.Move(t.Context(), file.ID, destination.ID, file.Name, file.Revision)
-	require.NoError(t, err)
+	destination := mustDir(t, s, taxes.ID, "2027")
+	file := mustFile(t, s, taxes.ID, "return.txt", fakeHash("a719"), 13, "text/plain")
+	mustMove(t, s, file.ID, destination.ID, file.Name, file.Revision)
 
 	first, err := s.AuditScopeHistory(t.Context(), scopeID, 5, "")
 	require.NoError(t, err)
@@ -190,8 +164,7 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 	assert.GreaterOrEqual(t, len(nodeIDs), 2)
 
 	boundary := first.Items[len(first.Items)-1]
-	_, _, err = s.Move(t.Context(), file.ID, destination.ID, "amended.txt", file.Revision+1)
-	require.NoError(t, err)
+	mustMove(t, s, file.ID, destination.ID, "amended.txt", file.Revision+1)
 	second, err := s.AuditScopeHistory(t.Context(), scopeID, 500, first.NextCursor)
 	require.NoError(t, err)
 	assert.Equal(t, first.Total+1, second.Total)
@@ -235,10 +208,8 @@ func TestAuditScopeHistoryPagesEveryMemberEvent(t *testing.T) {
 func TestAuditHistoryPreservesTrashAndRestoreCoordinates(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	work, err := s.NodeByPath(t.Context(), "/Projects/Work")
-	require.NoError(t, err)
-	trashed, _, err := s.Trash(t.Context(), work.ID, work.Revision)
-	require.NoError(t, err)
+	work := mustNodeAt(t, s, "/Projects/Work")
+	trashed := mustTrash(t, s, work.ID, work.Revision)
 
 	page, err := s.AuditHistory(t.Context(), work.ID, 10, "")
 	require.NoError(t, err)
@@ -266,9 +237,8 @@ func TestAuditHistoryProjectsTagAndProvenanceChanges(t *testing.T) {
 	t.Parallel()
 	t.Run("tag assignment and rename", func(t *testing.T) {
 		s, tag, report := newAuditedTagStore(t)
-		assigned, err := s.AssignTag(t.Context(), tag.ID, report.ID, report.Revision)
-		require.NoError(t, err)
-		_, err = s.RenameTag(t.Context(), tag.ID, assigned.Tag.Revision, "needs review")
+		assigned := mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
+		_, err := s.RenameTag(t.Context(), tag.ID, assigned.Tag.Revision, "needs review")
 		require.NoError(t, err)
 
 		page, err := s.AuditHistory(t.Context(), report.ID, 10, "")
@@ -292,15 +262,9 @@ func TestAuditHistoryProjectsTagAndProvenanceChanges(t *testing.T) {
 	})
 
 	t.Run("filesystem provenance", func(t *testing.T) {
-		s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, s.Close()) })
-		seedMetadataRoundTrip(t, s)
-		scope, err := s.NodeByPath(t.Context(), "/Projects")
-		require.NoError(t, err)
-		seedInitialAuditAuthority(t, s, scope.ID)
-		run, err := s.BeginIngest(t.Context(), "cli", "/source/reports")
-		require.NoError(t, err)
+		s := newTestStore(t)
+		scope := auditProjects(t, s)
+		run := mustIngestRun(t, s, "cli", "/source/reports")
 		file, added, err := s.IngestFile(
 			t.Context(), run, scope.ID, "history.txt", fakeHash("a713"), 7,
 			"text/plain", "/source/reports/history.txt", "2026-07-18T12:00:00Z",

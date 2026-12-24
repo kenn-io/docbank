@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -33,7 +36,57 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
+func TestSearchReportsInitialVaultFailure(t *testing.T) {
+	for _, code := range []string{"vault_upgrade_failed", "vault_startup_failed"} {
+		t.Run(code, func(t *testing.T) {
+			var status daemonStartupStatus
+			status.Fail(code, errors.New("cutover failed"))
+			setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				_, problemCode, detail := status.State()
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				assert.NoError(t, json.MarshalWrite(w, api.NewError(http.StatusServiceUnavailable, problemCode, detail)))
+			})
+			_, err := runCLI(t, "search", "receipt")
+			require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs for the cause: cutover failed")
+		})
+	}
+}
+
+func TestSearchReportsVaultUpgradeFailure(t *testing.T) {
+	var probes atomic.Int32
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		// Close the probe connection so idle socket reads do not stall fake time.
+		w.Header().Set("Connection", "close")
+		assert.Equal(t, "/api/v1/vault", r.URL.Path)
+		problem := api.NewError(http.StatusServiceUnavailable, "vault_upgrade_failed", "cutover failed")
+		if probes.Add(1) == 1 {
+			problem = api.NewError(http.StatusServiceUnavailable, api.ProblemVaultUpgrading, "upgrading")
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(problem.Status)
+		assert.NoError(t, json.MarshalWrite(w, problem))
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		_, err := runCLI(t, "search", "receipt")
+		require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
+	})
+}
+
 func setupFakeDaemon(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/vault" {
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: inspectionTestVaultID}))
+			return
+		}
+		handler(w, r)
+	})
+}
+
+func setupFakeDaemonWithVaultHandler(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
@@ -415,6 +468,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	require.NoError(t, err, humanPreview)
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
 	assert.Contains(t, humanPreview, "including outside the selected scope")
+	assert.Contains(t, humanPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken)
 	require.ErrorContains(t, err, "--acknowledge-permanent-retention")
@@ -436,6 +490,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanSecondPreview, err := runCLI(t, "audit", "enable", "/Contracts")
 	require.NoError(t, err, humanSecondPreview)
 	assert.Contains(t, humanSecondPreview, "this scope adds no second genesis")
+	assert.Contains(t, humanSecondPreview, "Photos also stops taking new pictures anywhere in the vault, including inside audited folders.")
 	out, err = runCLI(t, "audit", "enable", "--run", "--token", secondPreview.PreviewToken,
 		"--acknowledge-permanent-retention", "--json")
 	require.NoError(t, err, out)

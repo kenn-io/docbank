@@ -65,9 +65,7 @@ func TestFaceSetupRoutesRequireReviewedConsent(t *testing.T) {
 		}}
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/faces/plans", nil, nil)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var plan api.LocalTextPlan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := decodeReply[api.LocalTextPlan](t, http.StatusOK, response, body)
 	require.Equal(t, config.LocalFacesProfile, plan.Profile)
 	require.False(t, *plan.Enabled)
 	require.EqualValues(t, 90000000, *plan.DownloadBytes)

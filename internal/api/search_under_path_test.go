@@ -1,8 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
-	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -21,10 +19,7 @@ func TestSearchUnderPath(t *testing.T) {
 	_, err = s.CreateFile(t.Context(), s.RootID(), "mercury.txt", testHash("outside-path"), 4, "text/plain")
 	require.NoError(t, err)
 	for _, suffix := range []string{"", "&fuzzy=true"} {
-		resp, body := get(t, ts, "/api/v1/search?q=mercury&under_path="+url.QueryEscape("/Café")+suffix, nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var report api.SearchReport
-		require.NoError(t, json.Unmarshal([]byte(body), &report))
+		report := getJSON[api.SearchReport](t, ts, "/api/v1/search?q=mercury&under_path="+url.QueryEscape("/Café")+suffix)
 		require.Equal(t, "/Café", report.UnderPath)
 		require.Equal(t, dir.ID, report.UnderNodeID)
 		require.Len(t, report.Hits, 1)

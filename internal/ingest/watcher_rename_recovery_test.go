@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -20,15 +21,13 @@ func promptRenameFixture(t *testing.T, mutate func(context.Context, func() error
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"draft.md": "first", "unstable/other.md": "other"})
 	requireRenameEvidence(t, filepath.Join(source, "draft.md"))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		ScanInterval: config.Duration(time.Second),
 	}, mutate, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	node, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
-	require.NoError(t, err)
+	node := mustNodeAt(t, ing.Store, "/archive/draft.md")
 	require.NoError(t, os.Mkdir(filepath.Join(source, "notes"), 0o755))
 	require.NoError(t, os.Rename(filepath.Join(source, "draft.md"), filepath.Join(source, "notes", "final.md")))
 	return watcher, root, ing, source, node.ID
@@ -45,23 +44,20 @@ func TestWatchRenameIncompleteInventoryKeepsAcceptedEvidence(t *testing.T) {
 		require.NoError(t, os.Rename(filepath.Join(source, "unstable"), filepath.Join(source, "detached")))
 		require.NoError(t, os.Symlink(outside, filepath.Join(source, "unstable")))
 	}
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	assert.False(t, complete)
 	fence, fenceErr := ing.Store.ResolveProcessingSourceFence(t.Context(), store.ProcessingSourceFenceRequest{Filters: &store.SearchOptions{SourcePresent: true}})
 	require.NoError(t, fenceErr)
 	require.Len(t, fence.ContentVersionIDs, 2, "incomplete scans cannot mark missing cursors")
 	assert.NotNil(t, watcher.observations["draft.md"].accepted)
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	assert.Equal(t, "draft.md", cursors[0].Ref)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
 	require.ErrorIs(t, err, store.ErrNotFound)
 	require.NoError(t, os.Remove(filepath.Join(source, "unstable")))
 	require.NoError(t, os.Rename(filepath.Join(source, "detached"), filepath.Join(source, "unstable")))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors = mustPushCursors(t, ing.Store)
 	found := false
 	for _, cursor := range cursors {
 		if cursor.Ref == "notes/final.md" {
@@ -87,8 +83,7 @@ func TestWatchRenameRecheckFailureDefersDestination(t *testing.T) {
 	require.NoError(t, os.Remove(filepath.Join(source, "notes", "final.md")))
 	require.NoError(t, os.Rename(moved, filepath.Join(source, "notes", "final.md")))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	for _, cursor := range cursors {
 		if cursor.NodeID == id {
 			assert.Equal(t, "notes/final.md", cursor.Ref)
@@ -135,8 +130,7 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 			require.True(t, ok, "previous source observation must be retained")
 			require.NotNil(t, accepted.accepted)
 			require.Equal(t, id, accepted.accepted.nodeID)
-			cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			cursors := mustPushCursors(t, ing.Store)
 			found := false
 			for _, cursor := range cursors {
 				if cursor.NodeID == id {
@@ -145,38 +139,83 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 				}
 			}
 			assert.True(t, found, "accepted document must keep its original source reference")
-			_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
+			_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
 			require.ErrorIs(t, err, store.ErrNotFound)
 		})
 	}
 }
 
-func TestWatchRenameStoreFailureDoesNotCreateNewNode(t *testing.T) {
-	watcher, root, ing, _, id := promptRenameFixture(t, runTestMutation)
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/draft.md")
+func TestWatchRenameTrashedDocumentResumesAfterRestore(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	ctx := t.Context()
+	old := filepath.Join(source, "a.md")
+	requireRenameEvidence(t, old)
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
 	require.NoError(t, err)
-	require.Equal(t, id, original.ID)
-	_, _, err = ing.Store.Trash(t.Context(), original.ID, original.Revision)
-	require.NoError(t, err)
-	err = watcher.scan(t.Context(), root)
-	require.ErrorContains(t, err, "trashed")
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
+	renamed := filepath.Join(source, "renamed.md")
+	require.NoError(t, os.Rename(old, renamed))
+	require.NoError(t, watcher.scan(ctx, root))
+
+	require.NoError(t, os.WriteFile(renamed, []byte("second version"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+	_, err = ing.Store.NodeByPath(ctx, "/archive/renamed.md")
 	require.ErrorIs(t, err, store.ErrNotFound)
+
+	restored, _, err := ing.Store.Restore(ctx, original.ID, trashed.Revision)
+	require.NoError(t, err)
+	require.Equal(t, original.CurrentVersionID, restored.CurrentVersionID)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.Equal(t, original.ID, updated.ID)
+	require.NotEqual(t, original.CurrentVersionID, updated.CurrentVersionID)
+}
+
+func TestWatchRenameTrashedAgainAfterRetryWarnsAgain(t *testing.T) {
+	watcher, root, ing, source, _ := watcherFinalPair(t)
+	ctx := t.Context()
+	old := filepath.Join(source, "a.md")
+	requireRenameEvidence(t, old)
+	var log bytes.Buffer
+	watcher.logger = slog.New(slog.NewTextHandler(&log, nil))
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(old, []byte("second version"), 0o600))
+	require.NoError(t, watcher.scan(ctx, root))
+	require.Contains(t, log.String(), "level=WARN")
+
+	restored, _, err := ing.Store.Restore(ctx, original.ID, trashed.Revision)
+	require.NoError(t, err)
+	now := time.Now().Add(time.Minute)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.NotEqual(t, restored.CurrentVersionID, updated.CurrentVersionID)
+
+	_, _, err = ing.Store.Trash(ctx, updated.ID, updated.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(old, []byte("third version"), 0o600))
+	require.NoError(t, os.Rename(old, filepath.Join(source, "renamed.md")))
+	log.Reset()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	require.Contains(t, log.String(), "level=WARN")
+	require.Contains(t, log.String(), "source=renamed.md")
 }
 
 func TestWatchDirectoryCollectionFailureRestartsDescendantSettling(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"nested/a.md": "first", "sibling.md": "sibling"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Hour),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
 	path := filepath.Join(source, "nested", "a.md")
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/nested/a.md")
-	require.NoError(t, err)
+	original := mustNodeAt(t, ing.Store, "/archive/nested/a.md")
 	accepted := *watcher.observations["nested/a.md"].accepted
 
 	watcher.config.CaptureOnChange = false
@@ -193,8 +232,7 @@ func TestWatchDirectoryCollectionFailureRestartsDescendantSettling(t *testing.T)
 		}
 	}
 	watcher.now = func() time.Time { return start.Add(9 * time.Second) }
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	require.False(t, complete)
 	require.True(t, watcher.observations["nested/a.md"].settlingInterrupted)
 	require.Equal(t, accepted, *watcher.observations["nested/a.md"].accepted)
@@ -205,20 +243,17 @@ func TestWatchDirectoryCollectionFailureRestartsDescendantSettling(t *testing.T)
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
 	require.Equal(t, recoveredAt, watcher.observations["nested/a.md"].stableSince)
 	require.False(t, watcher.observations["nested/a.md"].processed)
-	_, count, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count := mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 1, count, "time while the directory could not be collected must not satisfy settling")
 
 	watcher.now = func() time.Time { return start.Add(29 * time.Second) }
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
-	_, count, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count = mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 1, count)
 
 	watcher.now = func() time.Time { return start.Add(30 * time.Second) }
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
-	_, count, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count = mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 2, count)
 }
 
@@ -239,8 +274,7 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 	// interruption would otherwise independently reset its processed state.
 	require.NoError(t, os.WriteFile(filepath.Join(source, "retained.md"), []byte("retained"), 0o644))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	retained, err := ing.Store.NodeByPath(t.Context(), "/archive/retained.md")
-	require.NoError(t, err)
+	retained := mustNodeAt(t, ing.Store, "/archive/retained.md")
 	require.True(t, watcher.observations["retained.md"].processed)
 	notifier := newFakeWatchNotificationSource(source)
 	watcher.notifications = notifier
@@ -254,8 +288,7 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 		require.NoError(t, os.Rename(filepath.Join(source, "unstable"), filepath.Join(source, "detached")))
 		require.NoError(t, os.Symlink(outside, filepath.Join(source, "unstable")))
 	}
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Dirty: map[string]struct{}{"retained.md": {}}})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Dirty: map[string]struct{}{"retained.md": {}}})
 	require.False(t, complete)
 	assert.Equal(t, initial+1, calls, "the hinted file outside the unreadable subtree is processed")
 	assert.Equal(t, 0, notifier.endScans, "an incomplete pass keeps subscriptions it did not see")
@@ -264,8 +297,7 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 	require.True(t, watcher.observations["retained.md"].processed)
 	require.NoError(t, os.Remove(filepath.Join(source, "unstable")))
 	require.NoError(t, os.Rename(filepath.Join(source, "detached"), filepath.Join(source, "unstable")))
-	complete, err = watcher.scanWithHints(t.Context(), root, watchScanHints{})
-	require.NoError(t, err)
+	complete = mustScanWithHints(t, watcher, root, watchScanHints{})
 	require.True(t, complete)
 	assert.Equal(t, 1, notifier.endScans)
 	assert.True(t, watcher.observations["retained.md"].processed)
@@ -286,8 +318,7 @@ func TestWatchRenameOldPathReuseKeepsDistinctIdentity(t *testing.T) {
 	_, _, err = ing.Store.Move(t.Context(), id, parent.ID, "old.md", store.UnconditionalRev)
 	require.NoError(t, err)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors = mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 3)
 	assert.Equal(t, "draft.md", cursors[0].Ref)
 	assert.NotEqual(t, id, cursors[0].NodeID)
@@ -331,8 +362,7 @@ func TestWatchRenameRecreatedExactOldNameBlocksRebind(t *testing.T) {
 				require.NoError(t, tc.create(source))
 			}
 			require.NoError(t, watcher.scan(t.Context(), root))
-			cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			cursors := mustPushCursors(t, ing.Store)
 			require.Len(t, cursors, 2)
 			refs := make(map[int64]string, len(cursors))
 			for _, cursor := range cursors {
@@ -342,8 +372,7 @@ func TestWatchRenameRecreatedExactOldNameBlocksRebind(t *testing.T) {
 			require.NotNil(t, watcher.observations["draft.md"].accepted)
 			require.NoError(t, os.Remove(filepath.Join(source, "draft.md")))
 			require.NoError(t, watcher.scan(t.Context(), root))
-			cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			cursors = mustPushCursors(t, ing.Store)
 			require.Len(t, cursors, 2)
 			for _, cursor := range cursors {
 				refs[cursor.NodeID] = cursor.Ref
@@ -357,15 +386,13 @@ func TestWatchRenameOldParentReplacedBeforeRebindDefers(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"notes/a.md": "first"})
 	requireRenameEvidence(t, filepath.Join(source, "notes", "a.md"))
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/a.md")
-	require.NoError(t, err)
+	original := mustNodeAt(t, ing.Store, "/archive/notes/a.md")
 	require.NoError(t, os.Rename(filepath.Join(source, "notes", "a.md"), filepath.Join(source, "final.md")))
 	watcher.beforeRebind = func(ref string) {
 		watcher.beforeRebind = nil
@@ -374,15 +401,13 @@ func TestWatchRenameOldParentReplacedBeforeRebindDefers(t *testing.T) {
 		require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(source, "notes")))
 	}
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 1)
 	require.Equal(t, "notes/a.md", cursors[0].Ref)
 	require.Equal(t, original.ID, cursors[0].NodeID)
 	require.NoError(t, os.Remove(filepath.Join(source, "notes")))
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors, err = ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors = mustPushCursors(t, ing.Store)
 	require.Len(t, cursors, 1)
 	require.Equal(t, "final.md", cursors[0].Ref)
 	require.Equal(t, original.ID, cursors[0].NodeID)
@@ -402,8 +427,7 @@ func TestWatchLeafDirectoryChangesDuringDescentKeepsPassIncomplete(t *testing.T)
 			require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(source, "a.md")))
 		}
 	}
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Dirty: map[string]struct{}{"b.md": {}}})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Dirty: map[string]struct{}{"b.md": {}}})
 	require.False(t, complete)
 	requireSiblingVersions(t, ing, siblingID, 2)
 	require.NotNil(t, watcher.observations["a.md"].accepted)
@@ -451,8 +475,7 @@ func TestWatchReplacementOwnershipRequiresSuccessfulIngestion(t *testing.T) {
 			require.NoError(t, watcher.scan(t.Context(), root))
 			now = now.Add(time.Second)
 			require.NoError(t, watcher.scan(t.Context(), root))
-			cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-			require.NoError(t, err)
+			cursors := mustPushCursors(t, ing.Store)
 			var finalID int64
 			for _, cursor := range cursors {
 				if cursor.Ref == "final.md" {
@@ -483,18 +506,16 @@ func TestWatchIncompletePassDefersOnlyPossibleRenames(t *testing.T) {
 		}
 		return file.observe(withChange)
 	}
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	require.False(t, complete)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/fresh.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/fresh.md")
 	require.NoError(t, err, "an unrelated new file imports during an incomplete pass")
 	_, err = ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
 	require.ErrorIs(t, err, store.ErrNotFound, "a possible rename waits for a complete pass")
 
 	held = false
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	refs := make(map[string]int64)
 	for _, cursor := range cursors {
 		refs[cursor.Ref] = cursor.NodeID
@@ -506,11 +527,10 @@ func TestWatchIncompletePassDefersOnlyPossibleRenames(t *testing.T) {
 func TestWatchHeldNewFileDoesNotStallSiblings(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"held.pst": "locked", "report.txt": "ready"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	// ErrSourceChanged stands in for a persistent Windows sharing violation.
 	watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
 		if file.ref == "held.pst" {
@@ -522,24 +542,21 @@ func TestWatchHeldNewFileDoesNotStallSiblings(t *testing.T) {
 	t0 := time.Unix(1_700_000_000, 0)
 	for i := range 3 {
 		watcher.now = func() time.Time { return t0.Add(time.Duration(i) * time.Second) }
-		complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-		require.NoError(t, err)
+		complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 		require.False(t, complete)
 	}
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/report.txt")
-	require.NoError(t, err)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/held.pst")
+	mustNodeAt(t, ing.Store, "/archive/report.txt")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/held.pst")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestWatchIncompletePassRestartsSettlingForUnseenFiles(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"pending/draft.md": "first", "held.pst": "locked"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	// An unrelated held file keeps every pass incomplete.
 	watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
 		if file.ref == "held.pst" {
@@ -552,8 +569,7 @@ func TestWatchIncompletePassRestartsSettlingForUnseenFiles(t *testing.T) {
 	scan := func(at time.Duration) {
 		t.Helper()
 		watcher.now = func() time.Time { return t0.Add(at) }
-		complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-		require.NoError(t, err)
+		complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 		require.False(t, complete)
 	}
 	scan(0)
@@ -564,11 +580,10 @@ func TestWatchIncompletePassRestartsSettlingForUnseenFiles(t *testing.T) {
 
 	// The settle window started before the folder left has expired.
 	scan(11 * time.Second)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/pending/draft.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/pending/draft.md")
 	require.ErrorIs(t, err, store.ErrNotFound, "time unseen must not count toward settling")
 	scan(21 * time.Second)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/pending/draft.md")
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, "/archive/pending/draft.md")
 }
 
 func TestWatchIncompletePassImportsRenameWithOccupiedOldPath(t *testing.T) {
@@ -581,10 +596,8 @@ func TestWatchIncompletePassImportsRenameWithOccupiedOldPath(t *testing.T) {
 		}
 		return file.observe(withChange)
 	}
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	require.False(t, complete)
-	separate, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
-	require.NoError(t, err)
+	separate := mustNodeAt(t, ing.Store, "/archive/notes/final.md")
 	assert.NotEqual(t, id, separate.ID)
 }

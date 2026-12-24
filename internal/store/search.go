@@ -735,7 +735,11 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 		profile, binding = "$"+strconv.Itoa(offset+1), "$"+strconv.Itoa(offset+2)
 	}
 	if opts.photoLexical.sql != "" {
-		staleName += " OR source.node_id NOT IN (" + opts.photoLexical.sql + ")"
+		lexical := opts.photoLexical.sql
+		if postgres {
+			lexical = bindCompiledPostgresRead(lexical, filterEnd+selectedArgCount)
+		}
+		staleName += " OR source.node_id NOT IN (" + lexical + ")"
 	}
 	differentSourceSQL := "source.node_id<>scoped.node_id"
 	if opts.CollapsesPhotoDuplicates() {
@@ -3335,12 +3339,12 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 			request := *opts.PhotoScope
 			request.Query.Syntax = "advanced"
 			var err error
-			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request); err != nil {
+			if opts.photoFilter, err = s.photoSearchFragment(ctx, tx, request); err != nil {
 				return err
 			}
 			if opts.PhotoLexicalQuery != nil {
 				request.Query = *opts.PhotoLexicalQuery
-				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request); err != nil {
+				if opts.photoLexical, err = s.photoSearchFragment(ctx, tx, request); err != nil {
 					return err
 				}
 			}
@@ -3351,9 +3355,9 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 }
 
 // photoSearchFragment compiles one photo query as lexical node membership.
-func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
+func (s *Store) photoSearchFragment(ctx context.Context, queryer metadataQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
 	request.Query.Mode = querypkg.ModeLexical
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer})
+	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer, postgres: s.postgresSchema != ""})
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -3361,15 +3365,11 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return compiledQueryFragment{}, err
 	}
-	metadata, ok := queryer.(metadataQuerier)
-	if !ok {
-		return compiledQueryFragment{}, ErrInvalidPhotoQuery
-	}
-	scope, err := newPhotoBrowseScope(ctx, metadata, compiled, generation.ID, request.Coverage, request.Hidden)
+	scope, err := newPhotoBrowseScope(ctx, queryer, compiled, generation.ID, request.Coverage, request.Hidden)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoBrowseDisplayFrom + ` WHERE ` + scope.where())
+	statement, args, err := scope.bindFragment(`SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, compiled.postgres) + ` WHERE ` + scope.where())
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 
@@ -3608,7 +3608,11 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 		clauses = append(clauses, "AND "+sourcePresentSQL)
 	}
 	if opts.photoFilter.sql != "" {
-		clauses = append(clauses, `AND n.id IN (`+opts.photoFilter.sql+`)`)
+		filter := opts.photoFilter.sql
+		if postgres {
+			filter = bindCompiledPostgresRead(filter, offset+len(args))
+		}
+		clauses = append(clauses, `AND n.id IN (`+filter+`)`)
 		args = append(args, opts.photoFilter.args...)
 	}
 	if len(opts.SelectedBuilds) != 0 {
@@ -3716,6 +3720,10 @@ func NormalizeSearchMIMEType(value string) (string, error) {
 	mediaType, params, err := mime.ParseMediaType(value)
 	if err != nil {
 		return "", fmt.Errorf("search MIME type %q is invalid: %w", value, err)
+	}
+	// ParseMediaType accepts a bare word such as "pdf", which matches nothing.
+	if !strings.Contains(mediaType, "/") {
+		return "", fmt.Errorf("search MIME type %q must be type/subtype, such as application/pdf", value)
 	}
 	if len(params) != 0 {
 		return "", fmt.Errorf(

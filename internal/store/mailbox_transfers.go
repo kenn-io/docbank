@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
@@ -201,7 +202,11 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 		if digest == prior.RequestDigest {
 			return prior, nil
 		}
-		if p.Request.Settings != prior.Request.Settings || p.Request.DestinationID != prior.Request.DestinationID || p.Request.Name != prior.Request.Name || p.Request.ExpectedRevision == nil || *p.Request.ExpectedRevision != target.Revision || p.Request.SHA256 == prior.Request.SHA256 {
+		if rev := p.Request.ExpectedRevision; rev != nil && *rev != target.Revision {
+			return MailboxTransferReceipt{}, fmt.Errorf("%w: target is at revision %d, expected %d: %w",
+				ErrMailboxConflict, target.Revision, *rev, ErrStaleRevision)
+		}
+		if p.Request.Settings != prior.Request.Settings || p.Request.DestinationID != prior.Request.DestinationID || p.Request.Name != prior.Request.Name || p.Request.ExpectedRevision == nil || p.Request.SHA256 == prior.Request.SHA256 {
 			return MailboxTransferReceipt{}, ErrMailboxConflict
 		}
 	}

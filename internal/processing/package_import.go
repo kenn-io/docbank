@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,7 @@ import (
 )
 
 const (
+	packageFileBatchSize           = 32
 	packageStateAvailable          = "available"
 	packageDirectionReceived       = "received"
 	packageLabelProvenanceAssigned = "assigned"
@@ -39,7 +41,9 @@ type PackageImportConfig struct {
 	OpenContainer func(context.Context, string, string) (io.ReaderAt, int64, error)
 }
 
-type PackageImportWorker struct{ cfg PackageImportConfig }
+type PackageImportWorker struct {
+	cfg PackageImportConfig
+}
 
 var (
 	errPackageSuppliedText  = errors.New("package supplied-text publication failed")
@@ -310,7 +314,9 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}); err != nil {
 		return err
 	}
-	committed, gaps := 0, 0
+	var stager *packageStager
+	var inputs [][]packageFileInput
+	committed, rejected, gaps := 0, 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -326,7 +332,17 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		occurrence := store.PackageOccurrenceID(pkg.PackageID, key)
 		receipt, err := w.cfg.Catalog.PackageImportHead(ctx, pkg.PackageID, key)
 		if errors.Is(err, store.ErrNotFound) {
-			receipt, err = w.importRecord(ctx, job, pkg, run, resolver, volumes, packageDir,
+			// Receipts form a prefix. Queue the remaining files in the order importRecord consumes them.
+			if stager == nil {
+				stager = &packageStager{worker: w, job: job, run: run, resolver: resolver, volumes: volumes, destination: packageDir}
+				inputs = make([][]packageFileInput, len(manifest.Records))
+				for i := index; i < len(manifest.Records); i++ {
+					r := manifest.Records[i]
+					id := store.PackageOccurrenceID(pkg.PackageID, keys[r.DocID])
+					inputs[i] = stager.enqueue(id, r, pagesByDocument[r.DocID])
+				}
+			}
+			receipt, err = w.importRecord(ctx, job, pkg, stager, inputs[index],
 				record, manifest.Mapping, pagesByDocument[record.DocID], index, key, occurrence,
 				keys, familyIDs[record.DocID], work.AcceptPartial, work.IndexSuppliedText, profile.Encoding)
 		}
@@ -362,11 +378,16 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else if len(data.Gaps) == 0 {
-			gaps++
+		} else {
+			rejected++
+			if len(data.Gaps) == 0 {
+				gaps++
+			}
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
+	// Only a partial import may drop a record. A strict import refuses missing
+	// files before commit, so its committed gaps are text kept but not indexed.
+	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -697,24 +718,26 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+// indexPackageSuppliedText returns one gap for each text file it cannot index.
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
-	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
-) error {
+	occurrenceID, encoding string, record loadfile.Record, member *store.CollectionSnapshotMember,
+) ([]string, error) {
+	var gaps []string
 	for index := range member.Representations {
 		rep := &member.Representations[index]
 		if rep.Role != "supplied_text" || rep.Status != packageStateAvailable {
 			continue
 		}
 		if rep.ContentVersionID == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		sourceVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, member.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		textVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, rep.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
@@ -723,23 +746,28 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 				packageID, occurrenceID, sourceVersion, textVersion, encoding)
 			return publishErr
 		}); err != nil {
-			if errors.Is(err, store.ErrLexicalGenerationStale) {
-				return err
+			if errors.Is(err, errSuppliedTextUnindexed) {
+				// A representation's ordinal is its file's position in the record.
+				ref := record.Files[rep.Ordinal]
+				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
+				continue
 			}
-			return fmt.Errorf("%w: %w", errPackageSuppliedText, err)
+			if errors.Is(err, store.ErrLexicalGenerationStale) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", errPackageSuppliedText, err)
 		}
 		if generation == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		rep.TextAuthority = "supplied"
 		rep.LexicalGenerationID = generation
 	}
-	return nil
+	return gaps, nil
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
-	run store.IngestRun, resolver *loadfile.Resolver, volumes map[string]loadfile.Volume,
-	destination store.Node, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
+	stager *packageStager, files []packageFileInput, record loadfile.Record, mapping loadfile.Mapping, pages []packageImageFile, ordinal int, key, occurrence string,
 	keys map[string]string, familyID string, acceptPartial, indexSuppliedText bool, encoding string,
 ) (store.PackageImportReceipt, error) {
 	raw, err := canonical.Marshal(record)
@@ -768,23 +796,25 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
-	for index, ref := range record.Files {
-		if ref.Role == "" {
+	hasNative := false
+	for i := range files {
+		input := &files[i]
+		ref := *input.ref
+		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
+			Role: ref.Role, Ordinal: input.ordinal, Status: "omitted", TextAuthority: "none",
+			VerifiedPageCount: ref.VerifiedPageCount}
+		if input.page != nil {
+			representation.Role = "page_image"
+			representation.PageNumber = input.page.Image.PageOrdinal
+			representation.VerifiedPageCount = 0
+		} else if ref.Role == "" {
 			return store.PackageImportReceipt{}, store.ErrPackageConflict
 		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: ref.Role, Ordinal: index, Status: "omitted", TextAuthority: "none",
-			VerifiedPageCount: ref.VerifiedPageCount}
 		if ref.Status == "missing" {
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
-			volume, ok := volumes[ref.Volume]
-			if !ok {
-				return store.PackageImportReceipt{}, store.ErrPackageConflict
-			}
-			staged, absent, stageErr := w.stageFile(ctx, job, run, resolver, volume, destination,
-				occurrence, index, ref)
+			staged, absent, stageErr := stager.next(ctx)
 			if stageErr != nil {
 				return store.PackageImportReceipt{}, stageErr
 			}
@@ -797,61 +827,20 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.BlobSHA256 = staged.Version.BlobHash
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" || ref.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					ref.Role == "native" && member.SourcePageCount == 0 {
+				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
+					representation.Role == "native" && !hasNative && member.SourcePageCount == 0 {
+					hasNative = representation.Role == "native"
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash
 					member.Size = staged.Version.Size
 					member.DocumentKind = packageImportDocumentKind(ref)
-					if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
+					if input.page != nil {
+						member.DocumentKind = "image"
+					} else if ref.VerifiedPageCount > 0 && member.DocumentKind == "pdf" {
 						member.SourcePageCount = ref.VerifiedPageCount
 						member.SelectedPDFSHA256 = staged.Version.BlobHash
 					}
-				}
-			}
-		} else if ref.Status != "" {
-			representation.Status = "unavailable"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		}
-		member.Representations = append(member.Representations, representation)
-	}
-	for index, page := range pages {
-		ref := page.File
-		if ref.Role == "produced_pdf" {
-			continue
-		}
-		representation := store.CollectionSnapshotRepresentation{OccurrenceID: occurrence,
-			Role: "page_image", Ordinal: len(record.Files) + index, PageNumber: page.Image.PageOrdinal,
-			Status: "omitted", TextAuthority: "none"}
-		if ref.Status == "missing" {
-			representation.Status = "missing"
-			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-		} else if ref.Status == packageStateAvailable {
-			volume, ok := volumes[ref.Volume]
-			if !ok {
-				return store.PackageImportReceipt{}, store.ErrPackageConflict
-			}
-			staged, absent, stageErr := w.stageFile(ctx, job, run, resolver, volume, destination,
-				occurrence, len(record.Files)+index, ref)
-			if stageErr != nil {
-				return store.PackageImportReceipt{}, stageErr
-			}
-			if absent {
-				representation.Status = "missing"
-				gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
-			} else {
-				representation.Status = packageStateAvailable
-				representation.ContentVersionID = staged.Version.ID
-				representation.BlobSHA256 = staged.Version.BlobHash
-				representation.Size = staged.Version.Size
-				representation.MediaType = staged.Version.MimeType
-				if member.ContentVersionID == "" {
-					member.NodeID = staged.Node.ID
-					member.ContentVersionID = staged.Version.ID
-					member.BlobSHA256 = staged.Version.BlobHash
-					member.Size = staged.Version.Size
-					member.DocumentKind = "image"
 				}
 			}
 		} else if ref.Status != "" {
@@ -883,9 +872,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
+			unindexed, err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, record, &member)
+			if err != nil {
 				return store.PackageImportReceipt{}, err
 			}
+			gaps = append(gaps, unindexed...)
 		}
 		frozen = &member
 	} else {
@@ -963,63 +954,185 @@ func packagePageLabelAuthority(record loadfile.Record, pages []packageImageFile)
 	return packageDirectionReceived, packageDirectionReceived
 }
 
-func (w *PackageImportWorker) stageFile(ctx context.Context, job store.PackageImportJob, run store.IngestRun,
-	resolver *loadfile.Resolver, volume loadfile.Volume, destination store.Node,
-	occurrence string, ordinal int, ref loadfile.FileRef,
-) (store.ContentWriteReceipt, bool, error) {
-	source, err := resolver.Open(volume, ref.RelPath)
-	if errors.Is(err, loadfile.ErrUnsafeReference) {
-		return store.ContentWriteReceipt{}, true, nil
+type packageFileInput struct {
+	occurrence string
+	ordinal    int
+	ref        *loadfile.FileRef
+	page       *packageImageFile
+}
+
+type stagedPackageFile struct {
+	*packageFileInput
+
+	written   blob.WriteReceipt
+	mediaType string
+	receipt   store.ContentWriteReceipt
+	absent    bool
+	err       error
+}
+
+type packageStager struct {
+	worker      *PackageImportWorker
+	job         store.PackageImportJob
+	run         store.IngestRun
+	resolver    *loadfile.Resolver
+	volumes     map[string]loadfile.Volume
+	destination store.Node
+	pending     []*packageFileInput
+	ready       []stagedPackageFile
+}
+
+func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
+	files := make([]packageFileInput, 0, len(record.Files)+len(pages))
+	for i := range record.Files {
+		files = append(files, packageFileInput{occurrence: occurrence, ordinal: i, ref: &record.Files[i]})
 	}
-	if err != nil {
-		return store.ContentWriteReceipt{}, false, packageSizeChanged(err)
-	}
-	defer func() {
-		if source != nil {
-			_ = source.Close()
+	for i := range pages {
+		if pages[i].File.Role != "produced_pdf" {
+			files = append(files, packageFileInput{occurrence: occurrence, ordinal: len(record.Files) + i, ref: &pages[i].File, page: &pages[i]})
 		}
-	}()
-	if ref.SHA256 == "" || ref.Size < 0 {
-		return store.ContentWriteReceipt{}, false, store.ErrPackageConflict
 	}
-	name := fmt.Sprintf("%s-%02d-%s%s", occurrence, ordinal, ref.Role, path.Ext(ref.RelPath))
-	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
-	n, readErr := io.ReadFull(source, head)
-	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
-		return store.ContentWriteReceipt{}, false, fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
+	for i := range files {
+		if files[i].ref.Status == packageStateAvailable {
+			s.pending = append(s.pending, &files[i])
+		}
 	}
-	if _, seekErr := source.Seek(0, io.SeekStart); seekErr != nil {
-		return store.ContentWriteReceipt{}, false, fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
+	return files
+}
+
+func (s *packageStager) next(ctx context.Context) (store.ContentWriteReceipt, bool, error) {
+	if len(s.ready) == 0 {
+		n := min(packageFileBatchSize, len(s.pending))
+		s.ready = make([]stagedPackageFile, n)
+		for i, input := range s.pending[:n] {
+			s.ready[i].packageFileInput = input
+		}
+		s.pending = s.pending[n:]
+		if err := s.locked(ctx, func() { s.stage(ctx) }); err != nil {
+			return store.ContentWriteReceipt{}, false, err
+		}
 	}
-	mediaType := ingest.DetectMIME(ref.RelPath, head[:n])
-	var result store.ContentWriteReceipt
-	err = w.cfg.Mutate(ctx, func() error {
-		return w.cfg.Blobs.WithMutation(ctx, func() error {
-			written, writeErr := w.cfg.Blobs.WriteDetailedContext(ctx, source)
-			if writeErr != nil {
-				return writeErr
-			}
-			if written.Hash != ref.SHA256 || written.Size != ref.Size {
-				return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
-			}
-			encoding, encodeErr := written.EncodingName()
-			if encodeErr != nil {
-				return encodeErr
-			}
-			physical := store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize,
-				PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
-			result, writeErr = w.cfg.Catalog.IngestPackageFileWithReceipt(ctx, job, run, destination.ID,
-				name, written.Hash, written.Size, mediaType, original, physical)
-			if errors.Is(writeErr, store.ErrExists) {
-				result, writeErr = w.recoverStagedFile(ctx, run.ID(), destination, name, original, ref)
-			}
-			return writeErr
+	file := &s.ready[0]
+	s.ready = s.ready[1:]
+	if file.err == nil && !file.absent {
+		if err := s.locked(ctx, func() { file.err = s.publish(ctx, file) }); err != nil {
+			return store.ContentWriteReceipt{}, false, err
+		}
+	}
+	return file.receipt, file.absent, file.err
+}
+
+func (s *packageStager) locked(ctx context.Context, fn func()) error {
+	cfg := s.worker.cfg
+	return cfg.Mutate(ctx, func() error {
+		return cfg.Blobs.WithMutation(ctx, func() error {
+			fn()
+			return nil
 		})
 	})
-	closeErr := packageSizeChanged(source.Close())
-	source = nil
-	return result, false, errors.Join(err, closeErr)
+}
+
+// publish adds a saved file's document at its record's turn, so a resume never
+// finds documents for later records. Maintenance can remove uncataloged bytes
+// between the two leases, so missing bytes are saved again.
+func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
+	if err != nil {
+		return err
+	}
+	if !stored {
+		source, err := s.resolver.Open(s.volumes[f.ref.Volume], f.ref.RelPath)
+		if err != nil {
+			return packageSizeChanged(err)
+		}
+		if err := s.save(ctx, f, source); err != nil {
+			return err
+		}
+	}
+	return s.catalog(ctx, f)
+}
+
+func (s *packageStager) stage(ctx context.Context) {
+	var group sync.WaitGroup
+	for i := range s.ready {
+		f := &s.ready[i]
+		volume, ok := s.volumes[f.ref.Volume]
+		if !ok {
+			f.err = store.ErrPackageConflict
+			break
+		}
+		source, err := s.resolver.Open(volume, f.ref.RelPath)
+		if errors.Is(err, loadfile.ErrUnsafeReference) {
+			f.absent = true
+			continue
+		}
+		if err != nil {
+			f.err = packageSizeChanged(err)
+			break
+		}
+		group.Go(func() { f.err = s.save(ctx, f, source) })
+	}
+	group.Wait()
+	shareCreatedWrites(s.ready)
+}
+
+// shareCreatedWrites gives duplicates the publishing writer's receipt, which may
+// restore missing authority before that writer's turn, even if it was rejected.
+func shareCreatedWrites(files []stagedPackageFile) {
+	created := make(map[string]blob.WriteReceipt, len(files))
+	for i := range files {
+		if files[i].written.Created {
+			created[files[i].written.Hash] = files[i].written
+		}
+	}
+	for i := range files {
+		if written, ok := created[files[i].written.Hash]; ok {
+			files[i].written = written
+		}
+	}
+}
+
+func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *loadfile.PackageFile) (err error) {
+	ref := f.ref
+	defer func() { err = errors.Join(err, packageSizeChanged(source.Close())) }()
+	if ref.SHA256 == "" || ref.Size < 0 {
+		return store.ErrPackageConflict
+	}
+	original := ref.Volume + "/" + ref.RelPath
+	head := make([]byte, ingest.MIMESniffBytes(ref.RelPath))
+	n, readErr := io.ReadFull(source, head)
+	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
+	}
+	if _, seekErr := source.Seek(0, io.SeekStart); seekErr != nil {
+		return fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
+	}
+	f.mediaType = ingest.DetectMIME(ref.RelPath, head[:n])
+	written, err := s.worker.cfg.Blobs.WriteDetailedContext(ctx, source)
+	if err != nil {
+		return err
+	}
+	f.written = written
+	if written.Hash != ref.SHA256 || written.Size != ref.Size {
+		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
+	}
+	return nil
+}
+
+func (s *packageStager) catalog(ctx context.Context, f *stagedPackageFile) error {
+	ref, written := f.ref, f.written
+	name := fmt.Sprintf("%s-%02d-%s%s", f.occurrence, f.ordinal, ref.Role, path.Ext(ref.RelPath))
+	original := ref.Volume + "/" + ref.RelPath
+	encoding, err := written.EncodingName()
+	if err != nil {
+		return err
+	}
+	physical := store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize, PackEligible: written.PackEligible, MD5: written.MD5, Created: written.Created}
+	f.receipt, err = s.worker.cfg.Catalog.IngestPackageFileWithReceipt(ctx, s.job, s.run, s.destination.ID, name, written.Hash, written.Size, f.mediaType, original, physical)
+	if errors.Is(err, store.ErrExists) {
+		f.receipt, err = s.worker.recoverStagedFile(ctx, s.run.ID(), s.destination, name, original, *ref)
+	}
+	return err
 }
 
 func (w *PackageImportWorker) recoverStagedFile(ctx context.Context, ingestID string,

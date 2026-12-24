@@ -538,9 +538,16 @@ increasing intervals, up to ten minutes. `docbank watch list` shows
 the detailed error, and Jobs shows "Processing couldn't be queued; retrying
 automatically." Both clear after recovery.
 A newer save can supersede older queued work.
-Consent skips and missing or stale document authority end admission quietly, and
-imports stay accepted. A daemon stop between import and queue admission can
-leave a version unprocessed; run explicit processing for that version.
+Consent skips, missing or stale document authority, and processing that already
+failed permanently or needs your attention end admission quietly, and imports
+stay accepted.
+
+If the daemon stops after importing a version but before queueing it, the next
+start queues it using the watch's current profile unless you rename or remove
+the watch. The file's profile must have had consent at import, unless Docbank
+couldn't check it then. The current one
+must have consent now, and the document must not have been edited since, or be in
+the trash when the daemon starts.
 
 Watches queue renditions only at import. If you grant consent or add a profile
 later, use explicit processing for earlier imports that lack a rendition.
@@ -586,7 +593,9 @@ source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
 as `idle` and an ingesting watcher as `running`. While a watcher waits to read
 its folder, it shows `checking`. If access is refused, the failure explains how
-to allow access and restart Docbank. `EXCLUDES` counts both literal
+to allow access and restart Docbank. If the folder is missing at startup, the
+failure says to check the path or reconnect the drive, then restart Docbank.
+`EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A

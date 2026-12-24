@@ -768,11 +768,16 @@ func (s photoBrowseScope) where() string {
 // bind supplies the shared relations the match needs. The statement must use
 // where() before any placeholder for extra.
 func (s photoBrowseScope) bind(statement string, extra ...any) (string, []any, error) {
+	statement, args, err := s.bindFragment(statement, extra...)
+	return bindCompiledRead(statement, s.postgres), args, err
+}
+
+// Leave slots anonymous until the enclosing search has placed its other arguments.
+func (s photoBrowseScope) bindFragment(statement string, extra ...any) (string, []any, error) {
 	args := append(append([]any(nil), s.match.args...), extra...)
-	statement, args, err := bindQueryPopulationForBackend(compiledQueryFragment{
+	return bindQueryPopulationForBackend(compiledQueryFragment{
 		sql: statement, args: args, relations: s.match.relations,
 	}, s.coverage, s.generation, s.postgres)
-	return bindCompiledRead(statement, s.postgres), args, err
 }
 
 // photoBrowseProfile is the coverage profile that content predicates bind to,

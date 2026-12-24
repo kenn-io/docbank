@@ -180,7 +180,10 @@ storage repack for dead packed space. The default is a dry run.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		request := api.VersionPruneRequest{
 			VersionIDs: pruneVersionIDs, KeepNewest: pruneKeepNewest,
-			OlderThan: pruneOlderThan, AllPrior: pruneAllPrior, Run: pruneRun,
+			AllPrior: pruneAllPrior, Run: pruneRun,
+		}
+		if cmd.Flags().Changed("older-than") {
+			request.OlderThan = new(pruneOlderThan)
 		}
 		if cmd.Flags().Changed("keep-newest") && pruneKeepNewest < 1 {
 			return usageError(errors.New("--keep-newest must be at least 1"))

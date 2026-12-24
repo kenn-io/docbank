@@ -17,11 +17,9 @@ import (
 func TestNumberedRedactionPublication(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	plain := RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
 	preview, err := f.service.CreateRedactionPreview(t.Context(), "alice", plain, runtime, nil)
 	require.NoError(t, err)
@@ -33,8 +31,7 @@ func TestNumberedRedactionPublication(t *testing.T) {
 	// A failed attempt must leave the reservation usable from its retained source.
 	_, err = f.service.PublishNumberedPDF(t.Context(), request, nil)
 	require.ErrorIs(t, err, ErrRedactionPreparationUnavailable)
-	_, _, err = f.catalog.Trash(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	reader, err := f.service.AcquireRedactionPreview(t.Context(), "alice", preview.ID, "text", 0)

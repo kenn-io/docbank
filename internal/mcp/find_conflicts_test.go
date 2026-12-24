@@ -287,12 +287,7 @@ func TestFindConflictsSkipsTruncatedRendition(t *testing.T) {
 		require.NoError(t, err)
 		require.Contains(t, view.Build.Warnings, "truncated")
 	}
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	daemon := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	daemon := newSearchProcessingServer(t, f, service)
 	search, err := daemonRead(t.Context(), daemon.daemon, func(ctx context.Context, c *daemonconn.Connection) (documentSearchResponse, error) {
 		return runDocumentSearch(ctx, daemonDocumentClient{c}, searchDocumentsInput{Query: "service fee", Profile: "text", Mode: "lexical", Filters: &api.DocumentSourceFenceFilters{}}, true, nil)
 	})

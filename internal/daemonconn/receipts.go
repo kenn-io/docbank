@@ -486,6 +486,7 @@ var codeToTypedErr = map[string]error{
 	"snapshot_too_large":              store.ErrQuerySnapshotTooLarge,
 	"invalid_saved_query_run":         store.ErrInvalidSavedQueryRun,
 
+	"backup_snapshot_not_found":        store.ErrNotFound,
 	"backup_repository_owner_conflict": backupapp.ErrRepositoryOwnerConflict,
 	"backup_repository_claim_required": backupapp.ErrRepositoryClaimRequired,
 	"backup_claim_changed":             backupapp.ErrRepositoryClaimChanged,
@@ -2234,7 +2235,7 @@ func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error
 // CreateTag defines a tag with a server-allocated stable ID.
 func (c *Connection) CreateTag(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2266,7 +2267,7 @@ func (c *Connection) RenameTag(ctx context.Context, id string, revision int64, n
 	if revision < 1 {
 		return tag, errors.New("tag revision must be positive")
 	}
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2929,7 +2930,7 @@ func streamUpload(
 		var err error
 		eof := false
 		if mimeType == "" {
-			var head [512]byte
+			head := make([]byte, ingest.MIMESniffBytes(name))
 			var n int
 			for n < len(head) {
 				readN, readErr := content.Read(head[n:])
@@ -3524,9 +3525,18 @@ type BackupRestoreOptions struct {
 	StoreMap    string
 }
 
+// RestoreRequestError warns that losing the response doesn't undo a restore.
+func RestoreRequestError(err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("the daemon may have completed the restore; check the target before retrying: %w", err)
+	}
+	return err
+}
+
 // BackupRestoreStream restores and proves a snapshot while delivering
 // structured progress. Success requires a terminal report event, not merely
-// successful HTTP headers.
+// successful HTTP headers. Cancellation stops the client from waiting but
+// doesn't roll back a database the daemon has already installed.
 func (c *Connection) BackupRestoreStream(
 	ctx context.Context,
 	opts BackupRestoreOptions,
@@ -3535,7 +3545,7 @@ func (c *Connection) BackupRestoreStream(
 	var apiResponseHTTP *http.Response
 	_, err := c.apiWithResponse(&apiResponseHTTP).StreamBackupSnapshotRestore(runtime.WithStreamingResponse(ctx), &apiclient.StreamBackupSnapshotRestoreRequestOptions{Body: new(backupRestoreRequest(opts))})
 	if err != nil {
-		return api.BackupRestoreReport{}, err
+		return api.BackupRestoreReport{}, RestoreRequestError(err)
 	}
 	resp := apiResponseHTTP
 	defer func() { _ = resp.Body.Close() }()
@@ -3544,7 +3554,7 @@ func (c *Connection) BackupRestoreStream(
 	var result *api.BackupRestoreReport
 	for {
 		if err := ctx.Err(); err != nil {
-			return api.BackupRestoreReport{}, err
+			return api.BackupRestoreReport{}, RestoreRequestError(err)
 		}
 		var event api.BackupRestoreEvent
 		if err := json.UnmarshalDecode(decoder, &event); err != nil {
@@ -3555,7 +3565,7 @@ func (c *Connection) BackupRestoreStream(
 				}
 				return *result, nil
 			}
-			return api.BackupRestoreReport{}, fmt.Errorf("decoding backup restore progress: %w", err)
+			return api.BackupRestoreReport{}, RestoreRequestError(fmt.Errorf("decoding backup restore progress: %w", err))
 		}
 		if result != nil {
 			return api.BackupRestoreReport{}, errors.New(

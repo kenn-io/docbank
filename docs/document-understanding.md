@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-10
+last_edited: 2026-12-23
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -139,12 +139,12 @@ ordinary decoded streams, page counts, text, and result bytes remain bounded.
 You can set page limits from 1 through 100,000. Parser, limit, and cancellation
 errors fail the build, while omissions describe absent or unreadable text.
 Daemon processing authorizations expire after ten minutes, so a PDF can exceed
-its processing time budget within the configured page limit. For each page, the
-provider opens a seekable view of the verified source in a fresh runtime with a
-512 MiB WASM memory cap, a 60-second execution deadline, and the existing
-process RSS watchdog. Waiting for the shared engine uses the job context and
-authorization expiry, and each completed page releases the engine so a waiting
-redaction job can acquire it.
+its processing time budget within the configured page limit. Consecutive pages
+reuse one engine and open document, with a 512 MiB WASM memory cap, a 60-second
+execution deadline per page, and the existing process RSS watchdog. Waiting for
+the shared engine uses the job context and authorization expiry. The provider
+releases the engine after about a second, or after the page in progress if that
+takes longer, so a waiting redaction job can acquire it.
 
 ## Extract EPUB locally
 
@@ -159,9 +159,10 @@ binds both limits to its policy identity.
 
 To use the provider with an embedded vault, pass it through
 `ProcessingProfileConfig.RenditionProvider` along with its processing profile.
-In the daemon, select it with the `docbank-epub-rendition/v1` adapter and set
-`max_document_bytes` and `max_units` to match the limits you used to construct
-the descriptor. Use the public planning and consent flow before processing.
+In the daemon, select it with the `docbank-epub-rendition/v1` adapter; to set
+the limits and find the descriptor fingerprint, see
+[configuration](usage/configuration.md#local-epub-rendition). Use the public
+planning and consent flow before processing.
 Filename disclosure follows the profile's `disclose_filename` setting, and
 extraction works with the filename disclosed or withheld.
 
@@ -213,9 +214,10 @@ and [renditions](https://github.com/kenn-io/docbank/blob/main/document/rendition
 
 If you only need text normalization for ordered source units such as pages, use
 `document.NormalizeDocument`. It turns those units into consistent text and
-returns heading paths, chunks, checksums, and source spans that locate each
-result in the original input. The same input and policy always produce the same
-result.
+returns heading paths, chunks, checksums, and spans. Each chunk's span names a
+unit (`UnitIndex`) and a character range in that unit's normalized `Text`, not
+in your input. `CharStart` and `CharEnd` count Unicode characters, and `CharEnd`
+is exclusive. The same input and policy always produce the same result.
 
 ```go
 policy, err := document.NewNormalizePolicy(2_000_000)

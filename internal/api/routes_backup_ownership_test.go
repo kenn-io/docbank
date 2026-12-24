@@ -53,9 +53,7 @@ func TestBackupRepositoryClaimMovesCaptureBetweenInstallations(t *testing.T) {
 	require.Contains(t, body, `"code":"backup_repository_claim_required"`)
 
 	response, body = do(t, server, http.MethodPost, "/api/v1/backup/claim", nil, map[string]any{})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var preview backupapp.RepositoryClaim
-	require.NoError(t, json.Unmarshal([]byte(body), &preview))
+	preview := decodeReply[backupapp.RepositoryClaim](t, http.StatusOK, response, body)
 	require.False(t, preview.Owned)
 	require.True(t, preview.Takeover)
 	require.Equal(t, 1, preview.SnapshotCount)

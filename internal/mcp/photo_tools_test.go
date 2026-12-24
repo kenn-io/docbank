@@ -1,7 +1,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -14,39 +13,18 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 )
 
-func TestPhotoMCPWorkflowAndWriteOptIn(t *testing.T) {
-	readOnly := catalogMap(toolCatalog(ServerOptions{}))
-	assert.Contains(t, readOnly, "get_photo_asset")
-	for _, name := range []string{
-		"create_photo_asset", "attach_photo_file", "detach_photo_file",
-		"exclude_photo_asset", "promote_photo_asset",
-	} {
-		assert.NotContains(t, readOnly, name)
-	}
-
-	withWrites := catalogMap(toolCatalog(ServerOptions{AllowPhotoEdits: true}))
-	for _, name := range []string{
-		"create_photo_asset", "attach_photo_file", "detach_photo_file",
-		"exclude_photo_asset", "promote_photo_asset",
-	} {
-		tool := withWrites[name]
-		require.NotNil(t, tool)
-		require.NotNil(t, tool.Annotations)
-		assert.False(t, tool.Annotations.ReadOnlyHint)
-		assertSchemaContract(t, tool.InputSchema)
-		assertSchemaContract(t, tool.OutputSchema)
-	}
+func TestPhotoMCPExposesNoDisplayOrSettingsWrites(t *testing.T) {
+	options := ServerOptions{AllowPhotoEdits: true}
+	withWrites := catalogMap(toolCatalog(options))
 	assert.NotContains(t, withWrites, "set_photo_display")
 	assert.NotContains(t, withWrites, "set_photo_settings")
 
-	server := newServerWithOptions(testImplementation(), ServerOptions{AllowPhotoEdits: true})
+	server := newServerWithOptions(testImplementation(), options)
 	discovery := decodeResult(t, exchangeRaw(t, server, requestFor("server/discover", nil)))
-	assert.Equal(t, catalogInstructions(ServerOptions{AllowPhotoEdits: true}),
-		discovery["instructions"])
+	assert.Equal(t, catalogInstructions(options), discovery["instructions"])
 }
 
 func TestGetPhotoFacesMCPPaginatesFacesAndAssertions(t *testing.T) {
@@ -76,9 +54,7 @@ func TestGetPhotoFacesMCPPaginatesFacesAndAssertions(t *testing.T) {
 		writeDaemonJSON(t, response, page)
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 
 	first, err := invokeReadTool(t.Context(), lease, "get_photo_faces", map[string]any{"content_version_id": versionID, "limit": 2})
 	require.NoError(t, err)
@@ -142,9 +118,7 @@ func TestGetPhotoFacesMCPFitsRejectionEnvelope(t *testing.T) {
 	}
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeDaemonJSON(t, w, page) }))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	// Each face carries about 20 KiB of rejected IDs, so a 160 KiB response
 	// limit forces the six faces across several pages.
 	const maxResponseBytes = 160 << 10
@@ -198,9 +172,7 @@ func photoMCPAuthoredServer(t *testing.T, textUnit string, fileCount int) (api.P
 		assert.NoError(t, json.MarshalWrite(w, response))
 	}))
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "synthetic-key")
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowPhotoEdits: true}, lease)
 	return asset, server, lease, writes
 }
@@ -286,9 +258,7 @@ func TestPhotoWriteNoReplay(t *testing.T) {
 		}
 	}))
 	t.Cleanup(disconnected.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(disconnected.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(disconnected.URL, "synthetic-key")
 	catalog := catalogMap(toolCatalog(ServerOptions{AllowPhotoEdits: true}))
 	validator := mustResolveSchema(catalog["create_photo_asset"].OutputSchema)
 
@@ -336,9 +306,7 @@ func TestPhotoWriteTreatsMalformedSuccessAsUnknown(t *testing.T) {
 				assert.NoError(t, json.MarshalWrite(w, asset))
 			}))
 			t.Cleanup(server.Close)
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return daemonconn.New(server.URL, "synthetic-key"), nil
-			}, func(*daemonconn.Connection) error { return nil })
+			lease := leaseTo(server.URL, "synthetic-key")
 			catalog := catalogMap(toolCatalog(ServerOptions{AllowPhotoEdits: true}))
 			validator := mustResolveSchema(catalog["create_photo_asset"].OutputSchema)
 
@@ -366,9 +334,7 @@ func TestPhotoWriteTreatsOutputSchemaFailureAsUnknown(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, asset))
 	}))
 	t.Cleanup(server.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(server.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(server.URL, "synthetic-key")
 	catalog := catalogMap(toolCatalog(ServerOptions{AllowPhotoEdits: true}))
 	validator := mustResolveSchema(catalog["exclude_photo_asset"].OutputSchema)
 
@@ -400,9 +366,7 @@ func TestPhotoMCPCreateUsesDaemonRouteAndReturnsTimestamps(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(server.URL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(server.URL, "synthetic-key")
 	catalog := catalogMap(toolCatalog(ServerOptions{AllowPhotoEdits: true}))
 	validator := mustResolveSchema(catalog["create_photo_asset"].OutputSchema)
 

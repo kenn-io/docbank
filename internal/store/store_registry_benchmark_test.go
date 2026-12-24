@@ -22,9 +22,8 @@ func BenchmarkBlobStoreInventory(b *testing.B) {
 			for i := range files {
 				name := fmt.Sprintf("file-%06d.bin", i)
 				hash := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
-				_, err := s.CreateFile(b.Context(), s.RootID(), name, hash, 128,
+				mustFile(b, s, s.RootID(), name, hash, 128,
 					"application/octet-stream")
-				require.NoError(b, err)
 			}
 			registered := 1
 			for _, stores := range []int{1, 2, 20} {
@@ -34,12 +33,11 @@ func BenchmarkBlobStoreInventory(b *testing.B) {
 					require.NoError(b, err)
 					require.NoError(b, s.RegisterBlobStore(b.Context(), secondary))
 					if registered == 1 {
-						_, err = s.db.ExecContext(b.Context(), `
+						mustExec(b, s.db, `
 						INSERT INTO blob_locations
 						SELECT blob_hash, ?, generation, kind, encoding, stored_size, pack_eligible
 						FROM blob_locations WHERE store_id=? LIMIT ?`,
 							secondary.ID, s.primaryStoreID, files/2)
-						require.NoError(b, err)
 					}
 					registered++
 				}

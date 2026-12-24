@@ -13,8 +13,7 @@ import (
 func TestTextRejectsTamperedOrStructurallyInvalidPlans(t *testing.T) {
 	m := redactiontest.Map("ABC")
 	decision := decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 2}})
-	base, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{decision}, testRecipe())
-	require.NoError(t, err)
+	base := mustResolve(t, m, "redact_selected", []redaction.Decision{decision}, testRecipe())
 
 	tests := map[string]func(*redaction.Resolved){
 		"unbound mutation": func(plan *redaction.Resolved) { plan.Runs[0].Text = "Z" },
@@ -70,19 +69,16 @@ func TestTextRejectsTamperedOrStructurallyInvalidPlans(t *testing.T) {
 
 func TestTextEmitsLeadingMiddleAndTrailingBlankPages(t *testing.T) {
 	m := pagedMap(t, "A", []int{0, 0, 1, 1, 1})
-	plan, err := redaction.Resolve(m, "redact_selected", nil, testRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", nil, testRecipe())
 	require.Equal(t, 4, plan.PageCount)
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "\fA\f\f\f", string(text))
 }
 
 func TestTextAcceptsCanonicalMaskUnionThatCoversUnorderedPage(t *testing.T) {
 	m := redactiontest.Map("A")
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	plan, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{whole}, testRecipe())
-	require.NoError(t, err)
+	plan := mustResolve(t, m, "redact_selected", []redaction.Decision{whole}, testRecipe())
 	page := plan.Pages[0]
 	halfX, halfY := page.Width/2, page.Height/2
 	require.Positive(t, halfX)
@@ -97,16 +93,14 @@ func TestTextAcceptsCanonicalMaskUnionThatCoversUnorderedPage(t *testing.T) {
 	plan.Gaps = []redaction.Gap{{Box: plan.Runs[0].Boxes[0], Anchor: page.Span.Start, Unordered: true}}
 	rehash(t, &plan)
 
-	text, err := redaction.Text(plan)
-	require.NoError(t, err)
+	text := mustText(t, plan)
 	require.Equal(t, "[REDACTED]\f", string(text))
 }
 
 func TestTextRejectsRehashedRemovedAndMarkerContradictions(t *testing.T) {
 	m := redactiontest.Map("ABC")
 	redact := decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 1, End: 2}})
-	base, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{redact}, testRecipe())
-	require.NoError(t, err)
+	base := mustResolve(t, m, "redact_selected", []redaction.Decision{redact}, testRecipe())
 	require.Equal(t, []string{"text", "redaction", "text"}, []string{base.Runs[0].Kind, base.Runs[1].Kind, base.Runs[2].Kind})
 
 	for name, mutate := range map[string]func(*redaction.Resolved){
@@ -132,13 +126,12 @@ func TestTextRejectsRehashedRemovedAndMarkerContradictions(t *testing.T) {
 
 	wide := redactiontest.Map("ABCD")
 	wideRedact := decision(2, "redact", redaction.Selector{Kind: "text", MapSHA256: wide.SHA256, Span: &redaction.Span{Start: 1, End: 3}})
-	split, err := redaction.Resolve(wide, "redact_selected", []redaction.Decision{wideRedact}, testRecipe())
-	require.NoError(t, err)
+	split := mustResolve(t, wide, "redact_selected", []redaction.Decision{wideRedact}, testRecipe())
 	require.Len(t, split.Runs, 3)
 	split.Removed = []redaction.Span{{Start: 1, End: 2}, {Start: 2, End: 3}}
 	split.Runs = slices.Insert(split.Runs, 2, split.Runs[1])
 	rehash(t, &split)
-	_, err = redaction.Text(split)
+	_, err := redaction.Text(split)
 	require.Error(t, err, "one maximal removed page interval cannot be represented by split markers")
 }
 
@@ -147,8 +140,7 @@ func TestTextRejectsRehashedNoncanonicalResolvedCollections(t *testing.T) {
 	left := decision(1, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 0, End: 1}})
 	right := decision(2, "redact", redaction.Selector{Kind: "text", MapSHA256: m.SHA256, Span: &redaction.Span{Start: 2, End: 3}})
 	left.Label, right.Label = "LEFT", "RIGHT"
-	base, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{left, right}, testRecipe())
-	require.NoError(t, err)
+	base := mustResolve(t, m, "redact_selected", []redaction.Decision{left, right}, testRecipe())
 	require.Len(t, base.RedactBoxes, 2)
 	require.Len(t, base.Regions, 2)
 
@@ -175,21 +167,34 @@ func TestTextRejectsRehashedNoncanonicalResolvedCollections(t *testing.T) {
 		})
 	}
 
-	adjacent, err := redaction.Resolve(redactiontest.Map("ABCD"), "redact_selected", []redaction.Decision{
+	adjacent := mustResolve(t, redactiontest.Map("ABCD"), "redact_selected", []redaction.Decision{
 		decision(3, "redact", redaction.Selector{Kind: "text", MapSHA256: redactiontest.Map("ABCD").SHA256, Span: &redaction.Span{Start: 1, End: 3}}),
 	}, testRecipe())
-	require.NoError(t, err)
 	adjacent.Removed = []redaction.Span{{Start: 1, End: 2}, {Start: 2, End: 3}}
 	rehash(t, &adjacent)
-	_, err = redaction.Text(adjacent)
+	_, err := redaction.Text(adjacent)
 	require.Error(t, err, "adjacent removed spans are not the maximal canonical union")
+}
+
+func TestTextRejectsRehashedWordSplitInsideRetainedRun(t *testing.T) {
+	base := mustResolve(t, redactiontest.Map("1500 EUR"), "redact_selected", nil, testRecipe())
+	require.Equal(t, []string{"1500 ", "EUR"}, []string{base.Runs[0].Text, base.Runs[1].Text})
+
+	plan := clonePlan(base)
+	head, tail := plan.Runs[0], plan.Runs[0]
+	head.Text, head.SourceSpan = "15", &redaction.Span{Start: 0, End: 2}
+	tail.Text, tail.SourceSpan, tail.Anchor = "00 ", &redaction.Span{Start: 2, End: 5}, 2
+	plan.Runs = slices.Replace(plan.Runs, 0, 1, head, tail)
+	rehash(t, &plan)
+
+	_, err := redaction.Text(plan)
+	require.Error(t, err)
 }
 
 func TestTextReturnsTypedLimitsForPageRunsAndRegions(t *testing.T) {
 	m := redactiontest.Map("A")
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})
-	base, err := redaction.Resolve(m, "redact_selected", []redaction.Decision{whole}, testRecipe())
-	require.NoError(t, err)
+	base := mustResolve(t, m, "redact_selected", []redaction.Decision{whole}, testRecipe())
 
 	t.Run("page runs", func(t *testing.T) {
 		plan := clonePlan(base)

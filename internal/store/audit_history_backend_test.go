@@ -24,8 +24,7 @@ func checkAuditHistoryPostgres(t *testing.T) {
 	tx, err := reader.db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off`)
-	require.NoError(t, err)
+	mustExec(t, tx, `SET LOCAL enable_seqscan=off; SET LOCAL enable_bitmapscan=off`)
 	for _, tc := range []struct {
 		query, index string
 		args         []any
@@ -132,10 +131,8 @@ func checkAuditHistorySnapshotPostgres(t *testing.T) {
 			config.Tracer = &afterFirstSelect{run: func() {
 				// Restore the queried path after two real renames, so each
 				// entry point can read both the old and the new history.
-				moved, _, err := source.Move(t.Context(), child.ID, *child.ParentID, "temporary", child.Revision)
-				require.NoError(t, err)
-				_, _, err = source.Move(t.Context(), child.ID, *child.ParentID, child.Name, moved.Revision)
-				require.NoError(t, err)
+				moved := mustMove(t, source, child.ID, *child.ParentID, "temporary", child.Revision)
+				mustMove(t, source, child.ID, *child.ParentID, child.Name, moved.Revision)
 				publish()
 			}}
 			db := stdlib.OpenDB(*config)
@@ -165,18 +162,14 @@ func newAuditHistoryPostgresFixture(t *testing.T) (*Store, *Store, func(), strin
 	require.NoError(t, reader.db.QueryRowContext(t.Context(), `SELECT vault_uid FROM vault_metadata`).Scan(&source.vaultID))
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
 	require.NoError(t, err)
-	directory, err := source.Mkdir(t.Context(), source.RootID(), "Documents")
-	require.NoError(t, err)
-	outside, err := source.Mkdir(t.Context(), source.RootID(), "Outside")
-	require.NoError(t, err)
+	directory := mustDir(t, source, source.RootID(), "Documents")
+	outside := mustDir(t, source, source.RootID(), "Outside")
 	plan, err := source.PreviewInitialAudit(t.Context(), directory.ID, "cli", nil)
 	require.NoError(t, err)
 	status, err := source.EnableInitialAudit(t.Context(), plan)
 	require.NoError(t, err)
-	child, err := source.Mkdir(t.Context(), directory.ID, "original")
-	require.NoError(t, err)
-	child, _, err = source.Move(t.Context(), child.ID, directory.ID, "renamed", child.Revision)
-	require.NoError(t, err)
+	child := mustDir(t, source, directory.ID, "original")
+	child = mustMove(t, source, child.ID, directory.ID, "renamed", child.Revision)
 	return source, reader, func() { copyAuditHistoryFixture(t, source, setup) }, status.Scopes[0].ID, child, outside
 }
 

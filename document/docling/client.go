@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	providerID = "docling.serve-v1"
+	providerID = document.DoclingProviderID
 	provider   = providerutil.Provider("Docling")
 
 	convertPath = "/v1/convert/file/async"

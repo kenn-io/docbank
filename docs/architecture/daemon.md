@@ -47,7 +47,9 @@ no longer applies to standalone operation.
    - **Schema upgrade:** mounts a lightweight startup handler serving
      `/api/ping`, `/api/daemon/challenge`, `/health`, `/api/daemon/shutdown`,
      and `/api/v1/jobs` (returning HTTP 503 with `Retry-After` on vault data
-     routes), starts `maintenance:schema-upgrade`, and publishes the runtime
+     routes, and an "Upgrading your vault" page at web application addresses;
+     the page opens the app when Docbank is ready, or says how to try again if
+     it can't reach Docbank), starts `maintenance:schema-upgrade`, and publishes the runtime
      record immediately so readiness and job checks answer while the cutover
      runs. Once the cutover and store initialization succeed, the daemon swaps
      in the full API handler atomically and starts deferred maintenance.

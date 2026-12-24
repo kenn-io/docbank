@@ -37,11 +37,11 @@ func newTemplateDatabase(t *testing.T) (*sql.DB, string, *pgx.ConnConfig) {
 
 // openPostgresStore opens a Store in the "documents" schema through the
 // runtime login settings from newTemplateDatabase.
-func openPostgresStore(t *testing.T, owner string, login *pgx.ConnConfig) *Store {
-	t.Helper()
-	s, err := OpenPostgres(t.Context(), login, pgschema.Config{Schema: "documents", SchemaOwner: owner}, t.TempDir())
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+func openPostgresStore(tb testing.TB, owner string, login *pgx.ConnConfig) *Store {
+	tb.Helper()
+	s, err := OpenPostgres(tb.Context(), login, pgschema.Config{Schema: "documents", SchemaOwner: owner}, tb.TempDir())
+	require.NoError(tb, err)
+	tb.Cleanup(func() { require.NoError(tb, s.Close()) })
 	return s
 }
 
@@ -158,15 +158,12 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	fileID, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", nodeKindFile, new(versionID), recordedAt)
 	require.NoError(t, err)
 	require.NotEqual(t, dirID, fileID)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO content_versions
+	mustExec(t, tx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
+	mustExec(t, tx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
+	mustExec(t, tx, `INSERT INTO content_versions
 		(version_id, node_id, blob_hash, size, mime_type, recorded_at, node_revision, introduced_operation_id, transition_kind)
 		VALUES ($1, $2, $3, 17, 'application/pdf', $4, 1, $5, 'content_create')`,
 		versionID, fileID, hash, recordedAt, operationID)
-	require.NoError(t, err)
 	inside, err := nodeByIDTx(t.Context(), tx, fileID)
 	require.NoError(t, err)
 	require.Equal(t, fileID, inside.ID)
@@ -176,8 +173,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.Equal(t, Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: nodeKindDir,
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, dir)
-	file, err := s.NodeByID(ctx, fileID)
-	require.NoError(t, err)
+	file := mustNode(t, s, fileID)
 	require.Equal(t, Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: nodeKindFile,
 		CurrentVersionID: versionID, BlobHash: hash, MD5: md5, Size: 17, MimeType: "application/pdf",
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, file)
@@ -198,8 +194,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		trashID, err := s.insertNodeTx(ctx, tx, dirID, "discarded-folder", nodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		_, err = tx.ExecContext(ctx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
-		require.NoError(t, err)
+		mustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
 		require.NoError(t, tx.Commit())
 
 		first, err := s.DirectoryChildrenPage(ctx, dirID, 1, 0)
@@ -301,8 +296,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		_, err = s.ChildByName(ctx, dirID, "report.pdf")
 		require.ErrorIs(t, err, ErrNotFound)
-		trashed, err := s.NodeByID(ctx, fileID)
-		require.NoError(t, err)
+		trashed := mustNode(t, s, fileID)
 		require.Equal(t, new(recordedAt), trashed.TrashedAt)
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)

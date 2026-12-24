@@ -14,26 +14,18 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
+
 	"go.kenn.io/docbank/internal/home"
-	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
 
 func TestLocalTextSetupPreservesAudioCeiling(t *testing.T) {
-	homeDir := t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
+	isolateUserHome(t)
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", daemonASRProviderKey)
 	provider := newDaemonDoclingServer(t)
 	local := httptest.NewServer(localTextDiscoveryHandler(embedlocal.TextModel))
 	t.Cleanup(local.Close)
-	dir, err := embedlocal.DefaultDir()
-	require.NoError(t, err)
-	endpoint, err := kitdaemon.ParseEndpoint(local.URL, kitdaemon.ParseEndpointOptions{TCPPolicy: kitdaemon.RequireLoopback})
-	require.NoError(t, err)
-	_, err = (kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}).Write(kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, endpoint))
-	require.NoError(t, err)
+	registerLocalRuntime(t, local.URL)
 	cfg, _ := doclingASRProcessingConfig(t, provider.URL())
 	embeddings := localTextSourceConfig(t, local.URL, "source-revision", "prefix-free", "DOCBANK_TEST_AUDIO_EMBED_KEY")
 	cfg.EmbeddingProfiles = embeddings.EmbeddingProfiles
@@ -59,14 +51,12 @@ func TestLocalTextSetupPreservesAudioCeiling(t *testing.T) {
 	stop := startServe(t)
 	defer stop()
 	waitForDaemon(t, layout.Root)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonClient(t)
 	defer func() { require.NoError(t, connection.Close()) }()
 	content := mediatest.WAV()
 	_, err = connection.Upload(t.Context(), 1, "recording.wav", "audio/wav", fmt.Sprintf("%x", sha256.Sum256(content)), int64(len(content)), bytes.NewReader(content))
 	require.NoError(t, err)
-	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/recording.wav"}})
-	require.NoError(t, err)
+	node := resolveNode(t, connection, "/recording.wav")
 	ordinary, err := connection.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: api.ProcessingSelector{Profile: "asr", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}}})
 	require.NoError(t, err)
 	require.Equal(t, "source_bytes_exceeded", ordinary.RenditionIneligibleReason)

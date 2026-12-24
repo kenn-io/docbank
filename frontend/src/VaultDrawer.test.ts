@@ -12,24 +12,20 @@ function mockSystemRequests() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url.includes("/storage"))
-      return new Response(
-        JSON.stringify({
-          loose_blobs: 0,
-          loose_bytes: 0,
-          packs: 0,
-          pack_stored_bytes: 0,
-          packed_blobs: 0,
-          packed_raw_bytes: 0,
-          packed_stored_bytes: 0,
-          dead_packed_bytes: 0,
-          stores: [],
-        }),
-      );
+      return Response.json({
+        loose_blobs: 0,
+        loose_bytes: 0,
+        packs: 0,
+        pack_stored_bytes: 0,
+        packed_blobs: 0,
+        packed_raw_bytes: 0,
+        packed_stored_bytes: 0,
+        dead_packed_bytes: 0,
+        stores: [],
+      });
     if (url.includes("/backup/"))
-      return new Response(
-        JSON.stringify({ repository: { id: "demo", path: "/demo/backups" }, items: [] }),
-      );
-    if (url.includes("/jobs")) return new Response(JSON.stringify({ items: [], lanes: [] }));
+      return Response.json({ repository: { id: "demo", path: "/demo/backups" }, items: [] });
+    if (url.includes("/jobs")) return Response.json({ items: [], lanes: [] });
     throw new Error(`Unexpected request ${url}`);
   });
 }

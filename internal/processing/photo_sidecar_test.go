@@ -22,6 +22,14 @@ func readPhotoSidecarValues(ctx context.Context, data []byte) (store.PhotoAuthor
 	return packet.extracted, err
 }
 
+func TestPhotoSidecarBlankKeyword(t *testing.T) {
+	t.Parallel()
+	data := photoSidecarHeader + `><dc:subject><rdf:Bag><rdf:li>   </rdf:li><rdf:li> TAX </rdf:li></rdf:Bag></dc:subject>` + photoSidecarFooter
+	packet, err := readPhotoSidecar(t.Context(), []byte(data), photoSidecarEditing)
+	require.NoError(t, errors.Join(err, packet.refusal))
+	require.Equal(t, []string{" TAX "}, packet.Keywords)
+}
+
 func TestReadPhotoSidecar(t *testing.T) {
 	t.Parallel()
 	for _, c := range photoSidecarExtractionCases() {
@@ -126,20 +134,17 @@ func photoSidecarFixture(t *testing.T, packet []byte) (*store.Store, *blob.Store
 	e := newXMPStore(t)
 	catalog, blobs := e.catalog, e.blobs
 	create := func(name string, data []byte, mime string) store.Node {
-		receipt, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(data))
-		require.NoError(t, err)
+		receipt := mustWriteBlob(t, blobs, bytes.NewReader(data))
 		encoding, err := receipt.EncodingName()
 		require.NoError(t, err)
-		node, err := catalog.CreateFile(ctx, catalog.RootID(), name, receipt.Hash, receipt.Size, mime, store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
-		require.NoError(t, err)
+		node := mustFile(t, catalog, catalog.RootID(), name, receipt.Hash, receipt.Size, mime, store.BlobPhysical{Encoding: encoding, StoredBytes: receipt.StoredSize, PackEligible: receipt.PackEligible, Created: receipt.Created})
 		return node
 	}
 	photo := create("photo.jpg", []byte("synthetic photo"), "image/jpeg")
 	sidecar := create("photo.xmp", packet, "application/rdf+xml")
-	asset, err := catalog.PhotoAssetForNode(ctx, photo.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, catalog, photo.ID)
 	targetID := asset.Files[0].ID
-	_, err = catalog.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, store.PhotoRoleSidecar, &targetID)
+	_, err := catalog.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, store.PhotoRoleSidecar, &targetID)
 	require.NoError(t, err)
 	return catalog, blobs, sidecar
 }

@@ -40,7 +40,9 @@ const (
 //
 // Outcomes that are not HTTP statuses follow the same rules everywhere:
 //
-//   - A submission that fails with 408, any 5xx, a transport error, or an
+//   - An upload or synchronous result request that tried to connect but never
+//     got a connection is capacity unless the operation itself ended.
+//   - A submission that fails with 408, any 5xx, another transport error, or an
 //     unusable 2xx body is wrapped as ambiguous_submission (see
 //     Provider.StatusError and Executor.Do): the provider may have accepted
 //     the job before failing. A 4xx refusal is never ambiguous. A synchronous

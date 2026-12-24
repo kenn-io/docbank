@@ -10,7 +10,12 @@
   } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { canonicalQuery, parseQuery, type Query } from "./query.js";
-  import { previewQuery, querySelection, type QueryPreview } from "./queryPreview.js";
+  import {
+    previewQuery,
+    queryErrorCodes,
+    querySelection,
+    type QueryPreview,
+  } from "./queryPreview.js";
   import type { ProcessingProfileSummary } from "./generated/docbank.js";
   import type { SnapshotOptions } from "./snapshots.js";
 
@@ -81,13 +86,6 @@
     ...[...new Set([...profiles.map((item) => item.name), ...(profile ? [profile] : [])])]
       .sort()
       .map((name) => ({ value: name, label: name })),
-  ]);
-  // Server validation codes whose 400/422 body may carry an expression byte span.
-  const positionedErrorCodes = new Set([
-    "invalid_query",
-    "invalid_date",
-    "invalid_timezone",
-    "date_not_in_zone",
   ]);
   const directionOptions: SelectDropdownOption[] = [
     { value: "asc", label: "Ascending" },
@@ -174,7 +172,7 @@
             return;
           }
           failure = cause instanceof Error ? cause.message : String(cause);
-          if (cause instanceof APIError && positionedErrorCodes.has(cause.code))
+          if (cause instanceof APIError && queryErrorCodes.has(cause.code))
             position = cause.position;
         })
         .finally(() => {
@@ -287,6 +285,10 @@
               <code>name:manual OR collection:archive</code>
               <p>
                 PDF evidence: <code>pdf_embedded_file_count_min:1 OR pdf_has_javascript:true</code>.
+              </p>
+              <p>
+                Documents: <code>id:12 OR id:13</code>. Each <code>id:</code> takes one node ID or the
+                current version’s lowercase UUIDv4.
               </p>
               <p>References: <code>tag:</code>, <code>collection:</code>, <code>saved:</code>.</p>
               <p>

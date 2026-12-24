@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
+
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -23,10 +23,7 @@ import (
 func TestPhotoRoutesEnforceIfMatch(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	hash, size, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("jpeg"))
-	require.NoError(t, err)
-	node, err := fixture.CreateFile(t.Context(), fixture.RootID(), "photo.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, fixture, fixture.RootID(), "photo.jpg", "jpeg", "image/jpeg")
 	asset, err := fixture.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 
@@ -55,10 +52,7 @@ func TestPhotoRoutesEnforceIfMatch(t *testing.T) {
 func TestPhotoTrashRouteRevision(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	hash, size, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic jpeg"))
-	require.NoError(t, err)
-	node, err := fixture.CreateFile(t.Context(), fixture.RootID(), "photo.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, fixture, fixture.RootID(), "photo.jpg", "synthetic jpeg", "image/jpeg")
 	asset, err := fixture.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	path := "/api/v1/photos/assets/" + asset.ID + "/trash"
@@ -73,10 +67,7 @@ func TestPhotoTrashRouteRevision(t *testing.T) {
 func TestPhotoRoutesCreatePromoteAndConcurrentRevisionWinner(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	hash, size, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("raw"))
-	require.NoError(t, err)
-	node, err := fixture.CreateFile(t.Context(), fixture.RootID(), "capture.bin", hash, size, "application/octet-stream")
-	require.NoError(t, err)
+	node := createStoredFile(t, fixture, fixture.RootID(), "capture.bin", "raw", "application/octet-stream")
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets", nil,
 		map[string]any{"node_id": node.ID, "role": "raw"})
@@ -111,10 +102,7 @@ func TestPhotoRoutesCreatePromoteAndConcurrentRevisionWinner(t *testing.T) {
 	assert.NotEmpty(t, promotedAsset.UpdatedAt)
 	assert.Nil(t, promotedAsset.ExcludedAt)
 
-	secondHash, secondSize, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("second raw"))
-	require.NoError(t, err)
-	secondNode, err := fixture.CreateFile(t.Context(), fixture.RootID(), "second.bin", secondHash, secondSize, "application/octet-stream")
-	require.NoError(t, err)
+	secondNode := createStoredFile(t, fixture, fixture.RootID(), "second.bin", "second raw", "application/octet-stream")
 	secondResp, secondBody := do(t, ts, http.MethodPost, "/api/v1/photos/nodes/"+strconv.FormatInt(secondNode.ID, 10)+"/promote", nil,
 		map[string]any{"role": "raw"})
 	assert.Equal(t, http.StatusOK, secondResp.StatusCode, secondBody)
@@ -149,10 +137,7 @@ func TestPhotoRoutesCreatePromoteAndConcurrentRevisionWinner(t *testing.T) {
 func TestPhotoRoutesAndClientTraversal(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	hash, size, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("jpeg"))
-	require.NoError(t, err)
-	node, err := fixture.CreateFile(t.Context(), fixture.RootID(), "photo.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, fixture, fixture.RootID(), "photo.jpg", "jpeg", "image/jpeg")
 	asset, err := fixture.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	client := daemonconn.New(ts.URL, testAPIKey)
@@ -170,14 +155,8 @@ func TestPhotoRoutesAndClientTraversal(t *testing.T) {
 func TestTrashEmptyReportsPhotoHeldRoots(t *testing.T) {
 	t.Parallel()
 	ts, fixture := newTestServer(t, nil)
-	rawHash, rawSize, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic raw"))
-	require.NoError(t, err)
-	raw, err := fixture.CreateFile(t.Context(), fixture.RootID(), "capture.raw", rawHash, rawSize, "application/octet-stream")
-	require.NoError(t, err)
-	jpegHash, jpegSize, err := fixture.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic jpeg"))
-	require.NoError(t, err)
-	jpeg, err := fixture.CreateFile(t.Context(), fixture.RootID(), "capture.jpg", jpegHash, jpegSize, "image/jpeg")
-	require.NoError(t, err)
+	raw := createStoredFile(t, fixture, fixture.RootID(), "capture.raw", "synthetic raw", "application/octet-stream")
+	jpeg := createStoredFile(t, fixture, fixture.RootID(), "capture.jpg", "synthetic jpeg", "image/jpeg")
 	auto, err := fixture.PhotoAssetForNode(t.Context(), jpeg.ID)
 	require.NoError(t, err)
 	_, err = fixture.DetachPhotoFile(t.Context(), auto.ID, auto.Revision, auto.Files[0].ID, store.PhotoDetachOptions{})
@@ -189,10 +168,7 @@ func TestTrashEmptyReportsPhotoHeldRoots(t *testing.T) {
 	_, _, err = fixture.Trash(t.Context(), raw.ID, store.UnconditionalRev)
 	require.NoError(t, err)
 
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]any{"run": true})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var report api.TrashEmptyReport
-	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	report := doJSON[api.TrashEmptyReport](t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]any{"run": true}, http.StatusOK)
 	assert.Equal(t, api.TrashEmptyReport{HeldRoots: 1, Run: true}, report)
 }
 

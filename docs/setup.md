@@ -24,7 +24,7 @@ from source, you also need:
 - On Linux, the SQLite development header `sqlite3.h`, such as Debian's and
   Ubuntu's `libsqlite3-dev` package. The sqlite-vec extension compiles against
   it. macOS and Windows builds need no extra package.
-- Node.js 24 or newer and npm, because source builds compile the embedded web
+- Node.js 24.22.1 or newer and npm, because source builds compile the embedded web
   application before building the Go binary
 
 ## Install a release

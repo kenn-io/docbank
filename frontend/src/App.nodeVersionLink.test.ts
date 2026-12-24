@@ -25,16 +25,6 @@ const detailsName = (version: ContentVersion, kind: "Created" | "Replaced") =>
 const link = (id = oldID) => `#node=42&version=${id}`;
 const credentials = "web_session=synthetic&web_upload_secret=proof&";
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-});
 afterEach(() => {
   cleanup();
   history.replaceState(null, "", "/");

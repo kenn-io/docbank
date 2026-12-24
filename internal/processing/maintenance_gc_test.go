@@ -46,12 +46,10 @@ func TestPurgeDerivativesRetiresPackedDerivativeBytes(t *testing.T) {
 	// Mutation caught: catalog GC alone marks a packed derivative dead while its
 	// sensitive bytes remain recoverable from a dense live immutable pack file.
 	root := t.TempDir()
-	metadata, err := store.Open(t.Context(), filepath.Join(root, "metadata.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	blobRoot := filepath.Join(root, "blobs")
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	var originals []blob.WriteReceipt
 	for index, payload := range []string{
@@ -70,9 +68,7 @@ func TestPurgeDerivativesRetiresPackedDerivativeBytes(t *testing.T) {
 		require.NoError(t, createErr)
 		originals = append(originals, receipt)
 	}
-	written, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("packed synthetic sensitive derivative payload")))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader([]byte("packed synthetic sensitive derivative payload")))
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), written.Hash, written.Size,
@@ -113,25 +109,18 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	root := t.TempDir()
 	databasePath := filepath.Join(root, "metadata.db")
 	blobRoot := filepath.Join(root, "blobs")
-	metadata, err := store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, databasePath)
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 
-	original, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("retained synthetic original")))
-	require.NoError(t, err)
+	original := mustWriteBlob(t, blobs, bytes.NewReader([]byte("retained synthetic original")))
 	originalEncoding, err := original.EncodingName()
 	require.NoError(t, err)
-	_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "original.txt",
+	mustFile(t, metadata, metadata.RootID(), "original.txt",
 		original.Hash, original.Size, "text/plain", store.BlobPhysical{
 			Encoding: originalEncoding, StoredBytes: original.StoredSize,
 			PackEligible: original.PackEligible, Created: original.Created,
 		})
-	require.NoError(t, err)
-	derivative, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("purged synthetic derivative")))
-	require.NoError(t, err)
+	derivative := mustWriteBlob(t, blobs, bytes.NewReader([]byte("purged synthetic derivative")))
 	derivativeEncoding, err := derivative.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), derivative.Hash, derivative.Size,
@@ -171,11 +160,9 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
 
-	metadata, err = store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
+	metadata = mustOpenStore(t, databasePath)
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	blobs, err = blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	blobs = mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	_, err = PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
 	require.NoError(t, err)
@@ -194,14 +181,10 @@ func TestPurgeDerivativesRetriesDurableLooseErasureAfterInterruption(t *testing.
 	root := t.TempDir()
 	databasePath := filepath.Join(root, "metadata.db")
 	blobRoot := filepath.Join(root, "blobs")
-	metadata, err := store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, databasePath)
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 
-	derivative, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("purged synthetic loose derivative")))
-	require.NoError(t, err)
+	derivative := mustWriteBlob(t, blobs, bytes.NewReader([]byte("purged synthetic loose derivative")))
 	derivativeEncoding, err := derivative.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), derivative.Hash, derivative.Size,
@@ -230,11 +213,9 @@ func TestPurgeDerivativesRetriesDurableLooseErasureAfterInterruption(t *testing.
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
 
-	metadata, err = store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
+	metadata = mustOpenStore(t, databasePath)
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
-	blobs, err = blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	blobs = mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	_, err = PurgeDerivatives(t.Context(), metadata, blobs, store.PurgeRequest{BuildIDs: []string{fmt.Sprintf("%064x", 42)}})
 	require.NoError(t, err)
@@ -253,34 +234,23 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 	// Mutation caught: stopping after catalog-manifest deletion leaves sensitive
 	// loose provider output in the live vault instead of completing physical GC.
 	root := t.TempDir()
-	metadata, err := store.Open(t.Context(), filepath.Join(root, "metadata.db"))
-	require.NoError(t, err)
+	metadata := mustOpenStore(t, filepath.Join(root, "metadata.db"))
 	t.Cleanup(func() { require.NoError(t, metadata.Close()) })
 	blobRoot := filepath.Join(root, "blobs")
-	blobs, err := blob.New(store.NewPackCatalog(metadata), blobRoot)
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(metadata), blobRoot)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	original, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("ordinary pruned original in regret window")))
-	require.NoError(t, err)
-	node, err := metadata.CreateFile(t.Context(), metadata.RootID(), "ordinary.txt",
+	original := mustWriteBlob(t, blobs, bytes.NewReader([]byte("ordinary pruned original in regret window")))
+	node := mustFile(t, metadata, metadata.RootID(), "ordinary.txt",
 		original.Hash, original.Size, "text/plain")
-	require.NoError(t, err)
-	replacement, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("current ordinary replacement")))
-	require.NoError(t, err)
-	node, _, err = metadata.ReplaceContent(t.Context(), node.ID, node.Revision,
+	replacement := mustWriteBlob(t, blobs, bytes.NewReader([]byte("current ordinary replacement")))
+	node, _ = mustReplace(t, metadata, node.ID, node.Revision,
 		replacement.Hash, replacement.Size, "text/plain")
-	require.NoError(t, err)
-	_, err = metadata.PruneContentVersions(t.Context(), node.ID, node.Revision,
+	_, err := metadata.PruneContentVersions(t.Context(), node.ID, node.Revision,
 		store.VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
 	originalPath := filepath.Join(blobRoot, original.Hash[:2], original.Hash)
 	require.FileExists(t, originalPath)
-	written, err := blobs.WriteDetailedContext(
-		t.Context(), bytes.NewReader([]byte("abandoned synthetic provider output")),
-	)
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader([]byte("abandoned synthetic provider output")))
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	require.NoError(t, metadata.RecordRenditionBlob(t.Context(), written.Hash, written.Size,

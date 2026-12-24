@@ -111,7 +111,12 @@ func acceptVerifiedActualText(ctx context.Context, instance pdfium.Pdfium, page 
 	for key, observed := range own {
 		var text strings.Builder
 		for _, glyph := range observed {
-			text.WriteString(glyph.Text)
+			// The line break added for a wrapped hyphen is outside the object.
+			if glyph.Text == "-\n" {
+				text.WriteByte('-')
+			} else {
+				text.WriteString(glyph.Text)
+			}
 		}
 		if text.String() == actual[key] {
 			replacements[runs[key].start] = observed
@@ -173,7 +178,11 @@ func substitutedText(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, 
 		if value.Unicode == 0 || value.Unicode > utf8.MaxRune || value.Unicode >= 0xd800 && value.Unicode <= 0xdfff {
 			return "", nil
 		}
-		text.WriteRune(rune(value.Unicode))
+		char, err := nativeTextRune(instance, textPage, index, rune(value.Unicode))
+		if err != nil {
+			return "", err
+		}
+		text.WriteRune(char)
 	}
 	return text.String(), nil
 }

@@ -17,28 +17,12 @@ import * as api from "./generated/docbank.js";
 
 vi.mock("./PhotoMap.svelte", () => ({ default: () => ({}) }));
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
-
 afterEach(() => {
   cleanup();
   localStorage.clear();
   sessionStorage.clear();
   document.querySelectorAll('meta[name="docbank-map-tiles"]').forEach((meta) => meta.remove());
   history.replaceState(null, "", "/");
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

@@ -64,12 +64,9 @@ func TestInspectionAndPrepareReadPasswordsOnlyForEncryptedPDF(t *testing.T) {
 			var portable document.ProcessingProfileV1
 			require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
 			profile := configuredProfile{portable: portable, record: stored, provider: provider}
-			written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(tc.data))
-			require.NoError(t, err)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), tc.name, written.Hash, written.Size, tc.mime, processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-			require.NoError(t, err)
+			written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(tc.data))
+			node := mustFile(t, fixture.catalog, fixture.catalog.RootID(), tc.name, written.Hash, written.Size, tc.mime, processingBlobPhysical(t, written))
+			version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 			capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, false)
 			if tc.err != nil {
 				require.ErrorIs(t, err, ErrPDFPasswordsUnreadable)
@@ -102,12 +99,8 @@ func TestInspectionOpensOwnerOnlyPDFWhenPasswordFileUnreadable(t *testing.T) {
 	var portable document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
 	profile := configuredProfile{portable: portable, record: stored, provider: provider}
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(ownerOnly))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "owner-only.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "owner-only.pdf", ownerOnly, "application/pdf")
+	version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 	for _, allow := range []bool{false, true} {
 		capability, err := inspectRenditionSource(t.Context(), fixture.blobs, node, version, profile, allow)
 		require.NoError(t, err)

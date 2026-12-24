@@ -9,8 +9,8 @@ description: Export search counts for a date range as CSV, review date evidence,
 You can export search counts for a date range across all live documents,
 selected import collections, or specific document versions you pick in the
 workspace. Every export freezes the current document versions, search matches,
-family relationships, date evidence, and processing profile at the time you run
-it, and later changes to your vault do not affect it.
+family relationships, date evidence, and any processing profile you name at the
+time you run it, and later changes to your vault do not affect it.
 
 The CSV gives you the counts, while the evidence ZIP holds the calculation
 inputs and date evidence you need to check those counts offline. To export
@@ -23,16 +23,22 @@ original files or complete retained text instead, use
    them on the displayed workspace or query-result page and choose
    **Report selected documents**.
 2. Under **Options**, choose **All documents** or **Selected imports**. If you
-   started from a workspace selection, the drawer opens with a fixed
-   **Selected documents (N)** scope that covers only those displayed versions,
-   without pulling in other query matches or attachments. When more than one
-   processing profile is configured, enter the profile's name in the
-   **Processing profile** field. Exporting reads existing text and does not
-   start document processing.
+   choose **Selected imports**, the report leaves out attachments that Docbank
+   saved from imported email. For example, a word that appears only in an
+   attached PDF gets no hits. Choose **All documents** to count attachments
+   too. It also counts every other import. If you started from a workspace
+   selection, the drawer opens with a fixed **Selected documents (N)** scope
+   that covers only those displayed versions, without pulling in other query
+   matches or attachments. Leave
+   **Processing profile** blank to search all searchable text, or enter a
+   profile name to use only that profile's text. Exporting reads existing text
+   and does not start document processing.
 3. Add your search expressions with an inclusive start and end date for each
    row, and choose **Simple** or **Advanced** [query syntax](searching.md).
 4. If needed, adjust the report timezone and coverage under **Options**, then
-   select **Create report**.
+   select **Create report**. If some documents lack searchable text, **Create
+   report** explains how to open **Options** and choose **Count available text**
+   (or, for a revised report, names the earlier report to reuse as a draft).
 5. If any dates need review, select **Review dates**, inspect the evidence, and
    enter a reason for each choice. When you interpret a date, provide both a
    date and a source timezone. When you finish, select
@@ -44,8 +50,9 @@ same search restores the terms you typed with fresh dates. The draft clears once
 the report runs or you choose **Cancel**.
 
 The vault automatically keeps the latest 100 requests and their compact
-outcomes under **Recent reports**. You can select **Use as draft** to copy an
-earlier request without its previous date choices. Drafts for selected
+outcomes (including each report's date range) under **Recent reports**. You can
+select **Use as draft** to copy an earlier request without its previous date
+choices. Drafts for selected
 documents keep their exact version identities even if the workspace refreshes,
 and a rename or move alone does not invalidate that content identity.
 
@@ -213,7 +220,7 @@ are the required fields and optional controls:
 | --- | --- |
 | `version` | Must be `1`. |
 | `all_documents`, `collection_ids`, `selected_documents` | Choose exactly one scope: `all_documents: true`, a nonempty collection ID list, or the selected-document object below. Use `all_documents: false` for either list scope. |
-| `profile` | Configured processing profile name. Required when several profiles exist. Omission returns `invalid_profile`. A sole configured profile is selected automatically. |
+| `profile` | Optional processing profile name. Omit it to search all searchable text, however many profiles are configured. Enter a configured name to use only that profile's text. A document can have several stored versions of its text, such as built-in extraction and OCR; the report [reads dates from one of them](#read-the-counts-and-coverage). A `text_coverage:` term measures one profile: with `profile` omitted, it uses the only configured profile, not counting PDF page profiles. If there is none, or more than one, the report returns `422 invalid_profile` until you name one. |
 | `timezone` | Required IANA timezone, such as `UTC` or `America/New_York`. `Local` is rejected. Cutoffs are literal calendar dates in this zone. Advanced [document date terms](searching.md#find-documents-by-their-own-date) use this zone unless a saved scope pinned its own, and skip sensitive dates. A date term needs `UTC` or a zone name containing `/`; `EST` returns `400 invalid_timezone`, while other terms still accept it. |
 | `source_timezone` | Optional source timezone for timestamps that omit one. |
 | `numeric_date_order` | Optional `MDY` or `DMY` interpretation of ambiguous numeric dates. Omit to leave ambiguity unresolved. |
@@ -319,12 +326,25 @@ restores that link for future reports. Backup and restore preserve published
 relationships and trash state, while an already captured report keeps its
 original family evidence.
 
+Without a named profile, a term can match any stored version of a document's
+text, but Docbank reads text dates from only one: the plain text if the document
+has it, otherwise the largest version within 16 MiB. A date that appears only in
+another version is not considered. If no version fits, terms still match the
+document, but the report lists its text as missing and dates it from other
+evidence. With a named profile, such a document stops the report.
+
 When picking a date for a document, Docbank prefers source evidence suited to
 the document kind, then labeled document dates, and finally source metadata and
 recorded import or vault dates. If two equally preferred dates conflict, they
 require review. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
 or unusable dates into precise ones.
+
+Reports ignore file modification dates. When an import or recorded date puts
+matching documents outside a term's date range, the CLI and web app show a
+warning with how many weren't counted. Each document counts once, even if it
+missed several ranges or was counted for another term. The ZIP's manifest
+includes this warning.
 
 The coverage summary reports scoped documents, searchable documents, missing
 text, incomplete families, and fallback dates for each row as well as across
@@ -369,7 +389,7 @@ and restore. To rerun a saved selection, its versions must be live and current
 again.
 
 After restoring a vault, configure the same portable processing profile before
-you rerun its saved requests. The
+you rerun saved requests that name one. The
 [backup](backup.md#where-does-restored-content-go) excludes `config.toml`, and
 you should preserve the restored target's storage settings when adding the
 profile. History does not keep date choices, so a fresh report can require date

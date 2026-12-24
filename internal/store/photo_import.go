@@ -368,7 +368,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 	}
 	defer func() { _ = rows.Close() }()
 	source := photoImportSourcePath(member.OriginalPath)
-	found, takeover, content := false, false, Node{}
+	found, takeover, content, elsewhere := false, false, Node{}, Node{}
 	var fallbackNode Node
 	fallbackChanged, ambiguous := false, false
 	for rows.Next() {
@@ -399,6 +399,14 @@ func (s *Store) photoImportCurrentDuplicateTx(
 			continue
 		}
 		if sourcePath != "" && photoImportSourcePath(sourcePath) == source {
+			// Cards that reuse a path can hold equal sidecars. Prefer the one
+			// that belongs to this group's photos.
+			if role == PhotoRoleSidecar && !groupAssets[ownerAssetID] {
+				if elsewhere.ID == 0 {
+					elsewhere = row
+				}
+				continue
+			}
 			node, found, takeover = row, true, changed
 			break
 		}
@@ -410,6 +418,9 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		return Node{}, false, fmt.Errorf("reading duplicate photo members: %w", err)
 	}
 	_ = rows.Close()
+	if !found && elsewhere.ID != 0 {
+		node, found = elsewhere, true
+	}
 	if !found && fallbackNode.ID != 0 && !ambiguous {
 		node, found, takeover = fallbackNode, true, fallbackChanged
 	}

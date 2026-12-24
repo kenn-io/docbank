@@ -8466,7 +8466,7 @@ func (c *Client) CancelPackageImport(ctx context.Context, options *CancelPackage
 	return responseParser(ctx, resp)
 }
 
-// ListPackageLabelCandidates Find every package-scoped candidate for an exact label
+// ListPackageLabelCandidates Find every candidate for an exact label, with or without a package
 func (c *Client) ListPackageLabelCandidates(ctx context.Context, options *ListPackageLabelCandidatesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListPackageLabelCandidatesResponse, error) {
 	var err error
 
@@ -18010,6 +18010,109 @@ func (c *Client) GetVersionPeople(ctx context.Context, options *GetVersionPeople
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/people")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ListZIPEntries List sanitized ZIP entries in central directory order
+func (c *Client) ListZIPEntries(ctx context.Context, options *ListZIPEntriesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListZIPEntriesResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
+		"offset": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/zip-entries",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListZIPEntriesResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListZIPEntriesResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListZIPEntriesResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListZIPEntriesErrorResponse](resp, "ListZIPEntriesErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/zip-entries")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetZIPEntryContent Stream one ZIP entry by its unique sanitized path
+func (c *Client) GetZIPEntryContent(ctx context.Context, options *GetZIPEntryContentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetZIPEntryContentResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"path": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/zip-entries/content",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetZIPEntryContentResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetZIPEntryContentResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetZIPEntryContentResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetZIPEntryContentErrorResponse](resp, "GetZIPEntryContentErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/zip-entries/content")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -29550,6 +29653,82 @@ func (o *GetVersionPeopleRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// ListZIPEntriesRequestOptions is the options needed to make a request to ListZIPEntries.
+type ListZIPEntriesRequestOptions struct {
+	PathParams *ListZIPEntriesPath
+	Query      *ListZIPEntriesQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ListZIPEntriesRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *ListZIPEntriesRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ListZIPEntriesRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *ListZIPEntriesRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetZIPEntryContentRequestOptions is the options needed to make a request to GetZIPEntryContent.
+type GetZIPEntryContentRequestOptions struct {
+	PathParams *GetZIPEntryContentPath
+	Query      *GetZIPEntryContentQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetZIPEntryContentRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetZIPEntryContentRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetZIPEntryContentRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetZIPEntryContentRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // CreateWorkspaceQueryRequestOptions is the options needed to make a request to CreateWorkspaceQuery.
 type CreateWorkspaceQueryRequestOptions struct {
 	Body *CreateWorkspaceQueryBody
@@ -30804,6 +30983,14 @@ type GetVersionPeoplePath struct {
 	VersionID uuid.UUID `json:"version_id"`
 }
 
+type ListZIPEntriesPath struct {
+	VersionID string `json:"version_id"`
+}
+
+type GetZIPEntryContentPath struct {
+	VersionID string `json:"version_id"`
+}
+
 type ReadWorkspaceQueryPagePath struct {
 	ID string `json:"id"`
 }
@@ -30834,6 +31021,7 @@ type PrepareWebDownloadBody struct {
 	Size               int64   `json:"size"`
 	VaultID            *string `json:"vault_id,omitempty"`
 	VersionID          string  `json:"version_id"`
+	ZipEntry           *string `json:"zip_entry,omitempty"`
 }
 
 type EnableAuditBody = EnableAuditRequest
@@ -31696,6 +31884,15 @@ type GetVersionDatesQuery struct {
 
 type GetVersionPeopleQuery struct {
 	Disclosure *GetVersionPeopleQueryDisclosure `json:"disclosure,omitempty"`
+}
+
+type ListZIPEntriesQuery struct {
+	Limit  *int64 `json:"limit,omitempty"`
+	Offset *int64 `json:"offset,omitempty"`
+}
+
+type GetZIPEntryContentQuery struct {
+	Path string `json:"path"`
 }
 
 type ChallengeDaemonResponse struct {
@@ -33474,6 +33671,14 @@ type GetVersionPeopleResponse = api.VersionPeople
 
 type GetVersionPeopleErrorResponse = Error
 
+type ListZIPEntriesResponse = api.ZIPEntryPage
+
+type ListZIPEntriesErrorResponse = Error
+
+type GetZIPEntryContentResponse = runtime.File
+
+type GetZIPEntryContentErrorResponse = Error
+
 type ListWatchedInboxesResponse = api.WatchedInboxList
 
 type ListWatchedInboxesErrorResponse = Error
@@ -33491,6 +33696,8 @@ type HealthResponse struct {
 	UptimeSeconds int64  `json:"uptime_seconds"`
 	Version       string `json:"version"`
 }
+
+type ArchiveEntry = mailbox.ArchiveEntry
 
 type AssignTagPathRequest struct {
 	// Schema A URL to the JSON Schema for this object.
@@ -35405,3 +35612,5 @@ type WorkspaceQueryResponse = api.WorkspaceQueryResponse
 type WorkspaceQueryRow = api.WorkspaceQueryRow
 
 type WorkspaceQueryTag = api.WorkspaceQueryTag
+
+type ZIPEntryPage = api.ZIPEntryPage

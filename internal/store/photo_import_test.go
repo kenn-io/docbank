@@ -695,6 +695,11 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.NotEqual(t, shot1.Asset.ID, shot3.Asset.ID)
 		assert.NotEqual(t, shot1.Nodes[2].ID, shot3.Nodes[1].ID)
 		assert.Len(t, shot3.Asset.Files, 2)
+		again, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(shot3RAW, shot3XMP))
+		require.NoError(t, err)
+		assert.True(t, again.Skipped)
+		assert.Nil(t, again.Ambiguity)
+		assert.Equal(t, shot3.Nodes[1].ID, again.Nodes[1].ID)
 
 		// Editing shot 2's XMP while re-importing shot 2 updates shot 2's sidecar and leaves shot 1's sidecar untouched.
 		shot2XMPEdited := photoImportTestMember(xmpPath, PhotoRoleSidecar, photoImportTestHash("shot2-xmp-v2"), "application/rdf+xml")

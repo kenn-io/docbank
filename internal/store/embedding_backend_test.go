@@ -52,10 +52,8 @@ func checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore
 		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{string(document.EmbeddingInputRenditionChunk)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
-	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(watchAuth, nil))
-	require.NoError(t, err)
-	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(ordinaryAuth, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, watchAuth)
+	grantConsentFor(t, s, ordinaryAuth)
 	job, err := s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{
 		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: watchAuth,
@@ -66,10 +64,7 @@ func checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore
 		[]string{record.VectorSpace.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
-	_, err = s.RevokeConsent(ctx, ProcessingConsentRevocationRequest{
-		Principal: watchAuth.Principal, Scope: watchAuth.Scope,
-	})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, watchAuth)
 	require.NoError(t, s.FailEmbeddingWork(ctx, claim, work, EmbeddingFailureAuthorization,
 		EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 
@@ -92,8 +87,7 @@ func checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore
 	generations := map[string]EmbeddingInputGenerationRecord{record.InputGeneration.ID: record.InputGeneration}
 
 	require.Zero(t, reconcile(s, generations), "revoked watch work must not recover under active ordinary consent")
-	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(watchAuth, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, watchAuth)
 	require.Zero(t, reconcile(s, generations), "watch-only work stays with the watch backfill lane rather than global reconciliation")
 
 	// Seed a second watch-only generation alongside an explicit request on the
@@ -126,24 +120,22 @@ func checkEmbeddingWatchReconciliationBlocksWatchOnlyAndPreservesExplicitRestore
 	})
 	require.NoError(t, err)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
+	exported := exportMetadata(t, s)
 	var restored *Store
 	if s.postgresSchema != "" {
 		setup, owner, login := newTemplateDatabase(t)
 		cfg := pgschema.Config{Schema: s.postgresSchema, SchemaOwner: owner}
 		release := pgtest.ReserveSchemaInstall(t)
-		importErr := ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(exported.Bytes()))
+		importErr := ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(exported))
 		release()
 		require.NoError(t, importErr)
 		restored = openPostgresStore(t, owner, login)
 	} else {
 		restored = open(t)
-		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+		require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported)))
 	}
 	require.NoError(t, restored.ValidateMetadata(ctx))
-	_, err = restored.GrantConsent(ctx, grantRequestForAuthorization(ordinaryAuth, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, restored, ordinaryAuth)
 	require.Equal(t, 1, reconcile(restored, generations),
 		"restored explicit request on a watch-origin generation must recover under ordinary consent without recovering watch-only work")
 	explicitJobs, err := restored.EmbeddingJobsForVersionProfile(ctx, versionID, profile.Fingerprint)
@@ -169,17 +161,7 @@ func checkEmbeddingPublicationPostgres(t *testing.T) {
 			var err error
 			record, err = normalizeEmbeddingSetRecord(record)
 			require.NoError(t, err)
-			consent := ProviderOperationAuthorizationRequest{
-				Principal: "operator:publication", Scope: "embedding:" + name,
-				ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-				InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-			}
-			_, err = s.GrantConsent(ctx, ProcessingConsentGrantRequest{
-				Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-				DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-				RetainedArtifactClasses: consent.RetainedArtifactClasses,
-			})
-			require.NoError(t, err)
+			consent := grantEmbeddingConsent(t, s, profile, binding, "operator:publication")
 			job, err := s.EnqueueEmbeddingJob(ctx, EmbeddingJobRequest{ContentVersionID: version, Profile: profile,
 				BindingID: name, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent})
 			require.NoError(t, err)

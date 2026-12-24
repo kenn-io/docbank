@@ -135,7 +135,6 @@ func checkSelectedSemanticRowsAvailable(t *testing.T, open func(*testing.T) *Sto
 
 func sRootVersionNode(t *testing.T, s *Store, version string) int64 {
 	t.Helper()
-	value, err := s.ContentVersionByID(t.Context(), version)
-	require.NoError(t, err)
+	value := mustVersion(t, s, version)
 	return value.NodeID
 }
