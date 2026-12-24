@@ -936,7 +936,8 @@ Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
 found during local inspection. DOCX and ODT text can reflow when rendered.
 For these files, the daemon limits expanded bytes with `max_document_bytes`
 and counts XML text characters against the processing profile's
-`max_document_chars`. It does not rely on a saved page count.
+`max_document_chars`. This count includes headers and footers, even when
+they are stored separately from the body. It does not rely on a saved page count.
 The `provider_markdown` artifact role is required for bounded
 provider text, and `structured_evidence` is optional for retained PDF page
 JSON. Document conversion has no transcript limit; omit `max_transcript_chars`.

@@ -684,7 +684,12 @@ func (container *zipContainer) isStylesheet(name string) bool {
 // measurement reports which semantic units the entry's markup carries.
 func (container *zipContainer) measurement(name string, isWorksheet bool) xmlMeasurement {
 	switch {
-	case container.ext == ".docx" && strings.HasPrefix(name, "word/"), container.ext == ".odt" && name == "content.xml":
+	case container.ext == ".docx" && (strings.HasPrefix(name, "word/") ||
+		slices.ContainsFunc(container.declaredTypes[name], func(kind string) bool {
+			return strings.HasPrefix(kind, "application/vnd.openxmlformats-officedocument.wordprocessingml.")
+		})):
+		return xmlMeasureWord
+	case container.ext == ".odt" && (name == "content.xml" || name == "styles.xml"):
 		return xmlMeasureWord
 	case isWorksheet:
 		return xmlMeasureOOXMLSheet
@@ -798,10 +803,7 @@ func inspectXML(
 					value.Attr = links.inspectUse(name, value)
 				}
 			}
-			if odf && (name == "content.xml" || name == "styles.xml") {
-				value.Attr = container.inspectODFLinks(name, value)
-			}
-			scope, external, attrErr := inspectXMLAttributes(value.Attr, inherited)
+			scope, external, attrErr := inspectXMLAttributes(value, inherited, container, name)
 			if attrErr != nil {
 				return false, attrErr
 			}
@@ -944,9 +946,8 @@ func procInstAttributes(instruction []byte, name string) ([]string, bool) {
 	}
 }
 
-func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, bool, error) {
-	scope := inherited
-	for _, attribute := range attributes {
+func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *zipContainer, part string) (xmlScope, bool, error) {
+	for _, attribute := range element.Attr {
 		// XML names are case-sensitive, so "xml:Base" is not xml:base and states
 		// nothing. Matching it loosely honoured a base no renderer applies: one
 		// that descends gave every later reference room to climb that it does
@@ -974,7 +975,11 @@ func inspectXMLAttributes(attributes []xml.Attr, inherited xmlScope) (xmlScope, 
 		}
 		scope.url = parsed
 	}
-	for _, attribute := range attributes {
+	// Resolve embedded images against both inherited and element-local XML Base.
+	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml") {
+		element.Attr = container.inspectODFLinks(part, scope.home, element)
+	}
+	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)
 		switch name := strings.ToLower(attribute.Name.Local); {
 		case name == "targetmode":
@@ -1816,7 +1821,7 @@ func inspectEPUBCSS(data []byte, stylesheet string, archiveNames map[string]bool
 		return false, err
 	}
 	for _, reference := range references {
-		if !referenceInArchive(reference, stylesheet, archiveNames) {
+		if !referenceInArchive(reference, stylesheet, path.Dir(stylesheet), archiveNames) {
 			return true, nil
 		}
 	}
@@ -2005,7 +2010,7 @@ func decodeCSSEscapes(data []byte) (string, error) {
 // hide the "//" that makes a reference protocol-relative, and the space then
 // became part of a directory name: with an entry crafted to carry that name,
 // url(" //host/x") named an archive entry here and a host to a renderer.
-func referenceInArchive(reference, part string, archiveNames map[string]bool) bool {
+func referenceInArchive(reference, part, home string, archiveNames map[string]bool) bool {
 	reference = stripReferenceWhitespace(reference)
 	parsed, err := url.Parse(reference)
 	if err != nil || parsed.IsAbs() || parsed.Host != "" || strings.HasPrefix(reference, "//") {
@@ -2018,7 +2023,7 @@ func referenceInArchive(reference, part string, archiveNames map[string]bool) bo
 	if referencePath == "" {
 		return archiveNames[part]
 	}
-	resolved := path.Clean(path.Join(path.Dir(part), referencePath))
+	resolved := path.Clean(path.Join(home, referencePath))
 	if resolved == "." || path.IsAbs(resolved) || leavesArchiveRoot(resolved) {
 		return false
 	}

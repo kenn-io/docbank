@@ -119,13 +119,13 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 }
 
 // Keep unrelated attributes (including XML Base) in the generic URI scan.
-func (container *zipContainer) inspectODFLinks(part string, element xml.StartElement) []xml.Attr {
+func (container *zipContainer) inspectODFLinks(part, home string, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
 			return false
 		}
 		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
-		if reviewable && !referenceInArchive(attr.Value, part, container.archiveNames) {
+		if reviewable && !referenceInArchive(attr.Value, part, home, container.archiveNames) {
 			container.odfReview = true
 			return true
 		}
