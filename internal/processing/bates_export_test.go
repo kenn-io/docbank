@@ -338,7 +338,8 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 
 	failed, err := inspectBatesSources(t.Context(), env.blobs, inputs)
 
-	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	var refusal *pdfstamp.SourceRefusal
+	require.ErrorAs(t, err, &refusal)
 	require.Equal(t, written.Hash, failed.UnstampedSHA256)
 	require.ErrorContains(t, err, "flatten annotations")
 
@@ -348,6 +349,17 @@ func TestCheckBatesSourcesRefusesPDFsTheStamperRejects(t *testing.T) {
 		{UnstampedSHA256: strings.Repeat("0", 64), SourcePage: 1},
 	})
 	require.ErrorContains(t, err, "flatten annotations")
+}
+
+func TestCheckBatesSourcesPreservesInspectionFailure(t *testing.T) {
+	t.Parallel()
+	env := newBatesExportFixture(t)
+	written := mustWriteBlob(t, env.blobs, strings.NewReader("invalid PDF"))
+	mustFile(t, env.catalog, env.catalog.RootID(), "invalid.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
+	err := CheckBatesSources(t.Context(), env.blobs, env.catalog, store.BatesPlanRequest{Pages: []store.BatesPageInput{{UnstampedSHA256: written.Hash, SourcePage: 1}}})
+	require.ErrorIs(t, err, pdfstamp.ErrStampEngineFailure)
+	require.NotErrorIs(t, err, store.ErrBatesSourceUnstampable)
+	require.NotContains(t, err.Error(), written.Hash)
 }
 
 type stalledBatesCatalog struct{ *store.PackCatalog }

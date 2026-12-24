@@ -920,7 +920,7 @@ func domainErrorMessage(code string) string {
 	case "bates_source_too_large":
 		return "A source PDF in this snapshot is too large to stamp; seal a snapshot without it."
 	case "bates_source_unstampable":
-		return "A PDF in this package cannot be Bates-stamped (for example it has annotations, accessibility tags, or an existing watermark or stamp); replace it in the package files and import the package again."
+		return "A PDF in this package cannot be Bates-stamped (for example it has annotations, accessibility tags, or an existing watermark or stamp); replace it in the package files and import the package again under a new package name."
 	case "bates_label_collision":
 		return "A label in this range is already allocated by another namespace; preview a later start_at."
 	case "invalid_bates_request":

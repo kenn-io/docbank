@@ -386,8 +386,8 @@ or stamp that Docbank detects. PDFs saved from Word or a browser often have
 links or tags. The error names the first PDF it finds and says why, and no
 numbers are used. In the package files, replace that PDF with a flattened,
 untagged, or unmarked copy, keep the same filename, and import the package
-again. If other PDFs in the package have the same problem, replace them too
-before you import.
+again under a new package name. If other PDFs in the package have the same
+problem, replace them too before you import.
 
 ![A completed Bates export with its reserved labels and verified PDF](https://docbank.ai/assets/generated/web-bates-export.png)
 

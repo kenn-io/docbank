@@ -426,8 +426,8 @@ func TestFindBatesExportsHandlesTheLongestPossibleLabel(t *testing.T) {
 }
 
 func TestBatesReserveExplainsRefusalWithoutWorkerOutput(t *testing.T) {
-	const message = `Cannot Bates-stamp "Linked0001.pdf": page 1 has annotations, such as clickable links, comments, or form fields, which can cover the Bates number. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again.`
-	for _, detail := range []string{message, message + " supervised PDF worker: private"} {
+	const message = `Cannot Bates-stamp "Linked0001.pdf": page 1 has annotations, such as clickable links, comments, or form fields, which can cover the Bates number. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again under a new package name.`
+	for _, detail := range []string{message, "bates_source_unstampable: a source PDF cannot be Bates-stamped: source abc: supervised PDF worker: private"} {
 		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusUnprocessableEntity)

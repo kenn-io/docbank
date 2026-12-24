@@ -201,7 +201,6 @@ func IsRetryableMutationError(err error) bool {
 }
 
 type problemError struct {
-	batesRefusal       string
 	code               string
 	observedScopeCount int
 	detail             string
@@ -249,11 +248,14 @@ func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	if !errors.As(err, &problem) || !validProblemCode(problem.code) {
 		return ProblemFacts{}, false
 	}
-	return ProblemFacts{
-		BatesRefusal: problem.batesRefusal,
-		Code:         problem.code, MappedError: codeToTypedErr[problem.code],
+	facts := ProblemFacts{
+		Code: problem.code, MappedError: codeToTypedErr[problem.code],
 		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
-	}, true
+	}
+	if problem.code == "bates_source_unstampable" {
+		facts.BatesRefusal = problem.detail
+	}
+	return facts, true
 }
 
 // validHostedApprovalURL accepts a bounded https URL without userinfo or a
@@ -576,9 +578,8 @@ func apiProblemError(e api.Error) error {
 		cause = errors.Join(cause, e.Redaction)
 	}
 	problem := &problemError{code: e.Code, observedScopeCount: observedScopeCount, detail: detail, err: cause}
-	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity {
-		problem.batesRefusal = processing.SafeBatesRefusal(e.Detail)
-		problem.detail = problem.batesRefusal
+	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity && strings.HasPrefix(e.Detail, "Cannot Bates-stamp ") {
+		problem.detail = e.Detail
 	}
 	if e.BackupForget != nil || e.BackupPrune != nil {
 		return &BackupCleanupError{Forget: e.BackupForget, Prune: e.BackupPrune, err: problem}
