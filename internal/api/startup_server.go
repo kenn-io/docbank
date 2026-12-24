@@ -55,7 +55,7 @@ const upgradingPage = `<!doctype html>
   </style>
 </head>
 <body>
-  <main>
+  <main aria-live="polite">
     <div>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -63,11 +63,28 @@ const upgradingPage = `<!doctype html>
       </svg>
       Docbank
     </div>
-    <h1>Upgrading your vault</h1>
-    <p>Docbank opens here when it's done.</p>
+    <section>
+      <h1>Upgrading your vault</h1>
+      <p>Docbank opens here when it's done.</p>
+    </section>
+    <section hidden>
+      <h1>Can't reach Docbank</h1>
+      <p>Docbank may have stopped during the upgrade, or the connection may be lost. The daemon logs may say why. To try again, run <code>docbank web</code> on the computer it runs on, or restart its server or container. If Docbank comes back at this address, it opens here.</p>
+    </section>
   </main>
-  <!-- A Refresh header only jumps within the page when the address has a fragment. -->
-  <script>setTimeout(() => location.reload(), 2000);</script>
+  <script>
+    const sections = document.querySelectorAll("section");
+    async function check() {
+      const answer = await fetch(location.href, { cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(10000) }).catch(() => null);
+      // A Refresh header only jumps within the page when the address has a fragment.
+      if (answer?.ok || answer?.type === "opaqueredirect" || [401, 403].includes(answer?.status)) return location.reload();
+      // A reverse proxy's own 503 may carry Retry-After, so look for Docbank's header.
+      const shown = answer?.headers.has("Docbank-Upgrading") ? 0 : 1;
+      sections.forEach((section, i) => (section.hidden = i !== shown));
+      setTimeout(check, 2000);
+    }
+    setTimeout(check, 2000);
+  </script>
 </body>
 </html>
 `
@@ -95,7 +112,8 @@ type StartupDeps struct {
 // NewStartupServer builds an HTTP server that serves daemon readiness,
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
-// Web application addresses answer with a page that reloads itself until then.
+// Web application addresses answer with a page that opens the application then,
+// or says how to try again if it can't reach Docbank.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
@@ -173,6 +191,7 @@ func NewStartupServer(d StartupDeps) *Server {
 			}
 			w.Header().Set("Retry-After", "2")
 			if page {
+				w.Header().Set("Docbank-Upgrading", "true")
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)

@@ -106,7 +106,7 @@ func TestPushReportsAnUploadReadFailureAndContinues(t *testing.T) {
 	require.NoError(t, err)
 	var failed []string
 	p := &pusher{
-		connection: connection, report: &pushReport{}, cursors: cursors,
+		connection: connection, report: &pushReport{},
 		opts: pushOptions{Folder: config.WatchConfig{
 			Name: "laptop", Source: dir, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
@@ -116,6 +116,7 @@ func TestPushReportsAnUploadReadFailureAndContinues(t *testing.T) {
 			return nil
 		}},
 	}
+	p.setCursors(cursors)
 	scanner, err := ingest.NewFolderScanner(p.opts.Folder, func(ctx context.Context, file ingest.FolderFile) error {
 		if file.Ref == "a.txt" {
 			uploading.Store(file.File)

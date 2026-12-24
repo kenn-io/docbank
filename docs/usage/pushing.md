@@ -79,6 +79,12 @@ for independent source trees. If you reuse an existing watch's name, push
 continues that watch's matching relative-path identities. If you want an
 independent push source, choose a new name.
 
+An accented letter in a file name can be stored as one character or as a letter
+plus an accent. Both forms identify the same source, so copying a folder with a
+tool that changes the form does not create new documents. If one folder holds
+both forms as two separate files, push lists one of them as `failed`. Rename one
+of the two files.
+
 At startup, the client fetches the last hash the daemon accepted for every
 identity under that push name, one page at a time. This step also checks your
 key and push name before reading any files, so mistakes there fail right away
