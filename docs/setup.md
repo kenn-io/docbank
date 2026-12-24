@@ -69,8 +69,8 @@ curl -fsSL https://raw.githubusercontent.com/kenn-io/docbank/main/scripts/instal
 
 Neither installer extracts or installs an archive unless `SHA256SUMS` is
 available, has exactly one matching entry, and matches the archive's checksum. Each
-installer accepts only the executable at the archive root, either alone or
-with both `LICENSE` and `NOTICE`.
+installer also rejects any archive that contains anything other than the
+expected top-level executable.
 
 ### Python (PyPI)
 
