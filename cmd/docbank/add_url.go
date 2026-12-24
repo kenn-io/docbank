@@ -107,7 +107,7 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 		if ext != ".gz" && ext != ".tgz" && ext != ".svgz" {
 			reader, err := gzip.NewReader(resp.Body)
 			if err != nil {
-				return nil, fmt.Errorf("downloading: invalid gzip header: %w", err)
+				return nil, fmt.Errorf("downloading: server marked the response as gzip, but it could not be decompressed: %w", err)
 			}
 			defer func() { _ = reader.Close() }()
 			body = reader

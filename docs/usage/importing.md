@@ -146,11 +146,22 @@ HTTP 200, the command fails before import.
 
 Some servers compress a file for transfer and mark the response with a
 `Content-Encoding` header. Docbank decompresses gzip responses, so a
-`data.csv` sent this way is saved as readable CSV. If the chosen filename ends
-in `.gz` or `.tgz`, Docbank saves the bytes as sent. `--max-bytes` counts the
-saved bytes, after any decompression. Any other encoding, such as `br` (Brotli),
-or more than one layer of compression fails before import. Download that file
-with another tool, then add the local copy.
+`data.csv` sent this way is saved as readable CSV. `--max-bytes` counts the
+saved bytes, after any decompression.
+
+If the filename shows that the file itself is compressed, Docbank saves it as
+sent:
+
+| `Content-Encoding` | Saved as sent when the filename ends in |
+|--------------------|-----------------------------------------|
+| `gzip` | `.gz`, `.tgz`, or `.svgz` |
+| `br` (Brotli) | `.br` |
+| `zstd` | `.zst` |
+
+Any other encoding fails before import, as does more than one layer of
+compression. For example, `data.csv` sent with `br` fails, while `data.csv.br`
+is saved unchanged. If a download fails this way, or because its gzip data is
+empty or damaged, download the file with another tool, then add the local copy.
 
 Docbank chooses the filename from a valid `Content-Disposition` filename first,
 then the final URL's decoded last path component, then the requested URL's, or

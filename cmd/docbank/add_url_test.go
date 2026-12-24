@@ -269,7 +269,7 @@ func TestFetchURLContentEncoding(t *testing.T) {
 		{"compressed SVG", "logo.svgz", []string{"gzip"}, compressed, limit, compressed, ""},
 		{"brotli file", "asset.data.br", []string{"br"}, plain, limit, plain, ""},
 		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
-		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "invalid gzip header"},
+		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "could not be decompressed"},
 		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
 		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
 		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},

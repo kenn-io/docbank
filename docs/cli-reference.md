@@ -742,11 +742,13 @@ Commands that need the local vault, including `docbank web`, `docbank document l
 URL imports accept one HTTP(S) URL and require HTTPS unless you pass
 `--allow-http`. The same rule applies to every redirect, up to a ten-redirect
 ceiling. Downloads have no total timeout and honor cancellation, and responses
-must return HTTP 200, use no `Content-Encoding` other than a single gzip layer,
-and fit within the cap before import. Filters, `--preflight`, and `--replace`
-apply only to local imports. See
-[URL imports](usage/importing.md#import-from-a-url) for gzip handling, naming,
-skips, and fetch provenance.
+must return HTTP 200 and fit within the cap before import. Docbank decompresses
+gzip responses, but saves files named `.gz`, `.tgz`, or `.svgz` as sent. It
+accepts a `Content-Encoding` of `br` only for `.br` files and `zstd` only for
+`.zst` files, also saved as sent, and rejects any other encoding. Filters,
+`--preflight`, and `--replace` apply only to local imports. See
+[URL imports](usage/importing.md#import-from-a-url) for compressed responses,
+naming, skips, and fetch provenance.
 
 - A directory argument imports recursively: its basename becomes a directory
   under `--dest` and its relative structure is preserved.
