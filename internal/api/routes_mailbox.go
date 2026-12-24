@@ -18,8 +18,10 @@ import (
 const mailboxJSONLimit = 1 << 20
 
 func mailboxBrowserRequestAllowed(r *http.Request) bool {
-	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/mailbox/"), "/")
-	if !strings.HasPrefix(r.URL.Path, "/api/v1/mailbox/") || len(parts) < 1 || len(parts) > 4 {
+	// Upload and job IDs may contain "/", which arrives as %2F.
+	path := r.URL.EscapedPath()
+	parts := strings.Split(strings.TrimPrefix(path, "/api/v1/mailbox/"), "/")
+	if !strings.HasPrefix(path, "/api/v1/mailbox/") || len(parts) < 1 || len(parts) > 4 {
 		return false
 	}
 	if r.Method != http.MethodGet && r.URL.RawQuery != "" {

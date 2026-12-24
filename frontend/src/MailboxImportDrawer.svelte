@@ -7,13 +7,17 @@
   import DrawerShell from "./DrawerShell.svelte";
   import FileChooser from "./FileChooser.svelte";
   import "./toolForm.css";
-  import { APIError, sessionEmpty } from "./api-transport.js";
+  import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
-  import type { Node } from "./generated/docbank.js";
+  import {
+    abortMailboxContainer,
+    listUnfinishedMailboxContainers,
+    type MailboxContainer as UnfinishedUpload,
+    type Node,
+  } from "./generated/docbank.js";
   import { formatBytes, formatDate } from "./format.js";
   import {
     mailboxJSON,
-    unfinishedMailboxUploads,
     uploadMailboxArchive,
     type MailboxChannel,
     type MailboxContainer,
@@ -58,7 +62,7 @@
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
     prior = $state<MailboxJob[]>([]),
-    unfinished = $state<MailboxContainer[]>([]);
+    unfinished = $state<UnfinishedUpload[]>([]);
   let controller: AbortController | null = null;
   const lifecycle = new AbortController();
   let refreshing = false;
@@ -122,25 +126,27 @@
   }
   async function refreshUnfinished(): Promise<void> {
     try {
-      const items = await unfinishedMailboxUploads(session, lifecycle.signal);
+      const items = await listUnfinishedMailboxContainers({ session, signal: lifecycle.signal });
       if (!lifecycle.signal.aborted) unfinished = items;
     } catch (cause) {
       fail(cause);
     }
   }
-  function uploadedBytes(item: MailboxContainer): number {
+  function uploadedBytes(item: UnfinishedUpload): number {
     return item.chunks.reduce((sum, chunk) => sum + chunk.size, 0);
   }
-  async function deleteUpload(id: string): Promise<void> {
-    await sessionEmpty(`/api/v1/mailbox/containers/${encodeURIComponent(id)}`, {
-      session,
-      method: "DELETE",
-    });
-  }
-  async function discard(id: string): Promise<void> {
+  async function discard(row: UnfinishedUpload): Promise<void> {
     error = "";
     try {
-      await deleteUpload(id);
+      // The row may be stale: its ID can be discarded elsewhere and reused for another file.
+      const items = await listUnfinishedMailboxContainers({ session });
+      if (
+        items.some(
+          (item) =>
+            item.id === row.id && item.sha256 === row.sha256 && item.created_at === row.created_at,
+        )
+      )
+        await abortMailboxContainer(row.id, { session });
     } catch (cause) {
       fail(cause);
     }
@@ -253,7 +259,7 @@
         await refreshJobs();
       } else {
         if (containerID && !container) {
-          await deleteUpload(containerID);
+          await abortMailboxContainer(containerID, { session });
           containerID = "";
           stage = "Upload canceled";
         }
@@ -409,17 +415,21 @@
         <ul class="tool-list">
           {#each unfinished as item (item.id)}
             {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
+            {@const source = item.sha256.slice(0, 8)}
             <li>
               <span class="tool-row-main">
-                <span class="tool-row-wrap">{item.format.toUpperCase()} · {size}</span>
+                <span class="tool-row-wrap"
+                  >{item.format.toUpperCase()} · {source} ·
+                  <span class="mailbox-size">{size}</span></span
+                >
                 <small>Started {formatDate(item.created_at)}</small>
               </span>
               <div class="tool-row-actions">
                 <Button
                   size="sm"
-                  ariaLabel={`Discard upload, ${size}, started ${formatDate(item.created_at)}`}
+                  ariaLabel={`Discard upload ${source}, ${size}, started ${formatDate(item.created_at)}`}
                   disabled={Boolean(disabledReason)}
-                  onclick={() => void discard(item.id)}>Discard</Button
+                  onclick={() => void discard(item)}>Discard</Button
                 >
               </div>
             </li>
@@ -456,5 +466,8 @@
   progress {
     width: 100%;
     height: 4px;
+  }
+  .mailbox-size {
+    white-space: nowrap;
   }
 </style>

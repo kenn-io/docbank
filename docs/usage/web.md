@@ -718,6 +718,10 @@ You can have two unfinished uploads at a time. The drawer lists them under
 **Unfinished uploads** until they expire, 24 hours after they start. To make room
 sooner, choose **Discard** beside one.
 
+The list also includes uploads still running in another tab or terminal, and
+load-file uploads, shown as ZIP. Discarding one, or cancelling it from a second
+tab, makes that import fail until you run it again.
+
 See [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status
 and receipts.
 

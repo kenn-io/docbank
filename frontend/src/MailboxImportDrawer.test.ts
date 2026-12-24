@@ -91,7 +91,7 @@ it("polls the selected job until it finishes and then stops", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   expect(request).toHaveBeenCalledTimes(2);
 });
-async function previewMailbox(entryCount: number) {
+async function previewMailbox(entryCount: number, uploads: mailbox.MailboxContainer[] = []) {
   const requests: { id: string; container_id: string }[] = [];
   vi.spyOn(mailbox, "uploadMailboxArchive").mockResolvedValue({
     id: "source",
@@ -116,7 +116,7 @@ async function previewMailbox(entryCount: number) {
       requests.push(JSON.parse(options.body as string));
       throw new Error("Try starting again");
     }
-    return [];
+    return path.endsWith("/containers") ? uploads : [];
   });
   render(MailboxImportDrawer, props);
   await fireEvent.change(screen.getByLabelText("Choose MBOX or Takeout ZIP"), {
@@ -156,16 +156,18 @@ const unfinished: mailbox.MailboxContainer = {
 function mockUnfinished(upload: mailbox.MailboxContainer) {
   let uploads = [upload];
   const declared: string[] = [];
-  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+  const remove = vi.fn();
+  const request = vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (options.method === "DELETE") {
+      remove(path, options);
+      uploads = [];
+    }
     if (!path.endsWith("/containers")) return [];
     if (options.method !== "POST") return uploads;
     declared.push(JSON.parse(options.body as string).id);
     return upload;
   });
-  const remove = vi.spyOn(api, "sessionEmpty").mockImplementation(async () => {
-    uploads = [];
-  });
-  return { declared, remove };
+  return { declared, remove, request };
 }
 async function chooseAndUpload(file: File) {
   await fireEvent.change(screen.getByLabelText("Choose MBOX or Takeout ZIP"), {
@@ -177,12 +179,23 @@ it("finishes an interrupted upload of the chosen file under its original ID", as
   const data = new Uint8Array(64 * 1024 ** 2 + 3);
   const hash = createHash("sha256").update(data).digest("hex");
   const saved = data.subarray(0, 64 * 1024 ** 2);
-  const { declared } = mockUnfinished({
-    ...unfinished,
-    sha256: hash,
-    chunks: [
-      { index: 0, sha256: createHash("sha256").update(saved).digest("hex"), size: saved.length },
-    ],
+  const chunks = [saved, data.subarray(saved.length)].map((part, index) => ({
+    index,
+    sha256: createHash("sha256").update(part).digest("hex"),
+    size: part.length,
+  }));
+  const upload = { ...unfinished, sha256: hash, chunks: chunks.slice(0, 1) };
+  const { declared, request } = mockUnfinished(upload);
+  const list = request.getMockImplementation()!;
+  request.mockImplementation(async (path, options) => {
+    if (path.endsWith("/seal")) {
+      const manifest = JSON.stringify({ sha256: hash, size: data.length, chunks });
+      const manifestHash = createHash("sha256").update(manifest).digest("hex");
+      return { ...upload, state: "sealed", chunks, manifest_sha256: manifestHash };
+    }
+    if (path.endsWith("/preview"))
+      return { dialect: "mboxrd", entry_count: 1, entries: [], samples: [], has_more: false };
+    return list(path, options);
   });
   const uploadMailboxChunk = vi.fn(async () => {});
   render(MailboxImportDrawer, { ...props, channel: { uploadMailboxChunk } });
@@ -190,7 +203,25 @@ it("finishes an interrupted upload of the chosen file under its original ID", as
   await vi.waitFor(() => expect(uploadMailboxChunk).toHaveBeenCalledTimes(1), { timeout: 20000 });
   expect(uploadMailboxChunk.mock.calls[0].slice(0, 2)).toEqual(["earlier", 1]);
   expect(declared).toEqual(["earlier"]);
+  expect(
+    await screen.findByRole("region", { name: "Import preview" }, { timeout: 20000 }),
+  ).toBeTruthy();
 }, 30000);
+it("tells similar unfinished uploads apart by their source hash", async () => {
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) =>
+    path.endsWith("/containers")
+      ? [unfinished, { ...unfinished, id: "other", sha256: "3f9a1c2e".repeat(8) }]
+      : [],
+  );
+  render(MailboxImportDrawer, props);
+  const rows = await screen.findAllByRole("listitem");
+  expect(rows.map((row) => row.textContent?.replace(/\s+/g, " "))).toEqual([
+    expect.stringContaining("MBOX · ba7816bf · 0 B of 64.0 MiB"),
+    expect.stringContaining("MBOX · 3f9a1c2e · 0 B of 64.0 MiB"),
+  ]);
+  expect(screen.getByRole("button", { name: /^Discard upload ba7816bf,/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^Discard upload 3f9a1c2e,/ })).toBeTruthy();
+});
 it("discards an unfinished upload and removes its row", async () => {
   const { remove } = mockUnfinished(unfinished);
   render(MailboxImportDrawer, props);
@@ -200,6 +231,17 @@ it("discards an unfinished upload and removes its row", async () => {
     session: "session",
     method: "DELETE",
   });
+});
+it("keeps a new upload that reused a discarded row's ID", async () => {
+  const replacement = { ...unfinished, sha256: "3f9a1c2e".repeat(8) };
+  const { remove, request } = mockUnfinished(unfinished);
+  render(MailboxImportDrawer, props);
+  const button = await screen.findByRole("button", { name: /^Discard upload ba7816bf,/ });
+  request.mockImplementation(async (path) => (path.endsWith("/containers") ? [replacement] : []));
+  await fireEvent.click(button);
+  expect(await screen.findByRole("button", { name: /^Discard upload 3f9a1c2e,/ })).toBeTruthy();
+  expect(remove).not.toHaveBeenCalled();
+  expect(request.mock.calls.some(([, options]) => options.method === "DELETE")).toBe(false);
 });
 it("cancels a resumed upload under its original ID", async () => {
   const { remove } = mockUnfinished({ ...unfinished, size: 3 });
@@ -233,8 +275,7 @@ it.each([
   await vi.waitFor(() => expect(screen.getByRole("alert").textContent).toBe(shown));
 });
 it("lists unfinished uploads below the current preview", async () => {
-  vi.spyOn(mailbox, "unfinishedMailboxUploads").mockResolvedValue([unfinished]);
-  await previewMailbox(1);
+  await previewMailbox(1, [unfinished]);
   const preview = await screen.findByRole("region", { name: "Import preview" });
   const list = await screen.findByRole("region", { name: "Unfinished uploads" });
   expect(preview.compareDocumentPosition(list)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
