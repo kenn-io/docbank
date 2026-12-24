@@ -146,23 +146,44 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 }
 
 func TestWatchRenameAfterEmptyTrash(t *testing.T) {
-	watcher, root, ing, source, _ := watcherFinalPair(t)
-	ctx := t.Context()
-	old := filepath.Join(source, "a.md")
-	requireRenameEvidence(t, old)
-	original := mustNodeAt(t, ing.Store, "/archive/a.md")
-	_, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
-	require.NoError(t, err)
-	_, err = ing.Store.TrashEmpty(ctx, 0, true)
-	require.NoError(t, err)
+	for _, scenario := range []string{"new name", "reused name", "incomplete scan"} {
+		t.Run(scenario, func(t *testing.T) {
+			watcher, root, ing, source, _ := watcherFinalPair(t)
+			ctx := t.Context()
+			old := filepath.Join(source, "a.md")
+			requireRenameEvidence(t, old)
+			if scenario == "reused name" {
+				require.NoError(t, os.Remove(filepath.Join(source, "b.md")))
+				require.NoError(t, watcher.scan(ctx, root))
+			}
+			original := mustNodeAt(t, ing.Store, "/archive/a.md")
+			_, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
+			require.NoError(t, err)
+			_, err = ing.Store.TrashEmpty(ctx, 0, true)
+			require.NoError(t, err)
 
-	require.NoError(t, os.Rename(old, filepath.Join(source, "renamed.md")))
-	require.NoError(t, watcher.scan(ctx, root))
-	mustNodeAt(t, ing.Store, "/archive/renamed.md")
+			name := "renamed.md"
+			switch scenario {
+			case "reused name":
+				name = "b.md"
+			case "incomplete scan":
+				watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
+					if file.ref == "b.md" {
+						return watchFileState{}, ErrSourceChanged
+					}
+					return file.observe(withChange)
+				}
+			}
+			require.NoError(t, os.Rename(old, filepath.Join(source, name)))
+			require.NoError(t, watcher.scan(ctx, root))
+			renamed := mustNodeAt(t, ing.Store, "/archive/"+name)
+			requireWatchArchivedSource(t, ing, renamed.ID, name, "first")
 
-	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
-	require.NoError(t, watcher.scan(ctx, root))
-	mustNodeAt(t, ing.Store, "/archive/new.md")
+			require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+			require.NoError(t, watcher.scan(ctx, root))
+			mustNodeAt(t, ing.Store, "/archive/new.md")
+		})
+	}
 }
 
 func TestWatchRenameTrashedDocumentResumesAfterRestore(t *testing.T) {

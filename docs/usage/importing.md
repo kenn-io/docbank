@@ -613,8 +613,7 @@ scan finds one unique native file identity with a valid birth time, the old
 path is absent, and a final confined check confirms both facts. Docbank updates
 the cursor without moving or renaming the archived node, and later source edits
 still append to that node even if you independently moved or renamed it inside
-Docbank. If you trash the document, empty the trash, and then rename the
-source file, the watcher imports it as a new document under its new name.
+Docbank.
 
 Rename continuity uses the native identity associated with the document through
 successful ingestion at the bound source path; merely observing a replacement

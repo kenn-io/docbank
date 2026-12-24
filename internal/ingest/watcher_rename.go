@@ -123,12 +123,20 @@ func matchWatchRenames(accepted map[string]watchObservation, inventory *watchInv
 // an accepted source given what this incomplete inventory saw. Importing one
 // as a new document could split that source's history if the source was
 // renamed. Paths matching would reject anyway import now.
-func possibleRenameTargets(accepted map[string]watchObservation, inventory *watchInventory) map[string]struct{} {
+func (w *Watcher) possibleRenameTargets(ctx context.Context, inventory *watchInventory) (map[string]struct{}, error) {
 	targets := make(map[string]struct{})
-	for _, candidate := range matchWatchRenames(accepted, inventory) {
+	for _, candidate := range matchWatchRenames(w.observations, inventory) {
+		_, err := w.ing.Store.WatchTarget(ctx, w.config.Name, candidate.oldRef)
+		if errors.Is(err, store.ErrNotFound) {
+			delete(w.observations, candidate.oldRef)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
 		targets[candidate.newRef] = struct{}{}
 	}
-	return targets
+	return targets, nil
 }
 
 // watchOldRefAbsent proves that the old exact directory-entry spelling is gone.
@@ -232,7 +240,6 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 		}
 		if errors.Is(err, store.ErrNotFound) {
 			// Emptying the trash removed the binding. Import the new path normally.
-			delete(w.observations, candidate.oldRef)
 			continue
 		}
 		if err != nil {
