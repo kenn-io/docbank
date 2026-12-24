@@ -1668,7 +1668,7 @@ func (m Model) renderHelp(background string) string {
 		lines = append(append(lines[:2:2], rows...), "", position)
 	}
 	for index := range lines {
-		lines[index] = fit(lines[index], contentWidth)
+		lines[index] = pad(fit(lines[index], contentWidth), width)
 	}
 	lines[0] = m.styles.modalTitle.Render(lines[0])
 	modal := m.styles.modal.Render(strings.Join(lines, "\n"))

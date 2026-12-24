@@ -2569,6 +2569,11 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 			model, _ = updateModel(t, model, runeKey('?'))
 			shown := func() string { return ansi.Strip(model.View().Content) }
 			top := shown()
+			border := func(screen string) string {
+				_, rest, _ := strings.Cut(screen, "╭")
+				edge, _, _ := strings.Cut(rest, "╮")
+				return edge
+			}
 			assert.Contains(t, top, "↑/↓ scroll · 1-")
 			assert.NotContains(t, top, "Open this help")
 
@@ -2578,6 +2583,7 @@ func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
 				model, _ = updateModel(t, model, key(tea.KeyDown))
 				require.True(t, model.helpOpen)
 				assert.Contains(t, shown(), "Keyboard shortcuts")
+				assert.Equal(t, border(top), border(shown()), "dialog keeps its width")
 				seenSb2576.WriteString(shown())
 			}
 			seen += seenSb2576.String()
