@@ -126,8 +126,8 @@ type pusher struct {
 func (p *pusher) waitingCount() int {
 	count := 0
 	for ref := range p.waiting {
-		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
-		if !errors.Is(err, fs.ErrNotExist) && (err != nil || info.Mode().IsRegular()) {
+		_, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
+		if !errors.Is(err, fs.ErrNotExist) {
 			count++
 		}
 	}
@@ -144,26 +144,6 @@ func (p *pusher) connectionStatus(err error) {
 	} else {
 		_, _ = fmt.Fprintln(p.opts.Status, "daemon is responding again, resuming push")
 	}
-}
-
-// settle drops a file the daemon has answered for and, with nothing left
-// waiting, ends an outage. The caller holds mu.
-func (p *pusher) settle(ref string) {
-	delete(p.waiting, ref)
-	if p.waitingCount() == 0 {
-		p.connectionStatus(nil)
-	}
-}
-
-// refuse rejects a file that push could not upload. Only an answer from the
-// daemon, unlike a local limit or name clash, can end an outage.
-func (p *pusher) refuse(ctx context.Context, ref string, err error) error {
-	if _, answered := daemonconn.ResponseStatus(err); answered {
-		p.mu.Lock()
-		p.settle(ref)
-		p.mu.Unlock()
-	}
-	return p.reject(ctx, ref, err)
 }
 
 // reject reports a file or subdirectory the scanner could not read. The
@@ -258,9 +238,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.waiting, file.Ref)
-	if outcome != "skipped" || p.waitingCount() == 0 {
-		p.connectionStatus(nil)
-	}
+	p.connectionStatus(nil)
 	if _, reported := p.trashed[file.Ref]; reported {
 		delete(p.trashed, file.Ref)
 		p.report.Failed--
@@ -304,7 +282,8 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	}
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
 		p.mu.Lock()
-		p.settle(file.Ref)
+		delete(p.waiting, file.Ref)
+		p.connectionStatus(nil)
 		_, reported := p.trashed[file.Ref]
 		p.trashed[file.Ref] = struct{}{}
 		p.mu.Unlock()
@@ -315,7 +294,12 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		}
 		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
 	}
-	return p.refuse(ctx, file.Ref, err)
+	if _, answered := daemonconn.ResponseStatus(err); answered {
+		p.mu.Lock()
+		p.connectionStatus(nil)
+		p.mu.Unlock()
+	}
+	return p.reject(ctx, file.Ref, err)
 }
 
 func stopsRun(err error) bool {

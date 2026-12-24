@@ -273,8 +273,8 @@ cannot push to the daemon, will keep trying: <error>
 ```
 
 It does not repeat the line for later errors in the same outage. Push prints
-`daemon is responding again, resuming push` once an upload gets through, or once
-a file needs no upload or the daemon rejects it and no other file is waiting.
+`daemon is responding again, resuming push` the next time a file is uploaded,
+found unchanged or in trash, or rejected by the daemon.
 Push contacts the daemon only at startup and when it has a file to
 check, so an outage while your folder is unchanged prints nothing.
 
