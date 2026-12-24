@@ -218,12 +218,8 @@
   const close = transferCloser({
     words: ["group", "import", "importing", "added"],
     remaining: () => remaining,
-    confirm: (...question) =>
-      confirmation?.confirm(...question).then((stop) => {
-        // "Keep importing" also takes back an earlier "Stop after this group".
-        stopping &&= stop;
-        return stop;
-      }),
+    confirm: (message, label, detail, keepLabel) =>
+      confirmation?.confirm(message, label, detail, stopping ? "Cancel" : keepLabel),
     note: () => (sessionOnly ? "" : " You can resume this import later."),
     stop: async () => {
       controller?.abort();

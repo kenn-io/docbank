@@ -691,23 +691,37 @@ it("offers the groups again when a rejected destination is changed back", async 
   expect(screen.queryByText("Invalid destination")).toBeNull();
 });
 
-it("keeps importing when that answers a close after Stop after this group", async () => {
-  let finish!: (receipt: PhotoGroupReceipt) => void;
-  const channel: PhotoImportTransport = transport(
-    { import_id: "import-1", groups: [[0], [2]] },
-    vi.fn().mockImplementation(() => new Promise((resolve) => (finish = resolve))),
-  );
-  render(PhotoImportDrawer, drawerProps(channel, "vault-test"));
-  await enabled();
-  await chooseFiles(files());
-  await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
-  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
-  await fireEvent.click(screen.getByRole("button", { name: "Stop after this group" }));
-  await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Keep importing" }));
-  finish({ status: "added", asset_id: "photo-1" });
-  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledTimes(2));
-});
+it.each(["Escape", "Cancel"])(
+  "keeps Stop after this group when %s answers a close",
+  async (answer) => {
+    let finish!: (receipt: PhotoGroupReceipt) => void;
+    const upload = vi
+      .fn()
+      .mockResolvedValue({ status: "added", asset_id: "photo-2" })
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const channel: PhotoImportTransport = transport(
+      { import_id: "import-1", groups: [[0], [2]] },
+      upload,
+    );
+    const complete = vi.fn();
+    render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+    await enabled();
+    await chooseFiles(files());
+    await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    await fireEvent.click(screen.getByRole("button", { name: "Stop after this group" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+    await screen.findByRole("dialog", { name: "Stop importing 2 remaining groups?" });
+    if (answer === "Escape") await fireEvent.keyDown(document.body, { key: "Escape" });
+    else await fireEvent.click(screen.getByRole("button", { name: answer }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /^Stop importing/ })).toBeNull(),
+    );
+    finish({ status: "added", asset_id: "photo-1" });
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(upload).toHaveBeenCalledOnce();
+  },
+);
 
 it("cancels a group when the drawer closes before sending bytes", async () => {
   const complete = vi.fn();
