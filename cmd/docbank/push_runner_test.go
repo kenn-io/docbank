@@ -1103,27 +1103,34 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 }
 
 func TestPushWatchDropsDeletedFilesFromWaiting(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		f := newFixture(t)
-		dir := t.TempDir()
-		file := filepath.Join(dir, "gone.txt")
-		require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
-		opts := options(dir)
-		opts.Watch = true
-		f.unavailable.Store(http.StatusServiceUnavailable)
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
-		time.Sleep(40 * time.Second)
-		require.EqualValues(t, 1, f.uploads.Load())
-		require.NoError(t, os.Remove(file))
-		cancel()
-		err := <-done
-		require.ErrorIs(t, err, context.Canceled)
-		require.NotErrorIs(t, err, errPushFilesFailed)
-	})
+	for _, replacement := range []string{"missing", "directory"} {
+		t.Run(replacement, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				file := filepath.Join(dir, "gone.txt")
+				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				f.unavailable.Store(http.StatusServiceUnavailable)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+				time.Sleep(40 * time.Second)
+				require.EqualValues(t, 1, f.uploads.Load())
+				require.NoError(t, os.Remove(file))
+				if replacement == "directory" {
+					require.NoError(t, os.Mkdir(file, 0700))
+				}
+				cancel()
+				err := <-done
+				require.ErrorIs(t, err, context.Canceled)
+				require.NotErrorIs(t, err, errPushFilesFailed)
+			})
+		})
+	}
 }
 
 func TestPushWatchCountsInterruptedUpload(t *testing.T) {

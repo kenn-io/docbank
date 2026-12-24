@@ -126,8 +126,8 @@ type pusher struct {
 func (p *pusher) waitingCount() int {
 	count := 0
 	for ref := range p.waiting {
-		_, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
-		if !errors.Is(err, fs.ErrNotExist) {
+		info, err := os.Lstat(filepath.Join(p.opts.Folder.Source, filepath.FromSlash(ref)))
+		if !errors.Is(err, fs.ErrNotExist) && (err != nil || info.Mode().IsRegular()) {
 			count++
 		}
 	}
