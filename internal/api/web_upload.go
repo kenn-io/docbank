@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -507,7 +508,7 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 		return webUploadRequest{requestID: begin.RequestID, containerID: begin.ContainerID,
 			expectedHash: begin.ExpectedHash, expectedSize: begin.ExpectedSize}, nil
 	}
-	name, err := store.NormalizeName(begin.Name)
+	name, err := vaultrecord.NormalizeName(begin.Name)
 	if err != nil {
 		return webUploadRequest{}, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}
@@ -769,7 +770,7 @@ func planWebPhotos(
 			reason = "Invalid name"
 		}
 		for part := range strings.SplitSeq(name, "/") {
-			if _, err := store.NormalizeName(part); err != nil {
+			if _, err := vaultrecord.NormalizeName(part); err != nil {
 				reason = "Invalid name"
 			}
 		}

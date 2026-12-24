@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // The candidate query drives from the smaller of the content's versions and
@@ -369,7 +370,7 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 	).Scan(&storedIngestID))
 	assert.Equal(t, ing.ID(), storedIngestID)
 	wantIdentity, err := provenanceIdentity(metadataProvenance{
-		Type: metadataProvenanceType, NodeID: n.ID, IngestID: ing.ID(),
+		Type: vaultrecord.MetadataProvenanceType, NodeID: n.ID, IngestID: ing.ID(),
 		OriginalPath: origPath, OriginalMTime: &origMtime,
 	})
 	require.NoError(t, err)
@@ -546,7 +547,7 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 		`SELECT identity FROM provenance WHERE node_id=?`, node.ID,
 	).Scan(&priorIdentity))
 	corrected := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: node.ID, IngestID: ingestID.ID(),
+		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: ingestID.ID(),
 		OriginalPath: "/corrected/renamed.pdf", Supersedes: &priorIdentity,
 	}
 	corrected.Identity, err = provenanceIdentity(corrected)
@@ -690,7 +691,7 @@ func TestIngestNameConflictsUseLiteralSuffixFamily(t *testing.T) {
 			name := tc.name
 			s := newTestStore(t)
 			ctx := t.Context()
-			base, ext := splitSuffix(name)
+			base, ext := vaultrecord.SplitSuffix(name)
 			mustDir(t, s, s.RootID(), name)
 			mustFile(t, s, s.RootID(), base+" (02)"+ext,
 				fakeHash("a1"), 1, "application/octet-stream")
@@ -754,7 +755,7 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			mustTag(t, s, "café")
 			mustTag(t, s, "2026")
 			run := mustIngestRun(t, s, "watch", "receipts")
-			for name, want := range map[string]error{"missing": ErrNotFound, "": ErrInvalidTag} {
+			for name, want := range map[string]error{"missing": ErrNotFound, "": vaultrecord.ErrInvalidTag} {
 				_, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
 				require.ErrorAs(t, err, new(*TagResolutionError))

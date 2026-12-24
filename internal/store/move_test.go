@@ -5,6 +5,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestMoveRename(t *testing.T) {
@@ -164,14 +165,14 @@ func TestMovePathRejectsDotSegments(t *testing.T) {
 	// the root; virtual paths have no dot segments, so this must be
 	// rejected outright and nothing may land at /renamed.
 	_, _, err := s.MovePath(ctx, "/docs/a.txt", "/missing/../renamed")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 	_, err = s.NodeByPath(ctx, "/renamed")
 	require.ErrorIs(t, err, ErrNotFound)
 
 	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/docs/..")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/docs/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 
 	// The file never moved.
 	mustNodeAt(t, s, "/docs/a.txt")

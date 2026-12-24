@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 )
@@ -70,7 +71,7 @@ func TestOpenCutsOverReleasedV090ThroughJSONL(t *testing.T) {
 			var schemaVersion int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&schemaVersion))
-			assert.Equal(t, currentStorageSchemaVersion, schemaVersion)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
 			var collectionLabels int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&collectionLabels))
 			assert.Zero(t, collectionLabels, "released metadata predates collection labels")
@@ -223,7 +224,7 @@ func TestFreshStoresRecordCurrentStorageSchemaVersion(t *testing.T) {
 			var version int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version))
-			assert.Equal(t, currentStorageSchemaVersion, version)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 		})
 	}
 }
@@ -275,7 +276,7 @@ func TestDevelopmentSchemaRecoveryMessage(t *testing.T) {
 func TestOpenRejectsUnreleasedSchemaWithoutCutover(t *testing.T) {
 	t.Parallel()
 	for _, test := range v090UpgradeDrivers() {
-		unreleased := photoBurstStorageSchemaVersion
+		unreleased := vaultrecord.PhotoBurstStorageSchemaVersion
 		for slices.Contains(releasedStorageSchemaVersions, unreleased) {
 			unreleased--
 		}
@@ -649,7 +650,7 @@ func TestOpenCutsOverReleasedSchemaV3ThroughJSONL(t *testing.T) {
 			var schemaVersion int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `
 				SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&schemaVersion))
-			assert.Equal(t, currentStorageSchemaVersion, schemaVersion)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
 			upgraded := exportMetadata(t, s)
 			assert.Equal(t, fixture.metadata, upgraded)
 			var stores, locations int
@@ -907,7 +908,7 @@ func TestOpenRejectsDatabaseFromNewerStorageSchema(t *testing.T) {
 			})
 			require.NoError(t, err)
 			mustExec(t, db, `UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1`,
-				currentStorageSchemaVersion+1)
+				vaultrecord.CurrentStorageSchemaVersion+1)
 			require.NoError(t, db.Close())
 
 			_, err = Open(t.Context(), dbPath, test.driver)
@@ -1126,7 +1127,7 @@ func createV090Fixture(t *testing.T, path string, driver docsqlite.Driver) v090F
 	)
 	originalMtime := provenanceAt
 	provenanceID, err := provenanceIdentity(metadataProvenance{
-		Type: metadataProvenanceType, NodeID: 2, IngestID: ingestID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: 2, IngestID: ingestID,
 		OriginalPath: "/synthetic/loose.txt", OriginalMTime: &originalMtime,
 	})
 	require.NoError(t, err)

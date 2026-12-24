@@ -29,6 +29,7 @@ import (
 	"go.kenn.io/docbank/internal/mailbox"
 	internalprocessing "go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -65,7 +66,7 @@ var (
 	ErrNotFile                  = store.ErrNotFile
 	ErrStaleRevision            = store.ErrStaleRevision
 	ErrCycle                    = store.ErrCycle
-	ErrInvalidName              = store.ErrInvalidName
+	ErrInvalidName              = vaultrecord.ErrInvalidName
 	ErrInvalidBatchMove         = store.ErrInvalidBatchMove
 	ErrNotTrashed               = store.ErrNotTrashed
 	ErrIsRoot                   = store.ErrIsRoot
@@ -1729,7 +1730,7 @@ func normalizeVirtualFilePath(value string) (parent, name, canonical string, err
 		if part == "" {
 			return "", "", "", errors.New("docbank file path contains an empty segment")
 		}
-		parts[i], err = store.NormalizeName(part)
+		parts[i], err = vaultrecord.NormalizeName(part)
 		if err != nil {
 			return "", "", "", fmt.Errorf("docbank file path %q: %w", value, err)
 		}

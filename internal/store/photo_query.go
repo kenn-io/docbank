@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/search/sqlquery"
 )
 
@@ -30,7 +31,7 @@ type PhotoFlagRow struct {
 func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]PhotoFlagRow, error) {
 	for _, id := range assetIDs {
 		if err := validateUUIDv4(id); err != nil {
-			return nil, fmt.Errorf("%w: asset ID %q: %w", ErrInvalidPhotoAsset, id, err)
+			return nil, fmt.Errorf("%w: asset ID %q: %w", vaultrecord.ErrInvalidPhotoAsset, id, err)
 		}
 	}
 	encoded, err := json.Marshal(assetIDs, json.FormatNilSliceAsNull(false))

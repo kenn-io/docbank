@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoSourceClassification(t *testing.T) {
@@ -684,7 +685,7 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	require.Len(t, restoredAsset.Files, 3)
 
 	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{})
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
 	require.NoError(t, err)
 	assert.Empty(t, asset.Files)
@@ -956,7 +957,7 @@ func checkPhotoImportDestinationRollsBackOnInvalidComponent(t *testing.T, open f
 	require.NoError(t, err)
 
 	_, err = s.EnsurePhotoImportDestination(ctx, "/rollback/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 
 	_, err = s.NodeByPath(ctx, "/rollback")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -1025,7 +1026,7 @@ func checkPreparePhotoImportDestination(t *testing.T, open func(*testing.T) *Sto
 	_, err = s.PreparePhotoImportDestination(ctx, "/file/child")
 	require.ErrorIs(t, err, ErrNotDir)
 	_, err = s.PreparePhotoImportDestination(ctx, "/missing/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
 
 func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) *Store) {

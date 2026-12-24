@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -118,27 +119,15 @@ type Store struct {
 	beforeLexicalPinHook     func() // Test hook invoked between reading and pinning a retained lexical generation.
 }
 
-// currentStorageSchemaVersion identifies the canonical SQLite layout created
-// by this binary. It is intentionally independent of metadata JSONL's logical
-// format version: physical schema changes can rebuild through the same logical
-// format without changing that portable contract.
-const currentStorageSchemaVersion = 53
-const auditEventSequenceStorageSchemaVersion = 46
-const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
 const photoFaceDetectionStorageSchemaVersion = 43
-
-const photoBurstStorageSchemaVersion = 41
 
 // photoSettingsOverridesStorageSchemaVersion adds the backup schedule and hidden lifetime columns.
 const photoSettingsOverridesStorageSchemaVersion = 43
 
-const peopleStorageSchemaVersion = 15
 const photoFacesStorageSchemaVersion = 35
 const photoFaceDecisionsStorageSchemaVersion = 36
 const photoSavedQueryRunsStorageSchemaVersion = 38
-
-const pushSourcesStorageSchemaVersion = 35
 
 // DefaultSQLiteDriver returns the build's standalone-compatible adapter: CGO
 // builds use mattn/go-sqlite3 and no-CGO builds use modernc.org/sqlite.
@@ -415,7 +404,7 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 			}
 			if _, idErr = tx.ExecContext(ctx,
 				`INSERT INTO vault_metadata(singleton, vault_uid, schema_version)
-				 VALUES(1, ?, ?)`, vaultID, currentStorageSchemaVersion,
+				 VALUES(1, ?, ?)`, vaultID, vaultrecord.CurrentStorageSchemaVersion,
 			); idErr != nil {
 				return fmt.Errorf("creating vault identity: %w", idErr)
 			}
@@ -423,10 +412,10 @@ func (s *Store) bootstrapTx(ctx context.Context, incarnation *metadataProcessing
 		} else if err != nil {
 			return fmt.Errorf("looking up vault identity: %w", err)
 		}
-		if schemaVersion != 0 && schemaVersion != currentStorageSchemaVersion {
+		if schemaVersion != 0 && schemaVersion != vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf(
 				"opening database: schema version %d does not match binary schema %d",
-				schemaVersion, currentStorageSchemaVersion,
+				schemaVersion, vaultrecord.CurrentStorageSchemaVersion,
 			)
 		}
 		if err := validateUUIDv4(s.vaultID); err != nil {

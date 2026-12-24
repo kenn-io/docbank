@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"uuid"
 )
 
@@ -112,8 +113,8 @@ func TestPhotoSearchRelevanceWithSuggestionsAndClosedFilters(t *testing.T) {
 			s.photoSearchTest = &photoSearchTestHooks{}
 			authored := albumAsset(t, s, "authored.jpg")
 			machine := albumAsset(t, s, "machine.jpg")
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID, machine.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{authored.ID, machine.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 			putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 			value := snapshotTestQuery(t, `{"syntax":"simple","text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value}
@@ -561,7 +562,7 @@ func TestPhotoSearchMatchSelectedFilters(t *testing.T) {
 		browsePhotoMetadata(t, s, node, camera, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(camera)), exifCapture(year))
 		asset := mustAssetOf(t, s, node.ID)
 		assets = append(assets, asset.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(i + 3)}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(i + 3)}}})
 	}
 	set := mustCreatePhotoSet(t, s, "Selection")
 	mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: assets[:1]})

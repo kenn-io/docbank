@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type MailboxArchive struct {
@@ -88,7 +89,7 @@ func mailboxTransferDigest(r MailboxTransferRequest) (string, error) {
 	if !mailboxText(r.ArchiveID, 128) || !mailboxText(r.Reference, 4096) || !mailboxHash(r.SHA256) || r.Size < 1 || r.Size > 128<<20 || !mailboxText(r.Settings, 64<<10) || r.DestinationID < 1 {
 		return "", ErrMailboxInvalid
 	}
-	if _, err := NormalizeName(r.Name); err != nil {
+	if _, err := vaultrecord.NormalizeName(r.Name); err != nil {
 		return "", err
 	}
 	r.ExpectedRevision = nil

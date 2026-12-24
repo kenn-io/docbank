@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // maxPhotoSidecarBytes bounds each metadata packet an export reads or writes.
@@ -223,7 +224,7 @@ func readPhotoIPTCKeywords(data []byte) ([]string, error) {
 		default:
 			return nil, invalid
 		}
-		if store.ValidatePhotoXMPText("keyword", keyword) != nil {
+		if vaultrecord.ValidatePhotoXMPText("keyword", keyword) != nil {
 			return nil, invalid
 		}
 		if keyword != "" && !seen[keyword] {
@@ -683,7 +684,7 @@ func readPhotoCompressedMetadata(source io.Reader) ([]byte, error) {
 }
 
 // Rebuilding only reachable directories removes GPS payloads and stale thumbnails.
-func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored store.PhotoAuthored, replaceKeywords bool) ([]byte, error) {
+func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored vaultrecord.PhotoAuthored, replaceKeywords bool) ([]byte, error) {
 	r, ok := newExifReader(data)
 	if !ok || r.format != "tiff" {
 		return nil, errors.New("malformed EXIF header")
@@ -706,7 +707,7 @@ func rewritePhotoEXIF(data []byte, width, height int, removeGPS bool, authored s
 				delete(entries, tag)
 				continue
 			}
-			if slices.Contains(photoEXIFRatingTags, tag) && authored.Confirmed&store.PhotoConfirmedRating != 0 || tag == 0x9c9e && replaceKeywords || slices.Contains(photoEXIFCaptionTags, tag) && authored.Confirmed&store.PhotoConfirmedCaption != 0 || slices.Contains(photoEXIFCreatorTags, tag) && authored.Confirmed&store.PhotoConfirmedCreator != 0 || tag == 0x8298 && authored.Confirmed&store.PhotoConfirmedCopyright != 0 {
+			if slices.Contains(photoEXIFRatingTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedRating != 0 || tag == 0x9c9e && replaceKeywords || slices.Contains(photoEXIFCaptionTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedCaption != 0 || slices.Contains(photoEXIFCreatorTags, tag) && authored.Confirmed&vaultrecord.PhotoConfirmedCreator != 0 || tag == 0x8298 && authored.Confirmed&vaultrecord.PhotoConfirmedCopyright != 0 {
 				delete(entries, tag)
 				continue
 			}
@@ -802,7 +803,7 @@ type photoXMPEncoder struct {
 func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 	switch t := token.(type) {
 	case xml.CharData:
-		if err := store.ValidatePhotoXMPText("XMP text", string(t)); err != nil {
+		if err := vaultrecord.ValidatePhotoXMPText("XMP text", string(t)); err != nil {
 			return err
 		}
 	case xml.StartElement:
@@ -811,7 +812,7 @@ func (w *photoXMPEncoder) EncodeToken(token xml.Token) error {
 			namespaces = maps.Clone(w.frames[len(w.frames)-1].namespaces)
 		}
 		for _, attr := range t.Attr {
-			if err := store.ValidatePhotoXMPText("XMP text", attr.Value); err != nil {
+			if err := vaultrecord.ValidatePhotoXMPText("XMP text", attr.Value); err != nil {
 				return err
 			}
 			if attr.Name.Space == xmlNamespacePrefix {
@@ -913,14 +914,14 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 	decoder := newPhotoXMLDecoder(packet)
 	var out bytes.Buffer
 	encoder := &photoXMPEncoder{encoder: xml.NewEncoder(&out)}
-	ratingConfirmed := input.Authored.Confirmed&store.PhotoConfirmedRating != 0
-	flagConfirmed := input.Authored.Confirmed&store.PhotoConfirmedFlag != 0
+	ratingConfirmed := input.Authored.Confirmed&vaultrecord.PhotoConfirmedRating != 0
+	flagConfirmed := input.Authored.Confirmed&vaultrecord.PhotoConfirmedFlag != 0
 	embeddedReject := false
 	saveFlag := func(value string) {
 		if !embeddedReject {
 			input.Authored.Flag = strings.TrimSpace(value)
 		}
-		input.Authored.Confirmed |= store.PhotoConfirmedFlag
+		input.Authored.Confirmed |= vaultrecord.PhotoConfirmedFlag
 	}
 	legacyReject := func(value string) bool {
 		flag, rating, valid := photoXMPFlag(value, input.Authored.Flag)
@@ -930,7 +931,7 @@ func mergePhotoXMP(ctx context.Context, packet []byte, input store.PhotoExportIn
 		if ratingConfirmed && !flagConfirmed {
 			embeddedReject = true
 			input.Authored.Flag = flag
-			input.Authored.Confirmed |= store.PhotoConfirmedFlag
+			input.Authored.Confirmed |= vaultrecord.PhotoConfirmedFlag
 		}
 		return true
 	}

@@ -6,12 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"strings"
-)
-
-const (
-	nodeKindDir  = "dir"
-	nodeKindFile = "file"
 )
 
 // Node is a row of the virtual tree. IDs are canonical; paths are display.
@@ -32,7 +28,7 @@ type Node struct {
 }
 
 // IsDir reports whether the node is a directory.
-func (n Node) IsDir() bool { return n.Kind == nodeKindDir }
+func (n Node) IsDir() bool { return n.Kind == vaultrecord.NodeKindDir }
 
 // NodeView binds one node snapshot to its live canonical path. Path is empty
 // when the snapshot marks the node as trashed.
@@ -174,7 +170,7 @@ func (s *Store) nodeByPath(ctx context.Context, q rowQuerier, path string) (Node
 	segments := splitPath(path)
 	var nameErr error
 	for i, segment := range segments {
-		segments[i], nameErr = NormalizeName(segment)
+		segments[i], nameErr = vaultrecord.NormalizeName(segment)
 		if nameErr != nil {
 			// Resolve the valid prefix first: /missing/.. is not found,
 			// while /existing/.. has an invalid name.

@@ -18,13 +18,14 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 const metadataFormatVersion = 2
 
 const (
-	metadataCreatedAtField        = "created_at"
 	metadataAttachmentIDField     = "attachment_id"
 	metadataGenerationIDField     = "generation_id"
 	metadataContentVersionIDField = "content_version_id"
@@ -40,11 +41,11 @@ const (
 type MetadataSnapshot struct {
 	db     *sql.DB // Owned only for SQLite's dedicated deferred pool.
 	tx     *sql.Tx
-	layout metadataSourceLayout
+	layout vaultrecord.MetadataSourceLayout
 }
 
 // IsPostgres identifies the catalog dialect of this pinned snapshot.
-func (s *MetadataSnapshot) IsPostgres() bool { return s.layout.postgres }
+func (s *MetadataSnapshot) IsPostgres() bool { return s.layout.Postgres }
 
 func (s *MetadataSnapshot) QueryContext(
 	ctx context.Context, query string, args ...any,
@@ -79,7 +80,7 @@ func (s *MetadataSnapshot) Export(ctx context.Context, w io.Writer) error {
 // or rendition authority, including uncommitted provider staging.
 func (s *MetadataSnapshot) ExportBackup(ctx context.Context, w io.Writer) error {
 	layout := s.layout
-	layout.backupScoped = true
+	layout.BackupScoped = true
 	return exportMetadataSnapshotWithVaultIdentity(ctx, s.tx, w, layout)
 }
 
@@ -97,8 +98,8 @@ func (s *Store) BeginMetadataSnapshot(ctx context.Context) (*MetadataSnapshot, e
 		if _, err := readVaultIdentity(ctx, tx, false); err != nil {
 			return nil, errors.Join(fmt.Errorf("pinning metadata snapshot: %w", err), tx.Rollback())
 		}
-		layout := currentMetadataLayout()
-		layout.postgres = true
+		layout := vaultrecord.CurrentMetadataLayout()
+		layout.Postgres = true
 		return &MetadataSnapshot{tx: tx, layout: layout}, nil
 	}
 	db, err := s.driver.Open(s.path, docsqlite.OpenOptions{
@@ -118,7 +119,7 @@ func (s *Store) BeginMetadataSnapshot(ctx context.Context) (*MetadataSnapshot, e
 		_ = db.Close()
 		return nil, fmt.Errorf("pinning metadata snapshot: %w", err)
 	}
-	return &MetadataSnapshot{db: db, tx: tx, layout: currentMetadataLayout()}, nil
+	return &MetadataSnapshot{db: db, tx: tx, layout: vaultrecord.CurrentMetadataLayout()}, nil
 }
 
 type metadataHeader struct {
@@ -209,14 +210,6 @@ type metadataContentVersion struct {
 	SourceVersionID       *string `json:"source_version_id" db:"source_version_id"`
 }
 
-type metadataIngest struct {
-	Type       string `json:"type"`
-	ID         string `json:"ingest_id" db:"id"`
-	StartedAt  string `json:"started_at" db:"started_at"`
-	SourceKind string `json:"source_kind" db:"source_kind,bytes"`
-	SourceDesc string `json:"source_desc" db:"source_desc,bytes"`
-}
-
 type metadataProvenance struct {
 	Type          string  `json:"type"`
 	Identity      string  `json:"identity" db:"identity"`
@@ -273,12 +266,6 @@ type metadataExtractedText struct {
 	ExtractedAt      string  `json:"extracted_at" db:"extracted_at"`
 }
 
-type metadataAuditRecord struct {
-	Type   string         `json:"type"`
-	Digest string         `json:"digest"`
-	Record jsontext.Value `json:"record"`
-}
-
 type metadataAuditAuthority struct {
 	Type                       string `json:"type"`
 	LineageID                  string `json:"lineage_id" db:"lineage_id"`
@@ -312,9 +299,9 @@ var (
 		record: metadataContentVersion{Type: "content_version"}, table: "content_versions",
 		suffix: "ORDER BY node_id, node_revision, version_id", validate: validateContentVersionRecord,
 		insert: insertContentVersionTx, checkExport: true})
-	ingestMetadata = newMetadataTable(metadataTable[metadataIngest]{record: metadataIngest{Type: metadataIngestType},
+	ingestMetadata = newMetadataTable(metadataTable[vaultrecord.MetadataIngest]{record: vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType},
 		table: "ingests", suffix: "ORDER BY id", validate: validateIngestRecord, checkExport: true})
-	provenanceMetadata = newMetadataTable(metadataTable[metadataProvenance]{record: metadataProvenance{Type: metadataProvenanceType},
+	provenanceMetadata = newMetadataTable(metadataTable[metadataProvenance]{record: metadataProvenance{Type: vaultrecord.MetadataProvenanceType},
 		table: "provenance", suffix: "ORDER BY identity", validate: validateProvenanceRecord, checkExport: true})
 	watchSourceMetadata = newMetadataTable(metadataTable[metadataWatchSource]{record: metadataWatchSource{Type: metadataWatchSourceType},
 		table: "watch_sources", suffix: "ORDER BY watch_name, source_ref", validate: validateWatchSourceRecord, checkExport: true})
@@ -437,50 +424,8 @@ type metadataQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-// exportMetadataSnapshot writes metadata from an already pinned SQLite snapshot.
-// Backup capture uses this entry point so metadata and blob membership come
-// from the same frozen transaction.
-// metadataSourceLayout names the released storage schema that a metadata
-// export reads from. Export and validation select record kinds by this
-// version; they never inspect sqlite_schema to guess which tables exist.
-type metadataSourceLayout struct {
-	schemaVersion          int
-	backupScoped           bool
-	postgres               bool // SQL dialect; schemaVersion selects the logical record shape.
-	photoFaceMaxRejections int
-	maxAuditEvidenceScopes int
-}
-
-func currentMetadataLayout() metadataSourceLayout {
-	return metadataSourceLayout{schemaVersion: currentStorageSchemaVersion}
-}
-
-// legacyV090 reports the one layout recognized by structure rather than by a
-// recorded schema version.
-func (layout metadataSourceLayout) legacyV090() bool {
-	return layout.schemaVersion == 1
-}
-
-// hasPostV3Metadata separates the new metadata from the released layouts used
-// through v0.14.0. Intermediate development layouts have no source readers.
-func (layout metadataSourceLayout) hasPostV3Metadata() bool {
-	return layout.schemaVersion > 3
-}
-
-func (layout metadataSourceLayout) hasPersons() bool {
-	return layout.schemaVersion >= peopleStorageSchemaVersion
-}
-
-func (layout metadataSourceLayout) hasPushSources() bool {
-	return layout.schemaVersion >= pushSourcesStorageSchemaVersion
-}
-
-func (layout metadataSourceLayout) hasSupersessions() bool {
-	return layout.schemaVersion >= supersessionStorageSchemaVersion
-}
-
 func exportMetadataSnapshot(ctx context.Context, tx metadataQuerier, w io.Writer) error {
-	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w, currentMetadataLayout())
+	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w, vaultrecord.CurrentMetadataLayout())
 }
 
 // exportReleasedMetadataSnapshot exports the logical authority of a database
@@ -489,22 +434,22 @@ func exportReleasedMetadataSnapshot(
 	ctx context.Context, tx metadataQuerier, w io.Writer, schemaVersion int,
 ) error {
 	return exportMetadataSnapshotWithVaultIdentity(ctx, tx, w,
-		metadataSourceLayout{schemaVersion: schemaVersion})
+		vaultrecord.MetadataSourceLayout{SchemaVersion: schemaVersion})
 }
 
 func exportMetadataSnapshotWithVaultIdentity(
-	ctx context.Context, tx metadataQuerier, w io.Writer, layout metadataSourceLayout,
+	ctx context.Context, tx metadataQuerier, w io.Writer, layout vaultrecord.MetadataSourceLayout,
 ) error {
 	if tx == nil {
 		return errors.New("exporting metadata: nil transaction")
 	}
-	vaultID, err := readVaultIdentity(ctx, tx, layout.legacyV090())
+	vaultID, err := readVaultIdentity(ctx, tx, layout.LegacyV090())
 	if err != nil {
 		return fmt.Errorf("reading vault identity: %w", err)
 	}
 	var nodeSequence int64
 	sequenceQuery := `SELECT seq FROM sqlite_sequence WHERE name = 'nodes'`
-	if layout.postgres {
+	if layout.Postgres {
 		sequenceQuery = `SELECT high_water FROM node_allocation WHERE singleton=1`
 	}
 	if err := tx.QueryRowContext(ctx, sequenceQuery).Scan(&nodeSequence); err != nil {
@@ -513,7 +458,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := validateMetadataStateWithVaultIdentity(ctx, tx, nodeSequence, layout); err != nil {
 		return fmt.Errorf("validating metadata snapshot: %w", err)
 	}
-	backupScoped := layout.backupScoped
+	backupScoped := layout.BackupScoped
 	write := newMetadataJSONWriter(w)
 	if err := write(metadataHeader{
 		Type: "meta", Format: "docbank-metadata", Version: metadataFormatVersion,
@@ -524,7 +469,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportBlobs(ctx, tx, write, backupScoped); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := exportBlobChecksums(ctx, tx, write, backupScoped); err != nil {
 			return err
 		}
@@ -538,7 +483,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportIngests(ctx, tx, write); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := collectionLabelMetadata.export(ctx, tx, write); err != nil {
 			return err
 		}
@@ -546,21 +491,21 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportContentVersions(ctx, tx, write); err != nil {
 		return err
 	}
-	if layout.hasPersons() {
-		if err := exportMetadataTables(ctx, tx, write, personMetadataTablesForSchema(layout.schemaVersion)); err != nil {
+	if layout.HasPersons() {
+		if err := exportMetadataTables(ctx, tx, write, personMetadataTablesForSchema(layout.SchemaVersion)); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= photoFacesStorageSchemaVersion {
+	if layout.SchemaVersion >= photoFacesStorageSchemaVersion {
 		var codec metadataRecordCodec = photoFaceMetadata
-		if layout.schemaVersion < photoFaceDetectionStorageSchemaVersion {
+		if layout.SchemaVersion < photoFaceDetectionStorageSchemaVersion {
 			codec = photoFaceMetadataBeforeDetection
 		}
 		if err := codec.export(ctx, tx, write); err != nil {
 			return err
 		}
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := exportMediaMetadata(ctx, tx, write); err != nil {
 			return err
 		}
@@ -571,30 +516,30 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportProvenance(ctx, tx, write); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := provenanceVersionBindingMetadata.export(ctx, tx, write); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 17 {
+	if layout.SchemaVersion >= 17 {
 		if err := exportPageMetadata(ctx, tx, write); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 18 {
+	if layout.SchemaVersion >= 18 {
 		if err := exportBundleMetadata(ctx, tx, write); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 22 {
-		if err := exportPackageMetadata(ctx, tx, write, layout.postgres); err != nil {
+	if layout.SchemaVersion >= 22 {
+		if err := exportPackageMetadata(ctx, tx, write, layout.Postgres); err != nil {
 			return err
 		}
-		if err := exportPackageImportMetadata(ctx, tx, write, layout.schemaVersion); err != nil {
+		if err := exportPackageImportMetadata(ctx, tx, write, layout.SchemaVersion); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 26 {
+	if layout.SchemaVersion >= 26 {
 		if err := exportBatesMetadata(ctx, tx, write); err != nil {
 			return err
 		}
@@ -602,10 +547,10 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if err := exportWatchSources(ctx, tx, write, layout.schemaVersion); err != nil {
+	if err := exportWatchSources(ctx, tx, write, layout.SchemaVersion); err != nil {
 		return err
 	}
-	if layout.hasPushSources() {
+	if layout.HasPushSources() {
 		if err := exportPushSources(ctx, tx, write); err != nil {
 			return err
 		}
@@ -613,7 +558,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := tagMetadata.export(ctx, tx, write); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := savedQueryMetadata.export(ctx, tx, write); err != nil {
 			return err
 		}
@@ -621,7 +566,7 @@ func exportMetadataSnapshotWithVaultIdentity(
 			return err
 		}
 	}
-	if layout.schemaVersion >= 21 {
+	if layout.SchemaVersion >= 21 {
 		if err := exportTermReportHistory(ctx, tx, write); err != nil {
 			return err
 		}
@@ -629,12 +574,12 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := nodeTagMetadata.export(ctx, tx, write); err != nil {
 		return err
 	}
-	if layout.hasSupersessions() {
+	if layout.HasSupersessions() {
 		if err := exportMetadataTables(ctx, tx, write, []metadataRecordCodec{supersessionMetadata, effectiveWindowMetadata}); err != nil {
 			return err
 		}
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := batchTagReceiptMetadata.export(ctx, tx, write); err != nil {
 			return err
 		}
@@ -645,11 +590,11 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportAuditMetadata(ctx, tx, write); err != nil {
 		return err
 	}
-	if !layout.hasPostV3Metadata() {
+	if !layout.HasPostV3Metadata() {
 		return nil
 	}
 	processingTables := processingMetadataTables
-	if layout.postgres {
+	if layout.Postgres {
 		processingTables = postgresProcessingMetadataTables
 	}
 	if err := exportMetadataTables(ctx, tx, write, processingTables); err != nil {
@@ -664,18 +609,18 @@ func exportMetadataSnapshotWithVaultIdentity(
 	if err := exportMetadataTables(ctx, tx, write, emailMetadataTables); err != nil {
 		return err
 	}
-	if layout.schemaVersion >= 13 {
+	if layout.SchemaVersion >= 13 {
 		if err := exportEmailDocumentMetadata(ctx, tx, write); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 19 {
-		if err := exportMailboxMetadata(ctx, tx, write, layout.postgres); err != nil {
+	if layout.SchemaVersion >= 19 {
+		if err := exportMailboxMetadata(ctx, tx, write, layout.Postgres); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 25 {
-		if err := exportMetadataTables(ctx, tx, write, photoMetadataTablesForSchema(layout.schemaVersion)); err != nil {
+	if layout.SchemaVersion >= 25 {
+		if err := exportMetadataTables(ctx, tx, write, photoMetadataTablesForSchema(layout.SchemaVersion)); err != nil {
 			return err
 		}
 	}
@@ -724,7 +669,7 @@ ORDER BY b.hash`
 			return err
 		}
 	}
-	return rowsError("blob", rows)
+	return vaultrecord.RowsError("blob", rows.Err())
 }
 
 func exportBlobChecksums(
@@ -756,7 +701,7 @@ ORDER BY c.blob_sha256`
 			return err
 		}
 	}
-	return rowsError("blob checksum", rows)
+	return vaultrecord.RowsError("blob checksum", rows.Err())
 }
 
 func exportSourceMetadata(ctx context.Context, tx metadataQuerier, write metadataWrite, backupScoped bool) error {
@@ -996,14 +941,7 @@ func exportExtractedText(
 			return err
 		}
 	}
-	return rowsError("extracted text", rows)
-}
-
-func rowsError(kind string, rows *sql.Rows) error {
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterating %s metadata: %w", kind, err)
-	}
-	return nil
+	return vaultrecord.RowsError("extracted text", rows.Err())
 }
 
 func int64Ptr(v sql.NullInt64) *int64 {
@@ -1305,41 +1243,29 @@ func (s *Store) importMetadataRecord(
 }
 
 const (
-	metadataTypeField                     = "type"
-	metadataNodeIDField                   = "node_id"
-	metadataSizeField                     = "size"
-	auditVaultIDField                     = "vault_id"
-	auditOperationIDField                 = "operation_id"
-	auditScopeIDField                     = "scope_id"
-	auditOriginField                      = "origin"
-	auditTopologyDeltaField               = "topology_delta"
-	auditWitnessChangeCountField          = "witness_change_count"
-	auditAttachedMetadataChangeCountField = "attached_metadata_change_count"
-	auditEventField                       = "event"
-	metadataIngestType                    = "ingest"
-	metadataProvenanceType                = "provenance"
-	metadataProvenanceVersionBindingType  = "provenance_version_binding"
-	metadataWatchSourceType               = "watch_source"
-	metadataPushSourceType                = "push_source"
-	metadataTagRecordType                 = "tag"
-	metadataSavedQueryType                = "saved_query"
-	metadataSavedQueryRunType             = "saved_query_run"
-	metadataAuditAuthorityType            = "audit_authority"
-	metadataAuditScopeType                = "audit_scope"
-	metadataAuditMembershipType           = "audit_membership"
-	metadataAuditRecordType               = "audit_record"
-	metadataBlobChecksumType              = "blob_checksum"
-	metadataSourceMetadataGenerationType  = "source_metadata_generation"
-	metadataSourceMetadataHeadType        = "source_metadata_head"
-	metadataVisualPreviewGenerationType   = "visual_preview_generation"
-	metadataVisualPreviewHeadType         = "visual_preview_head"
-	metadataPhotoAssetType                = "photo_asset"
-	metadataPhotoFileType                 = "photo_file"
-	metadataPhotoSettingsType             = "photo_library_settings"
-	metadataPhotoReceiptType              = "photo_change_receipt"
+	metadataTypeField = "type"
+
+	metadataWatchSourceType     = "watch_source"
+	metadataPushSourceType      = "push_source"
+	metadataTagRecordType       = "tag"
+	metadataSavedQueryType      = "saved_query"
+	metadataSavedQueryRunType   = "saved_query_run"
+	metadataAuditAuthorityType  = "audit_authority"
+	metadataAuditScopeType      = "audit_scope"
+	metadataAuditMembershipType = "audit_membership"
+
+	metadataBlobChecksumType             = "blob_checksum"
+	metadataSourceMetadataGenerationType = "source_metadata_generation"
+	metadataSourceMetadataHeadType       = "source_metadata_head"
+	metadataVisualPreviewGenerationType  = "visual_preview_generation"
+	metadataVisualPreviewHeadType        = "visual_preview_head"
+	metadataPhotoAssetType               = "photo_asset"
+	metadataPhotoFileType                = "photo_file"
+	metadataPhotoSettingsType            = "photo_library_settings"
+	metadataPhotoReceiptType             = "photo_change_receipt"
 )
 
-var metadataHeaderFields = []string{metadataTypeField, "format", "version", auditVaultIDField, "node_sequence"}
+var metadataHeaderFields = []string{metadataTypeField, "format", "version", audithistory.AuditVaultIDField, "node_sequence"}
 
 func decodeMetadataRecord(raw jsontext.Value, dst any) error {
 	return json.Unmarshal(raw, dst, json.RejectUnknownMembers(true))
@@ -1417,7 +1343,7 @@ func validateNodeRecord(v metadataNode) error {
 		}
 	}
 	if v.ParentID == nil {
-		if v.Name != "" || v.Kind != nodeKindDir || v.CurrentVersionID != nil || v.TrashedAt != nil ||
+		if v.Name != "" || v.Kind != vaultrecord.NodeKindDir || v.CurrentVersionID != nil || v.TrashedAt != nil ||
 			v.TrashParent != nil || v.TrashName != nil {
 			return errors.New("invalid root node record")
 		}
@@ -1426,12 +1352,12 @@ func validateNodeRecord(v metadataNode) error {
 	if *v.ParentID <= 0 {
 		return errors.New("invalid node parent_id")
 	}
-	normalized, err := NormalizeName(v.Name)
+	normalized, err := vaultrecord.NormalizeName(v.Name)
 	if err != nil || normalized != v.Name {
 		return fmt.Errorf("invalid node name %q", v.Name)
 	}
 	switch v.Kind {
-	case nodeKindDir:
+	case vaultrecord.NodeKindDir:
 		if v.CurrentVersionID != nil {
 			return errors.New("directory record carries file content")
 		}
@@ -1455,7 +1381,7 @@ func validateNodeRecord(v metadataNode) error {
 		if err := validateUTF8Field("node trash_name", *v.TrashName); err != nil {
 			return err
 		}
-		normalizedTrashName, err := NormalizeName(*v.TrashName)
+		normalizedTrashName, err := vaultrecord.NormalizeName(*v.TrashName)
 		if err != nil || normalizedTrashName != *v.TrashName {
 			return fmt.Errorf("invalid node trash_name %q", *v.TrashName)
 		}
@@ -1505,8 +1431,8 @@ func validateContentVersionRecord(v metadataContentVersion) error {
 	return validateMetadataTime("content version recorded_at", v.RecordedAt)
 }
 
-func validateIngestRecord(v metadataIngest) error {
-	if v.Type != metadataIngestType || v.SourceKind == "" || v.SourceDesc == "" {
+func validateIngestRecord(v vaultrecord.MetadataIngest) error {
+	if v.Type != vaultrecord.MetadataIngestType || v.SourceKind == "" || v.SourceDesc == "" {
 		return errors.New("invalid ingest record")
 	}
 	if err := validateUUIDv4(v.ID); err != nil {
@@ -1542,7 +1468,7 @@ func validateProvenanceRecord(v metadataProvenance) error {
 }
 
 func validateProvenanceFields(v metadataProvenance) error {
-	if v.Type != metadataProvenanceType || v.NodeID <= 0 || v.OriginalPath == "" {
+	if v.Type != vaultrecord.MetadataProvenanceType || v.NodeID <= 0 || v.OriginalPath == "" {
 		return errors.New("invalid provenance record")
 	}
 	if err := validateUUIDv4(v.IngestID); err != nil {
@@ -1592,7 +1518,7 @@ func validateTagRecord(v metadataTag) error {
 	if err := validateUUIDv4(v.ID); err != nil {
 		return fmt.Errorf("invalid tag ID: %w", err)
 	}
-	normalized, err := NormalizeTagName(v.Name)
+	normalized, err := vaultrecord.NormalizeTagName(v.Name)
 	if err != nil {
 		return err
 	}
@@ -1674,24 +1600,24 @@ func validateProvenanceTime(value string) error {
 // validateMetadataState checks a storage mutation before its transaction commits.
 // Call it after the final mutation: PostgreSQL leaves deferred references immediate.
 func (s *Store) validateMetadataState(ctx context.Context, tx *sql.Tx, nodeSequence int64) error {
-	layout := currentMetadataLayout()
-	layout.postgres = s.postgresSchema != ""
-	layout.photoFaceMaxRejections = s.photoFaceRejectionLimit()
-	layout.maxAuditEvidenceScopes = s.maxAuditEvidenceScopes
+	layout := vaultrecord.CurrentMetadataLayout()
+	layout.Postgres = s.postgresSchema != ""
+	layout.PhotoFaceMaxRejections = s.photoFaceRejectionLimit()
+	layout.MaxAuditEvidenceScopes = s.maxAuditEvidenceScopes
 	return validateMetadataStateWithVaultIdentity(ctx, tx, nodeSequence, layout)
 }
 
 func validateMetadataStateWithVaultIdentity(
-	ctx context.Context, tx metadataQuerier, nodeSequence int64, layout metadataSourceLayout,
+	ctx context.Context, tx metadataQuerier, nodeSequence int64, layout vaultrecord.MetadataSourceLayout,
 ) error {
-	vaultID, err := readVaultIdentity(ctx, tx, layout.legacyV090())
+	vaultID, err := readVaultIdentity(ctx, tx, layout.LegacyV090())
 	if err != nil {
 		return fmt.Errorf("reading vault identity: %w", err)
 	}
 	if err := validateUUIDv4(vaultID); err != nil {
 		return fmt.Errorf("invalid vault identity: %w", err)
 	}
-	if layout.hasSupersessions() {
+	if layout.HasSupersessions() {
 		if err := validateSupersessionMetadata(ctx, tx); err != nil {
 			return err
 		}
@@ -1708,12 +1634,12 @@ func validateMetadataStateWithVaultIdentity(
 	if err := validateMetadataRelations(ctx, tx); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
+	if layout.HasPostV3Metadata() {
 		if err := validateProvenanceVersionBindingRelations(ctx, tx); err != nil {
 			return err
 		}
 	}
-	if layout.hasPushSources() {
+	if layout.HasPushSources() {
 		if err := validatePushSourceRelations(ctx, tx); err != nil {
 			return err
 		}
@@ -1721,14 +1647,14 @@ func validateMetadataStateWithVaultIdentity(
 	if err := validateWatchSourceRelations(ctx, tx); err != nil {
 		return err
 	}
-	if layout.hasPostV3Metadata() {
-		if err := validateCollectionLabelMetadataState(ctx, tx, layout.postgres); err != nil {
+	if layout.HasPostV3Metadata() {
+		if err := validateCollectionLabelMetadataState(ctx, tx, layout.Postgres); err != nil {
 			return err
 		}
 		if err := validateSavedQueryRunMetadataState(ctx, tx, layout); err != nil {
 			return err
 		}
-		if layout.schemaVersion >= 21 {
+		if layout.SchemaVersion >= 21 {
 			if err := exportTermReportHistory(ctx, tx, func(any) error { return nil }); err != nil {
 				return err
 			}
@@ -1739,7 +1665,7 @@ func validateMetadataStateWithVaultIdentity(
 		if err := validateMediaMetadataState(ctx, tx); err != nil {
 			return err
 		}
-		if err := validateProcessingMetadataState(ctx, tx, layout.postgres); err != nil {
+		if err := validateProcessingMetadataState(ctx, tx, layout.Postgres); err != nil {
 			return err
 		}
 		if err := validateEmbeddingMetadataState(ctx, tx); err != nil {
@@ -1751,57 +1677,57 @@ func validateMetadataStateWithVaultIdentity(
 		if err := validateVisualPreviewMetadataState(ctx, tx, vaultID); err != nil {
 			return err
 		}
-		if layout.hasPersons() {
-			if err := validatePersonMetadataState(ctx, tx, layout.schemaVersion); err != nil {
+		if layout.HasPersons() {
+			if err := validatePersonMetadataState(ctx, tx, layout.SchemaVersion); err != nil {
 				return err
 			}
 		}
-		if layout.schemaVersion >= photoFacesStorageSchemaVersion {
-			if err := validatePhotoFaceMetadataState(ctx, tx, layout.schemaVersion); err != nil {
+		if layout.SchemaVersion >= photoFacesStorageSchemaVersion {
+			if err := validatePhotoFaceMetadataState(ctx, tx, layout.SchemaVersion); err != nil {
 				return err
 			}
 		}
-		if layout.schemaVersion >= photoFaceDecisionsStorageSchemaVersion {
-			if err := validatePhotoFaceDecisionReferences(ctx, tx, layout.photoFaceMaxRejections); err != nil {
+		if layout.SchemaVersion >= photoFaceDecisionsStorageSchemaVersion {
+			if err := validatePhotoFaceDecisionReferences(ctx, tx, layout.PhotoFaceMaxRejections); err != nil {
 				return err
 			}
 		}
 
-		if layout.schemaVersion >= 13 {
+		if layout.SchemaVersion >= 13 {
 			if err := exportEmailDocumentMetadata(ctx, tx, func(any) error { return nil }); err != nil {
 				return err
 			}
 		}
-		if layout.schemaVersion >= 19 {
-			if err := exportMailboxMetadata(ctx, tx, func(any) error { return nil }, layout.postgres); err != nil {
+		if layout.SchemaVersion >= 19 {
+			if err := exportMailboxMetadata(ctx, tx, func(any) error { return nil }, layout.Postgres); err != nil {
 				return err
 			}
 		}
-		if layout.schemaVersion >= 25 {
-			if err := validatePhotoMetadataState(ctx, tx, layout.schemaVersion, layout.postgres); err != nil {
+		if layout.SchemaVersion >= 25 {
+			if err := validatePhotoMetadataState(ctx, tx, layout.SchemaVersion, layout.Postgres); err != nil {
 				return err
 			}
 		}
 	}
-	if layout.schemaVersion >= 17 {
+	if layout.SchemaVersion >= 17 {
 		if err := exportPageMetadata(ctx, tx, func(any) error { return nil }); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 18 {
+	if layout.SchemaVersion >= 18 {
 		if err := exportBundleMetadata(ctx, tx, func(any) error { return nil }); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 22 {
-		if err := validatePackageMetadataState(ctx, tx, vaultID, layout.postgres); err != nil {
+	if layout.SchemaVersion >= 22 {
+		if err := validatePackageMetadataState(ctx, tx, vaultID, layout.Postgres); err != nil {
 			return err
 		}
-		if err := validatePackageImportMetadataState(ctx, tx, layout.schemaVersion); err != nil {
+		if err := validatePackageImportMetadataState(ctx, tx, layout.SchemaVersion); err != nil {
 			return err
 		}
 	}
-	if layout.schemaVersion >= 26 {
+	if layout.SchemaVersion >= 26 {
 		if err := validateBatesMetadataState(ctx, tx); err != nil {
 			return err
 		}
@@ -1816,7 +1742,7 @@ func validateMetadataStateWithVaultIdentity(
 	if err := validateAuditTrashOrigins(topology); err != nil {
 		return err
 	}
-	if err := validateAuditAuthorityForLayout(ctx, tx, vaultID, nodeSequence, layout); err != nil {
+	if err := audithistory.ValidateAuditAuthorityForLayout(ctx, tx, vaultID, nodeSequence, layout); err != nil {
 		return err
 	}
 	var maxNodeID int64
@@ -1826,7 +1752,7 @@ func validateMetadataStateWithVaultIdentity(
 	if nodeSequence < maxNodeID {
 		return fmt.Errorf("node ID high-water mark %d is below maximum node ID %d", nodeSequence, maxNodeID)
 	}
-	if layout.postgres {
+	if layout.Postgres {
 		transaction, ok := tx.(*sql.Tx)
 		if !ok {
 			return errors.New("PostgreSQL metadata validation requires a transaction")
@@ -2065,7 +1991,7 @@ func validateWatchSourceRelations(ctx context.Context, tx metadataQuerier) error
 		if err := rows.Scan(&key.watchName, &key.sourceRef, &nodeID); err != nil {
 			return err
 		}
-		if nodeKinds[nodeID] != nodeKindFile {
+		if nodeKinds[nodeID] != vaultrecord.NodeKindFile {
 			return fmt.Errorf("watched provenance references non-file node %d", nodeID)
 		}
 		if prior, exists := originals[nodeID]; exists && prior != key {
@@ -2113,7 +2039,7 @@ func requireWatchSourceFiles(
 ) error {
 	claimed := make(map[int64]watchSourceKey, len(sources))
 	for key, nodeID := range sources {
-		if nodeKinds[nodeID] != nodeKindFile {
+		if nodeKinds[nodeID] != vaultrecord.NodeKindFile {
 			return fmt.Errorf("watched source %s %q/%q references non-file node %d",
 				kind, key.watchName, key.sourceRef, nodeID)
 		}

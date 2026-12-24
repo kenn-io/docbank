@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // ErrDocumentEventEvidenceUnavailable means the complete evidence authority
@@ -25,7 +26,7 @@ var ErrDocumentEventEvidenceUnavailable = errors.New("document event evidence ex
 // BoundProvenanceEventInput is the immutable provenance evidence joined
 // through an exact content-version binding.
 type BoundProvenanceEventInput struct {
-	Binding         ProvenanceVersionBinding
+	Binding         vaultrecord.ProvenanceVersionBinding
 	ClaimIdentity   string
 	OriginalMTime   *string
 	IngestStartedAt string

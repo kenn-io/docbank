@@ -131,7 +131,7 @@ linters:
               - go.kenn.io/docbank/internal/api_test=37000
               - go.kenn.io/docbank/internal/mcp=32000
               - go.kenn.io/docbank/internal/processing=83000
-              - go.kenn.io/docbank/internal/store=237000
+              - go.kenn.io/docbank/internal/store=228000
           disable: [errtext, nohttpmux, rowserrcheck, sqlcheck, sqlclosecheck, testifyhelper]
           benchtest:
             enabled: true

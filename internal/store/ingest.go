@@ -9,14 +9,12 @@ import (
 	"sync/atomic"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
-
-// Keep the stored prefix compatible with existing provenance records.
-const callerSuppliedSourceKindPrefix = "embedded:"
 
 func publicProvenanceSourceKind(kind string) string {
 	if query.IsEmbeddedSourceKind(kind) {
-		return kind[len(callerSuppliedSourceKindPrefix):]
+		return kind[len(vaultrecord.CallerSuppliedSourceKindPrefix):]
 	}
 	return kind
 }
@@ -25,7 +23,7 @@ func publicProvenanceSourceKind(kind string) string {
 // that is published with its first imported file. Holding a run grants no
 // metadata authority by itself.
 type IngestRun struct {
-	record           metadataIngest
+	record           vaultrecord.MetadataIngest
 	operationalWatch bool
 	initialLabel     *string
 	state            *ingestRunState
@@ -85,7 +83,7 @@ func (s *Store) BeginCallerSuppliedIngest(
 	if err := validateUTF8Field("caller-supplied provenance source kind", sourceKind); err != nil {
 		return IngestRun{}, err
 	}
-	return s.beginIngest(ctx, callerSuppliedSourceKindPrefix+sourceKind, sourceDesc, false)
+	return s.beginIngest(ctx, vaultrecord.CallerSuppliedSourceKindPrefix+sourceKind, sourceDesc, false)
 }
 
 func (s *Store) beginIngest(
@@ -98,8 +96,8 @@ func (s *Store) beginIngest(
 	if err != nil {
 		return IngestRun{}, fmt.Errorf("allocating ingest id: %w", err)
 	}
-	record := metadataIngest{
-		Type: metadataIngestType, ID: id, StartedAt: catalogTimestamp(),
+	record := vaultrecord.MetadataIngest{
+		Type: vaultrecord.MetadataIngestType, ID: id, StartedAt: catalogTimestamp(),
 		SourceKind: sourceKind, SourceDesc: sourceDesc,
 	}
 	if err := validateIngestRecord(record); err != nil {
@@ -199,7 +197,7 @@ func (s *Store) ensureIngestRunTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	if err != nil {
 		return false, fmt.Errorf("checking ingest run insertion: %w", err)
 	}
-	stored := metadataIngest{Type: metadataIngestType}
+	stored := vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType}
 	if err := tx.QueryRowContext(ctx,
 		`SELECT id,started_at,source_kind,source_desc FROM ingests WHERE id=$1`,
 		run.record.ID).Scan(
@@ -266,7 +264,7 @@ func resolveIngestCandidatesQueryTx(ctx context.Context, tx *sql.Tx, blobHash st
 }
 
 func findIngestMatchTx(ctx context.Context, tx *sql.Tx, parentID int64, name, blobHash, sourceKind, sourceRef string) (int64, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	candidateQuery, err := resolveIngestCandidatesQueryTx(ctx, tx, blobHash, parentID)
 	if err != nil {
 		return 0, err
@@ -297,7 +295,7 @@ func findIngestMatchTx(ctx context.Context, tx *sql.Tx, parentID int64, name, bl
 			} else if storedSourceKind.String == sourceKind && !query.IsEmbeddedSourceKind(storedSourceKind.String) {
 				// Operational origins use normalized local basenames. Embedded
 				// references are opaque and must never be treated as paths.
-				originName, err := NormalizeName(filepath.Base(originalPath.String))
+				originName, err := vaultrecord.NormalizeName(filepath.Base(originalPath.String))
 				match = err == nil && originName == name
 			}
 			if match {
@@ -322,7 +320,7 @@ func resolveIngestNameTx(
 	ctx context.Context,
 	tx *sql.Tx, parentID int64, name, blobHash, sourceKind, sourceRef string,
 ) (string, int64, bool, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	existingID, err := findIngestMatchTx(ctx, tx, parentID, name, blobHash, sourceKind, sourceRef)
 	if err != nil || existingID != 0 {
 		return "", existingID, existingID != 0, err
@@ -350,7 +348,7 @@ func resolveIngestNameTx(
 		n, inNameFamily := parseSuffix(sibling, base, ext)
 		// File suffix parsing also reserves noncanonical ordinals such as
 		// '(02)'. Directories have always reserved only the exact candidate.
-		if inNameFamily && (kind == "file" || sibling == suffixedName(base, ext, n)) {
+		if inNameFamily && (kind == "file" || sibling == vaultrecord.SuffixedName(base, ext, n)) {
 			taken[n] = true
 		}
 	}
@@ -359,14 +357,14 @@ func resolveIngestNameTx(
 	}
 	for n := 1; ; n++ {
 		if !taken[n] {
-			return suffixedName(base, ext, n), 0, false, nil
+			return vaultrecord.SuffixedName(base, ext, n), 0, false, nil
 		}
 	}
 }
 
 // FindUploadedFile finds an existing upload without changing vault authority.
 func (s *Store) FindUploadedFile(ctx context.Context, parentID int64, name, hash string, size int64) (Node, bool, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return Node{}, false, err
 	}
@@ -479,7 +477,7 @@ func (s *Store) ingestFileTx(
 	size int64, mimeType, originalPath, originalMtime string, options ingestFileOptions,
 	physical ...BlobPhysical,
 ) (ContentWriteReceipt, bool, IngestDirectoryResolution, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 	}
@@ -496,7 +494,7 @@ func (s *Store) ingestFileTx(
 		recordedMtime = &originalMtime
 	}
 	provenance := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: 1, IngestID: run.record.ID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: 1, IngestID: run.record.ID,
 		OriginalPath: originalPath, OriginalMTime: recordedMtime,
 	}
 	if err := validateProvenanceFields(provenance); err != nil {
@@ -652,11 +650,11 @@ func (s *Store) ingestFileTx(
 		storedString(s.postgresSchema != "", provenance.OriginalPath), provenance.OriginalMTime, provenance.Supersedes); err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("recording provenance for %q: %w", finalName, err)
 	}
-	binding := ProvenanceVersionBinding{
+	binding := vaultrecord.ProvenanceVersionBinding{
 		ProvenanceIdentity: provenance.Identity,
 		ContentVersionID:   version.ID,
 		ObservedAt:         run.record.StartedAt,
-		BasisRef:           provenanceVersionBindingBasis,
+		BasisRef:           vaultrecord.ProvenanceVersionBindingBasis,
 	}
 	if err := s.bindProvenanceVersionTx(ctx, tx, binding); err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("binding provenance for %q: %w", finalName, err)

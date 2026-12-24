@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestF10CaptureUsesSourceFieldNotAnInventedKey(t *testing.T) {
@@ -452,7 +453,7 @@ func TestAdaptersPreferEmbeddedModifiedClaimOverObservedFilesystemMTime(t *testi
 			"2023-06-07", "D:20230607", "date", "omitted"),
 	})
 	input.Bindings = []store.BoundProvenanceEventInput{{
-		Binding: store.ProvenanceVersionBinding{
+		Binding: vaultrecord.ProvenanceVersionBinding{
 			ProvenanceIdentity: testDigest("provenance"),
 			ContentVersionID:   input.Target.ContentVersionID,
 			ObservedAt:         "2024-01-02T03:04:06Z",
@@ -520,7 +521,7 @@ func canonicalDocumentEventInput(
 func boundDocumentEventInput(versionID string, index int) store.BoundProvenanceEventInput {
 	observed := "2024-01-02T03:04:05Z"
 	return store.BoundProvenanceEventInput{
-		Binding: store.ProvenanceVersionBinding{
+		Binding: vaultrecord.ProvenanceVersionBinding{
 			ProvenanceIdentity: testDigest(fmt.Sprintf("provenance-%d", index)),
 			ContentVersionID:   versionID, ObservedAt: observed, BasisRef: "test",
 		},

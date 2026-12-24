@@ -1,17 +1,18 @@
-package store
+package audithistory
 
 import (
 	"errors"
 	"fmt"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
+func (replay *AuditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	mutation audit.Record, operationID string, creation *replayedNodeCreation,
-	deltaRecords map[string]storedAuditRecord, usedDeltas map[string]bool,
+	deltaRecords map[string]StoredAuditRecord, usedDeltas map[string]bool,
 ) error {
-	count, err := auditUnsignedField(mutation, auditAttachedMetadataChangeCountField)
+	count, err := AuditUnsignedField(mutation, AuditAttachedMetadataChangeCountField)
 	if err != nil {
 		return err
 	}
@@ -29,11 +30,11 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	if creation.version == nil || count > 3 {
 		return errors.New("audited ingest has an invalid attached-metadata change count")
 	}
-	ingestID, err := auditUUIDField(mutation, "grouping_id")
+	ingestID, err := AuditUUIDField(mutation, "grouping_id")
 	if err != nil {
 		return fmt.Errorf("reading audited ingest grouping ID: %w", err)
 	}
-	digest, err := auditDigestField(mutation, "attached_metadata_change_digest")
+	digest, err := AuditDigestField(mutation, "attached_metadata_change_digest")
 	if err != nil {
 		return err
 	}
@@ -41,10 +42,10 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	if !ok || usedDeltas[digest] {
 		return errors.New("audited ingest lacks one unique attached-metadata delta")
 	}
-	if err := requireAuditUUID(delta.record, auditOperationIDField, operationID); err != nil {
+	if err := requireAuditUUID(delta.Record, AuditOperationIDField, operationID); err != nil {
 		return err
 	}
-	changes, err := auditRecordListField(delta.record, "changes")
+	changes, err := AuditRecordListField(delta.Record, "changes")
 	if err != nil {
 		return err
 	}
@@ -53,29 +54,29 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	}
 	var ingestRecord, provenanceRecord, bindingRecord *audit.Record
 	for index := range changes {
-		post, err := validateAuditedIngestAddition(changes[index])
+		post, err := ValidateAuditedIngestAddition(changes[index])
 		if err != nil {
 			return err
 		}
-		key, err := attachedAuditKey(post)
+		key, err := AttachedAuditKey(post)
 		if err != nil {
 			return err
 		}
-		if _, exists := replay.attachments[key]; exists {
+		if _, exists := replay.Attachments[key]; exists {
 			return fmt.Errorf("audited ingest reuses attached metadata identity %s", post.Kind)
 		}
 		switch post.Kind {
-		case metadataIngestType:
+		case vaultrecord.MetadataIngestType:
 			if ingestRecord != nil {
 				return errors.New("audited ingest adds more than one ingest record")
 			}
 			ingestRecord = &post
-		case metadataProvenanceType:
+		case vaultrecord.MetadataProvenanceType:
 			if provenanceRecord != nil {
 				return errors.New("audited ingest adds more than one provenance record")
 			}
 			provenanceRecord = &post
-		case metadataProvenanceVersionBindingType:
+		case vaultrecord.MetadataProvenanceVersionBindingType:
 			if bindingRecord != nil {
 				return errors.New("audited ingest adds more than one provenance version binding")
 			}
@@ -101,15 +102,15 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	}
 	expectedBaseline := []audit.Record{*ingestRecord, *provenanceRecord}
 	if bindingRecord != nil {
-		provenanceIdentity, err := auditDigestField(*provenanceRecord, "identity")
+		provenanceIdentity, err := AuditDigestField(*provenanceRecord, "identity")
 		if err != nil {
 			return err
 		}
-		versionID, err := auditUUIDField(*creation.version, "version_id")
+		versionID, err := AuditUUIDField(*creation.version, "version_id")
 		if err != nil {
 			return err
 		}
-		observedAt, err := auditTimestampField(*ingestRecord, "started_at")
+		observedAt, err := AuditTimestampField(*ingestRecord, "started_at")
 		if err != nil {
 			return err
 		}
@@ -120,7 +121,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 		}
 		expectedBaseline = append(expectedBaseline, *bindingRecord)
 	}
-	if err := sortAuditRecordsByCanonicalIdentity(expectedBaseline, attachedAuditIdentity); err != nil {
+	if err := SortAuditRecordsByCanonicalIdentity(expectedBaseline, AttachedAuditIdentity); err != nil {
 		return err
 	}
 	if !equalAuditRecordLists(expectedBaseline, creation.baselineAttachments) {
@@ -134,37 +135,37 @@ func (replay *auditedHistoryReplay) validateNodeCreationAttachedMetadata(
 	return nil
 }
 
-func validateAuditedIngestAddition(change audit.Record) (audit.Record, error) {
+func ValidateAuditedIngestAddition(change audit.Record) (audit.Record, error) {
 	if err := requireAuditAbsent(change, "pre"); err != nil {
 		return audit.Record{}, errors.New("audited ingest attachment change is not an addition")
 	}
-	post, err := auditNestedField(change, "post")
+	post, err := AuditNestedField(change, "post")
 	if err != nil {
 		return audit.Record{}, err
 	}
-	kind, err := auditTextField(change, "record_kind")
+	kind, err := AuditTextField(change, "record_kind")
 	if err != nil {
 		return audit.Record{}, err
 	}
 	if kind != post.Kind {
 		return audit.Record{}, errors.New("audited ingest attachment kind does not match its post record")
 	}
-	identity, err := auditNestedField(change, "stable_identity")
+	identity, err := AuditNestedField(change, "stable_identity")
 	if err != nil {
 		return audit.Record{}, err
 	}
-	wantIdentity, err := attachedAuditIdentity(post)
+	wantIdentity, err := AttachedAuditIdentity(post)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	if !auditRecordEqual(identity, wantIdentity) {
+	if !AuditRecordEqual(identity, wantIdentity) {
 		return audit.Record{}, errors.New("audited ingest attachment identity does not match its post record")
 	}
 	return post, nil
 }
 
 func validateAuditedIngestProvenance(record audit.Record, nodeID uint64, ingestID string) error {
-	if err := requireAuditUnsigned(record, metadataNodeIDField, nodeID); err != nil {
+	if err := requireAuditUnsigned(record, vaultrecord.MetadataNodeIDField, nodeID); err != nil {
 		return err
 	}
 	if err := requireAuditUUID(record, "ingest_id", ingestID); err != nil {
@@ -173,12 +174,12 @@ func validateAuditedIngestProvenance(record audit.Record, nodeID uint64, ingestI
 	return requireAuditAbsent(record, "supersedes")
 }
 
-func (replay *auditedHistoryReplay) ingestAttachment(ingestID string) (audit.Record, error) {
-	for _, record := range replay.attachments {
-		if record.Kind != metadataIngestType {
+func (replay *AuditedHistoryReplay) ingestAttachment(ingestID string) (audit.Record, error) {
+	for _, record := range replay.Attachments {
+		if record.Kind != vaultrecord.MetadataIngestType {
 			continue
 		}
-		id, err := auditUUIDField(record, "ingest_id")
+		id, err := AuditUUIDField(record, "ingest_id")
 		if err != nil {
 			return audit.Record{}, err
 		}

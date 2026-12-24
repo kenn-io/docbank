@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -26,54 +27,14 @@ const (
 )
 
 // PhotoXMPKeywordsBit marks keywords beside the authored field bits in sync plans.
-const PhotoXMPKeywordsBit PhotoAuthoredFields = 1 << 7
+const PhotoXMPKeywordsBit vaultrecord.PhotoAuthoredFields = 1 << 7
 
 const MaxPhotoXMPKeywords = maxBatchTagTargets * 100
-
-// PhotoXMPPacket is the supported content of one sidecar version, with the
-// raw rotation evidence needed to compose it with the original's orientation.
-type PhotoXMPPacket struct {
-	PhotoAuthored `json:"values"`
-
-	Present     PhotoAuthoredFields `json:"present"`
-	Ignored     PhotoAuthoredFields `json:"ignored,omitzero"`
-	Rotation    *int                `json:"rotation,omitzero"`
-	Keywords    []string            `json:"keywords"`
-	Orientation int                 `json:"orientation"`
-	// LegacyReject marks a sidecar that spells reject as rating -1, which is no unsupported rating.
-	LegacyReject bool `json:"legacy_reject,omitzero"`
-}
-
-// PhotoXMPSnapshot pairs a packet with its per-property catalog ancestors.
-type PhotoXMPSnapshot struct {
-	Digest            string         `json:"digest"`
-	VersionID         string         `json:"version_id"`
-	SourceOrientation int            `json:"source_orientation"`
-	Packet            PhotoXMPPacket `json:"packet"`
-	Catalog           PhotoAuthored  `json:"catalog"`
-	Keywords          []string       `json:"keywords"`
-}
-
-// PhotoXMPSource is the latest packet read from one outside source file.
-type PhotoXMPSource struct {
-	PhotoXMPSnapshot
-
-	Path string `json:"path"`
-}
 
 type PhotoXMPRow struct {
 	Field   string `json:"field"`
 	Catalog string `json:"catalog"`
 	Sidecar string `json:"sidecar"`
-}
-
-// photoXMPSync retains semantic histories, without duplicating packet bytes.
-type photoXMPSync struct {
-	Sidecar         PhotoSidecarProvenance `json:"sidecar"`
-	Settled         PhotoXMPSnapshot       `json:"settled"`
-	Outside         []PhotoXMPSource       `json:"outside,omitzero"`
-	WrittenVersion  string                 `json:"written_version,omitzero"`
-	ImportReceiptID string                 `json:"import_receipt_id,omitzero"`
 }
 
 // photoXMPRefusalReserve is the room a refusal needs beside the history it keeps: its
@@ -84,7 +45,7 @@ const (
 	maxPhotoXMPReasonBytes = 1 << 10
 	// photoXMPRemovalReserve holds the largest removal record: three texts of control
 	// characters that JSON writes as six bytes each, and its fixed fields.
-	photoXMPRemovalReserve = 3*6*MaxPhotoAuthoredTextBytes + 1<<10
+	photoXMPRemovalReserve = 3*6*vaultrecord.MaxPhotoAuthoredTextBytes + 1<<10
 )
 
 // photoXMPReceiptLimit is the size a receipt may reach. Any receipt that is not a refusal
@@ -114,46 +75,46 @@ func boundPhotoXMPReason(reason string) string {
 // A choice resumes from it, so it shows and acts on the same catalog; it is
 // used only while the inputs still match its token, which a retryable failure keeps.
 type photoXMPFold struct {
-	Catalog   PhotoAuthored    `json:"catalog"`
-	Keywords  []string         `json:"keywords"`
-	Outside   []PhotoXMPSource `json:"outside,omitzero"`
-	Suppliers []string         `json:"suppliers,omitzero"`
-	Token     string           `json:"token"`
+	Catalog   vaultrecord.PhotoAuthored    `json:"catalog"`
+	Keywords  []string                     `json:"keywords"`
+	Outside   []vaultrecord.PhotoXMPSource `json:"outside,omitzero"`
+	Suppliers []string                     `json:"suppliers,omitzero"`
+	Token     string                       `json:"token"`
 }
 
 // PhotoXMPRemoval records decisions when the last sidecar was removed.
 type PhotoXMPRemoval struct {
-	Catalog            PhotoAuthored `json:"catalog"`
-	KeywordFingerprint string        `json:"keyword_fingerprint"`
+	Catalog            vaultrecord.PhotoAuthored `json:"catalog"`
+	KeywordFingerprint string                    `json:"keyword_fingerprint"`
 }
 
 type photoXMPReceipt struct {
-	Version          int                 `json:"version"`
-	FileID           string              `json:"file_id"`
-	NodeID           int64               `json:"node_id"`
-	Token            string              `json:"token"`
-	State            string              `json:"state"`
-	Reason           string              `json:"reason,omitzero"`
-	Conflicts        PhotoAuthoredFields `json:"conflicts,omitzero"`
-	ConflictValues   *PhotoAuthored      `json:"conflict_values,omitzero"`
-	ConflictKeywords []string            `json:"conflict_keywords,omitzero"`
+	Version          int                             `json:"version"`
+	FileID           string                          `json:"file_id"`
+	NodeID           int64                           `json:"node_id"`
+	Token            string                          `json:"token"`
+	State            string                          `json:"state"`
+	Reason           string                          `json:"reason,omitzero"`
+	Conflicts        vaultrecord.PhotoAuthoredFields `json:"conflicts,omitzero"`
+	ConflictValues   *vaultrecord.PhotoAuthored      `json:"conflict_values,omitzero"`
+	ConflictKeywords []string                        `json:"conflict_keywords,omitzero"`
 	// ConflictPath is the outside source whose version conflicts, empty for Docbank's own.
 	ConflictPath string `json:"conflict_path,omitzero"`
 	// ConflictFileID is the sidecar file the conflict compares; no other file adopts it.
-	ConflictFileID string           `json:"conflict_file_id,omitzero"`
-	Fold           *photoXMPFold    `json:"fold,omitzero"`
-	Sync           *photoXMPSync    `json:"sync,omitzero"`
-	Removed        *PhotoXMPRemoval `json:"removed,omitzero"`
+	ConflictFileID string                    `json:"conflict_file_id,omitzero"`
+	Fold           *photoXMPFold             `json:"fold,omitzero"`
+	Sync           *vaultrecord.PhotoXMPSync `json:"sync,omitzero"`
+	Removed        *PhotoXMPRemoval          `json:"removed,omitzero"`
 }
 
 // unmarshalPhotoXMPReceipt decodes a receipt and refuses versions this build
 // does not understand.
 func unmarshalPhotoXMPReceipt(data []byte, r *photoXMPReceipt) error {
 	if err := json.Unmarshal(data, r, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: decoding XMP receipt: %w", ErrInvalidPhotoAsset, err)
+		return fmt.Errorf("%w: decoding XMP receipt: %w", vaultrecord.ErrInvalidPhotoAsset, err)
 	}
 	if r.Version != 1 {
-		return fmt.Errorf("%w: unsupported XMP receipt version %d", ErrInvalidPhotoAsset, r.Version)
+		return fmt.Errorf("%w: unsupported XMP receipt version %d", vaultrecord.ErrInvalidPhotoAsset, r.Version)
 	}
 	return nil
 }
@@ -170,17 +131,17 @@ func decodePhotoXMPReceipt(data []byte) (photoXMPReceipt, error) {
 }
 
 func validatePhotoXMPReceipt(r photoXMPReceipt) error {
-	if validateUUIDv4(r.FileID) != nil || r.NodeID < 1 || len(r.Reason) > MaxPhotoAuthoredTextBytes {
-		return ErrInvalidPhotoAsset
+	if validateUUIDv4(r.FileID) != nil || r.NodeID < 1 || len(r.Reason) > vaultrecord.MaxPhotoAuthoredTextBytes {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if !validPhotoXMPReceiptState(r.State) || r.State == PhotoXMPStateSynced && r.Sync == nil {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if err := validatePhotoXMPConflictReceipt(r); err != nil {
 		return err
 	}
-	if r.Removed != nil && (ValidatePhotoAuthored(r.Removed.Catalog) != nil || validateCatalogSHA256(r.Removed.KeywordFingerprint, "removed keyword fingerprint") != nil) {
-		return ErrInvalidPhotoAsset
+	if r.Removed != nil && (vaultrecord.ValidatePhotoAuthored(r.Removed.Catalog) != nil || validateCatalogSHA256(r.Removed.KeywordFingerprint, "removed keyword fingerprint") != nil) {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if r.Sync != nil {
 		return validatePhotoXMPSync(*r.Sync)
@@ -199,36 +160,36 @@ func validPhotoXMPReceiptState(state string) bool {
 func validatePhotoXMPConflictReceipt(r photoXMPReceipt) error {
 	conflict := r.Conflicts != 0
 	if conflict != (r.ConflictValues != nil) || r.State == PhotoXMPStateConflict && !conflict {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
-	if r.Conflicts&^(PhotoConfirmedAll|PhotoXMPKeywordsBit) != 0 || r.ConflictPath != "" && !conflict || conflict && validateUUIDv4(r.ConflictFileID) != nil {
-		return ErrInvalidPhotoAsset
+	if r.Conflicts&^(vaultrecord.PhotoConfirmedAll|PhotoXMPKeywordsBit) != 0 || r.ConflictPath != "" && !conflict || conflict && validateUUIDv4(r.ConflictFileID) != nil {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if r.Fold != nil && (!conflict || validatePhotoXMPFold(*r.Fold) != nil) {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
-	if r.ConflictValues != nil && (ValidatePhotoAuthoredValues(*r.ConflictValues) != nil || r.Conflicts&PhotoXMPKeywordsBit != 0 && ValidatePhotoXMPKeywords(r.ConflictKeywords) != nil) {
-		return ErrInvalidPhotoAsset
+	if r.ConflictValues != nil && (vaultrecord.ValidatePhotoAuthoredValues(*r.ConflictValues) != nil || r.Conflicts&PhotoXMPKeywordsBit != 0 && ValidatePhotoXMPKeywords(r.ConflictKeywords) != nil) {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	return nil
 }
 
-func validatePhotoXMPSync(sync photoXMPSync) error {
+func validatePhotoXMPSync(sync vaultrecord.PhotoXMPSync) error {
 	if validatePhotoXMPSnapshots(&sync.Settled, sync.Outside) != nil {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if sync.Settled.VersionID != sync.Sidecar.VersionID || sync.Sidecar.NodeID < 1 || validateUUIDv4(sync.Sidecar.FileID) != nil || validateUUIDv4(sync.Sidecar.VersionID) != nil {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if sync.ImportReceiptID != "" && validateUUIDv4(sync.ImportReceiptID) != nil || sync.WrittenVersion != "" && validateUUIDv4(sync.WrittenVersion) != nil {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	return nil
 }
 
 // validatePhotoXMPSnapshots checks the settled snapshot, when there is one, and every source's.
-func validatePhotoXMPSnapshots(settled *PhotoXMPSnapshot, outside []PhotoXMPSource) error {
-	snapshots := []*PhotoXMPSnapshot{}
+func validatePhotoXMPSnapshots(settled *vaultrecord.PhotoXMPSnapshot, outside []vaultrecord.PhotoXMPSource) error {
+	snapshots := []*vaultrecord.PhotoXMPSnapshot{}
 	if settled != nil {
 		snapshots = append(snapshots, settled)
 	}
@@ -236,42 +197,42 @@ func validatePhotoXMPSnapshots(settled *PhotoXMPSnapshot, outside []PhotoXMPSour
 	for i := range outside {
 		path := outside[i].Path
 		if path == "" || paths[path] {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		paths[path] = true
 		snapshots = append(snapshots, &outside[i].PhotoXMPSnapshot)
 	}
 	for _, s := range snapshots {
 		if _, err := packstore.ParseHash(s.Digest); err != nil || validateUUIDv4(s.VersionID) != nil || s.SourceOrientation < 1 || s.SourceOrientation > 8 {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
-		if ValidatePhotoAuthored(s.Catalog) != nil || ValidatePhotoXMPKeywords(s.Keywords) != nil || validatePhotoXMPPacket(s.Packet) != nil {
-			return ErrInvalidPhotoAsset
+		if vaultrecord.ValidatePhotoAuthored(s.Catalog) != nil || ValidatePhotoXMPKeywords(s.Keywords) != nil || validatePhotoXMPPacket(s.Packet) != nil {
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 	}
 	return nil
 }
 
 func validatePhotoXMPFold(f photoXMPFold) error {
-	if ValidatePhotoAuthored(f.Catalog) != nil || ValidatePhotoXMPKeywords(f.Keywords) != nil || slices.ContainsFunc(f.Suppliers, func(id string) bool { return validateUUIDv4(id) != nil }) {
-		return ErrInvalidPhotoAsset
+	if vaultrecord.ValidatePhotoAuthored(f.Catalog) != nil || ValidatePhotoXMPKeywords(f.Keywords) != nil || slices.ContainsFunc(f.Suppliers, func(id string) bool { return validateUUIDv4(id) != nil }) {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	return validatePhotoXMPSnapshots(nil, f.Outside)
 }
 
 func ValidatePhotoXMPKeywords(names []string) error {
-	if names == nil || len(names) > MaxPhotoXMPKeywords || !slices.Equal(names, PhotoXMPKeywords(names)) {
-		return ErrInvalidPhotoAsset
+	if names == nil || len(names) > MaxPhotoXMPKeywords || !slices.Equal(names, vaultrecord.PhotoXMPKeywords(names)) {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	for _, name := range names {
-		if len(name) > MaxPhotoAuthoredTextBytes {
-			return fmt.Errorf("XMP keyword exceeds %d UTF-8 bytes", MaxPhotoAuthoredTextBytes)
+		if len(name) > vaultrecord.MaxPhotoAuthoredTextBytes {
+			return fmt.Errorf("XMP keyword exceeds %d UTF-8 bytes", vaultrecord.MaxPhotoAuthoredTextBytes)
 		}
-		canonical, err := NormalizeTagName(name)
+		canonical, err := vaultrecord.NormalizeTagName(name)
 		if err != nil || canonical != name {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
-		if err := ValidatePhotoXMPText("keyword", name); err != nil {
+		if err := vaultrecord.ValidatePhotoXMPText("keyword", name); err != nil {
 			return err
 		}
 	}
@@ -282,34 +243,15 @@ func ValidatePhotoXMPKeywords(names []string) error {
 	return nil
 }
 
-// PhotoXMPKeywords returns the sorted, distinct, non-nil keyword set.
-func PhotoXMPKeywords(names []string) []string {
-	r := uniqueSorted(names)
-	if r == nil {
-		return []string{}
-	}
-	return r
-}
-
 // PhotoXMPChangedFields includes confirmation-only decisions, such as an explicit clear.
-func PhotoXMPChangedFields(a, b PhotoAuthored) PhotoAuthoredFields {
-	var mask PhotoAuthoredFields
-	for _, field := range photoAuthoredFields {
-		if !field.sameState(&a, &b) {
-			mask |= field.bit
+func PhotoXMPChangedFields(a, b vaultrecord.PhotoAuthored) vaultrecord.PhotoAuthoredFields {
+	var mask vaultrecord.PhotoAuthoredFields
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		if !field.SameState(&a, &b) {
+			mask |= field.Bit
 		}
 	}
 	return mask
-}
-
-func PhotoXMPOverlay(catalog, packet PhotoAuthored, mask PhotoAuthoredFields) PhotoAuthored {
-	patch := PhotoAuthoredPatch{}
-	for _, field := range photoAuthoredFields {
-		if mask&field.bit != 0 {
-			field.setPatch(&patch, &packet)
-		}
-	}
-	return patch.apply(catalog)
 }
 
 // PhotoXMPOrientation composes an EXIF orientation with a clockwise rotation.
@@ -336,19 +278,19 @@ type PhotoXMPState struct {
 // Candidate discovery narrows the shared view to assets queued by schema triggers.
 const photoXMPCandidatesSQL = `photo_xmp_unsettled u CROSS JOIN photo_xmp_inputs f ON f.asset_id=u.asset_id`
 
-func validatePhotoXMPPacket(p PhotoXMPPacket) error {
-	if (p.Present|p.Ignored)&^(PhotoConfirmedAll|PhotoXMPKeywordsBit) != 0 || !p.Confirmed.Valid() {
-		return ErrInvalidPhotoAsset
+func validatePhotoXMPPacket(p vaultrecord.PhotoXMPPacket) error {
+	if (p.Present|p.Ignored)&^(vaultrecord.PhotoConfirmedAll|PhotoXMPKeywordsBit) != 0 || !p.Confirmed.Valid() {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	return validatePhotoXMPPacketValues(p)
 }
 
-func validatePhotoXMPPacketValues(p PhotoXMPPacket) error {
-	if ValidatePhotoAuthoredValues(p.PhotoAuthored) != nil || ValidatePhotoXMPKeywords(p.Keywords) != nil {
-		return ErrInvalidPhotoAsset
+func validatePhotoXMPPacketValues(p vaultrecord.PhotoXMPPacket) error {
+	if vaultrecord.ValidatePhotoAuthoredValues(p.PhotoAuthored) != nil || ValidatePhotoXMPKeywords(p.Keywords) != nil {
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if p.Orientation < 0 || p.Orientation > 8 || p.Rotation != nil && !slices.Contains([]int{0, 90, 180, 270}, *p.Rotation) {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	return nil
 }
@@ -424,9 +366,9 @@ type PhotoXMPWork struct {
 	// ClaimExtension is the delivered original's extension, which a new sidecar claims.
 	ClaimExtension string
 	Sidecar        *PhotoXMPSidecar
-	History        *photoXMPSync
+	History        *vaultrecord.PhotoXMPSync
 	Removal        *PhotoXMPRemoval
-	Conflicts      PhotoAuthoredFields
+	Conflicts      vaultrecord.PhotoAuthoredFields
 	ConflictPath   string
 	// Heads are the outside sources with a version the receipt has not seen,
 	// oldest observation first.
@@ -541,7 +483,7 @@ func (w PhotoXMPWork) foldFor(f *photoXMPFold) *photoXMPFold {
 }
 
 // catalog is what a choice acts on: the catalog after the copies compared so far.
-func (w PhotoXMPWork) catalog() (PhotoAuthored, []string) {
+func (w PhotoXMPWork) catalog() (vaultrecord.PhotoAuthored, []string) {
 	if w.fold != nil {
 		return w.fold.Catalog, w.fold.Keywords
 	}
@@ -549,7 +491,7 @@ func (w PhotoXMPWork) catalog() (PhotoAuthored, []string) {
 }
 
 // outside lists the sources' packets, as the compared copies left them.
-func (w PhotoXMPWork) outside() []PhotoXMPSource {
+func (w PhotoXMPWork) outside() []vaultrecord.PhotoXMPSource {
 	switch {
 	case w.fold != nil:
 		return w.fold.Outside
@@ -561,7 +503,7 @@ func (w PhotoXMPWork) outside() []PhotoXMPSource {
 
 func (w PhotoXMPWork) conflictRows() []PhotoXMPRow {
 	catalog, keywords := w.catalog()
-	return PhotoXMPConflictRows(catalog, keywords, PhotoXMPPacket{PhotoAuthored: *w.receipt.ConflictValues, Keywords: w.receipt.ConflictKeywords}, w.receipt.Conflicts)
+	return PhotoXMPConflictRows(catalog, keywords, vaultrecord.PhotoXMPPacket{PhotoAuthored: *w.receipt.ConflictValues, Keywords: w.receipt.ConflictKeywords}, w.receipt.Conflicts)
 }
 
 // loadPhotoXMPSyncWorkTx also lists the sources a sync must compare; status
@@ -573,8 +515,8 @@ func (s *Store) loadPhotoXMPSyncWorkTx(ctx context.Context, tx *sql.Tx, id strin
 	return
 }
 
-func photoXMPSourceIndex(entries []PhotoXMPSource, path string) int {
-	return slices.IndexFunc(entries, func(s PhotoXMPSource) bool { return s.Path == path })
+func photoXMPSourceIndex(entries []vaultrecord.PhotoXMPSource, path string) int {
+	return slices.IndexFunc(entries, func(s vaultrecord.PhotoXMPSource) bool { return s.Path == path })
 }
 
 const (
@@ -653,7 +595,7 @@ func (s *Store) resumeDetachedPhotoXMPTx(ctx context.Context, tx *sql.Tx, id str
  WHERE f.file_id=$1 AND n.id=$2 AND f.asset_id IS NULL AND n.trashed_at IS NULL
  AND n.parent_id=$3 AND n.name=$4 AND EXISTS(SELECT 1 FROM provenance p JOIN ingests i ON i.id=p.ingest_id
  WHERE p.node_id=n.id AND i.source_kind=$5 AND p.original_path=$6))`,
-		sidecar.FileID, sidecar.NodeID, w.Node.ParentID, w.Node.Name+".xmp", storedString(s.postgresSchema != "", callerSuppliedSourceKindPrefix+"photo-xmp"), storedString(s.postgresSchema != "", "docbank:xmp:"+w.Original.ID)).Scan(&detached)
+		sidecar.FileID, sidecar.NodeID, w.Node.ParentID, w.Node.Name+".xmp", storedString(s.postgresSchema != "", vaultrecord.CallerSuppliedSourceKindPrefix+"photo-xmp"), storedString(s.postgresSchema != "", "docbank:xmp:"+w.Original.ID)).Scan(&detached)
 	if err != nil || !detached {
 		return w, err
 	}
@@ -676,7 +618,7 @@ func (s *Store) resumeDetachedPhotoXMPTx(ctx context.Context, tx *sql.Tx, id str
 // settlePhotoXMPTx records the outcome atomically.
 func (s *Store) settlePhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork, outcome photoXMPReceipt) error {
 	if w.receiptErr {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	outcome.Version, outcome.FileID, outcome.NodeID = 1, w.Original.ID, w.Original.NodeID
 	if latest := w.receipt; latest != nil {
@@ -749,7 +691,7 @@ const photoXMPTargetsQuery = `SELECT f.file_id,f.node_id,f.asset_id FROM ` + pho
 // after is a PhotoSidecarTarget's Cursor, or empty for the first page.
 func (s *Store) PhotoXMPTargetsAfter(ctx context.Context, after string, limit int) ([]PhotoSidecarTarget, error) {
 	if limit < 1 || limit > maxBatchTagTargets {
-		return nil, ErrInvalidPhotoAsset
+		return nil, vaultrecord.ErrInvalidPhotoAsset
 	}
 	assetID, fileID, _ := strings.Cut(after, "|")
 	result := []PhotoSidecarTarget{}
@@ -809,13 +751,13 @@ func (s *Store) recordPhotoXMPDetachedTx(ctx context.Context, tx *sql.Tx, fileID
 }
 
 // PhotoXMPConflictRows derives display values; receipts retain semantic keys only.
-func PhotoXMPConflictRows(catalog PhotoAuthored, keywords []string, sidecar PhotoXMPPacket, mask PhotoAuthoredFields) []PhotoXMPRow {
+func PhotoXMPConflictRows(catalog vaultrecord.PhotoAuthored, keywords []string, sidecar vaultrecord.PhotoXMPPacket, mask vaultrecord.PhotoAuthoredFields) []PhotoXMPRow {
 	rows := []PhotoXMPRow{}
-	for _, field := range photoAuthoredFields {
-		if mask&field.bit == 0 {
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		if mask&field.Bit == 0 {
 			continue
 		}
-		rows = append(rows, PhotoXMPRow{Field: strings.ToUpper(field.name[:1]) + field.name[1:], Catalog: field.text(&catalog), Sidecar: field.text(&sidecar.PhotoAuthored)})
+		rows = append(rows, PhotoXMPRow{Field: strings.ToUpper(field.Name[:1]) + field.Name[1:], Catalog: field.Text(&catalog), Sidecar: field.Text(&sidecar.PhotoAuthored)})
 	}
 	if mask&PhotoXMPKeywordsBit != 0 {
 		rows = append(rows, PhotoXMPRow{Field: "Keywords", Catalog: strings.Join(keywords, ", "), Sidecar: strings.Join(sidecar.Keywords, ", ")})

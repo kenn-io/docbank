@@ -8,200 +8,33 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"math"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
-const MaxPhotoAuthoredTextBytes = 16 << 10
-
-// PhotoAuthoredFields is a bitmask of authored fields that hold a confirmed decision.
-// The bit values are persisted in photo_files, backups, and audit records, so they never change.
-type PhotoAuthoredFields uint8
-
-const (
-	PhotoConfirmedRating PhotoAuthoredFields = 1 << iota
-	PhotoConfirmedFlag
-	PhotoConfirmedLabel
-	PhotoConfirmedCaption
-	PhotoConfirmedCreator
-	PhotoConfirmedCopyright
-	PhotoConfirmedRotation
-)
-
-// PhotoConfirmedAll is the union of every supported confirmation bit.
-const PhotoConfirmedAll = PhotoConfirmedRating | PhotoConfirmedFlag | PhotoConfirmedLabel |
-	PhotoConfirmedCaption | PhotoConfirmedCreator | PhotoConfirmedCopyright | PhotoConfirmedRotation
-
-// Valid reports whether all confirmation bits are supported.
-func (f PhotoAuthoredFields) Valid() bool {
-	return f & ^PhotoConfirmedAll == 0
-}
-
-// Names lists the confirmed fields in their stable display order.
-func (f PhotoAuthoredFields) Names() string {
-	var names []string
-	for _, field := range photoAuthoredFields {
-		if f&field.bit != 0 {
-			names = append(names, field.name)
-		}
-	}
-	if len(names) == 0 {
-		return "none"
-	}
-	return strings.Join(names, ", ")
-}
-
-type PhotoAuthored struct {
-	FlagOwner string              `json:"flag_owner"`
-	Confirmed PhotoAuthoredFields `json:"confirmed_fields,omitzero" maximum:"127" doc:"Confirmation mask. See PhotoFile.confirmed_fields for supported bits."`
-	Rating    int                 `json:"rating" minimum:"0" maximum:"5"`
-	Flag      string              `json:"flag" enum:",pick,reject"`
-	Label     string              `json:"label" enum:",red,yellow,green,blue,purple"`
-	Caption   string              `json:"caption" doc:"At most 16384 UTF-8 bytes."`
-	Creator   string              `json:"creator" doc:"At most 16384 UTF-8 bytes."`
-	Copyright string              `json:"copyright" doc:"At most 16384 UTF-8 bytes."`
-	Rotation  int                 `json:"rotation" enum:"0,90,180,270" doc:"Clockwise degrees on EXIF-normalized pixels: 0, 90, 180, or 270."`
-}
-
-// ValidatePhotoAuthored checks stored authored values, including that every non-default value is
-// confirmed.
-func ValidatePhotoAuthored(v PhotoAuthored) error {
-	if v.FlagOwner != "" && (v.FlagOwner != "return" || v.Confirmed&PhotoConfirmedFlag == 0) {
-		return ErrInvalidPhotoAsset
-	}
-	if !v.Confirmed.Valid() {
-		return fmt.Errorf("%w: invalid authored photo decision", ErrInvalidPhotoAsset)
-	}
-	for _, field := range photoAuthoredFields {
-		if v.Confirmed&field.bit == 0 && field.nonDefault(&v) {
-			return fmt.Errorf("%w: invalid authored photo decision: unconfirmed %s", ErrInvalidPhotoAsset, field.name)
-		}
-	}
-	return ValidatePhotoAuthoredValues(v)
-}
-
-// ValidatePhotoAuthoredValues checks value ranges and text limits only. It ignores Confirmed, so
-// parsers can use it before any decision exists.
-func ValidatePhotoAuthoredValues(v PhotoAuthored) error {
-	if v.Rating < 0 || v.Rating > 5 || !query.ValidPhotoFlag(v.Flag) || !query.ValidPhotoColorLabel(v.Label) || !slices.Contains([]int{0, 90, 180, 270}, v.Rotation) {
-		return fmt.Errorf("%w: invalid authored photo decision", ErrInvalidPhotoAsset)
-	}
-	for _, field := range []struct{ name, text string }{{"caption", v.Caption}, {"creator", v.Creator}, {"copyright", v.Copyright}} {
-		if len(field.text) > MaxPhotoAuthoredTextBytes {
-			return fmt.Errorf("%w: %s exceeds %d UTF-8 bytes", ErrInvalidPhotoAsset, field.name, MaxPhotoAuthoredTextBytes)
-		}
-		if !utf8.ValidString(field.text) || slices.Contains([]byte(field.text), byte(0)) {
-			return fmt.Errorf("%w: invalid authored photo text", ErrInvalidPhotoAsset)
-		}
-	}
-	return nil
-}
-
-func (f PhotoFile) Authored() PhotoAuthored {
-	return PhotoAuthored{FlagOwner: f.flagOwner, Confirmed: f.Confirmed, Rating: f.Rating, Flag: f.Flag, Label: f.Label, Caption: f.Caption, Creator: f.Creator, Copyright: f.Copyright, Rotation: f.Rotation}
-}
-
-type PhotoAuthoredPatch struct {
-	Rating    *int    `json:"rating,omitzero" minimum:"0" maximum:"5"`
-	Flag      *string `json:"flag,omitzero" enum:",pick,reject"`
-	Label     *string `json:"label,omitzero" enum:",red,yellow,green,blue,purple"`
-	Caption   *string `json:"caption,omitzero" doc:"At most 16384 UTF-8 bytes."`
-	Creator   *string `json:"creator,omitzero" doc:"At most 16384 UTF-8 bytes."`
-	Copyright *string `json:"copyright,omitzero" doc:"At most 16384 UTF-8 bytes."`
-	Rotation  *int    `json:"rotation,omitzero" enum:"0,90,180,270" doc:"Clockwise degrees on EXIF-normalized pixels: 0, 90, 180, or 270."`
-}
-
-type photoAuthoredField struct {
-	text       func(*PhotoAuthored) string
-	name       string
-	bit        PhotoAuthoredFields
-	nonDefault func(*PhotoAuthored) bool
-	equal      func(*PhotoAuthored, *PhotoAuthored) bool
-	setPatch   func(*PhotoAuthoredPatch, *PhotoAuthored)
-	apply      func(PhotoAuthoredPatch, *PhotoAuthored) bool
-}
-
-func (field photoAuthoredField) sameState(a, b *PhotoAuthored) bool {
-	return field.equal(a, b) && a.Confirmed&field.bit == b.Confirmed&field.bit
-}
-
-func authoredField[T comparable](name string, bit PhotoAuthoredFields, value func(*PhotoAuthored) *T, patch func(*PhotoAuthoredPatch) **T) photoAuthoredField {
-	var zero T
-	return photoAuthoredField{
-		name: name, bit: bit,
-		text:       func(v *PhotoAuthored) string { return fmt.Sprint(*value(v)) },
-		nonDefault: func(v *PhotoAuthored) bool { return *value(v) != zero },
-		equal:      func(a, b *PhotoAuthored) bool { return *value(a) == *value(b) },
-		setPatch:   func(p *PhotoAuthoredPatch, v *PhotoAuthored) { *patch(p) = value(v) },
-		apply: func(p PhotoAuthoredPatch, v *PhotoAuthored) bool {
-			if supplied := *patch(&p); supplied != nil {
-				*value(v) = *supplied
-				return true
-			}
-			return false
-		},
-	}
-}
-
-var photoAuthoredFields = [...]photoAuthoredField{
-	authoredField("rating", PhotoConfirmedRating,
-		func(v *PhotoAuthored) *int { return &v.Rating }, func(p *PhotoAuthoredPatch) **int { return &p.Rating }),
-	authoredField("flag", PhotoConfirmedFlag,
-		func(v *PhotoAuthored) *string { return &v.Flag }, func(p *PhotoAuthoredPatch) **string { return &p.Flag }),
-	authoredField("label", PhotoConfirmedLabel,
-		func(v *PhotoAuthored) *string { return &v.Label }, func(p *PhotoAuthoredPatch) **string { return &p.Label }),
-	authoredField("caption", PhotoConfirmedCaption,
-		func(v *PhotoAuthored) *string { return &v.Caption }, func(p *PhotoAuthoredPatch) **string { return &p.Caption }),
-	authoredField("creator", PhotoConfirmedCreator,
-		func(v *PhotoAuthored) *string { return &v.Creator }, func(p *PhotoAuthoredPatch) **string { return &p.Creator }),
-	authoredField("copyright", PhotoConfirmedCopyright,
-		func(v *PhotoAuthored) *string { return &v.Copyright }, func(p *PhotoAuthoredPatch) **string { return &p.Copyright }),
-	authoredField("rotation", PhotoConfirmedRotation,
-		func(v *PhotoAuthored) *int { return &v.Rotation }, func(p *PhotoAuthoredPatch) **int { return &p.Rotation }),
+func (f PhotoFile) Authored() vaultrecord.PhotoAuthored {
+	return vaultrecord.PhotoAuthored{FlagOwner: f.flagOwner, Confirmed: f.Confirmed, Rating: f.Rating, Flag: f.Flag, Label: f.Label, Caption: f.Caption, Creator: f.Creator, Copyright: f.Copyright, Rotation: f.Rotation}
 }
 
 // PhotoAuthoredText returns a stored decision's text for a single authored field.
-func PhotoAuthoredText(v PhotoAuthored, bit PhotoAuthoredFields) string {
-	for _, field := range photoAuthoredFields {
-		if field.bit == bit {
-			return field.text(&v)
+func PhotoAuthoredText(v vaultrecord.PhotoAuthored, bit vaultrecord.PhotoAuthoredFields) string {
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		if field.Bit == bit {
+			return field.Text(&v)
 		}
 	}
 	return ""
 }
 
-func (p PhotoAuthoredPatch) apply(v PhotoAuthored) PhotoAuthored {
-	if p.Flag != nil {
-		v.FlagOwner = ""
-	}
-	for _, field := range photoAuthoredFields {
-		if field.apply(p, &v) {
-			v.Confirmed |= field.bit
-		}
-	}
-	return v
-}
-
 type PhotoAuthoredTarget struct {
 	FileID   string
 	Revision int64
-	Patch    PhotoAuthoredPatch
+	Patch    vaultrecord.PhotoAuthoredPatch
 	// restore replaces the values and confirmation mask instead of applying Patch; undo uses it.
-	restore *PhotoAuthored
-}
-type PhotoAuthoredSnapshot struct {
-	FileID   string        `json:"file_id"`
-	NodeID   int64         `json:"node_id"`
-	Revision int64         `json:"revision"`
-	Values   PhotoAuthored `json:"values"`
-}
-type PhotoSidecarProvenance struct {
-	NodeID    int64  `json:"node_id"`
-	VersionID string `json:"version_id" doc:"The version that supplied the first imported value."`
-	FileID    string `json:"file_id"`
+	restore *vaultrecord.PhotoAuthored
 }
 
 // PhotoRepresentativeChange records one asset's burst representative rank.
@@ -215,24 +48,24 @@ type PhotoRepresentativeChange struct {
 }
 
 type PhotoAuthoredReceipt struct {
-	ReceiptID       string                      `json:"receipt_id" doc:"Empty for a no-op, with empty before and after arrays; no receipt is created."`
-	Before          []PhotoAuthoredSnapshot     `json:"before"`
-	After           []PhotoAuthoredSnapshot     `json:"after"`
-	UndoOf          string                      `json:"undo_of,omitzero"`
-	Sidecar         *PhotoSidecarProvenance     `json:"sidecar,omitzero"`
-	Keywords        []PhotoKeywordDelta         `json:"keywords,omitzero"`
-	KeywordNodes    []PhotoKeywordNode          `json:"keyword_nodes,omitzero"`
-	Representatives []PhotoRepresentativeChange `json:"representatives,omitzero"`
+	ReceiptID       string                              `json:"receipt_id" doc:"Empty for a no-op, with empty before and after arrays; no receipt is created."`
+	Before          []vaultrecord.PhotoAuthoredSnapshot `json:"before"`
+	After           []vaultrecord.PhotoAuthoredSnapshot `json:"after"`
+	UndoOf          string                              `json:"undo_of,omitzero"`
+	Sidecar         *vaultrecord.PhotoSidecarProvenance `json:"sidecar,omitzero"`
+	Keywords        []PhotoKeywordDelta                 `json:"keywords,omitzero"`
+	KeywordNodes    []PhotoKeywordNode                  `json:"keyword_nodes,omitzero"`
+	Representatives []PhotoRepresentativeChange         `json:"representatives,omitzero"`
 }
 
 type photoAuthoredReceiptAfter struct {
-	ReceiptID       string                      `json:"receipt_id"`
-	After           []PhotoAuthoredSnapshot     `json:"after"`
-	UndoOf          string                      `json:"undo_of,omitzero"`
-	Sidecar         *PhotoSidecarProvenance     `json:"sidecar,omitzero"`
-	Keywords        []PhotoKeywordDelta         `json:"keywords,omitzero"`
-	KeywordNodes    []PhotoKeywordNode          `json:"keyword_nodes,omitzero"`
-	Representatives []PhotoRepresentativeChange `json:"representatives,omitzero"`
+	ReceiptID       string                              `json:"receipt_id"`
+	After           []vaultrecord.PhotoAuthoredSnapshot `json:"after"`
+	UndoOf          string                              `json:"undo_of,omitzero"`
+	Sidecar         *vaultrecord.PhotoSidecarProvenance `json:"sidecar,omitzero"`
+	Keywords        []PhotoKeywordDelta                 `json:"keywords,omitzero"`
+	KeywordNodes    []PhotoKeywordNode                  `json:"keyword_nodes,omitzero"`
+	Representatives []PhotoRepresentativeChange         `json:"representatives,omitzero"`
 }
 
 func (r PhotoAuthoredReceipt) afterState() photoAuthoredReceiptAfter {
@@ -248,7 +81,7 @@ func (s *Store) SetPhotoEditReceiptLimitForTest(limit int) {
 }
 
 // photoAuthoredReceiptLimit keeps XMP imports bounded independently of large stack decisions.
-func photoAuthoredReceiptLimit(sidecar *PhotoSidecarProvenance) int {
+func photoAuthoredReceiptLimit(sidecar *vaultrecord.PhotoSidecarProvenance) int {
 	if sidecar != nil {
 		return maxBatchTagReceiptJSONBytes
 	}
@@ -272,7 +105,7 @@ func checkPhotoAuthoredReceiptSizeWithLimit(r PhotoAuthoredReceipt, limit int) e
 	}
 	const id = "00000000-0000-4000-8000-000000000000"
 	// Reserve revision digits and receipt references equally for an edit and its inverse.
-	state := photoAuthoredReceiptAfter{id, after, id, &PhotoSidecarProvenance{math.MaxInt64, id, id}, r.Keywords, slices.Clone(r.KeywordNodes), slices.Clone(r.Representatives)}
+	state := photoAuthoredReceiptAfter{id, after, id, &vaultrecord.PhotoSidecarProvenance{NodeID: math.MaxInt64, VersionID: id, FileID: id}, r.Keywords, slices.Clone(r.KeywordNodes), slices.Clone(r.Representatives)}
 	for i := range state.KeywordNodes {
 		state.KeywordNodes[i].AfterRevision = math.MaxInt64
 	}
@@ -297,7 +130,7 @@ func checkPhotoAuthoredReceiptSizeWithLimit(r PhotoAuthoredReceipt, limit int) e
 func decodePhotoAuthoredReceipt(beforeJSON, afterJSON []byte, id string) (PhotoAuthoredReceipt, error) {
 	var r PhotoAuthoredReceipt
 	if len(beforeJSON)+len(afterJSON) > maxPhotoAuthoredReceiptJSONBytes {
-		return r, ErrInvalidPhotoAsset
+		return r, vaultrecord.ErrInvalidPhotoAsset
 	}
 	var after photoAuthoredReceiptAfter
 	if err := json.Unmarshal(afterJSON, &after, json.RejectUnknownMembers(true)); err != nil {
@@ -325,17 +158,17 @@ func decodePhotoAuthoredReceipt(beforeJSON, afterJSON []byte, id string) (PhotoA
 		}
 	}
 	if len(beforeJSON)+len(afterJSON) > photoAuthoredReceiptLimit(r.Sidecar) || !bytes.Equal(values[0], values[2]) || !bytes.Equal(values[1], values[3]) {
-		return r, ErrInvalidPhotoAsset
+		return r, vaultrecord.ErrInvalidPhotoAsset
 	}
 	return r, nil
 }
 
 func photoAgreement(files []PhotoFile) map[string]bool {
-	result := make(map[string]bool, len(photoAuthoredFields))
-	for _, field := range photoAuthoredFields {
-		result[field.name] = true
+	result := make(map[string]bool, len(vaultrecord.PhotoAuthoredFieldList))
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		result[field.Name] = true
 	}
-	var first *PhotoAuthored
+	var first *vaultrecord.PhotoAuthored
 	for _, f := range files {
 		if f.Role == PhotoRoleSidecar {
 			continue
@@ -345,8 +178,8 @@ func photoAgreement(files []PhotoFile) map[string]bool {
 			first = &v
 			continue
 		}
-		for _, field := range photoAuthoredFields {
-			result[field.name] = result[field.name] && field.equal(&v, first)
+		for _, field := range vaultrecord.PhotoAuthoredFieldList {
+			result[field.Name] = result[field.Name] && field.Equal(&v, first)
 		}
 	}
 	return result
@@ -366,7 +199,7 @@ func photoFileByIDQuery(ctx context.Context, q metadataQuerier, id string) (Phot
 // photoAuthoredApply configures applyPhotoAuthoredValuesTx.
 type photoAuthoredApply struct {
 	undoOf  string
-	sidecar *PhotoSidecarProvenance
+	sidecar *vaultrecord.PhotoSidecarProvenance
 	// force keeps unchanged targets in the receipt and advances the revision of
 	// every target whose asset has another changed target.
 	force bool
@@ -377,16 +210,16 @@ type photoAuthoredApply struct {
 }
 
 func (s *Store) applyPhotoAuthoredValuesTx(ctx context.Context, tx *sql.Tx, targets []PhotoAuthoredTarget, opts photoAuthoredApply) (PhotoAuthoredReceipt, error) {
-	result := PhotoAuthoredReceipt{UndoOf: opts.undoOf, Sidecar: opts.sidecar, Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}
+	result := PhotoAuthoredReceipt{UndoOf: opts.undoOf, Sidecar: opts.sidecar, Before: []vaultrecord.PhotoAuthoredSnapshot{}, After: []vaultrecord.PhotoAuthoredSnapshot{}}
 	if len(targets) < 1 {
-		return result, ErrInvalidPhotoAsset
+		return result, vaultrecord.ErrInvalidPhotoAsset
 	}
 	nodes, err := s.planPhotoAuthoredTx(ctx, tx, targets, opts, &result)
 	if err != nil {
 		return result, err
 	}
 	if len(result.After) == 0 {
-		return PhotoAuthoredReceipt{Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}, nil
+		return PhotoAuthoredReceipt{Before: []vaultrecord.PhotoAuthoredSnapshot{}, After: []vaultrecord.PhotoAuthoredSnapshot{}}, nil
 	}
 	id, err := newUUIDv4()
 	if err != nil {
@@ -409,7 +242,7 @@ func (s *Store) planPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, targets []P
 	changedAssets := map[string]bool{}
 	for i, t := range targets {
 		if validateUUIDv4(t.FileID) != nil || t.Revision < 1 || i > 0 && targets[i-1].FileID == t.FileID {
-			return nodes, ErrInvalidPhotoAsset
+			return nodes, vaultrecord.ErrInvalidPhotoAsset
 		}
 		f, node, err := s.loadPhotoAuthoredTargetTx(ctx, tx, t.FileID, opts)
 		if err != nil {
@@ -419,16 +252,16 @@ func (s *Store) planPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, targets []P
 		if err != nil {
 			return nodes, err
 		}
-		if opts.returnFlags && (v.Flag != f.Flag || f.Confirmed&PhotoConfirmedFlag == 0 || f.flagOwner != "") {
+		if opts.returnFlags && (v.Flag != f.Flag || f.Confirmed&vaultrecord.PhotoConfirmedFlag == 0 || f.flagOwner != "") {
 			v.FlagOwner = "return"
 		}
 		if v == f.Authored() && !opts.force {
 			continue
 		}
 		if f.Revision == math.MaxInt64 || node.Revision == math.MaxInt64 {
-			return nodes, ErrInvalidPhotoAsset
+			return nodes, vaultrecord.ErrInvalidPhotoAsset
 		}
-		before := PhotoAuthoredSnapshot{f.ID, f.NodeID, f.Revision, f.Authored()}
+		before := vaultrecord.PhotoAuthoredSnapshot{FileID: f.ID, NodeID: f.NodeID, Revision: f.Revision, Values: f.Authored()}
 		after := before
 		if v != f.Authored() {
 			after.Revision++
@@ -477,45 +310,29 @@ func (s *Store) loadPhotoAuthoredTargetTx(ctx context.Context, tx *sql.Tx, fileI
 
 // photoAuthoredTargetValues returns the values target t gives file f after
 // checking that f is a current, live, editable member.
-func photoAuthoredTargetValues(t PhotoAuthoredTarget, f PhotoFile, node Node) (PhotoAuthored, error) {
+func photoAuthoredTargetValues(t PhotoAuthoredTarget, f PhotoFile, node Node) (vaultrecord.PhotoAuthored, error) {
 	if f.Revision != t.Revision {
-		return PhotoAuthored{}, ErrStaleRevision
+		return vaultrecord.PhotoAuthored{}, ErrStaleRevision
 	}
 	if f.Role == PhotoRoleSidecar {
-		return PhotoAuthored{}, ErrInvalidPhotoAsset
+		return vaultrecord.PhotoAuthored{}, vaultrecord.ErrInvalidPhotoAsset
 	}
 	if node.TrashedAt != nil {
-		return PhotoAuthored{}, ErrNotFound
+		return vaultrecord.PhotoAuthored{}, ErrNotFound
 	}
-	var v PhotoAuthored
+	var v vaultrecord.PhotoAuthored
 	if t.restore != nil {
 		v = *t.restore
 	} else {
-		v = t.Patch.apply(f.Authored())
+		v = t.Patch.Apply(f.Authored())
 	}
 
 	if t.restore == nil {
-		if err := t.Patch.validateText(); err != nil {
+		if err := t.Patch.ValidateText(); err != nil {
 			return v, err
 		}
 	}
-	return v, ValidatePhotoAuthored(v)
-}
-
-// validateText checks the caption, creator, and copyright a patch supplies for XML-safe text.
-func (p PhotoAuthoredPatch) validateText() error {
-	for _, text := range []struct {
-		name  string
-		value *string
-	}{{"caption", p.Caption}, {"creator", p.Creator}, {"copyright", p.Copyright}} {
-		if text.value == nil {
-			continue
-		}
-		if err := ValidatePhotoXMPText(text.name, *text.value); err != nil {
-			return err
-		}
-	}
-	return nil
+	return v, vaultrecord.ValidatePhotoAuthored(v)
 }
 
 // writePhotoAuthoredValuesTx stores each changed snapshot in result and audits it.
@@ -555,7 +372,7 @@ func (s *Store) writePhotoAuthoredValuesTx(ctx context.Context, tx *sql.Tx, resu
 
 // persistPhotoRepresentativeReceiptTx records a choice that changes no file.
 func (s *Store) persistPhotoRepresentativeReceiptTx(ctx context.Context, tx *sql.Tx, result PhotoAuthoredReceipt) (PhotoAuthoredReceipt, error) {
-	result.Before, result.After = []PhotoAuthoredSnapshot{}, []PhotoAuthoredSnapshot{}
+	result.Before, result.After = []vaultrecord.PhotoAuthoredSnapshot{}, []vaultrecord.PhotoAuthoredSnapshot{}
 	var err error
 	if result.ReceiptID, err = newUUIDv4(); err != nil {
 		return result, err
@@ -611,14 +428,14 @@ func (s *Store) UndoPhotoAuthored(ctx context.Context, id string) (PhotoAuthored
 			targets[i] = PhotoAuthoredTarget{FileID: a.FileID, Revision: a.Revision, restore: &receipt.Before[i].Values}
 		}
 		loaded := map[string]photoAuthoredLoaded{}
-		result = PhotoAuthoredReceipt{UndoOf: id, Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}
+		result = PhotoAuthoredReceipt{UndoOf: id, Before: []vaultrecord.PhotoAuthoredSnapshot{}, After: []vaultrecord.PhotoAuthoredSnapshot{}}
 		if len(targets) > 0 {
 			result, err = s.applyPhotoAuthoredValuesTx(ctx, tx, targets, photoAuthoredApply{undoOf: id, force: true, loaded: loaded})
 			if err != nil {
 				return err
 			}
 		}
-		priorBurst, err := photoBurstSettingsTx(ctx, tx)
+		priorBurst, err := audithistory.PhotoBurstSettingsTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -687,28 +504,28 @@ func loadPhotoAuthoredReceipt(ctx context.Context, q metadataQuerier, id string)
 		return PhotoAuthoredReceipt{}, err
 	}
 	if !slices.Contains([]string{"authored", "authored_undo", "authored_sidecar"}, operation) {
-		return PhotoAuthoredReceipt{}, ErrInvalidPhotoAsset
+		return PhotoAuthoredReceipt{}, vaultrecord.ErrInvalidPhotoAsset
 	}
 	return decodePhotoAuthoredReceipt(before, encoded, id)
 }
 
 func validatePhotoAuthoredReceipt(r PhotoAuthoredReceipt, id string) error {
 	if r.ReceiptID != id || validateUUIDv4(id) != nil || len(r.Before) < 1 && len(r.Representatives) == 0 || len(r.Before) > MaxPhotoStackTargets || len(r.Before) != len(r.After) || r.UndoOf != "" && validateUUIDv4(r.UndoOf) != nil {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if r.Sidecar != nil && (r.Sidecar.NodeID < 1 || validateUUIDv4(r.Sidecar.VersionID) != nil || validateUUIDv4(r.Sidecar.FileID) != nil || r.UndoOf != "") {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	if err := validatePhotoKeywords(r); err != nil {
 		return err
 	}
 	if len(r.Representatives) > MaxPhotoStackFrames || r.Sidecar != nil && len(r.Representatives) > 0 {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	for i, change := range r.Representatives {
 		if validateUUIDv4(change.AssetID) != nil || i > 0 && r.Representatives[i-1].AssetID >= change.AssetID || change.BeforeRevision < 1 || change.AfterRevision != change.BeforeRevision+1 ||
 			change.Before != nil && *change.Before < 1 || change.After != nil && *change.After < 1 || (change.Before == nil) == (change.After == nil) && (change.Before == nil || *change.Before == *change.After) {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 	}
 	keywordNodes := make(map[int64]bool, len(r.KeywordNodes))
@@ -718,34 +535,21 @@ func validatePhotoAuthoredReceipt(r PhotoAuthoredReceipt, id string) error {
 	for i, b := range r.Before {
 		a := r.After[i]
 		if validateUUIDv4(b.FileID) != nil || b.NodeID < 1 || b.Revision < 1 || b.Revision == math.MaxInt64 || a.FileID != b.FileID || a.NodeID != b.NodeID || (a.Revision != b.Revision+1 && (a.Revision != b.Revision || a.Values != b.Values || !keywordNodes[b.NodeID])) || i > 0 && r.Before[i-1].FileID >= b.FileID {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
-		if err := ValidatePhotoAuthored(b.Values); err != nil {
+		if err := vaultrecord.ValidatePhotoAuthored(b.Values); err != nil {
 			return err
 		}
-		if err := ValidatePhotoAuthored(a.Values); err != nil {
+		if err := vaultrecord.ValidatePhotoAuthored(a.Values); err != nil {
 			return err
 		}
 	}
 	return checkPhotoAuthoredReceiptSizeWithLimit(r, photoAuthoredReceiptLimit(r.Sidecar))
 }
 
-// ValidatePhotoXMPText enforces the XML 1.0 character range for saved decisions.
-func ValidatePhotoXMPText(field, text string) error {
-	if !utf8.ValidString(text) {
-		return fmt.Errorf("%w: %s contains invalid UTF-8", ErrInvalidPhotoAsset, field)
-	}
-	for _, ch := range text {
-		if ch != 9 && ch != 10 && ch != 13 && (ch < 32 || ch == 0xfffe || ch == 0xffff) {
-			return fmt.Errorf("%w: %s contains XML character U+%04X", ErrInvalidPhotoAsset, field, ch)
-		}
-	}
-	return nil
-}
-
-func ValidatePhotoXMPAuthored(v PhotoAuthored) error {
+func ValidatePhotoXMPAuthored(v vaultrecord.PhotoAuthored) error {
 	for _, field := range []struct{ name, text string }{{"caption", v.Caption}, {"creator", v.Creator}, {"copyright", v.Copyright}} {
-		if err := ValidatePhotoXMPText(field.name, field.text); err != nil {
+		if err := vaultrecord.ValidatePhotoXMPText(field.name, field.text); err != nil {
 			return err
 		}
 	}

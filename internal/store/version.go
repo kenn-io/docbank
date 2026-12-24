@@ -8,6 +8,7 @@ import (
 	"math"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // ContentVersion is one immutable byte identity recorded for a stable file
@@ -294,7 +295,7 @@ func (s *Store) ConfirmIngestedContentWithReceipt(
 	); err != nil {
 		return ContentWriteReceipt{}, err
 	}
-	storedSourceKind := callerSuppliedSourceKindPrefix + sourceKind
+	storedSourceKind := vaultrecord.CallerSuppliedSourceKindPrefix + sourceKind
 	var receipt ContentWriteReceipt
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		n, err := nodeByIDTx(ctx, tx, nodeID)
@@ -350,7 +351,7 @@ func (s *Store) ReplaceContentForIngest(
 		recordedMtime = &originalMtime
 	}
 	fact := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: nodeID, IngestID: run.ID(),
+		Type: vaultrecord.MetadataProvenanceType, NodeID: nodeID, IngestID: run.ID(),
 		OriginalPath: originalPath, OriginalMTime: recordedMtime,
 	}
 	if err := validateProvenanceFields(fact); err != nil {

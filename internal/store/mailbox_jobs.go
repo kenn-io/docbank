@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"reflect"
 	"slices"
 )
@@ -108,7 +109,7 @@ type MailboxJob struct {
 }
 
 func (j MailboxJob) IngestRun() IngestRun {
-	return IngestRun{record: metadataIngest{Type: metadataIngestType, ID: j.CollectionID, StartedAt: j.StartedAt, SourceKind: "mailbox", SourceDesc: j.ContainerID}}
+	return IngestRun{record: vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType, ID: j.CollectionID, StartedAt: j.StartedAt, SourceKind: "mailbox", SourceDesc: j.ContainerID}}
 }
 
 type MailboxOccurrence struct {

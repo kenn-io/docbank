@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/pack"
 )
 
@@ -181,7 +182,7 @@ func checkDocumentSidecarWorkPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+	importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 	require.Empty(t, xmpTargets(t, source))
 	setup, owner, login := newTemplateDatabase(t)
 	target := openPostgresStore(t, owner, login)

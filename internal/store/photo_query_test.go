@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func browsePhotoNode(t *testing.T, s *Store, name, hash, mime string) Node {
@@ -1204,7 +1205,7 @@ func checkPhotoBrowseDisplayAuthorityAndRotation(t *testing.T, open func(*testin
 	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
 	asset := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
 	asset = mustAttach(t, s, asset.ID, asset.Revision, jpeg.ID, PhotoRoleImage, nil)
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: fileByRole(asset.Files, PhotoRoleRAW).ID, Revision: 1, Patch: PhotoAuthoredPatch{Rotation: new(90)}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: fileByRole(asset.Files, PhotoRoleRAW).ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}}})
 	compact := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": "grid"}}, nil)
 	require.Len(t, compact.Items, 1)
 	require.Equal(t, 90, compact.Items[0].Rotation)
@@ -1352,7 +1353,7 @@ func TestPhotoSearchFacetsRespectVisibilityAuthoredAndEmptyValues(t *testing.T) 
 		node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprint("scope", i)), "image/jpeg")
 		browsePhotoMetadata(t, s, node, fmt.Sprint("scope", i), photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Canon")))
 		asset := mustAssetOf(t, s, node.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(rating), Flag: new("pick"), Label: new("red")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(rating), Flag: new("pick"), Label: new("red")}}})
 		if i == 1 {
 			mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		}
@@ -1526,7 +1527,7 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 		asset := authoredPair(t, s)
 		mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 		display := fileByRole(asset.Files, PhotoRoleImage)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Caption: new("harbor")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}}})
 		content := browsePhotoNode(t, s, "retained.cr2", browseHash("retained raw"), "application/octet-stream")
 		retained := mustPromote(t, s, content.ID, nil, PhotoRoleRAW, "")
 		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: content.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: "harbor"}))
@@ -1534,7 +1535,7 @@ func TestPhotoRankingRetainedContentEvidence(t *testing.T) {
 		page := browsePhotoPage(t, s, `{"text":"harbor","filters":{"extensions":["cr2"]},"sort":{"field":"relevance","direction":"desc"}}`)
 		require.Equal(t, []string{asset.ID, retained.ID}, []string{page.Items[0].AssetID, page.Items[1].AssetID})
 		raw := fileByRole(asset.Files, PhotoRoleRAW)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Caption: new("mountain")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("mountain")}}})
 		node := browsePhotoNode(t, s, "plain.jpg", browseHash("technical-mountain"), "image/jpeg")
 		browsePhotoMetadata(t, s, node, "technical-mountain", photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("mountain mountain mountain")))
 		page = browsePhotoPage(t, s, `{"text":"mountain","sort":{"field":"relevance","direction":"desc"}}`)
@@ -2010,8 +2011,8 @@ func TestPhotoAuthoredSearch(t *testing.T) {
 			}
 		}
 		for _, target := range []PhotoAuthoredTarget{
-			{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Caption: new("blue harbor"), Creator: new("Rowan"), Copyright: new("Studio")}},
-			{FileID: other.ID, Revision: other.Revision, Patch: PhotoAuthoredPatch{Caption: new("mountain")}},
+			{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("blue harbor"), Creator: new("Rowan"), Copyright: new("Studio")}},
+			{FileID: other.ID, Revision: other.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("mountain")}},
 		} {
 			mustEditAuthored(t, s, []PhotoAuthoredTarget{target})
 		}
@@ -2108,7 +2109,7 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 		var err error
 		switch name {
 		case "pick", "reject":
-			_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Flag: new(name)}}})
+			_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(name)}}})
 			want = append(want, PhotoFlagRow{AssetID: asset.ID, Flag: name})
 		case "unflagged":
 			want = append(want, PhotoFlagRow{AssetID: asset.ID})
@@ -2131,8 +2132,8 @@ func checkLookupPhotoFlags(t *testing.T, open func(*testing.T) *Store) {
 		}
 	}
 	for _, target := range []PhotoAuthoredTarget{
-		{FileID: other.ID, Revision: other.Revision, Patch: PhotoAuthoredPatch{Flag: new("reject")}},
-		{FileID: display.ID, Revision: display.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}},
+		{FileID: other.ID, Revision: other.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}},
+		{FileID: display.ID, Revision: display.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}},
 	} {
 		mustEditAuthored(t, s, []PhotoAuthoredTarget{target})
 	}
@@ -2235,7 +2236,7 @@ func checkPhotoFacetsCountSharedValuesOnce(t *testing.T, open func(*testing.T) *
 		browsePhotoMetadata(t, s, node, fmt.Sprint("grouped", i), fields...)
 		asset := mustAssetOf(t, s, node.ID)
 		ids = append(ids, asset.ID)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new([]int{3, 4, 5, 4, 3}[i]), Flag: new([]string{"pick", "pick", "reject", "reject", "pick"}[i]), Label: new([]string{"red", "blue", "blue", "blue", "red"}[i])}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new([]int{3, 4, 5, 4, 3}[i]), Flag: new([]string{"pick", "pick", "reject", "reject", "pick"}[i]), Label: new([]string{"red", "blue", "blue", "blue", "red"}[i])}}})
 	}
 	var sets []PhotoSet
 	for i, name := range []string{"Live", "Second"} {

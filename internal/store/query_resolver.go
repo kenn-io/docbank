@@ -10,6 +10,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // queryResolver uses the caller's read view. Snapshot execution must pass its
@@ -76,7 +77,7 @@ func (r queryResolver) Resolve(
 		case query.ReferencePerson:
 			value = document.FoldPersonName(value)
 		case query.ReferenceTag:
-			value, err = NormalizeTagName(value)
+			value, err = vaultrecord.NormalizeTagName(value)
 		case query.ReferenceCollection:
 			value, _, err = normalizeOptionalCollectionLabel(&value)
 		case query.ReferenceSaved:

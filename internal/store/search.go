@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/docbank/document"
 	querypkg "go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/sqlitefts"
@@ -3455,7 +3456,7 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 	if opts.UnderPath != "" {
 		directory, err = s.nodeByPath(ctx, queryer, opts.UnderPath)
 		if err != nil {
-			if errors.Is(err, ErrInvalidName) {
+			if errors.Is(err, vaultrecord.ErrInvalidName) {
 				return SearchOptions{}, fmt.Errorf("%w: %s", ErrInvalidSearchScope, err.Error())
 			}
 			return SearchOptions{}, err

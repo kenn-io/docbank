@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoTrashFolderXMPQueue(t *testing.T) {
@@ -111,7 +112,7 @@ func TestPhotoMutationRevisionDrift(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{
 				Targets: []PhotoAuthoredEditTarget{{AssetID: a.ID, AssetRevision: rev, FileID: raw.ID, Revision: raw.Revision, NodeRevision: node.Revision}},
-				Patch:   PhotoAuthoredPatch{Rating: new(4)},
+				Patch:   vaultrecord.PhotoAuthoredPatch{Rating: new(4)},
 			})
 			return err
 		}},
@@ -171,7 +172,7 @@ func TestPhotoTrashFolderKeepsSyncReceipts(t *testing.T) {
 			require.NoError(t, err)
 		}
 		raw := fileByRole(asset.Files, PhotoRoleRAW)
-		importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+		importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 		raws = append(raws, raw)
 		_, _, err = s.Move(ctx, dir.ID, shoot.ID, dir.Name, UnconditionalRev)
 		require.NoError(t, err)
@@ -223,7 +224,7 @@ func TestPhotoTrashAndRestoreMember(t *testing.T) {
 			assert.Equal(t, asset.Files, trashed.Files)
 			receipts := photoReceiptRows(t, s, asset.ID)
 			_, err = s.TrashPhotoAsset(t.Context(), asset.ID, trashed.Revision)
-			require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+			require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 			assert.Contains(t, err.Error(), "photo has no live files to trash")
 			unchanged, err := s.PhotoAssetByID(t.Context(), asset.ID)
 			require.NoError(t, err)

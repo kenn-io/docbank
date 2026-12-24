@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 )
 
@@ -37,17 +38,17 @@ type metadataPhotoAssetBeforeHidden struct {
 }
 
 type metadataPhotoFile struct {
-	SourceProvenanceIdentity *string             `json:"source_provenance_identity,omitempty" db:"source_provenance_identity"`
-	FlagOwner                string              `json:"flag_owner" db:"flag_owner"`
-	Confirmed                PhotoAuthoredFields `json:"confirmed_fields" db:"confirmed_fields"`
-	Revision                 int64               `json:"revision" db:"revision"`
-	Rating                   int                 `json:"rating" db:"rating"`
-	Flag                     string              `json:"flag" db:"flag"`
-	Label                    string              `json:"label" db:"label"`
-	Caption                  string              `json:"caption" db:"caption"`
-	Creator                  string              `json:"creator" db:"creator"`
-	Copyright                string              `json:"copyright" db:"copyright"`
-	Rotation                 int                 `json:"rotation" db:"rotation"`
+	SourceProvenanceIdentity *string                         `json:"source_provenance_identity,omitempty" db:"source_provenance_identity"`
+	FlagOwner                string                          `json:"flag_owner" db:"flag_owner"`
+	Confirmed                vaultrecord.PhotoAuthoredFields `json:"confirmed_fields" db:"confirmed_fields"`
+	Revision                 int64                           `json:"revision" db:"revision"`
+	Rating                   int                             `json:"rating" db:"rating"`
+	Flag                     string                          `json:"flag" db:"flag"`
+	Label                    string                          `json:"label" db:"label"`
+	Caption                  string                          `json:"caption" db:"caption"`
+	Creator                  string                          `json:"creator" db:"creator"`
+	Copyright                string                          `json:"copyright" db:"copyright"`
+	Rotation                 int                             `json:"rotation" db:"rotation"`
 
 	Type        string  `json:"type"`
 	FileID      string  `json:"file_id" db:"file_id"`
@@ -247,8 +248,6 @@ const photoSetsStorageSchemaVersion = 29
 
 const photoHiddenStorageSchemaVersion = 30
 
-const photoAuthoredStorageSchemaVersion = 32
-
 func validatePhotoAssetMetadataRecord(v metadataPhotoAsset) error {
 	if v.Type != metadataPhotoAssetType || validateUUIDv4(v.AssetID) != nil || !photoKindValid(v.Kind) || v.Revision < 1 || v.RepresentativeRank != nil && *v.RepresentativeRank < 1 {
 		return errors.New("invalid photo asset metadata")
@@ -288,12 +287,12 @@ func validatePhotoFileMetadataRecord(v metadataPhotoFile) error {
 	if v.Revision < 1 {
 		return errors.New("invalid photo file revision")
 	}
-	values := PhotoAuthored{FlagOwner: v.FlagOwner, Confirmed: v.Confirmed, Rating: v.Rating, Flag: v.Flag, Label: v.Label, Caption: v.Caption, Creator: v.Creator, Copyright: v.Copyright, Rotation: v.Rotation}
-	if err := ValidatePhotoAuthored(values); err != nil {
+	values := vaultrecord.PhotoAuthored{FlagOwner: v.FlagOwner, Confirmed: v.Confirmed, Rating: v.Rating, Flag: v.Flag, Label: v.Label, Caption: v.Caption, Creator: v.Creator, Copyright: v.Copyright, Rotation: v.Rotation}
+	if err := vaultrecord.ValidatePhotoAuthored(values); err != nil {
 		return err
 	}
 	// Every decision advances the revision, so a file still at revision 1 holds none.
-	if v.Revision == 1 && values != (PhotoAuthored{}) {
+	if v.Revision == 1 && values != (vaultrecord.PhotoAuthored{}) {
 		return errors.New("photo file at revision 1 has authored decisions")
 	}
 	return validateMetadataTime("photo file created_at", v.CreatedAt)
@@ -412,7 +411,7 @@ func validatePhotoMetadataState(ctx context.Context, tx metadataQuerier, version
 		return fmt.Errorf("checking photo receipt references: %w", err)
 	}
 	if orphans > 0 {
-		return fmt.Errorf("%w: %d photo receipts reference missing assets or settings", ErrInvalidPhotoAsset, orphans)
+		return fmt.Errorf("%w: %d photo receipts reference missing assets or settings", vaultrecord.ErrInvalidPhotoAsset, orphans)
 	}
 	if version >= photoSetsStorageSchemaVersion {
 		if err := validatePhotoSetGraph(ctx, tx); err != nil {
@@ -438,12 +437,12 @@ func validatePhotoMetadataState(ctx context.Context, tx metadataQuerier, version
 			return fmt.Errorf("%w: %d checkout commit receipts reference missing checkouts or entries", ErrInvalidPhotoCheckout, orphans)
 		}
 	}
-	if version >= photoAuthoredStorageSchemaVersion {
+	if version >= vaultrecord.PhotoAuthoredStorageSchemaVersion {
 		if err := validatePhotoAuthoredReferences(ctx, tx, postgres); err != nil {
 			return err
 		}
 	}
-	if version >= photoBurstStorageSchemaVersion {
+	if version >= vaultrecord.PhotoBurstStorageSchemaVersion {
 		var behind bool
 		if err := tx.QueryRowContext(ctx, `SELECT
  COALESCE((SELECT representative_sequence FROM photo_library_settings WHERE singleton=1),0) < COALESCE(MAX(rank),0)
@@ -583,12 +582,12 @@ func photoMetadataTablesForSchema(version int) []metadataRecordCodec {
 	}
 	tables = append([]metadataRecordCodec(nil), tables...)
 	for i, table := range tables {
-		if version < photoBurstStorageSchemaVersion && table.kind() == metadataPhotoSettingsType {
+		if version < vaultrecord.PhotoBurstStorageSchemaVersion && table.kind() == metadataPhotoSettingsType {
 			tables[i] = photoSettingsBeforeBurstMetadata
 		} else if version < photoSettingsOverridesStorageSchemaVersion && table.kind() == metadataPhotoSettingsType {
 			tables[i] = photoSettingsBeforeOverridesMetadata
 		}
-		if version < photoAuthoredStorageSchemaVersion && table.kind() == metadataPhotoFileType {
+		if version < vaultrecord.PhotoAuthoredStorageSchemaVersion && table.kind() == metadataPhotoFileType {
 			tables[i] = photoFileBeforeAuthoredMetadata
 		}
 		if version < photoHiddenStorageSchemaVersion && table.kind() == metadataPhotoAssetType {
