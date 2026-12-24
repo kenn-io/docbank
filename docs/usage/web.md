@@ -350,6 +350,13 @@ to that job, reopen **Export** in the same browser session, or choose
 If authority expires, choose **Download ZIP** again. Reloading or ending the
 browser session does not keep the drawer's job handle.
 
+Docbank keeps a finished ZIP for up to 24 hours. It deletes the ZIP sooner if
+you lock or sign out, your session expires, or Docbank restarts. It can also
+delete the oldest finished browser ZIP when all eight export slots are taken
+and someone starts another export. A ZIP that is still downloading is not
+interrupted by any of these except a restart. If a ZIP is gone, choose
+**New export** to build it again.
+
 ![A verified bundle ready to download from the reviewed frozen selection](https://docbank.ai/assets/generated/web-export-ready.png)
 
 ## Review and redact a PDF
@@ -1445,7 +1452,7 @@ docbank web sessions revoke SESSION_ID
 Session IDs are non-secret digests. These CLI commands use the daemon's
 ownership-proven master connection, and browser credentials cannot manage other
 sessions. Expiry, revocation, and daemon shutdown cancel the session's uploads,
-exports, and prepared reads through the existing browser resource lifecycle.
+exports, and prepared reads, and delete its finished export ZIPs.
 
 ## Browser authentication
 
