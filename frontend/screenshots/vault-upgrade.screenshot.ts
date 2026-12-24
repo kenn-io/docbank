@@ -51,7 +51,7 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     response.end(body);
   };
   const upgrading = page.getByRole("heading", { name: "Upgrading your vault" });
-  const stopped = page.getByRole("heading", { name: "Docbank stopped answering" });
+  const stopped = page.getByRole("heading", { name: "Connection dropped during the upgrade" });
   const signIn = page.getByRole("heading", { name: "Sign in" });
   const login = await serve(0, (_, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -67,9 +67,8 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     await stop(server);
     await expect(stopped).toBeVisible();
     const advice = page.getByRole("paragraph").filter({ visible: true });
-    await expect(advice).toContainText("The upgrade may have failed.");
-    await expect(advice).toContainText("The daemon logs may say why.");
-    await expect(advice).toContainText("run docbank web on the computer it runs on");
+    await expect(advice).toContainText("If the upgrade failed, the daemon logs may say why.");
+    await expect(advice).toContainText("If Docbank isn't running, run docbank web on the computer it runs on");
 
     // A restarting container answers as an upgrade before it fails again.
     server = await serve(port, respond);
