@@ -3123,18 +3123,15 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 		return lexical.Natural{}, quotes, fmt.Errorf("analyze search query: %w", err)
 	}
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
-	// A phrase of stop words alone does not make unquoted stop words optional.
+	// Keep question words when the phrases contain only common or question words.
 	if len(natural.Phrases) > 0 && len(natural.Words) == 0 {
-		onlyStopWords := true
-		for _, phrase := range natural.Phrases {
-			words := strings.FieldsFunc(strings.ToLower(phrase), wordless)
-			for _, word := range words {
-				if !lexical.IsStopWord(word) {
-					onlyStopWords = false
-				}
-			}
-		}
-		if onlyStopWords {
+		phrases := strings.ToLower(strings.Join(natural.Phrases, " "))
+		words := strings.FieldsFunc(phrases, func(r rune) bool {
+			return r != '\'' && r != '’' && wordless(r)
+		})
+		// A quoted term keeps Kit from restoring words it would otherwise drop.
+		probe, _ := analyzer.PrepareNatural(`"x" ` + strings.Join(words, " "))
+		if len(probe.Words) == 0 {
 			var unquoted []string
 			for i, part := range strings.Split(quotes, `"`) {
 				if i%2 == 0 {
@@ -3143,6 +3140,9 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 			}
 			prepared, _ := analyzer.PrepareNatural(strings.Join(unquoted, " "))
 			natural.Words = prepared.Words
+			if slices.ContainsFunc(strings.FieldsFunc(phrases, wordless), func(word string) bool { return !lexical.IsStopWord(word) }) {
+				natural.Words = slices.DeleteFunc(natural.Words, func(term lexical.Term) bool { return lexical.IsStopWord(term.Text) })
+			}
 		}
 	}
 	return natural, quotes, nil
