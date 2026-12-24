@@ -230,13 +230,13 @@
   }
   function repeatWarning(earlier: { state: string; scanned_tail: boolean; started_at: string }) {
     const date = formatDate(earlier.started_at);
-    const another = "another copy of its messages and their attachments.";
+    const another = "another copy of its messages and attachments.";
     if (["queued", "running"].includes(earlier.state))
-      return `An import of this mailbox into this folder, started on ${date}, is still ${earlier.state}. To watch it instead, select Cancel and reopen Import mailbox. Importing again adds ${another}`;
+      return `An import of this mailbox into this folder from ${date} is still ${earlier.state}. To follow it, select Cancel, then reopen Import mailbox. Importing the mailbox again adds ${another}`;
     const finish = earlier.scanned_tail
       ? ""
-      : ` To finish that import instead, select Cancel, reopen Import mailbox, and select ${earlier.state === "partial" ? "Continue import" : "Resume import"}.`;
-    return `Messages from this mailbox were already imported into this folder on ${date}.${finish} Importing it again adds ${another}`;
+      : ` That import didn't finish. To finish it, select Cancel, reopen Import mailbox, then select ${earlier.state === "partial" ? "Continue import" : "Resume import"}.`;
+    return `An import on ${date} already added messages from this mailbox to this folder.${finish} Importing the mailbox again adds ${another}`;
   }
   async function start(): Promise<void> {
     if (!container || !preview || busy) return;

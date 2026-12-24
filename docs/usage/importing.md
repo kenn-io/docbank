@@ -37,29 +37,27 @@ destination without uploading it again, keep the `--id` and pass a new
 In the web app, retry by choosing the same file again, then **Upload and
 preview**.
 
-Importing a mailbox again adds another copy of every message and attachment.
-Docbank checks for an earlier import of the same file, with the same dialect,
-into the same folder, that is queued or running, or has added at least one
-message.
+Importing a mailbox again adds another copy of its messages and attachments, so
+Docbank first looks for an earlier import of the same file, with the same
+dialect, into the same folder. An import counts if it is queued or running, or
+if it added any messages.
 
 - On the command line, `mailbox import` stops before uploading and names the
-  earlier job. To import another copy, pass a new `--job-id`. If you repeat the
-  earlier command with the same IDs and settings, Docbank returns that job and
-  adds nothing.
-- In the web app, Docbank asks when you select **Import messages**. Select
+  earlier job. To import another copy, pass a new `--job-id`. If you pass the
+  earlier job's IDs and settings instead, Docbank returns that job and adds
+  nothing.
+- In the web app, Docbank asks after you select **Import messages**. Select
   **Import again** to add another copy, or **Cancel** to add nothing.
 
-To finish the earlier import instead of adding a copy:
+You can follow or finish the earlier import instead. In the web app, reopen
+**Import mailbox**, which shows your newest import. To open an older one, select
+**Show** next to it under **Earlier imports**.
 
-- If it is queued or running, follow it with `mailbox watch <id>`, or reopen
-  **Import mailbox** in the web app.
-- If it is `partial` and stopped before the end of the file, for example at the
-  segment limit, use `mailbox continue <id>`, or **Continue import**.
-- If it failed or was canceled, use `mailbox resume <id>`, or **Resume
-  import**.
-
-A failed or canceled import that added no messages does not count as an earlier
-import.
+- If it is queued or running, follow it there or with `mailbox watch <id>`.
+- If it is `partial` with unscanned messages, for example after reaching the
+  segment limit, select **Continue import** or run `mailbox continue <id>`.
+- If it failed or was canceled, select **Resume import** or run
+  `mailbox resume <id>`.
 
 You can have two unfinished uploads at a time. Docbank refuses a third and names
 the two in the error. To make room, finish one by importing its file with that

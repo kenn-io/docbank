@@ -171,8 +171,8 @@ const unscanned = { state: "partial", scanned_tail: false };
 it.each([
   ["a complete", {}, ""],
   ["a rejecting partial", { state: "partial", rejected: 1 }, ""],
-  ["a queued", { state: "queued", imported: 0 }, "is still queued. To watch it"],
-  ["a running", { state: "running" }, "is still running. To watch it"],
+  ["a queued", { state: "queued", imported: 0 }, "is still queued. To follow it"],
+  ["a running", { state: "running" }, "is still running. To follow it"],
   ["an unscanned partial", unscanned, "select Continue import."],
   ["a failed", { state: "failed", scanned_tail: false }, "select Resume import."],
   ["a canceled", { state: "canceled", scanned_tail: false }, "select Resume import."],
@@ -181,7 +181,7 @@ it.each([
   await startImport();
   const dialog = await screen.findByRole("dialog", { name: "Import this mailbox again?" });
   expect(dialog.textContent).toContain(way);
-  if (!way) expect(dialog.textContent).not.toContain("instead");
+  if (!way) expect(dialog.textContent).not.toContain("select Cancel");
   expect(requests).toHaveLength(0);
 });
 it.each([

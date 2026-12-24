@@ -269,15 +269,16 @@ func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash,
 
 // mailboxRepeatError refuses a repeat and says how to finish the earlier job.
 func mailboxRepeatError(job store.MailboxJob) error {
-	found, finish := "already imported messages from", ""
+	found, finish := "job "+job.ID+" already imported messages from this mailbox into the destination folder", ""
 	switch {
 	case job.State == "queued" || job.State == "running":
-		found, finish = "is "+job.State+" for", "follow it with `docbank email mailbox watch "+job.ID+"`, or "
+		found = "job " + job.ID + ", which imports this mailbox into the destination folder, is still " + job.State
+		finish = "run `docbank email mailbox watch " + job.ID + "` to follow it, or "
 	case job.ScannedTail:
 	case job.State == "partial":
-		finish = "finish it with `docbank email mailbox continue " + job.ID + "`, or "
+		finish = "run `docbank email mailbox continue " + job.ID + "` to finish it, or "
 	default: // failed or canceled
-		finish = "finish it with `docbank email mailbox resume " + job.ID + "`, or "
+		finish = "run `docbank email mailbox resume " + job.ID + "` to finish it, or "
 	}
-	return fmt.Errorf("job %s %s this mailbox into the --dest folder; %spass a new --job-id to import another copy", job.ID, found, finish)
+	return fmt.Errorf("%s; %spass a new --job-id to import another copy", found, finish)
 }
