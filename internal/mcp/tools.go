@@ -682,7 +682,7 @@ func stableDomainError(err error) (string, int) {
 		"invalid_text_citation", "citation_unavailable", "citation_limit", "invalid_citation_range",
 		"citation_timeout", "citation_canceled", "citation_integrity", "citation_failed":
 		return facts.Code, 0
-	case "invalid_report_request", "invalid_query", "invalid_profile", "invalid_report_scope",
+	case "invalid_report_request", "invalid_query", "unknown_query_reference", "invalid_profile", "invalid_report_scope",
 		"report_selection_changed", "invalid_report_choice", "stale_evidence", "incomplete_coverage",
 		"incomplete_date_coverage", "date_review_required", "report_unavailable", "report_capacity",
 		"report_limit", "report_timeout", "report_retained":
@@ -824,7 +824,7 @@ func domainErrorMessage(code string) string {
 		return "The report summary, stream, or packet evidence disagreed; no file was published."
 	case "report_local_io":
 		return "A local file operation failed before publication; check the operator log."
-	case "invalid_report_request", "invalid_query", "invalid_profile", "invalid_report_scope":
+	case "invalid_report_request", "invalid_query", "unknown_query_reference", "invalid_profile", "invalid_report_scope":
 		return "Correct the report request, query, profile, or scope."
 	case "report_selection_changed":
 		return "The selected documents changed; refresh and explicitly reselect current versions."

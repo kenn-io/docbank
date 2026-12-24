@@ -627,7 +627,10 @@ filename, use `name:(alpha NEAR/0 beta)`.
 
 Reference names are case-sensitive and Unicode-normalized. A canonical UUID
 selects an ID without falling back to a name, and unknown references fail even
-under `NOT`. A saved reference expands as a grouped expression with its own
+under `NOT`. For example, `path:/cases/acme` fails if the file or folder is missing
+or in the trash. Use `path:/` for the whole tree.
+
+A saved reference expands as a grouped expression with its own
 filters, so `name:budget OR saved:Review` does not apply Review's filters to
 the name branch. Nested field overrides such as `name:(tag:urgent)` are not
 supported.
@@ -642,7 +645,8 @@ constraints, and snapshot execution requires a configured processing profile
 for coverage predicates. Semantic or hybrid mode and relevance ordering return
 errors instead of being ignored.
 
-Expression errors return `422 invalid_query` with `position.offset` and
+Missing references in expressions or filters return `422 unknown_query_reference`.
+Invalid syntax returns `422 invalid_query`. Expression errors include `position.offset` and
 `position.end`, a half-open UTF-8 byte span in the submitted text, while
 database failures remain server errors. Preview limits include 8,192 text code
 points, 512 parsed nodes, 32 levels of syntactic nesting, and 16 nested saved

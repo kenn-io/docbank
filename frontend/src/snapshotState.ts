@@ -97,7 +97,7 @@ export class SnapshotSession {
         started.epoch,
         error instanceof APIError &&
           error.status === 422 &&
-          error.code === "invalid_query" &&
+          (error.code === "invalid_query" || error.code === "unknown_query_reference") &&
           error.message.startsWith(missingTagPrefix)
           ? new MissingTagError(started.query, error)
           : error,

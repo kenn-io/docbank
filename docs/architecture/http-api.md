@@ -1149,8 +1149,8 @@ authenticated API clients and browser sessions can call this endpoint, though
 browser requests must use POST without query parameters.
 
 The compiler preserves expression scope and separate structured filters.
-Missing references, including negative tag and collection operands, fail with
-`422 invalid_query`, and expression errors include a `position` object with
+Missing references, including excluded paths, tags, and collections, return
+`422 unknown_query_reference`. Expression errors include a `position` object with
 half-open UTF-8 byte `offset` and `end`. Backend failures stay server errors.
 
 Document date terms report their own errors. A malformed date or a date range
@@ -3410,7 +3410,8 @@ include a `position` span:
 | `photo_snapshot_export_unsupported` | 422 | a Photos snapshot cannot use the generic export API because it would omit related RAW and sidecar files; export it from Photos |
 | `photo_node_not_eligible` | 422 | the selected node is not a live eligible file |
 | `photo_node_owned` | 409 | the selected node already belongs to another photo asset |
-| `invalid_query` | 422 | invalid or unsupported expression, missing reference, or query compilation bound exceeded |
+| `invalid_query` | 422 | invalid or unsupported expression, or query compilation bound exceeded |
+| `unknown_query_reference` | 422 | an expression or filter refers to a missing item |
 | `invalid_cursor` | 400 | malformed, tampered, wrong-direction, or otherwise invalid snapshot cursor |
 | `snapshot_gone` | 410 | snapshot is missing, expired, revoked, owned by another session, or lost with its daemon |
 | `snapshot_member_hash` | 400 | `store.ErrSnapshotMemberHash`: supplied member hash doesn't match the snapshot |
