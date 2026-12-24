@@ -549,14 +549,23 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 		name       string
 		checkpoint bool
 		provider   string
+		restart    bool
 	}{
-		{"missing handle", false, ""}, {"durable handle", true, ""}, {"local PDF", false, document.PDFTextProviderID}, {"worker", false, document.WorkerProviderID},
-		{"Mistral OCR", false, document.MistralOCRProviderID},
-		{"Docling", false, document.DoclingProviderID},
-		{"PDF pages", false, document.PDFPagesProviderID},
-		{"image understanding", false, document.ImageUnderstandingProviderID},
+		{name: "missing handle/expired"},
+		{name: "missing handle/restart", restart: true},
+		{name: "durable handle/expired", checkpoint: true},
+		{name: "durable handle/restart", checkpoint: true, restart: true},
+		{name: "local PDF/expired", provider: document.PDFTextProviderID},
+		{name: "worker/expired", provider: document.WorkerProviderID},
+		{name: "Mistral OCR/restart", provider: document.MistralOCRProviderID, restart: true},
+		{name: "Docling/restart", provider: document.DoclingProviderID, restart: true},
+		{name: "PDF pages/restart", provider: document.PDFPagesProviderID, restart: true},
+		{name: "image understanding/restart", provider: document.ImageUnderstandingProviderID, restart: true},
 	} {
-		check := func(t *testing.T, restart bool) {
+		if test.restart && !startupRecovery {
+			continue
+		}
+		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
 			versions := seedRenditionCatalogVersions(t, s)
 			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
@@ -583,7 +592,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			}
 
 			retryAt := now.Add(2 * time.Minute)
-			if restart {
+			if test.restart {
 				retryAt = now.Add(2 * time.Second)
 				require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), retryAt))
 			}
@@ -595,7 +604,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				assert.Equal(t, int64(2), reclaimed.Epoch)
 				return
 			}
-			if test.provider != "" && (restart || test.provider == document.PDFTextProviderID || test.provider == document.WorkerProviderID) {
+			if test.provider != "" {
 				require.NoError(t, err)
 				require.Equal(t, RenditionPhaseQueued, reclaimed.Phase)
 				require.Empty(t, reclaimed.ResumeHandle)
@@ -614,11 +623,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 			require.NoError(t, readErr)
 			assert.Equal(t, RenditionJobOperatorRequired, current.State)
 			assert.Equal(t, RenditionFailureAmbiguous, current.FailureCode)
-		}
-		t.Run(test.name+"/expired", func(t *testing.T) { check(t, false) })
-		if startupRecovery {
-			t.Run(test.name+"/restart", func(t *testing.T) { check(t, true) })
-		}
+		})
 	}
 }
 

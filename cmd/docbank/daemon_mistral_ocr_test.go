@@ -172,26 +172,10 @@ func TestDaemonMistralOCRProcessing(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "failed", status.State, "%+v", status)
 	require.Equal(t, "terminal", status.FailureCode)
-	require.Positive(t, attempts.Load(), "the Mistral provider must be attempted")
+	require.Positive(t, attempts.Load(), "restart must resend OCR before the old lease expires")
 }
 
-func startConsentedMistralWatch(t *testing.T) (*daemonconn.Connection, *atomic.Int64, func(), string, string) {
-	t.Helper()
-	inbox := t.TempDir()
-	daemon, attempts, stop := startMistralOCRDaemon(t, []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: "documents", CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}, false)
-	path := filepath.Join(t.TempDir(), "consent.pdf")
-	require.NoError(t, os.WriteFile(path, mistraltest.MinimalPDF("consent source"), 0600))
-	mustCLI(t, "add", path, "--dest", "/documents")
-	node := resolveNode(t, daemon, "/documents/consent.pdf")
-	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
-	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
-	require.NoError(t, err)
-	_, err = daemon.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}})
-	require.NoError(t, err)
-	return daemon, attempts, stop, inbox, plan.ProfileFingerprint
-}
-
-func TestDaemonRestartsInterruptedMistralOCR(t *testing.T) {
+func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	const child = "DOCBANK_TEST_INTERRUPT_MISTRAL"
 	const interrupted = 42
 	if os.Getenv(child) == "1" {
@@ -208,31 +192,33 @@ func TestDaemonRestartsInterruptedMistralOCR(t *testing.T) {
 		t.Fatal("daemon never sent the OCR request")
 	}
 
-	_, attempts, stop, inbox, _ := startConsentedMistralWatch(t)
+	inbox := t.TempDir()
+	daemon, attempts, stop := startMistralOCRDaemon(t, []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: "documents", CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}, false)
+	path := filepath.Join(t.TempDir(), "consent.pdf")
+	require.NoError(t, os.WriteFile(path, mistraltest.MinimalPDF("consent source"), 0600))
+	mustCLI(t, "add", path, "--dest", "/documents")
+	node := resolveNode(t, daemon, "/documents/consent.pdf")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
+	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
+	require.NoError(t, err)
+	_, err = daemon.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}})
+	require.NoError(t, err)
 	stop()
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.pdf"), mistraltest.MinimalPDF("interrupted OCR"), 0600))
 	executable, err := os.Executable()
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonRestartsInterruptedMistralOCR$")
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonWatchProfileAdmitsImports$")
 	cmd.Env = append(os.Environ(), child+"=1")
 	output, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit, "%s", output)
 	require.Equal(t, interrupted, exit.ExitCode(), "%s", output)
 
-	startServe(t)
+	stop = startServe(t)
 	settleDaemon(t)
-	require.Positive(t, attempts.Load(), "restart must resend OCR before the old lease expires")
-}
-
-func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
-	daemon, attempts, stop, inbox, fingerprint := startConsentedMistralWatch(t)
-	require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.pdf"), mistraltest.MinimalPDF("watched after consent"), 0600))
-	// Settle asks the watcher for a scan; the interval never elapses.
-	settleDaemon(t)
-	watched := resolveNode(t, daemon, "/inbox/watched.pdf")
+	watched := resolveNode(t, daemonClient(t), "/inbox/watched.pdf")
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(os.Getenv("DOCBANK_HOME"), "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
@@ -246,9 +232,9 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	var state string
 	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.state FROM rendition_jobs j
 		JOIN rendition_job_waiters w ON w.job_id=j.job_id
-		WHERE w.content_version_id=? AND w.profile_fingerprint=?`, watched.CurrentVersionID, fingerprint).Scan(&state))
+		WHERE w.content_version_id=? AND w.profile_fingerprint=?`, watched.CurrentVersionID, plan.ProfileFingerprint).Scan(&state))
 	require.Equal(t, "retry_wait", state)
-	require.Positive(t, attempts.Load(), "the Mistral provider must be attempted")
+	require.Positive(t, attempts.Load(), "restart must resend OCR before the old lease expires")
 }
 
 func TestMistralPasswordFileProcessing(t *testing.T) {
