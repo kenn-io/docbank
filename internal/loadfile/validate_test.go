@@ -189,6 +189,37 @@ func TestValidatePackageRootReferences(t *testing.T) {
 	assert.Equal(t, `\VOL001\NATIVES\DOC-A.pdf`, files[0].Declared)
 	assert.Equal(t, "NATIVES/DOC-A.pdf", files[0].RelPath)
 	assert.Equal(t, "TEXT/DOC-A.txt", files[1].RelPath)
+
+	opt, diagnostics, err := ParseOPT(strings.NewReader("DOC-A,VOL001,/VOL001/IMAGES/001/DOC-A-1.tif,Y,,,1\n"), mustReadProfile(t, "opt-standard-v1"))
+	require.NoError(t, err)
+	require.Empty(t, diagnostics)
+	var lfp []ImageRef
+	require.NoError(t, ScanLFP(t.Context(), strings.NewReader("IM,DOC-A,D,0,@VOL001;\\VOL001\\IMAGES\\001;DOC-A-1.tif;2,0\n"), mustReadProfile(t, "lfp-ipro-v1"), func(image ImageRef) error {
+		lfp = append(lfp, image)
+		return nil
+	}))
+	for format, images := range map[string][]ImageRef{"OPT": opt, "LFP": lfp} {
+		files, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+		require.NoError(t, err, format)
+		require.Empty(t, diagnostics, format)
+		require.Len(t, files, 3, format)
+		assert.Equal(t, "IMAGES/001/DOC-A-1.tif", files[2].RelPath, format)
+	}
+}
+
+func TestValidateRejectsRootedPathsWithoutVolume(t *testing.T) {
+	resolver, err := NewResolver(t.Context(), syntheticRoot(t), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	volumes := []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}}
+	for _, prefix := range []string{"/", "//VOL001/"} {
+		records := []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "native", RelPath: prefix + "NATIVES/DOC-A.pdf"}}}}
+		NormalizeFileReferences(records, volumes)
+		images := []ImageRef{{ImageKey: "DOC-A", Volume: "VOL001", DocumentBreak: true, RelPath: prefix + "IMAGES/001/DOC-A-1.tif"}}
+		_, diagnostics, err := Validate(t.Context(), ValidateInput{Resolver: resolver, Volumes: volumes, Records: records, Images: images})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"file_missing", "image_missing"}, diagnosticCodes(diagnostics), prefix)
+	}
 }
 
 func TestValidateVendorFileColumns(t *testing.T) {

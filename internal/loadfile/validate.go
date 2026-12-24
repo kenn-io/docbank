@@ -137,7 +137,7 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
-		if first, rest, found := strings.Cut(image.RelPath, "/"); found && first == image.Volume && first != "" && first != "." && first != ".." {
+		if first, rest, found := splitVolumePath(image.RelPath); found && first == image.Volume {
 			image.RelPath = rest
 		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}

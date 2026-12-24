@@ -236,12 +236,8 @@ func NormalizeFileReferences(records []Record, volumes []Volume) {
 }
 
 func normalizeReference(ref *FileRef, volumes []Volume, byName map[string]Volume) {
-	// One separator names the package root. Leave a second for the resolver to reject.
-	if strings.HasPrefix(ref.RelPath, "/") || strings.HasPrefix(ref.RelPath, `\`) {
-		ref.RelPath = ref.RelPath[1:]
-	}
 	ref.RelPath = slashPath(ref.RelPath)
-	first, rest, found := strings.Cut(ref.RelPath, "/")
+	first, rest, found := splitVolumePath(ref.RelPath)
 	if _, known := byName[first]; found && known {
 		ref.Volume, ref.RelPath = first, rest
 	} else if ref.Volume == "" && len(volumes) == 1 {
