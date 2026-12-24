@@ -116,6 +116,9 @@ type PurgeRequest struct {
 	AttachmentIDs     []string
 	BuildIDs          []string
 	All               bool
+	// KeepStaged leaves bytes that a running job has written but not yet
+	// published. Only an otherwise empty request uses it.
+	KeepStaged bool
 }
 
 // IsGC distinguishes ordinary unreachable collection from an explicit purge.
@@ -608,7 +611,7 @@ func (s *Store) PurgeDerivatives(
 		for _, hash := range embeddingPayloads {
 			artifactBlobs[hash] = struct{}{}
 		}
-		if collectGarbage {
+		if collectGarbage && !request.KeepStaged {
 			if err := func() (retErr error) {
 				stagedRows, err := tx.QueryContext(ctx,
 					`SELECT blob_hash FROM rendition_blob_staging ORDER BY blob_hash`)
@@ -1322,6 +1325,22 @@ func requireCurrentRenditionTargetTx(
 		return fmt.Errorf("current rendition root target %s: %w", root.TargetID, ErrNotFound)
 	}
 	return nil
+}
+
+// UnattachedRenditionBuilds counts extracted texts that no document uses and no
+// running work holds. Unlike DerivativeGCPlan it includes texts that are still
+// in the current search index, which a collection rebuilds without them.
+func (s *Store) UnattachedRenditionBuilds(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rendition_builds b
+		WHERE NOT EXISTS (SELECT 1 FROM rendition_attachments a WHERE a.build_id=b.build_id)
+		  AND NOT EXISTS (SELECT 1 FROM current_rendition_roots r
+			WHERE r.target_kind='rendition_build' AND r.target_id=b.build_id AND r.active=1
+			  AND (r.expires_at IS NULL OR r.expires_at>$1))`, nowRFC3339()).Scan(&count)
+	if err != nil {
+		return 0, fmt.Errorf("counting unattached rendition builds: %w", err)
+	}
+	return count, nil
 }
 
 // DerivativeGCPlan returns the complete currently-unrooted derivative set.

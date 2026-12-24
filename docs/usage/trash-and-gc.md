@@ -147,6 +147,11 @@ blob remains *reachable*, and GC keeps it, while any of these reference it:
 - a trashed node (trash is always restorable in full), or
 - a retained prior version of an edited document.
 
+Text extracted from a document goes with it. After you permanently delete the
+document, `vault gc --run` removes the text first, and then the document's bytes
+if nothing else uses them. A dry run counts such texts, but the bytes they hold
+aren't in the reclaimable total yet.
+
 Preview-first [version pruning](../architecture/editing-and-versions.md#choosing-retention)
 can release a prior version's reference without deleting the current file.
 
