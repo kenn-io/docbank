@@ -14,8 +14,34 @@ import (
 	pdfapi "github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/canonical"
 )
+
+func TestValidateBlocksPasswordLockedProducedPDF(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(root, "VOL001"), 0o700))
+	locked, err := mediatest.EncryptedPDF(t.Context(), "open", "owner", 256)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "DOC-A.pdf"), locked, 0o600))
+	resolver := mustResolver(t, root)
+	t.Cleanup(func() { require.NoError(t, resolver.Close()) })
+	configuration, err := pdfapi.LoadConfiguration(pdfapi.ConfigurationOptions{Mode: pdfapi.ConfigurationModeStateless})
+	require.NoError(t, err)
+
+	_, diagnostics, err := Validate(t.Context(), ValidateInput{
+		Resolver: resolver, Volumes: []Volume{{Name: "VOL001", DeclaredRoot: "VOL001"}},
+		Records: []Record{{DocID: "DOC-A", Files: []FileRef{{Role: "produced_pdf", Volume: "VOL001", RelPath: "DOC-A.pdf"}}}},
+		PageCount: func(file io.ReadSeeker) (int, error) {
+			return pdfapi.PageCount(t.Context(), file, configuration)
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, diagnostics, 1)
+	assert.Equal(t, "page_count_unavailable", diagnostics[0].Code)
+	assert.Contains(t, diagnostics[0].Detail, "VOL001/DOC-A.pdf")
+	assert.True(t, Blocking(diagnostics))
+}
 
 func TestValidateCountsCapturedPDFWhenSourceChanges(t *testing.T) {
 	configuration, err := pdfapi.LoadConfiguration(pdfapi.ConfigurationOptions{Mode: pdfapi.ConfigurationModeStateless})
