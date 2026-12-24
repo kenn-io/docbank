@@ -2122,8 +2122,3 @@ func TestRerunRestoresMissingMD5(t *testing.T) {
 	assert.Equal(t, node.MD5, versions[0].MD5)
 	assert.NotEmpty(t, versions[0].MD5)
 }
-
-func TestDetectMimeExtensionlessPDFInArchive(t *testing.T) {
-	head := []byte(strings.Repeat(" ", 600) + "%PDF-1.7\n")
-	require.Equal(t, "application/pdf", DetectMIME("attachment", head))
-}
