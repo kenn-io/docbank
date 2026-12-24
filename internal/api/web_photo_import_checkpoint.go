@@ -32,7 +32,7 @@ func (d Deps) photoImportMarker(id string) string {
 func (d Deps) markPhotoImport(id string) error {
 	path := d.photoImportMarker(id)
 	if err := safefileio.EnsurePrivateDir(filepath.Dir(path)); err != nil {
-		return err
+		return fmt.Errorf("securing photo import markers: %w", err)
 	}
 	return atomicfile.WriteFile(path, nil, atomicfile.WithPrivate())
 }
