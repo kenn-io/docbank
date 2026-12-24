@@ -187,13 +187,17 @@ func TestReleaseBrowserExportsOnStartup(t *testing.T) {
 func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixtureFactory) {
 	t.Helper()
 	gate := api.NewOperationGate()
-	var startupMutations int
+	var archive string
+	var writes int
 	stop := errors.New("stop after startup cleanup")
 	w, s, cli, root := open(t, mutationFunc(func(ctx context.Context, fn func() error) error {
-		if startupMutations > 0 {
-			startupMutations--
-			if startupMutations == 0 {
+		if archive != "" {
+			if _, err := os.Stat(archive); errors.Is(err, os.ErrNotExist) {
 				return stop
+			}
+			writes++
+			if writes > 10 {
+				return errors.New("browser archive still present after startup")
 			}
 		}
 		return gate.MutateContext(ctx, fn)
@@ -206,10 +210,8 @@ func checkReleaseBrowserExportsOnStartup(t *testing.T, open archiveWorkerFixture
 	job := queueExportJob(t, s, "browser", n)
 	_, err = w.RunOne(ctx)
 	require.NoError(t, err)
-	archive := filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	archive = filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
 	require.FileExists(t, archive)
-	// Stop before requeue, after revocation and release.
-	startupMutations = 3
 	require.ErrorIs(t, w.Run(ctx), stop)
 	require.NoFileExists(t, archive)
 	_, err = s.ExportJob(ctx, "browser", job.ID)
@@ -229,16 +231,30 @@ func TestReleaseBrowserExportsLogsUndeletableArchive(t *testing.T) {
 	ctx := t.Context()
 	n, err := s.NodeByPath(ctx, "/synthetic.txt")
 	require.NoError(t, err)
-	job := queueExportJob(t, s, "browser", n)
-	for range 2 {
+	leased := queueExportJob(t, s, "first", n)
+	blocked := queueExportJob(t, s, "second", n)
+	free := queueExportJob(t, s, "third", n)
+	for range 4 {
 		_, err = w.RunOne(ctx)
 		require.NoError(t, err)
 	}
-	archive := filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
-	require.NoError(t, os.Remove(archive))
-	require.NoError(t, os.MkdirAll(filepath.Join(archive, "keep"), 0o700))
-	released, err := w.ReleaseBrowserExports(ctx, "", 0)
+	_, _, unlease, err := w.Lease(ctx, "first", leased.ID)
 	require.NoError(t, err)
-	require.Zero(t, released)
-	require.Contains(t, logged.String(), job.ID)
+	t.Cleanup(unlease)
+	archive := func(job bundle.Job) string {
+		return filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
+	}
+	require.NoError(t, os.Remove(archive(blocked)))
+	require.NoError(t, os.MkdirAll(filepath.Join(archive(blocked), "keep"), 0o700))
+	require.FileExists(t, archive(free))
+	released, err := w.ReleaseBrowserExports(ctx, "", 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, released)
+	require.Contains(t, logged.String(), blocked.ID)
+	require.FileExists(t, archive(leased))
+	require.DirExists(t, archive(blocked))
+	require.NoFileExists(t, archive(free))
+	remaining, err := s.FinishedBrowserExportJobs(ctx, "")
+	require.NoError(t, err)
+	require.Equal(t, []store.BrowserExportJob{{Owner: "first", ID: leased.ID}, {Owner: "second", ID: blocked.ID}}, remaining)
 }
