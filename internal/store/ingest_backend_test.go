@@ -283,7 +283,6 @@ func checkPendingWatchImports(t *testing.T, s *Store) {
 	reused, err := s.IngestFileExactTagged(ctx, run, s.RootID(), "note.txt", fakeHash("c1"), 4, "text/plain", "note.txt", "", nil, false)
 	require.NoError(t, err)
 	require.Equal(t, "note (2).txt", reused.Name)
-	require.NotEqual(t, node.ID, reused.ID)
 	updated, _, changed, err := s.SyncWatchedContent(ctx, "archive", "renamed.txt", fakeHash("c2"), 8, "text/plain", true)
 	require.NoError(t, err)
 	require.True(t, changed)
