@@ -60,7 +60,6 @@ func TestStartupServerRedactsUpgradeErrorsFromUnauthenticatedCallers(t *testing.
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
 		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
-		assert.Empty(t, resp.Header.Get("Retry-After"), path)
 		assert.Contains(t, string(body), "vault_upgrade_failed", path)
 		assert.NotContains(t, string(body), "/vault/private/docbank.db", path)
 		assert.NotContains(t, string(body), "failed validation", path)

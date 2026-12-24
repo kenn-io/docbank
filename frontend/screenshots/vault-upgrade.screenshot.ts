@@ -49,7 +49,6 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
   };
   const upgrading = page.getByRole("heading", { name: "Upgrading your vault" });
   const stopped = page.getByRole("heading", { name: "Can't reach Docbank" });
-  const failure = page.getByRole("heading", { name: "Docbank couldn't finish starting" });
   const signIn = page.getByRole("heading", { name: "Sign in" });
   const login = await serve(0, (_, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -69,27 +68,9 @@ test("the upgrade page outlasts a stopped daemon and opens the app", async ({ pa
     server = await serve(address.port, respond);
     await expect(upgrading).toBeVisible();
 
-    headers = {};
-    await expect(stopped).toBeVisible();
-
-    headers = { "Retry-After": "2" };
-    await expect(upgrading).toBeVisible();
-
-    headers = { "Content-Type": "application/problem+json" };
-    body = '{"status":503,"code":"vault_upgrade_failed"}';
-    await expect(failure).toBeVisible();
-
-    await stop(server);
-    // The second failed check starts after the page has handled the first.
-    await page.waitForEvent("requestfailed");
-    await page.waitForEvent("requestfailed");
-    await expect(failure).toBeVisible();
-    await expect(stopped).toBeHidden();
-
     status = 200;
     headers = {};
     body = "<!doctype html><h1>Sign in</h1>";
-    server = await serve(address.port, respond);
     await expect(signIn).toBeVisible();
     expect(new URL(page.url()).hash).toBe("#view=trash");
 

@@ -68,10 +68,6 @@ const upgradingPage = `<!doctype html>
       <p>Docbank opens here when it's done.</p>
     </section>
     <section hidden>
-      <h1>Docbank couldn't finish starting</h1>
-      <p>The daemon logs may say why. To try again, run <code>docbank web</code> on the computer it runs on, or restart its server or container. If Docbank comes back at this address, it opens here.</p>
-    </section>
-    <section hidden>
       <h1>Can't reach Docbank</h1>
       <p>Docbank may have stopped during the upgrade, or the connection may be lost. The daemon logs may say why. To try again, run <code>docbank web</code> on the computer it runs on, or restart its server or container. If Docbank comes back at this address, it opens here.</p>
     </section>
@@ -82,8 +78,8 @@ const upgradingPage = `<!doctype html>
       const answer = await fetch(location.href, { redirect: "manual" }).catch(() => null);
       // A Refresh header only jumps within the page when the address has a fragment.
       if (answer?.ok || answer?.type === "opaqueredirect") return location.reload();
-      // Retry-After means upgrading; a problem reply means failed, and stays after the daemon exits.
-      const shown = answer?.headers.has("Retry-After") ? 0 : answer?.headers.get("Content-Type") === "application/problem+json" || !sections[1].hidden ? 1 : 2;
+      // Retry-After means upgrading.
+      const shown = answer?.headers.has("Retry-After") ? 0 : 1;
       sections.forEach((section, i) => (section.hidden = i !== shown));
       setTimeout(check, 2000);
     }
@@ -117,7 +113,7 @@ type StartupDeps struct {
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
 // Web application addresses answer with a page that opens the application then,
-// or says how to try again if startup failed or it can't reach Docbank.
+// or says how to try again if it can't reach Docbank.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
