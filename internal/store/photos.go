@@ -49,7 +49,10 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
 	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''), n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
-  FROM photo_assets a
+  FROM (SELECT asset_id FROM photo_files
+        WHERE asset_id IS NOT NULL AND role IN ('raw','image')
+        GROUP BY asset_id HAVING COUNT(*) > 1) candidates
+  JOIN photo_assets a ON a.asset_id=candidates.asset_id
   JOIN photo_files f ON f.file_id=a.display_file_id AND f.asset_id=a.asset_id
   JOIN nodes n ON n.id=f.node_id
   JOIN content_versions v ON v.version_id=n.current_version_id

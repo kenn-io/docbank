@@ -892,3 +892,35 @@ func TestPhotoPreviewDisplayVersion(t *testing.T) {
 	require.Equal(t, changed.Revision+1, reverted.Revision)
 	require.Equal(t, raw.ID, *reverted.DisplayFileID)
 }
+
+func TestPhotoPreviewDisplayVideoReopen(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	s, err := Open(ctx, path)
+	require.NoError(t, err)
+	video := importDisplayPhoto(t, s, "clip", ".mp4")
+	other := mustFile(t, s, s.RootID(), "other.mp4", fakeHash("other"), 1, "application/octet-stream")
+	video = mustAttach(t, s, video.ID, video.Revision, other.ID, PhotoRoleVideo, nil)
+	display := fileByID(video.Files, *video.DisplayFileID)
+	mustTrash(t, s, display.NodeID, UnconditionalRev)
+	require.NoError(t, s.Close())
+	s, err = Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	require.Equal(t, display.ID, *mustAsset(t, s, video.ID).DisplayFileID)
+}
+
+func TestPhotoPreviewDisplayResavedRAW(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, ext := range []string{".CR3", ".ORF", ".RW2"} {
+		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
+		raw, err := s.NodeByID(t.Context(), fileByRole(asset.Files, PhotoRoleRAW).NodeID)
+		require.NoError(t, err)
+		for _, mime := range []string{"video/mp4", "application/octet-stream"} {
+			raw, _ = mustReplace(t, s, raw.ID, raw.Revision, fakeHash(ext+mime), 4, mime)
+			require.Equal(t, fileByRole(asset.Files, PhotoRoleImage).ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+		}
+	}
+}

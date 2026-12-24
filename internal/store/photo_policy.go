@@ -46,27 +46,26 @@ const (
 
 // PhotoSource describes the stable policy for one source filename.
 type PhotoSource struct {
-	Previewable bool
-	Kind        PhotoSourceKind
-	MediaType   string
-	Role        string
-	AssetKind   string
+	Kind      PhotoSourceKind
+	MediaType string
+	Role      string
+	AssetKind string
 }
 
 var photoSourceExtensions = map[string]PhotoSource{
-	".arw":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-sony-arw", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".raf":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-fuji-raf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".dng":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-adobe-dng", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".cr2":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".nef":  {Previewable: true, Kind: PhotoSourceRAW, MediaType: "image/x-nikon-nef", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".arw":  {Kind: PhotoSourceRAW, MediaType: "image/x-sony-arw", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".raf":  {Kind: PhotoSourceRAW, MediaType: "image/x-fuji-raf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".dng":  {Kind: PhotoSourceRAW, MediaType: "image/x-adobe-dng", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".cr2":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
+	".nef":  {Kind: PhotoSourceRAW, MediaType: "image/x-nikon-nef", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
 	".cr3":  {Kind: PhotoSourceRAW, MediaType: "image/x-canon-cr3", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
 	".orf":  {Kind: PhotoSourceRAW, MediaType: "image/x-olympus-orf", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
 	".rw2":  {Kind: PhotoSourceRAW, MediaType: "image/x-panasonic-rw2", Role: PhotoRoleRAW, AssetKind: PhotoKindPhoto},
-	".jpg":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".jpeg": {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".png":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/png", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".gif":  {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/gif", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
-	".webp": {Previewable: true, Kind: PhotoSourceImage, MediaType: "image/webp", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".jpg":  {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".jpeg": {Kind: PhotoSourceImage, MediaType: "image/jpeg", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".png":  {Kind: PhotoSourceImage, MediaType: "image/png", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".gif":  {Kind: PhotoSourceImage, MediaType: "image/gif", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
+	".webp": {Kind: PhotoSourceImage, MediaType: "image/webp", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".heic": {Kind: PhotoSourceImage, MediaType: "image/heic", Role: PhotoRoleImage, AssetKind: PhotoKindPhoto},
 	".mp4":  {Kind: PhotoSourceVideo, MediaType: "video/mp4", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
 	".mov":  {Kind: PhotoSourceVideo, MediaType: "video/quicktime", Role: PhotoRoleVideo, AssetKind: PhotoKindVideo},
@@ -277,13 +276,7 @@ func validatePhotoRoleForAsset(kind, role string) error {
 }
 
 func photoPreviewable(mediaType string) bool {
-	normalized := query.NormalizeMediaType(mediaType)
-	for _, source := range photoSourceExtensions {
-		if source.Previewable && source.MediaType == normalized {
-			return true
-		}
-	}
-	return false
+	return query.VisualPreviewFormat(mediaType) != ""
 }
 
 func selectPhotoDisplay(files []PhotoFile, preference *string, override *string) photoDisplayChoice {
@@ -305,7 +298,7 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 	}
 	hasLive := false
 	for _, file := range files {
-		if !file.trashed && file.Role != PhotoRoleSidecar {
+		if !file.trashed && (file.Role == PhotoRoleRAW || file.Role == PhotoRoleImage) {
 			hasLive = true
 			break
 		}
@@ -316,7 +309,7 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			var best *PhotoFile
 			for index := range files {
 				file := &files[index]
-				if file.Role != role || hasLive && file.trashed || preferPreview && !file.previewable && role != PhotoRoleVideo {
+				if file.Role != role || role != PhotoRoleVideo && (hasLive && file.trashed || preferPreview && !file.previewable) {
 					continue
 				}
 				if best == nil || file.ID < best.ID {

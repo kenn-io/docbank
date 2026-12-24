@@ -228,13 +228,3 @@ type visualPreviewFailingWriter struct {
 func (writer visualPreviewFailingWriter) WriteDetailedContext(context.Context, io.Reader) (blob.WriteReceipt, error) {
 	return blob.WriteReceipt{}, writer.err
 }
-
-func TestPhotoPreviewDisplaySupport(t *testing.T) {
-	t.Parallel()
-	for _, ext := range store.PhotoSourceExtensions() {
-		source := store.ClassifyPhotoSource("capture" + ext)
-		if source.Kind == store.PhotoSourceRAW || source.Kind == store.PhotoSourceImage {
-			require.Equal(t, source.Previewable, VisualPreviewSupportsMediaType(source.MediaType), ext)
-		}
-	}
-}

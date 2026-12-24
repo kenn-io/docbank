@@ -37,18 +37,8 @@ func detectMimeWithExtension(
 	}
 
 	detected := mimetype.Detect(head)
-	if detected.Is("video/mp4") && strings.EqualFold(extension, ".cr3") {
-		return "image/x-canon-cr3"
-	}
 	if len(head) == 0 || detected.Is("application/octet-stream") {
-		switch strings.ToLower(extension) {
-		case ".cr3":
-			return "image/x-canon-cr3"
-		case ".orf":
-			return "image/x-olympus-orf"
-		case ".rw2":
-			return "image/x-panasonic-rw2"
-		case ".raf":
+		if strings.EqualFold(extension, ".raf") {
 			return "image/x-fuji-raf"
 		}
 		return extensionMIME(extension, byExtension, detected.String())

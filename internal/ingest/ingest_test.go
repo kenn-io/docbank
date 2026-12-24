@@ -224,7 +224,6 @@ func TestDetectMimeUsesRecognizedSignatureOverHostExtension(t *testing.T) {
 		{name: "pdf", path: "photo.jpg", head: []byte("%PDF-"), want: "application/pdf"},
 		{name: "postscript", path: "photo.jpg", head: []byte("%!PS-Adobe-"), want: "application/postscript"},
 		{name: "wasm", path: "photo.jpg", head: []byte{0x00, 0x61, 0x73, 0x6d}, want: "application/wasm"},
-		{name: "canon raw container", path: "camera.CR3", head: []byte("\x00\x00\x00\x18ftypcrx "), want: "image/x-canon-cr3"},
 		{name: "heic", path: "photo.jpg", head: []byte("\x00\x00\x00\x18ftypheic"), want: "image/heic"},
 		{name: "heif", path: "photo.jpg", head: []byte("\x00\x00\x00\x18ftypmif1"), want: "image/heif"},
 	}
@@ -447,9 +446,6 @@ func TestDetectMimeUsesExtensionForUnknownBytes(t *testing.T) {
 		wantCalls bool
 	}{
 		{name: "known extension", path: "document.custom", resolver: "application/x-host-dependent; version=1", want: "application/x-host-dependent; version=1", wantCalls: true},
-		{name: "canon raw suffix", path: "camera.CR3", want: "image/x-canon-cr3"},
-		{name: "olympus raw suffix", path: "camera.ORF", want: "image/x-olympus-orf"},
-		{name: "panasonic raw suffix", path: "camera.RW2", want: "image/x-panasonic-rw2"},
 		{name: "fuji raw suffix", path: "camera.raf", resolver: "application/pdf", want: "image/x-fuji-raf", wantCalls: false},
 		{name: "empty extension", path: "document", resolver: "", want: "application/octet-stream", wantCalls: true},
 		{name: "invalid extension value", path: "document.custom", resolver: "not a media type", want: "application/octet-stream", wantCalls: true},
