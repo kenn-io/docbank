@@ -1869,46 +1869,61 @@ without query arguments.
 
 ## Mirrored attachment senders
 
-A mirror with the vault API key can use `POST /api/v1/people/msgvault-sender`
-after uploading a file. A browser session cannot use this route. The key
-authorizes the mirror to state a source claim, not to verify a sender or create
-a contact. Use this only with a trusted archive. The route does not accept
-a role, recipients, or a list of other thread participants.
+A mirror that copies attachments from a message archive can use
+`POST /api/v1/people/msgvault-sender` to record who sent each file. The route
+needs the vault API key and refuses browser sessions. Docbank stores what the
+archive says without verifying the sender or creating a contact, so use this
+only with a trusted archive. The route does not accept a role, recipients, or a
+list of other thread participants.
 
-1. Send the upload receipt's `node_id`, `content_version_id` and `blob_hash`,
-   plus the archive's `archive_id` and a stable opaque `message_ref`. The hash,
-   archive and message keys are 64 lowercase hex digits. Leave out `sender`.
-   The node must still point to this uploaded version and hash. A verified
-   skipped upload also records an upload binding if that version lacks one.
+1. Check support without sending an identity. Send the file's `node_id`,
+   `content_version_id` and `blob_hash`, plus the archive's `archive_id` and a
+   stable opaque `message_ref`. The hash, archive and message keys are 64
+   lowercase hex digits. Leave out `sender`. Any file outside the trash works,
+   however it reached Docbank, if the version and hash are its current ones.
+   This request changes nothing.
 2. Check the response for `protocol: "msgvault-sender/v1"`, the same
    `content_version_id` and `message_ref`, and a nonnegative `revision` (zero
-   when absent). Do not send an identity if this probe fails.
-3. Read the current sender and repeat the request with `sender`. For example,
+   when nothing is recorded for the message). Do not send an identity if this
+   check fails. It returns 409 `audit_mutation_unsupported` on an audited vault,
+   which cannot store senders.
+3. Read the message's current sender from the archive and repeat the request
+   with `sender`, using the `revision` from step 2. For example,
    `{"kind":"email","value":"sender@example.test","sent_at":"2026-01-02T03:04:05Z","revision":0}`.
-   Prefer the linked `vcard_uid`. Other supported kinds are `email`, `phone`
-   and `handle` (`service/value`). Use UTC RFC 3339 with no trailing fractional
-   zeros for `sent_at`, or omit it if unknown. Set `kind` to `withdrawn`
-   with an empty value when the sender is no longer known.
+   Prefer `vcard_uid`, the archive's contact UID, when the sender has one.
+   Other supported kinds are `email`, `phone` and `handle` (`service/value`).
+   Use UTC RFC 3339 with no trailing fractional zeros for `sent_at`, or omit it
+   if unknown. Set `kind` to `withdrawn` with an empty value when the sender is
+   no longer known.
 
-The version, archive and message identify one occurrence. An identical retry is
-a no-op. A stale replacement returns 412. Recheck the receipt and reread the
-message before retrying. Withdrawing an occurrence that has no sender creates a
-revision 1 tombstone; a delayed revision 0 claim is stale. A later claim can
-replace the tombstone using its observed revision. A forwarded file can have
-several senders. After someone replaces the file in Docbank, the mirror can no
-longer correct or withdraw claims on the earlier version.
+Docbank keeps one claim per file version, archive and message. An identical
+retry is a no-op. A request with an outdated revision, version or hash returns
+412. Reread the file and the message before retrying. Withdrawing a message that
+has no recorded sender still saves revision 1, so a delayed claim sent with
+revision 0 is rejected. A later claim can replace the withdrawal using its
+revision. After someone replaces the file in Docbank, the mirror can no longer
+correct or withdraw claims on the earlier version.
 
-After the normal People rebuild, `get_document_people` shows the `sender` role,
-`archive_asserted` basis and `msgvault_sender` evidence for linked identities.
-`from:` uses those same edges. Unlinked senders remain unresolved. Safe
-disclosure omits external tuples, raw sender values and message times for these
-claims. Full disclosure can show the address or UID for unresolved claims and
-the send time for resolved ones. Suppressing a sender in Docbank still takes
+After the normal People rebuild, `get_document_people` shows one entry per
+message archive and sender, with the `sender` role, `archive_asserted` basis and
+`msgvault_sender` evidence. `claim_count` is the number of messages, and
+`first_sent_at` and `last_sent_at` give the first and last known send times. For
+example, a photo that one person sent in three messages has one entry with a
+count of three. A file forwarded by several people has an entry for each.
+Withdrawn messages are not counted. A sender identified by email in one message
+and by contact UID in another has two entries.
+
+Senders not linked to a person in Docbank are listed as unresolved, without a
+count or send times. A contact UID that was unlinked, or whose person was
+retired, is not listed at all. `from:` finds files by linked senders only. Safe
+disclosure omits external tuples, raw sender values and send times for these
+claims. Full disclosure can show the address or UID for unresolved senders and
+the send times for linked ones. Suppressing a sender in Docbank still takes
 precedence over updates from the mirror.
 
-Source claims travel in metadata backups, including revisions for withdrawals.
-Audited vaults reject writes and vaults with these records cannot enroll in
-audit mode. Do not enable sender mirroring if you need audit enrollment.
+Sender claims travel in metadata backups, including withdrawals and their
+revisions. A vault with any of these records, even a withdrawal, cannot enroll
+in audit mode. Do not enable sender mirroring if you need audit enrollment.
 
 ## People search
 
