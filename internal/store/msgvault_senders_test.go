@@ -113,19 +113,19 @@ func TestMsgvaultSenderMetadata(t *testing.T) {
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "receipt.txt", fakeHash("f1"), 15, "text/plain", "receipt.txt", "")
 	require.NoError(t, err)
 	o := MsgvaultOccurrence{NodeID: node.ID, VersionID: node.CurrentVersionID, ArchiveID: fakeHash("e2"), MessageRef: fakeHash("e3")}
-	_, err = s.MsgvaultSenderRevision(ctx, o, &MsgvaultSender{Kind: "email", Value: "Example@EXAMPLE.test"})
+	_, err = s.MsgvaultSenderRevision(ctx, o, &MsgvaultSender{Kind: "email", Value: `"First Last"@EXAMPLE.test`})
 	require.NoError(t, err)
-	rev, err := s.MsgvaultSenderRevision(ctx, o, &MsgvaultSender{Kind: "email", Value: "example@example.test"})
+	rev, err := s.MsgvaultSenderRevision(ctx, o, &MsgvaultSender{Kind: "email", Value: `"first last"@example.test`})
 	require.NoError(t, err)
 	require.Equal(t, int64(1), rev)
 	var stored string
 	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT sender_value FROM msgvault_senders").Scan(&stored))
-	require.Equal(t, "example@example.test", stored)
+	require.Equal(t, "first last@example.test", stored)
 	var buf bytes.Buffer
 	require.NoError(t, s.ExportMetadata(ctx, &buf))
 	require.Contains(t, buf.String(), `"type":"msgvault_sender"`)
 	other := newTestStore(t)
-	require.NoError(t, other.ImportMetadata(ctx, strings.NewReader(strings.Replace(buf.String(), "example@example.test", "Example@EXAMPLE.test", 1))))
+	require.NoError(t, other.ImportMetadata(ctx, bytes.NewReader(buf.Bytes())))
 	var repeated bytes.Buffer
 	require.NoError(t, other.ExportMetadata(ctx, &repeated))
 	require.Equal(t, buf.String(), repeated.String())

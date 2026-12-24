@@ -71,7 +71,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	_, err = s.PublishDocumentEvents(ctx, target, store.DocumentEventsDeriverFingerprint, evidence.InputsSHA256, eventJSON)
 	require.NoError(t, err)
 	require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
-	params.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test", SentAt: "2026-01-02T03:04:05Z"}
+	params.Sender = &api.MsgvaultSender{Kind: "email", Value: `"first last"@example.test`, SentAt: "2026-01-02T03:04:05Z"}
 	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	require.EqualValues(t, 1, sendMsgvaultSender(t, ts.URL, params, master, http.StatusOK))
 	facts := func() api.VersionPeople {
@@ -79,7 +79,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 		require.NoError(t, processing.RebuildDocumentPeople(ctx, s.Store))
 		response, body := get(t, ts, "/api/v1/versions/"+version+"/people", nil)
 		require.Equal(t, http.StatusOK, response.StatusCode, body)
-		require.NotContains(t, body, "unlinked@example.test")
+		require.NotContains(t, body, "first last@example.test")
 		require.NotContains(t, body, "vendor-uid")
 		require.NotContains(t, body, archive)
 		var people api.VersionPeople
@@ -92,10 +92,10 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.Len(t, people.Unresolved, 1)
 	require.Equal(t, "msgvault_sender", people.Unresolved[0].EvidenceKind)
 	_, body := get(t, ts, "/api/v1/versions/"+version+"/people?disclosure=full", nil)
-	require.Contains(t, body, "unlinked@example.test")
+	require.Contains(t, body, "first last@example.test")
 	p, err := s.CreatePerson(ctx, "Synthetic Vendor", "operator")
 	require.NoError(t, err)
-	_, err = s.AddPersonIdentity(ctx, p.PersonID, p.Revision, store.PersonIdentity{Kind: "email", ValueDisplay: "unlinked@example.test", Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "synthetic", Confidence: "operator_asserted"})
+	_, err = s.AddPersonIdentity(ctx, p.PersonID, p.Revision, store.PersonIdentity{Kind: "email", ValueDisplay: `"first last"@example.test`, Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "synthetic", Confidence: "operator_asserted"})
 	require.NoError(t, err)
 	people = facts()
 	require.Len(t, people.Edges, 1)
@@ -156,7 +156,7 @@ func TestMsgvaultSenderUploadAndSearch(t *testing.T) {
 	require.NoError(t, err)
 	firstOccurrence := params
 	firstOccurrence.MessageRef = strings.Repeat("e", 64)
-	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "unlinked@example.test"}
+	firstOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: `"first last"@example.test`}
 	secondOccurrence := params
 	secondOccurrence.MessageRef = strings.Repeat("f", 64)
 	secondOccurrence.Sender = &api.MsgvaultSender{Kind: "email", Value: "second@example.test"}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
@@ -40,12 +39,6 @@ type metadataMsgvaultSender struct {
 var msgvaultSenderMetadata = newMetadataTable(metadataTable[metadataMsgvaultSender]{
 	record: metadataMsgvaultSender{Type: "msgvault_sender"}, table: "msgvault_senders",
 	suffix: "ORDER BY content_version_id,archive_id,message_ref", checkExport: true,
-	decode: func(raw jsontext.Value, r *metadataMsgvaultSender) error {
-		if err := decodeMetadataRecord(raw, r); err != nil {
-			return err
-		}
-		return r.normalizeAddress()
-	},
 	validate: func(r metadataMsgvaultSender) error {
 		if validateUUIDv4(r.VersionID) != nil || validateCatalogSHA256(r.ArchiveID, "archive") != nil || validateCatalogSHA256(r.MessageRef, "message") != nil || r.Revision < 1 {
 			return ErrInvalidPerson
@@ -97,6 +90,14 @@ func (r *metadataMsgvaultSender) normalizeAddress() error {
 	return nil
 }
 
+func (r *metadataMsgvaultSender) identity() (document.NormalizedIdentity, error) {
+	if r.Kind == "handle" {
+		return document.NormalizePersonIdentity("handle", r.Value)
+	}
+	// Stored addresses have already lost display syntax such as email quotes.
+	return document.NormalizedIdentity{Kind: document.PersonIdentityKind(r.Kind), ValueNormalized: r.Value}, nil
+}
+
 func (r *metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	a := DocumentPeopleActor{Role: "sender", EvidenceKind: "msgvault_sender", DisplayName: "Msgvault sender"}
 	if r.SentAt != "" {
@@ -120,7 +121,7 @@ func (r *metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 		a.ActorKey = key
 		a.Address = r.Value
 	case "email", "phone", "handle":
-		identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(r.Kind), r.Value)
+		identity, err := r.identity()
 		if err != nil {
 			return a, r.invalidValue()
 		}
