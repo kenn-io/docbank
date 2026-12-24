@@ -278,6 +278,11 @@ func NewServer(d Deps) *Server {
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokeExportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser exports", "error", err)
 			}
+			if d.Exports != nil {
+				if _, err := d.Exports.ReleaseBrowserExports(ctx, owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports", "error", err)
+				}
+			}
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokePackageImportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser package imports", "error", err)
 			}

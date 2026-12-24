@@ -302,7 +302,18 @@ retained job slot is available, starting a new export returns
 not free a slot. For a job ID you already know, check
 `docbank export status <job-id>`. Release only an unneeded finished job you
 own, or wait for an expired job to be cleaned up. Without explicit release,
-completed jobs stay retained for 24 hours.
+completed CLI and API jobs stay retained for 24 hours.
+
+The vault holds eight jobs across all callers. When all eight slots are taken, a
+new export from any caller deletes one finished browser job and its ZIP to make
+room, usually a failed or canceled job, then the oldest ZIP. Docbank skips jobs
+with an active download or unused ticket and never deletes CLI or API jobs this
+way.
+
+Docbank also deletes a browser session's finished jobs and ZIPs when that
+session is locked, signed out, revoked, or expires, and when Docbank restarts.
+A ZIP that is still downloading when its session ends stays until the slots fill,
+Docbank restarts, or it expires. Closing or reloading a tab does not end its session.
 
 After you save an archive or decide you no longer need it, run
 `docbank export release <job-id>`, or call `DELETE /api/v1/exports/jobs/{id}`
@@ -468,9 +479,11 @@ members, or a count or hash mismatch prevent sealing.
 
 Sealed sources and plans each have a ten-minute admission window, and an
 accepted job can run for up to two hours. A completed archive stays in
-owner-private storage for 24 hours. New download tickets can retrieve it during
-that window, and using a ticket does not delete the retained archive. Cleanup
-removes expired records and files after any active download leases finish.
+owner-private storage for 24 hours, unless it is released or
+[a browser ZIP is deleted sooner](#free-a-finished-job-slot). New download
+tickets can retrieve it during that window, and using a ticket does not delete
+the retained archive. Cleanup removes expired records and files after any active
+download leases finish.
 
 An active or completed job also keeps its plan readable at
 `GET /api/v1/exports/plans/{id}`, returning the plan's original admission
