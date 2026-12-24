@@ -13,7 +13,7 @@ import (
 const maxPhotoReceiptBytes = 16 << 10
 
 const photoAssetColumns = "asset_id, kind, revision, hidden_at, excluded_at, display_file_id, display_override_file_id, created_at, updated_at"
-const photoFileMediaType = `, (SELECT v.mime_type FROM nodes n JOIN content_versions v ON v.version_id=n.current_version_id WHERE n.id=photo_files.node_id)`
+const photoFileMediaType = `, (SELECT v.mime_type FROM nodes n JOIN content_versions v ON v.version_id=n.current_version_id WHERE n.id=photo_files.node_id), (SELECT trashed_at IS NOT NULL FROM nodes WHERE id=photo_files.node_id)`
 const photoFileColumns = "file_id, asset_id, node_id, role, sidecar_of_file_id, created_at, revision, rating, flag, label, caption, creator, copyright, rotation, confirmed_fields, flag_owner" + photoFileMediaType
 
 func scanPhotoAsset(row scanner) (PhotoAsset, error) {
@@ -44,11 +44,11 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 	return completePhotoAsset(asset, settings)
 }
 
-// Older vaults ranked files by role alone. Only an unsupported display
-// with a previewable alternative needs a write transaction.
+// Older vaults ranked files by role alone. Check for a live alternative
+// before promoting a preview from a partially trashed pair.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
-	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,'')
+	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''), n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
   FROM photo_assets a
   JOIN photo_files f ON f.file_id=a.display_file_id AND f.asset_id=a.asset_id
   JOIN nodes n ON n.id=f.node_id
@@ -58,13 +58,16 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
   JOIN content_versions ov ON ov.version_id=o.current_version_id
   WHERE a.display_override_file_id IS NULL AND f.role IN ('raw','image')
     AND other.role IN ('raw','image')
-    AND NOT EXISTS (SELECT 1 FROM photo_library_settings WHERE singleton=1 AND preference='image')
+    AND ((n.trashed_at IS NOT NULL AND o.trashed_at IS NULL)
+      OR ((n.trashed_at IS NULL) = (o.trashed_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM photo_library_settings WHERE singleton=1 AND preference='image')))
   ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
 		var id, mime, alternative string
-		if err := rows.Scan(&id, &mime, &alternative); err != nil {
+		var liveAlternative bool
+		if err := rows.Scan(&id, &mime, &alternative, &liveAlternative); err != nil {
 			return err
 		}
-		if !photoPreviewable(mime) && photoPreviewable(alternative) && (len(ids) == 0 || ids[len(ids)-1] != id) {
+		if (liveAlternative || !photoPreviewable(mime) && photoPreviewable(alternative)) && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil
@@ -77,11 +80,11 @@ func (s *Store) refreshPhotoDisplays(ctx context.Context) error {
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	return s.withStorageTx(ctx, func(tx *sql.Tx) error { return s.refreshPhotoDisplaysTx(ctx, tx, ids) })
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error { return s.refreshPhotoDisplaysTx(ctx, tx, ids, false) })
 }
 
-// Recomputing the derived display doesn't change authored revisions or receipts.
-func (s *Store) refreshPhotoDisplaysTx(ctx context.Context, tx *sql.Tx, ids []string) error {
+// Only live edits advance revisions and record receipts. Vault open and import repair stored pointers.
+func (s *Store) refreshPhotoDisplaysTx(ctx context.Context, tx *sql.Tx, ids []string, liveEdit bool) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -104,6 +107,12 @@ func (s *Store) refreshPhotoDisplaysTx(ctx context.Context, tx *sql.Tx, ids []st
 		after := before
 		after.DisplayFileID = selectPhotoDisplay(before.Files, settings.Preference, nil).FileID
 		if equalPhotoOptional(before.DisplayFileID, after.DisplayFileID) {
+			continue
+		}
+		if liveEdit {
+			if _, err := s.commitPhotoAssetTx(ctx, tx, before, before, "display"); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, nullablePhotoString(after.DisplayFileID), id); err != nil {
@@ -432,7 +441,7 @@ func inferPhotoRole(facts PhotoNodeFacts) string {
 func scanPhotoFile(row scanner) (PhotoFile, error) {
 	var file PhotoFile
 	var mediaType sql.NullString
-	err := row.Scan(&file.ID, &file.AssetID, &file.NodeID, &file.Role, &file.SidecarOfID, &file.CreatedAt, &file.Revision, &file.Rating, &file.Flag, &file.Label, &file.Caption, &file.Creator, &file.Copyright, &file.Rotation, &file.Confirmed, &file.flagOwner, &mediaType)
+	err := row.Scan(&file.ID, &file.AssetID, &file.NodeID, &file.Role, &file.SidecarOfID, &file.CreatedAt, &file.Revision, &file.Rating, &file.Flag, &file.Label, &file.Caption, &file.Creator, &file.Copyright, &file.Rotation, &file.Confirmed, &file.flagOwner, &mediaType, &file.trashed)
 	file.previewable = photoPreviewable(mediaType.String)
 	return file, err
 }

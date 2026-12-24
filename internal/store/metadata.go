@@ -1076,7 +1076,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 		if err != nil {
 			return err
 		}
-		if err := s.refreshPhotoDisplaysTx(ctx, tx, ids); err != nil {
+		if err := s.refreshPhotoDisplaysTx(ctx, tx, ids, false); err != nil {
 			return err
 		}
 		if err := s.validateMetadataState(ctx, tx, header.NodeSequence); err != nil {

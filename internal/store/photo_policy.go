@@ -105,6 +105,7 @@ type PhotoNodeFacts struct {
 
 // PhotoFile is one role-bearing reference to an ordinary Docbank file node.
 type PhotoFile struct {
+	trashed     bool
 	previewable bool
 	flagOwner   string
 	Confirmed   PhotoAuthoredFields `json:"confirmed_fields"`
@@ -302,13 +303,20 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
+	hasLive := false
+	for _, file := range files {
+		if !file.trashed && file.Role != PhotoRoleSidecar {
+			hasLive = true
+			break
+		}
+	}
 	preferPreview := roles[0] == PhotoRoleRAW
 	for {
 		for _, role := range roles {
 			var best *PhotoFile
 			for index := range files {
 				file := &files[index]
-				if file.Role != role || preferPreview && !file.previewable && role != PhotoRoleVideo {
+				if file.Role != role || hasLive && file.trashed || preferPreview && !file.previewable && role != PhotoRoleVideo {
 					continue
 				}
 				if best == nil || file.ID < best.ID {
@@ -350,7 +358,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int
 		SELECT a.asset_id, a.kind, a.revision, a.display_file_id,
 		       a.display_override_file_id, f.file_id, f.asset_id, f.node_id,
 		       f.role, f.sidecar_of_file_id, f.created_at, n.kind, n.name,
-		       v.version_id, COALESCE(v.mime_type, '')
+		       v.version_id, COALESCE(v.mime_type, ''), n.trashed_at IS NOT NULL
 		FROM photo_assets a
 		LEFT JOIN photo_files f ON f.asset_id=a.asset_id
 		LEFT JOIN nodes n ON n.id=f.node_id
@@ -372,13 +380,14 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int
 			revision                                         int64
 			display, override                                sql.NullString
 			fileID, fileAsset, role, created                 string
+			trashed                                          bool
 			nodeKind, nodeName, versionID, mediaType         sql.NullString
 			nodeID                                           int64
 			nodeIDNull                                       sql.NullInt64
 			sidecar                                          sql.NullString
 			fileIDNull, fileAssetNull, roleNull, createdNull sql.NullString
 		)
-		if err := rows.Scan(&assetID, &kind, &revision, &display, &override, &fileIDNull, &fileAssetNull, &nodeIDNull, &roleNull, &sidecar, &createdNull, &nodeKind, &nodeName, &versionID, &mediaType); err != nil {
+		if err := rows.Scan(&assetID, &kind, &revision, &display, &override, &fileIDNull, &fileAssetNull, &nodeIDNull, &roleNull, &sidecar, &createdNull, &nodeKind, &nodeName, &versionID, &mediaType, &trashed); err != nil {
 			return fmt.Errorf("scanning photo graph: %w", err)
 		}
 		entry := assets[assetID]
@@ -409,7 +418,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int
 		if err := validatePhotoRoleForAsset(kind, role); err != nil {
 			return fmt.Errorf("member %s: %w", fileID, err)
 		}
-		file := PhotoFile{previewable: photoPreviewable(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
+		file := PhotoFile{trashed: trashed, previewable: photoPreviewable(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
 		if sidecar.Valid {
 			if validateUUIDv4(sidecar.String) != nil {
 				return fmt.Errorf("%w: malformed sidecar pointer %s", ErrInvalidPhotoAsset, fileID)

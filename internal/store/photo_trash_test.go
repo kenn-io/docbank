@@ -220,6 +220,9 @@ func TestPhotoTrashAndRestoreMember(t *testing.T) {
 			trashed, err := s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
 			require.NoError(t, err)
 			assert.Equal(t, asset.Revision+1, trashed.Revision)
+			for i := range asset.Files {
+				asset.Files[i].trashed = true
+			}
 			assert.Equal(t, asset.Files, trashed.Files)
 			receipts := photoReceiptRows(t, s, asset.ID)
 			_, err = s.TrashPhotoAsset(t.Context(), asset.ID, trashed.Revision)
@@ -369,6 +372,7 @@ func TestPhotoTrashPageUsesLatestMemberTime(t *testing.T) {
 	asset, nodes := photoTrashFixture(t, s)
 	_, _, err := s.Trash(t.Context(), nodes[0].ID, UnconditionalRev)
 	require.NoError(t, err)
+	asset = mustAsset(t, s, asset.ID)
 	old := time.Now().UTC().Add(-48 * time.Hour).Format(timestampLayout)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=? WHERE id=?`, old, nodes[0].ID)
 	require.NoError(t, err)

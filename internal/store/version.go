@@ -767,7 +767,7 @@ func (s *Store) installContentVersionWithOperationTx(
 		if id, ok, err := photoAssetOwningNodeTx(ctx, tx, n.ID); err != nil {
 			return Node{}, ContentVersion{}, err
 		} else if ok {
-			if err := s.refreshPhotoDisplaysTx(ctx, tx, []string{id}); err != nil {
+			if err := s.refreshPhotoDisplaysTx(ctx, tx, []string{id}, true); err != nil {
 				return Node{}, ContentVersion{}, err
 			}
 		}

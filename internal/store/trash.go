@@ -36,7 +36,7 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (Node, string, error
 			return err
 		}
 		if active {
-			trashed, origPath, err = s.trashAuditedTx(ctx, tx, n, ifRev)
+			trashed, origPath, err = s.trashAuditedTx(ctx, tx, n, ifRev, false)
 			return err
 		}
 		if n.TrashedAt != nil {
@@ -91,7 +91,7 @@ func (s *Store) TrashPathRevision(
 		}
 		if active {
 			trashed, origPath, err = s.trashAuditedTx(
-				ctx, tx, n, ifRev,
+				ctx, tx, n, ifRev, false,
 			)
 			return err
 		}
@@ -117,6 +117,11 @@ func (s *Store) TrashPathRevision(
 // trashNodeTx trashes a live node n (pre-checked by the caller) and its live
 // subtree within the caller's transaction.
 func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string) error {
+	return s.trashSubtreeTx(ctx, tx, n, now, false)
+}
+
+func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now string, wholePhoto bool) error {
+	var assets []string
 	var changeIDs []int64
 	removed, trashedNodes := map[string]int64{}, map[int64]Node{}
 	if err := queryRows(ctx, tx, `
@@ -129,13 +134,18 @@ func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string)
 			)
 			UPDATE nodes SET trashed_at = $2, revision = revision + 1, modified_at = $3
 			WHERE id IN (SELECT id FROM subtree)
-			RETURNING id,name,parent_id,(SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
+			RETURNING id,name,parent_id,
+            (SELECT f.asset_id FROM photo_files f JOIN photo_assets a ON a.asset_id=f.asset_id AND a.display_file_id=f.file_id WHERE f.node_id=nodes.id),
+            (SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
 			(SELECT o.node_id FROM photo_files f JOIN photo_files o ON o.file_id=f.sidecar_of_file_id WHERE f.node_id=nodes.id)`, []any{n.ID, now, now}, func(rows *sql.Rows) error {
 		var node Node
-		var fileID sql.NullString
+		var assetID, fileID sql.NullString
 		var originalNode sql.NullInt64
-		if err := rows.Scan(&node.ID, &node.Name, &node.ParentID, &fileID, &originalNode); err != nil {
+		if err := rows.Scan(&node.ID, &node.Name, &node.ParentID, &assetID, &fileID, &originalNode); err != nil {
 			return err
+		}
+		if assetID.Valid {
+			assets = append(assets, assetID.String)
 		}
 		changeIDs = append(changeIDs, node.ID)
 		trashedNodes[node.ID] = node
@@ -154,6 +164,11 @@ func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string)
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET parent_id = $1, trash_parent = $2, trash_name = $3 WHERE id = $4`,
 		s.rootID, *n.ParentID, n.Name, n.ID); err != nil {
 		return fmt.Errorf("recording trash origin of node %d: %w", n.ID, err)
+	}
+	if !wholePhoto {
+		if err := s.refreshPhotoDisplaysTx(ctx, tx, assets, true); err != nil {
+			return err
+		}
 	}
 	for fileID, originalNode := range removed {
 		// An original trashed in this operation is ineligible, and its restore brings the sidecar back with it.
