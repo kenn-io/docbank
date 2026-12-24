@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 	_ "time/tzdata"
 
@@ -282,4 +283,26 @@ func TestPackageTermReportRequiresPagesWithUnreadNative(t *testing.T) {
 	for _, member := range frame.Members {
 		require.True(t, member.RequiredText)
 	}
+}
+
+func TestReportReleasesPrivateMetadata(t *testing.T) {
+	t.Parallel()
+	retained := func(size int) int64 {
+		env := importReportRecordsDated(t, sqlitePackageImportCatalog, func(records []loadfile.Record, m *loadfile.Mapping) {
+			packageReportDates(records, m)
+			for i := range records {
+				for j, f := range records[i].Fields {
+					if f.Column == "PRIVATE_DATE" {
+						records[i].Fields[j].Raw = strings.Repeat("x", size)
+					}
+				}
+			}
+		})
+		b := report.NewBudget(32 << 20)
+		defer func() { _ = b.Close() }()
+		_, err := env.Catalog.MaterializeTermReportFrame(t.Context(), packageReportRequest("synthetic"), report.CoverageSelection{Configuration: "unconfigured"}, b, b)
+		require.NoError(t, err)
+		return b.Used()
+	}
+	require.InDelta(t, retained(10), retained(8192), 1024)
 }

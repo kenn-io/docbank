@@ -276,8 +276,8 @@ errors. The application errors below apply after HTTP schema validation:
 
 Each date choice references the `document` fields `node_id`, `version_id`, and
 `sha256`, along with the `candidate_id` and `evidence_sha256` from the date
-page. Copy those values directly from the page rather than inventing
-replacements. Include a nonempty `reason` of at most 4,096 bytes and choose one
+page. Copy `document` from the chosen candidate. It can refer to a different
+file in the same record than the one shown on the review row. Include a nonempty `reason` of at most 4,096 bytes and choose one
 action:
 
 | Action | Additional fields |
@@ -348,10 +348,14 @@ Docbank uses an email's sent date or a photo's capture date first. For imported
 records, it then tries the load file's document, sent, received, and created
 dates, in that order. Docbank ignores sensitive columns and separate time columns.
 If a load file date includes a time but no zone and you haven’t set a source
-timezone, Docbank skips it and uses the next usable date. Load file dates
+timezone, Docbank skips it and uses the next usable date. It does the same
+without warning for an unrecognized zone such as `America/New_Yrok` or
+the machine-dependent zone `Local`. Load file dates
 take priority over file creation dates, dates in the text,
-and import or vault dates. If two equally preferred dates conflict, they
-require review. Docbank keeps signed, effective, and expiry dates for review
+and import or vault dates. Conflicting dates of equal priority in one file
+require review. If equally ranked dates differ across files in one record,
+Docbank uses the representative file’s date without review. It prefers a
+native file, then the main file, then the first captured file. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
 or unusable dates into precise ones.
 Date review lists each record once, with the dates from all its files. Selected

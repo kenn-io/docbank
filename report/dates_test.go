@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReviewedChoiceDistinguishesInvalidInputFromStaleEvidence(t *testing.T) {
@@ -229,5 +230,12 @@ func TestDateReviewPreservesSourceTimezone(t *testing.T) {
 		Reason: "Read as UTC", Action: "interpret", ReviewedDate: "2024-03-05", ReviewedTimezone: "UTC"}
 	if _, err := SelectDate("other", []DateCandidate{candidate}, choice, Request{Timezone: "UTC"}); !errors.Is(err, ErrInvalidChoice) {
 		t.Fatalf("expected invalid choice, got %v", err)
+	}
+}
+
+func TestMappedLocalZone(t *testing.T) {
+	c := DateCandidate{Value: "2024-03-03T23:30:00", Timezone: "Local"}
+	if _, err := normalizeCandidateDate(c, Request{}, time.UTC, ""); !errors.Is(err, ErrUnusableDate) {
+		t.Fatalf("Local: %v", err)
 	}
 }

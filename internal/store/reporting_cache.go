@@ -28,9 +28,12 @@ var (
 )
 
 type sharedFrame struct {
-	value report.Frame
-	scope report.Budget
-	refs  int
+	rowsOnce sync.Once
+	rows     [][]int
+	rowsErr  error
+	value    report.Frame
+	scope    report.Budget
+	refs     int
 	// issued is when the frame was built. A report's lifetime counts from it;
 	// screenshot builds show a fixed ObservedAt that may lie far in the past.
 	issued time.Time
@@ -533,7 +536,7 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 ) (report.DatePage, error) {
 	maxBytes, _ := request.ByteLimit()
 	result := report.DatePage{Members: make([]report.DateReviewMember, 0, request.Limit)}
-	rows, err := dateReviewRows(entry.frame.value)
+	rows, err := entry.frame.dateReviewRows()
 	if err != nil {
 		return report.DatePage{}, err
 	}
@@ -620,6 +623,11 @@ func (c *ReportCache) datePage(ctx context.Context, cursor dateCursor,
 		}
 	}
 	return result, nil
+}
+
+func (f *sharedFrame) dateReviewRows() ([][]int, error) {
+	f.rowsOnce.Do(func() { f.rows, f.rowsErr = dateReviewRows(f.value) })
+	return f.rows, f.rowsErr
 }
 
 // dateReviewRows lists the member indexes behind each review row. Selected

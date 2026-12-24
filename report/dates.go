@@ -258,7 +258,7 @@ func normalizeCandidateDate(candidate DateCandidate, request Request, reportZone
 	if sourceZone == "" {
 		sourceZone = request.SourceTimezone
 	}
-	if sourceZone == "" {
+	if validateTimezone(sourceZone) != nil {
 		return "", ErrUnusableDate
 	}
 	location, err := time.LoadLocation(sourceZone)
