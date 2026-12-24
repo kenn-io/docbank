@@ -92,7 +92,7 @@
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
   let remaining = $state(0);
-  let closing = $state(false);
+  let closing = false;
   let confirmation = $state<PhotoCullConfirmation>();
   let run: Promise<void> | undefined;
   let destroyed = false;
