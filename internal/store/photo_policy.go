@@ -105,16 +105,18 @@ type PhotoNodeFacts struct {
 
 // PhotoFile is one role-bearing reference to an ordinary Docbank file node.
 type PhotoFile struct {
-	flagOwner string
-	Confirmed vaultrecord.PhotoAuthoredFields `json:"confirmed_fields"`
-	Revision  int64                           `json:"revision"`
-	Rating    int                             `json:"rating"`
-	Flag      string                          `json:"flag"`
-	Label     string                          `json:"label"`
-	Caption   string                          `json:"caption"`
-	Creator   string                          `json:"creator"`
-	Copyright string                          `json:"copyright"`
-	Rotation  int                             `json:"rotation"`
+	trashed     bool
+	previewable bool
+	flagOwner   string
+	Confirmed   vaultrecord.PhotoAuthoredFields `json:"confirmed_fields"`
+	Revision    int64                           `json:"revision"`
+	Rating      int                             `json:"rating"`
+	Flag        string                          `json:"flag"`
+	Label       string                          `json:"label"`
+	Caption     string                          `json:"caption"`
+	Creator     string                          `json:"creator"`
+	Copyright   string                          `json:"copyright"`
+	Rotation    int                             `json:"rotation"`
 
 	ID          string  `json:"id"`
 	AssetID     string  `json:"asset_id"`
@@ -274,6 +276,10 @@ func validatePhotoRoleForAsset(kind, role string) error {
 	return nil
 }
 
+func photoPreviewable(mediaType string) bool {
+	return query.VisualPreviewFormat(mediaType) != ""
+}
+
 func selectPhotoDisplay(files []PhotoFile, preference *string, override *string) photoDisplayChoice {
 	if override != nil {
 		for _, file := range files {
@@ -291,28 +297,44 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
+	best := firstPhotoDisplay(files, roles, false, false)
+	if best == nil {
+		return photoDisplayChoice{Source: PhotoDisplayNone}
+	}
+	if best.Role != PhotoRoleVideo && !best.previewable {
+		hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
+			return !f.trashed && (f.Role == PhotoRoleRAW || f.Role == PhotoRoleImage)
+		})
+		if preview := firstPhotoDisplay(files, roles[:2], true, hasLive); preview != nil {
+			best = preview
+		}
+	}
+	id := best.ID
+	return photoDisplayChoice{FileID: &id, Source: source}
+}
+
+func firstPhotoDisplay(files []PhotoFile, roles []string, previewOnly, liveOnly bool) *PhotoFile {
 	for _, role := range roles {
 		var best *PhotoFile
-		for index := range files {
-			file := &files[index]
-			if file.Role != role {
+		for i := range files {
+			f := &files[i]
+			if f.Role != role || previewOnly && !f.previewable || liveOnly && f.trashed {
 				continue
 			}
-			if best == nil || file.ID < best.ID {
-				best = file
+			if best == nil || f.ID < best.ID {
+				best = f
 			}
 		}
 		if best != nil {
-			id := best.ID
-			return photoDisplayChoice{FileID: &id, Source: source}
+			return best
 		}
 	}
-	return photoDisplayChoice{Source: PhotoDisplayNone}
+	return nil
 }
 
 // validatePhotoGraph checks every asset. Import and settings fan-out use it;
 // single-asset mutations use validatePhotoAssetGraph.
-func validatePhotoGraph(ctx context.Context, q metadataQuerier) error {
+func validatePhotoGraph(ctx context.Context, q metadataQuerier, version int) error {
 	var invalid int
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_files f LEFT JOIN nodes n ON n.id=f.node_id WHERE f.asset_id IS NULL AND (f.sidecar_of_file_id IS NOT NULL OR n.kind IS DISTINCT FROM 'file' OR n.current_version_id IS NULL)`).Scan(&invalid); err != nil {
 		return err
@@ -320,19 +342,19 @@ func validatePhotoGraph(ctx context.Context, q metadataQuerier) error {
 	if invalid != 0 {
 		return vaultrecord.ErrInvalidPhotoAsset
 	}
-	return validatePhotoGraphWhere(ctx, q, "")
+	return validatePhotoGraphWhere(ctx, q, version, "")
 }
 
 func validatePhotoAssetGraph(ctx context.Context, q metadataQuerier, assetID string) error {
-	return validatePhotoGraphWhere(ctx, q, "WHERE a.asset_id=$1", assetID)
+	return validatePhotoGraphWhere(ctx, q, vaultrecord.CurrentStorageSchemaVersion, "WHERE a.asset_id=$1", assetID)
 }
 
-func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where string, args ...any) error {
+func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, version int, where string, args ...any) error {
 	rows, err := q.QueryContext(ctx, `
 		SELECT a.asset_id, a.kind, a.revision, a.display_file_id,
 		       a.display_override_file_id, f.file_id, f.asset_id, f.node_id,
 		       f.role, f.sidecar_of_file_id, f.created_at, n.kind, n.name,
-		       v.version_id, COALESCE(v.mime_type, '')
+		       v.version_id, COALESCE(v.mime_type, ''), n.trashed_at IS NOT NULL
 		FROM photo_assets a
 		LEFT JOIN photo_files f ON f.asset_id=a.asset_id
 		LEFT JOIN nodes n ON n.id=f.node_id
@@ -354,13 +376,14 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where strin
 			revision                                         int64
 			display, override                                sql.NullString
 			fileID, fileAsset, role, created                 string
+			trashed                                          bool
 			nodeKind, nodeName, versionID, mediaType         sql.NullString
 			nodeID                                           int64
 			nodeIDNull                                       sql.NullInt64
 			sidecar                                          sql.NullString
 			fileIDNull, fileAssetNull, roleNull, createdNull sql.NullString
 		)
-		if err := rows.Scan(&assetID, &kind, &revision, &display, &override, &fileIDNull, &fileAssetNull, &nodeIDNull, &roleNull, &sidecar, &createdNull, &nodeKind, &nodeName, &versionID, &mediaType); err != nil {
+		if err := rows.Scan(&assetID, &kind, &revision, &display, &override, &fileIDNull, &fileAssetNull, &nodeIDNull, &roleNull, &sidecar, &createdNull, &nodeKind, &nodeName, &versionID, &mediaType, &trashed); err != nil {
 			return fmt.Errorf("scanning photo graph: %w", err)
 		}
 		entry := assets[assetID]
@@ -391,7 +414,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where strin
 		if err := validatePhotoRoleForAsset(kind, role); err != nil {
 			return fmt.Errorf("member %s: %w", fileID, err)
 		}
-		file := PhotoFile{ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
+		file := PhotoFile{trashed: trashed, previewable: photoPreviewable(mediaType.String), ID: fileID, AssetID: fileAsset, NodeID: nodeID, Role: role, CreatedAt: created}
 		if sidecar.Valid {
 			if validateUUIDv4(sidecar.String) != nil {
 				return fmt.Errorf("%w: malformed sidecar pointer %s", vaultrecord.ErrInvalidPhotoAsset, fileID)
@@ -422,7 +445,7 @@ func validatePhotoGraphWhere(ctx context.Context, q metadataQuerier, where strin
 			return fmt.Errorf("%w: asset %s", vaultrecord.ErrInvalidPhotoAsset, assetID)
 		}
 		choice := selectPhotoDisplay(entry.files, preference, entry.asset.DisplayOverrideFileID)
-		if !equalPhotoOptional(entry.asset.DisplayFileID, choice.FileID) {
+		if version >= vaultrecord.CurrentStorageSchemaVersion && !equalPhotoOptional(entry.asset.DisplayFileID, choice.FileID) {
 			return fmt.Errorf("%w: asset %s has a stale display pointer", vaultrecord.ErrInvalidPhotoAsset, assetID)
 		}
 		if err := validatePhotoAssetPointers(entry.asset, entry.files); err != nil {

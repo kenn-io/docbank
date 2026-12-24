@@ -117,7 +117,11 @@ intact. Faces that the model cannot align remain available for manual naming and
 do not appear in suggestions.
 
 In **Photos → People**, **Suggestions** shows likely matches and groups of
-similar unnamed faces. Open a card to review its crops:
+similar unnamed faces. Each new card for unnamed faces needs faces from at least
+three photos, with a RAW and its paired JPEG counting as one. The card shows the
+largest face first. Groups of more than 48 faces are split across several cards.
+
+Open a card to review its crops:
 
 - For a named group, choose **Not X** on the sheet to reject the group and close
   the sheet. Rejecting a named group keeps that exact group rejected.

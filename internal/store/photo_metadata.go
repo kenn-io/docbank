@@ -389,7 +389,7 @@ func validatePhotoReceiptMetadataRecord(v metadataPhotoReceipt) error {
 
 func validatePhotoMetadataState(ctx context.Context, tx metadataQuerier, version int, postgres bool) error {
 	j := metadataJSONDialect{postgres: postgres}
-	if err := validatePhotoGraph(ctx, tx); err != nil {
+	if err := validatePhotoGraph(ctx, tx, version); err != nil {
 		return err
 	}
 	if version >= photoCheckoutsStorageSchemaVersion {

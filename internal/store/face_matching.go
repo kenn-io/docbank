@@ -67,15 +67,20 @@ func (s *Store) faceMatchingInputsTx(ctx context.Context, tx *sql.Tx) (FaceMatch
 // A nil scope includes every version; an empty scope includes none.
 func (snapshot FaceMatchingSnapshot) signature(versions map[string]bool) (string, error) {
 	sets := make([]FaceSuggestionSet, 0, len(snapshot.Sets))
+	var assets []string
 	for _, item := range snapshot.Sets {
 		if versions == nil || versions[item.Set.ContentVersionID] {
 			sets = append(sets, item)
+			for _, face := range item.Faces {
+				assets = append(assets, face.MatchingAssetID)
+			}
 		}
 	}
 	return requestDigest(struct {
 		Sets     []FaceSuggestionSet
 		Rejected []string
-	}{sets, snapshot.rejected})
+		Assets   []string
+	}{sets, snapshot.rejected, assets})
 }
 
 // faceRankingInputsTx keeps the source and every named contribution in the

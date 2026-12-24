@@ -764,6 +764,15 @@ func (s *Store) installContentVersionWithOperationTx(
 	if err != nil {
 		return Node{}, ContentVersion{}, err
 	}
+	if n.MimeType != updated.MimeType {
+		if id, ok, err := photoAssetOwningNodeTx(ctx, tx, n.ID); err != nil {
+			return Node{}, ContentVersion{}, err
+		} else if ok {
+			if err := s.refreshPhotoDisplaysTx(ctx, tx, []string{id}, true); err != nil {
+				return Node{}, ContentVersion{}, err
+			}
+		}
+	}
 	if err := s.refreshPhotoTimelineTx(ctx, tx, n.ID); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
