@@ -1119,3 +1119,43 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	require.NoError(t, err)
 	require.Empty(t, candidates)
 }
+
+func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) PhotoAsset {
+	t.Helper()
+	root := t.TempDir()
+	run := mustIngestRun(t, s, "photo-import", root)
+	var members []PhotoImportMember
+	for _, ext := range extensions {
+		name := stem + ext
+		source := ClassifyPhotoSource(name)
+		members = append(members, photoImportTestMember(filepath.Join(root, name), source.Role, browseHash(name), source.MediaType))
+	}
+	return mustIngestGroup(t, s, run, photoImportTestGroup(members...)).Asset
+}
+
+func TestPhotoImportPreviewDisplay(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	cr3 := importDisplayPhoto(t, s, "canon", ".CR3", ".jpg")
+	require.Equal(t, fileByRole(cr3.Files, PhotoRoleImage).ID, *cr3.DisplayFileID)
+	arw := importDisplayPhoto(t, s, "sony", ".ARW", ".jpg")
+	require.Equal(t, fileByRole(arw.Files, PhotoRoleRAW).ID, *arw.DisplayFileID)
+	lone := importDisplayPhoto(t, s, "single", ".CR3")
+	require.Equal(t, lone.Files[0].ID, *lone.DisplayFileID)
+}
+
+func TestPhotoPreviewDisplayOrder(t *testing.T) {
+	t.Parallel()
+	files := []PhotoFile{
+		{ID: "1", Role: PhotoRoleRAW},
+		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
+		{ID: "3", Role: PhotoRoleImage, previewable: photoPreviewable("image/jpeg")},
+	}
+	require.Equal(t, "3", *selectPhotoDisplay(files, nil, nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files[1:], nil, nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("image"), nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("raw"), nil).FileID)
+	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
+	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
+	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
+}

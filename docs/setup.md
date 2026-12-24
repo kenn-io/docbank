@@ -42,6 +42,10 @@ by default:
 curl -fsSL https://docbank.ai/install.sh | sh
 ```
 
+If the directory isn't on your `PATH`, the installer adds it to your Bash, Zsh,
+or fish startup files. Open a new terminal or run the command it prints.
+Set `DOCBANK_NO_MODIFY_PATH=1` to get manual instructions instead.
+
 To choose another destination, set `DOCBANK_INSTALL_DIR`. To install a specific
 release instead of the latest one, set `DOCBANK_VERSION=vX.Y.Z`.
 

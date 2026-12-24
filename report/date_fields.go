@@ -87,7 +87,7 @@ func classifyRawDateField(field RawDateField) (role, sourceClass string) {
 		if field.Key == "created" {
 			return "created", "native"
 		}
-	case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.container/mvhd.CreationTime":
+	case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.id3/TYER", "media.container/mvhd.CreationTime":
 		if field.Key == "created" {
 			return "captured", "native"
 		}
@@ -110,6 +110,9 @@ func rawFieldRejection(candidate DateCandidate) string {
 	}
 	if value == "" {
 		return "missing_date_value"
+	}
+	if _, err := time.Parse("2006", value); err == nil {
+		return "year_only_date"
 	}
 	if _, err := parseISODate(value); err == nil {
 		return ""

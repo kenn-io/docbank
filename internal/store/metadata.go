@@ -1072,6 +1072,13 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 		); err != nil {
 			return fmt.Errorf("restoring vault identity: %w", err)
 		}
+		ids, err := stalePhotoDisplays(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if err := s.refreshPhotoDisplaysTx(ctx, tx, ids, false); err != nil {
+			return err
+		}
 		if err := s.validateMetadataState(ctx, tx, header.NodeSequence); err != nil {
 			return err
 		}

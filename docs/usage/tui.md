@@ -120,7 +120,7 @@ package browser.
 | <kbd>s</kbd> | Cycle the sort column: name, size, and modification time |
 | <kbd>v</kbd> | Reverse the current sort direction |
 | <kbd>r</kbd> | Refresh the current directory or search |
-| <kbd>?</kbd> | Show keyboard help |
+| <kbd>?</kbd> | Show keyboard help; scroll it with the movement keys when it does not fit, and close it with any other key |
 | <kbd>q</kbd> or <kbd>Ctrl-C</kbd> | Quit |
 
 Inside audited history, press <kbd>n</kbd> or <kbd>→</kbd> to load the next
