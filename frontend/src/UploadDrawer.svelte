@@ -31,8 +31,7 @@
   import { uploadParent } from "./uploadFolders.js";
   import { formatBytes } from "./format.js";
   import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
-  import { holdTransfer } from "./runningTransfer.js";
-  import { showToast } from "./toast.svelte.js";
+  import { holdTransfer, transferCloser } from "./runningTransfer.js";
 
   type UploadState =
     | "ready"
@@ -92,7 +91,6 @@
   let items = $state<UploadItem[]>([]);
   let running = $state(false);
   let remaining = $state(0);
-  let closing = false;
   let confirmation = $state<PhotoCullConfirmation>();
   let run: Promise<void> | undefined;
   let destroyed = false;
@@ -116,7 +114,22 @@
     destroyed = true;
     controller?.abort();
   });
-  $effect(() => (running ? holdTransfer(() => void close()) : undefined));
+  const closer = transferCloser({
+    words: ["file", "upload", "uploading", "uploaded"],
+    remaining: () => (running ? remaining : 0),
+    confirm: (...question) => confirmation?.confirm(...question),
+    stop: async () => {
+      controller?.abort();
+      await run;
+    },
+    outcome: () => {
+      const unconfirmed = items.filter((item) => item.state === "unconfirmed").length;
+      return { missed: items.length - completed - unconfirmed, unconfirmed };
+    },
+    destroyed: () => destroyed,
+    onclose: () => onclose(),
+  });
+  $effect(() => (running ? holdTransfer(() => void closer.close()) : undefined));
 
   function addFiles(selected: File[]): void {
     items = [
@@ -143,7 +156,7 @@
   }
 
   function launch(): void {
-    if (!running) run = start();
+    if (!running && !closer.closing()) run = start();
   }
 
   async function start(): Promise<void> {
@@ -366,43 +379,6 @@
     controller?.abort();
   }
 
-  // Closing drops the queue, so a running upload asks first. The drawer stays until
-  // the upload has stopped and the folder has refreshed.
-  async function close(): Promise<void> {
-    if (closing) return;
-    if (running) {
-      closing = true;
-      const stop = await confirmation?.confirm(
-        `Stop uploading ${remaining} remaining file${remaining === 1 ? "" : "s"}?`,
-        "Stop upload",
-        "Files already uploaded stay in the vault.",
-        "Keep uploading",
-      );
-      if (!stop || destroyed) {
-        closing = false;
-        return;
-      }
-      const stopped = running;
-      controller?.abort();
-      await run;
-      if (destroyed) return;
-      if (stopped) reportStopped();
-    }
-    onclose();
-  }
-
-  function reportStopped(): void {
-    const unconfirmed = items.filter((item) => item.state === "unconfirmed").length;
-    const missed = items.length - completed - unconfirmed;
-    const results = [
-      missed ? `${missed} file${missed === 1 ? " was" : "s were"} not uploaded` : "",
-      unconfirmed
-        ? `${unconfirmed}${missed ? "" : ` file${unconfirmed === 1 ? "" : "s"}`} could not be confirmed`
-        : "",
-    ].filter(Boolean);
-    if (results.length) showToast(`Upload stopped. ${results.join(", and ")}.`);
-  }
-
   function percentage(item: UploadItem): number {
     if (item.progress.total === 0) return item.state === "ready" ? 0 : 100;
     return Math.min(100, Math.round((item.progress.processed * 100) / item.progress.total));
@@ -455,7 +431,7 @@
   title={`Upload to ${directory.path ?? directory.name}`}
   ariaLabel="Upload documents"
   closeLabel="Close upload documents"
-  onclose={() => void close()}
+  onclose={() => void closer.close()}
   footer={items.length || disabledReason ? uploadFooter : undefined}
 >
   <div class="tool-body">

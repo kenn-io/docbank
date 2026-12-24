@@ -3,14 +3,14 @@
   import { Button, Modal } from "@kenn-io/kit-ui";
 
   let request = $state<{
-    message: string;
+    message: string | (() => string);
     label: string;
     detail?: string;
     keepLabel: string;
     resolve: (confirmed: boolean) => void;
   }>();
   export function confirm(
-    message: string,
+    message: string | (() => string),
     label: string,
     detail?: string,
     keepLabel = "Cancel",
@@ -29,7 +29,8 @@
 
 {#if request}
   {@const pending = request}
-  <Modal title={pending.message} ariaLabel={pending.message} onclose={() => answer(false)}>
+  {@const title = typeof pending.message === "function" ? pending.message() : pending.message}
+  <Modal {title} ariaLabel={title} onclose={() => answer(false)}>
     {#if pending.detail}<p>{pending.detail}</p>{/if}
     {#snippet footer()}
       <Button onclick={() => answer(false)}>{pending.keepLabel}</Button>

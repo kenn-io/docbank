@@ -19,8 +19,7 @@
   import LocalFilePicker from "./LocalFilePicker.svelte";
   import { localFilePath, type PickerKind } from "./localFiles.js";
   import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
-  import { holdTransfer } from "./runningTransfer.js";
-  import { showToast } from "./toast.svelte.js";
+  import { holdTransfer, transferCloser } from "./runningTransfer.js";
 
   import { randomUUID } from "./crypto.js";
   import {
@@ -140,7 +139,6 @@
   let plannedDestination = $state("");
   let running = $state(false);
   let remaining = $state(0);
-  let closing = false;
   let run: Promise<void> | undefined;
   let planning = $state(false);
   let hashProgress = $state<TransferProgress>();
@@ -217,7 +215,23 @@
     controller?.abort();
     lifecycle.abort();
   });
-  $effect(() => (running ? holdTransfer(() => void close()) : undefined));
+  const closer = transferCloser({
+    words: ["group", "import", "importing", "added"],
+    remaining: () => (running ? remaining : 0),
+    confirm: (...question) => confirmation?.confirm(...question),
+    note: () => (sessionOnly ? "" : " You can resume this import later."),
+    stop: async () => {
+      controller?.abort();
+      await run;
+    },
+    outcome: () => ({
+      missed: items.length - counts.added - counts.skipped - counts.ambiguous - counts.unconfirmed,
+      unconfirmed: counts.unconfirmed,
+    }),
+    destroyed: () => destroyed,
+    onclose: () => onclose(),
+  });
+  $effect(() => (running ? holdTransfer(() => void closer.close()) : undefined));
 
   // A saved checkpoint names its import; otherwise the latest recorded import is offered.
   // Until that lookup answers, a fresh import could take a new ID and add an interrupted import's sidecars again.
@@ -485,43 +499,6 @@
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
 
-  // Closing stops the import, so a running one asks first. The drawer stays until
-  // the import has stopped and the library has refreshed.
-  async function close(): Promise<void> {
-    if (closing) return;
-    if (running) {
-      closing = true;
-      const stop = await confirmation?.confirm(
-        `Stop importing ${remaining} remaining group${remaining === 1 ? "" : "s"}?`,
-        "Stop import",
-        `Groups already added stay in the vault.${sessionOnly ? "" : " You can resume this import later."}`,
-        "Keep importing",
-      );
-      if (!stop || destroyed) {
-        closing = false;
-        return;
-      }
-      const stopped = running;
-      controller?.abort();
-      await run;
-      if (destroyed) return;
-      if (stopped) reportStopped();
-    }
-    onclose();
-  }
-
-  function reportStopped(): void {
-    const unconfirmed = counts.unconfirmed;
-    const missed = items.length - counts.added - counts.skipped - counts.ambiguous - unconfirmed;
-    const results = [
-      missed ? `${missed} group${missed === 1 ? " was" : "s were"} not added` : "",
-      unconfirmed
-        ? `${unconfirmed}${missed ? "" : ` group${unconfirmed === 1 ? "" : "s"}`} could not be confirmed`
-        : "",
-    ].filter(Boolean);
-    if (results.length) showToast(`Import stopped. ${results.join(", and ")}.`);
-  }
-
   async function start(): Promise<void> {
     if (running || planning || disabledReason || !checkpointReady || !pending) return;
     const runChannel = channel;
@@ -620,6 +597,8 @@
         }
         remaining--;
       }
+      // Only the final bookkeeping is left, so a question about stopping is moot.
+      if (!remaining) confirmation?.dismiss();
       if (items.every((item) => ["added", "skipped", "ambiguous"].includes(item.state)))
         await settle();
     } catch (cause) {
@@ -657,7 +636,7 @@
       surface="solid"
       disabled={!checkpointReady || running || planning || !!disabledReason}
       onclick={() => {
-        if (!running) run = start();
+        if (!running && !closer.closing()) run = start();
       }}>Add {pending}{recovering ? " remaining" : ""} group{pending === 1 ? "" : "s"}</Button
     >{/if}
 {/snippet}
@@ -701,7 +680,7 @@
 <DrawerShell
   title="Add photos"
   closeLabel="Close add photos"
-  onclose={() => void close()}
+  onclose={() => void closer.close()}
   footer={disabledReason ? channelFooter : undefined}
 >
   <div
@@ -715,7 +694,7 @@
         ariaLabel="Destination"
         bind:value={destination}
         onchange={() => {
-          if (!items.length && destination !== plannedDestination) void plan();
+          if (destination !== plannedDestination) void plan();
         }}
         disabled={!checkpointReady || running || planning || started}
         block

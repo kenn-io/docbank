@@ -1,11 +1,23 @@
 import * as actions from "./action-events.js";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { tick } from "svelte";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import UploadDrawer from "./UploadDrawer.svelte";
 import { APIError } from "./api-transport.js";
 import * as upload from "./upload.js";
 import * as folders from "./uploadFolders.js";
 import { getToasts } from "./toast.svelte.js";
+
+const reports = {
+  id: 3,
+  name: "Reports",
+  path: "/Reports",
+  kind: "dir",
+  size: 0,
+  revision: 1,
+  created_at: "",
+  modified_at: "",
+} as const;
 
 afterEach(() => {
   cleanup();
@@ -18,16 +30,7 @@ describe("upload documents drawer", () => {
     render(UploadDrawer, {
       session: "session",
       channel: { uploadFile: vi.fn() },
-      directory: {
-        id: 3,
-        name: "Reports",
-        path: "/Reports",
-        kind: "dir",
-        size: 0,
-        revision: 1,
-        created_at: "2026-07-28T00:00:00Z",
-        modified_at: "2026-07-28T00:00:00Z",
-      },
+      directory: reports,
       disabledReason: "Disconnected",
       connectionState: "failed",
       onreconnect: reconnect,
@@ -85,16 +88,7 @@ describe("upload documents drawer", () => {
       render(UploadDrawer, {
         session: "session",
         channel,
-        directory: {
-          id: 3,
-          name: "Reports",
-          path: "/Reports",
-          kind: "dir",
-          size: 0,
-          revision: 1,
-          created_at: "2026-07-28T00:00:00Z",
-          modified_at: "2026-07-28T00:00:00Z",
-        },
+        directory: reports,
         onclose: vi.fn(),
         oncomplete: complete,
         onauthfailure: vi.fn(),
@@ -158,16 +152,7 @@ describe("upload documents drawer", () => {
     render(UploadDrawer, {
       session: "session",
       channel,
-      directory: {
-        id: 3,
-        name: "Reports",
-        path: "/Reports",
-        kind: "dir",
-        size: 0,
-        revision: 1,
-        created_at: "2026-07-28T00:00:00Z",
-        modified_at: "2026-07-28T00:00:00Z",
-      },
+      directory: reports,
       onclose: vi.fn(),
       oncomplete: complete,
       onauthfailure: vi.fn(),
@@ -197,16 +182,7 @@ describe("upload documents drawer", () => {
     render(UploadDrawer, {
       session: "session",
       channel,
-      directory: {
-        id: 3,
-        name: "Reports",
-        path: "/Reports",
-        kind: "dir",
-        size: 0,
-        revision: 1,
-        created_at: "2026-07-28T00:00:00Z",
-        modified_at: "2026-07-28T00:00:00Z",
-      },
+      directory: reports,
       onclose: vi.fn(),
       oncomplete: vi.fn(),
       onauthfailure: vi.fn(),
@@ -242,16 +218,7 @@ describe("upload documents drawer", () => {
     render(UploadDrawer, {
       session: "session",
       channel,
-      directory: {
-        id: 3,
-        name: "Reports",
-        path: "/Reports",
-        kind: "dir",
-        size: 0,
-        revision: 1,
-        created_at: "2026-07-28T00:00:00Z",
-        modified_at: "2026-07-28T00:00:00Z",
-      },
+      directory: reports,
       onclose: vi.fn(),
       oncomplete: complete,
       onauthfailure: vi.fn(),
@@ -292,16 +259,7 @@ describe("upload documents drawer", () => {
     render(UploadDrawer, {
       session: "session",
       channel,
-      directory: {
-        id: 3,
-        name: "Reports",
-        path: "/Reports",
-        kind: "dir",
-        size: 0,
-        revision: 1,
-        created_at: "2026-07-28T00:00:00Z",
-        modified_at: "2026-07-28T00:00:00Z",
-      },
+      directory: reports,
       onclose: vi.fn(),
       oncomplete: complete,
       onauthfailure: vi.fn(),
@@ -434,16 +392,7 @@ it("asks before closing stops a running upload, then says what was not uploaded"
   render(UploadDrawer, {
     session: "session",
     channel,
-    directory: {
-      id: 3,
-      name: "Reports",
-      path: "/Reports",
-      kind: "dir",
-      size: 0,
-      revision: 1,
-      created_at: "",
-      modified_at: "",
-    },
+    directory: reports,
     onclose: close,
     oncomplete: complete,
     onauthfailure: vi.fn(),
@@ -483,7 +432,7 @@ it("asks before closing stops a running upload, then says what was not uploaded"
   );
 });
 
-it("drops the question about stopping once the upload finishes", async () => {
+it("keeps the question current, and drops it once the upload finishes", async () => {
   vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
   let finish!: (receipt: Awaited<ReturnType<upload.UploadTransport["uploadFile"]>>) => void;
   const channel: upload.UploadTransport = {
@@ -496,30 +445,66 @@ it("drops the question about stopping once the upload finishes", async () => {
   render(UploadDrawer, {
     session: "session",
     channel,
-    directory: {
-      id: 3,
-      name: "Reports",
-      path: "/Reports",
-      kind: "dir",
-      size: 0,
-      revision: 1,
-      created_at: "",
-      modified_at: "",
-    },
+    directory: reports,
     onclose: close,
     oncomplete: vi.fn(),
     onauthfailure: vi.fn(),
   });
   await fireEvent.change(screen.getByLabelText("Choose local files"), {
-    target: { files: [new File(["a"], "a.txt")] },
+    target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] },
   });
-  await fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
   await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledOnce());
   await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+  await screen.findByRole("dialog", { name: "Stop uploading 2 remaining files?" });
+
+  finish({ status: "added" } as Parameters<typeof finish>[0]);
   const question = "Stop uploading 1 remaining file?";
   await screen.findByRole("dialog", { name: question });
-
+  await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledTimes(2));
   finish({ status: "added" } as Parameters<typeof finish>[0]);
   await waitFor(() => expect(screen.queryByRole("dialog", { name: question })).toBeNull());
   expect(close).not.toHaveBeenCalled();
+});
+
+it("starts nothing new while a stopped upload is closing", async () => {
+  vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+  vi.spyOn(upload, "hashFile").mockResolvedValue("a".repeat(64));
+  const channel: upload.UploadTransport = {
+    uploadFile: vi.fn(
+      async (_parentID: number, _file: File, _hash: string, active: AbortSignal, onprogress) => {
+        onprogress({ processed: 0, total: 1 });
+        return await new Promise<never>((_resolve, reject) =>
+          active.addEventListener("abort", () =>
+            reject(new DOMException("Canceled", "AbortError")),
+          ),
+        );
+      },
+    ),
+  };
+  let refreshed!: () => void;
+  const complete = vi.fn(() => new Promise<void>((resolve) => (refreshed = resolve)));
+  const close = vi.fn();
+  render(UploadDrawer, {
+    session: "session",
+    channel,
+    directory: reports,
+    onclose: close,
+    oncomplete: complete,
+    onauthfailure: vi.fn(),
+  });
+  await fireEvent.change(screen.getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
+  await waitFor(() => expect(channel.uploadFile).toHaveBeenCalledOnce());
+  await fireEvent.click(screen.getByRole("button", { name: "Close upload documents" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
+  await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+
+  await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
+  await tick();
+  expect(channel.uploadFile).toHaveBeenCalledOnce();
+  refreshed();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
 });
