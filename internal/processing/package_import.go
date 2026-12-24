@@ -538,12 +538,13 @@ func packageManifestComplete(manifest loadfile.Manifest) bool {
 	return true
 }
 
+type packageFileKey struct{ volume, relPath string }
+
 func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFile, error) {
-	type fileKey struct{ volume, relPath string }
-	verified := make(map[fileKey]loadfile.FileRef)
+	verified := make(map[packageFileKey]loadfile.FileRef)
 	for _, ref := range manifest.Files {
 		if ref.Role == "page_image" {
-			key := fileKey{ref.Volume, ref.RelPath}
+			key := packageFileKey{ref.Volume, ref.RelPath}
 			if previous, exists := verified[key]; exists && previous != ref {
 				return nil, store.ErrPackageConflict
 			}
@@ -551,12 +552,12 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 		}
 	}
 	documentByKey := make(map[string]string, len(manifest.Records)*2)
-	producedByDocument := make(map[string]map[fileKey]loadfile.FileRef, len(manifest.Records))
+	producedByDocument := make(map[string]map[packageFileKey]loadfile.FileRef, len(manifest.Records))
 	for _, record := range manifest.Records {
-		produced := make(map[fileKey]loadfile.FileRef)
+		produced := make(map[packageFileKey]loadfile.FileRef)
 		for _, ref := range record.Files {
 			if ref.Role == "produced_pdf" {
-				produced[fileKey{ref.Volume, ref.RelPath}] = ref
+				produced[packageFileKey{ref.Volume, ref.RelPath}] = ref
 			}
 		}
 		producedByDocument[record.DocID] = produced
@@ -576,7 +577,7 @@ func packageImageFiles(manifest loadfile.Manifest) (map[string][]packageImageFil
 		if document == "" || image.PageOrdinal < 1 {
 			return nil, store.ErrPackageConflict
 		}
-		key := fileKey{image.Volume, image.RelPath}
+		key := packageFileKey{image.Volume, image.RelPath}
 		ref, ok := producedByDocument[document][key]
 		if !ok {
 			ref, ok = verified[key]
@@ -810,7 +811,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		} else if ref.Role == "" {
 			return store.PackageImportReceipt{}, store.ErrPackageConflict
 		}
-		if ref.Status == "missing" {
+		if input.sourceIndex != i {
+			representation = member.Representations[input.sourceIndex]
+			representation.Ordinal = input.ordinal
+			representation.PageNumber = input.page.Image.PageOrdinal
+		} else if ref.Status == "missing" {
 			representation.Status = "missing"
 			gaps = append(gaps, ref.Volume+"/"+ref.RelPath)
 		} else if ref.Status == packageStateAvailable {
@@ -955,10 +960,11 @@ func packagePageLabelAuthority(record loadfile.Record, pages []packageImageFile)
 }
 
 type packageFileInput struct {
-	occurrence string
-	ordinal    int
-	ref        *loadfile.FileRef
-	page       *packageImageFile
+	occurrence  string
+	ordinal     int
+	ref         *loadfile.FileRef
+	page        *packageImageFile
+	sourceIndex int
 }
 
 type stagedPackageFile struct {
@@ -992,10 +998,23 @@ func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages
 			files = append(files, packageFileInput{occurrence: occurrence, ordinal: len(record.Files) + i, ref: &pages[i].File, page: &pages[i]})
 		}
 	}
+	// OPT rows can name the same PDF for every page in a record.
+	pdfs := make(map[packageFileKey]int)
 	for i := range files {
-		if files[i].ref.Status == packageStateAvailable {
-			s.pending = append(s.pending, &files[i])
+		input := &files[i]
+		input.sourceIndex = i
+		if input.ref.Status != packageStateAvailable {
+			continue
 		}
+		if input.page != nil && packageImportDocumentKind(*input.ref) == "pdf" {
+			key := packageFileKey{input.ref.Volume, input.ref.RelPath}
+			if first, ok := pdfs[key]; ok {
+				input.sourceIndex = first
+				continue
+			}
+			pdfs[key] = i
+		}
+		s.pending = append(s.pending, input)
 	}
 	return files
 }

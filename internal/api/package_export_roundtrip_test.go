@@ -23,6 +23,38 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func TestPackageImportSharesPagePDFWithinRecord(t *testing.T) {
+	t.Parallel()
+	root := syntheticPackageRoot(t)
+	data := filepath.Join(root, "VOL001", "DATA")
+	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.dat"), []byte("DOCID\nREC001\nREC003\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.opt"), []byte(
+		"REC001,VOL001,NATIVES/DOC-A.pdf,Y,,,2\n"+
+			"REC002,VOL001,NATIVES\\DOC-A.pdf,,,,\n"+
+			"REC003,VOL001,NATIVES/DOC-A.pdf,Y,,,1\n"), 0o600))
+	srv, catalog := newPackageTestServer(t)
+	pkg, members := importExportFixture(t, srv, catalog, root, "dat-concordance-v1", nil)
+	require.Len(t, members, 2)
+	require.NotEqual(t, members[0].NodeID, members[1].NodeID)
+	var pages []int
+	for _, rep := range members[0].Representations {
+		if rep.Role == "page_image" {
+			require.Equal(t, members[0].ContentVersionID, rep.ContentVersionID)
+			pages = append(pages, rep.PageNumber)
+		}
+	}
+	require.Equal(t, []int{1, 2}, pages)
+	labels, err := catalog.PackageLabels(t.Context(), pkg.PackageID, members[0].OccurrenceID)
+	require.NoError(t, err)
+	var keys []string
+	for _, label := range labels {
+		if label.Endpoint == "page" {
+			keys = append(keys, label.Label)
+		}
+	}
+	require.ElementsMatch(t, []string{"REC001", "REC002"}, keys)
+}
+
 func TestPackageExportProfilesThroughPublicPreflightAndImport(t *testing.T) {
 	t.Parallel()
 	source, catalog := newPackageTestServer(t)
