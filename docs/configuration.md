@@ -472,10 +472,14 @@ hides previously observed descendants, a known path becomes another nonregular
 file, or a known path crosses a filesystem boundary, the daemon skips that path
 and restarts the settle window for files below it. Reconciliation is deferred
 the same way, and the path appears in the watch job error until it recovers.
-If Docbank can't open a file because of its permissions or its name isn't valid
-UTF-8, the watch reports the file and keeps importing other files. It defers
-renames and removals until it can scan the whole folder. Grant read access or
-rename the file using UTF-8. Docbank retries automatically on the next scan.
+
+If Docbank isn't allowed to read a file, or a file's name isn't valid UTF-8 (as
+can happen with files from old ZIP archives), the watch keeps running and
+imports the other files. `docbank watch list` names each file it couldn't
+import. Give Docbank read access to the file, or rename it, and a later scan
+imports it without a restart. Until then, Docbank doesn't act on files renamed
+or deleted in the watched folder.
+
 Other permission or native observation failures stop the watch with a job error.
 
 Docbank identifies each watched source by `(name, relative source path)`. If you
@@ -605,8 +609,9 @@ failure says to check the path or reconnect the drive, then restart Docbank.
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
-permanent failure of the watched folder or destination puts the named job in the failed
-state and records the reason; restart the daemon after correcting the problem.
+permanent source, destination, or read failure, other than a file Docbank isn't
+allowed to read, puts the named job in the failed state and records the reason;
+restart the daemon after correcting the problem.
 Per-file successes are written to the daemon log.
 
 Prompt notifications are best effort: coalesced events and slow ingestion can

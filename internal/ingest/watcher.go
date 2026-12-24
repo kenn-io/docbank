@@ -1407,12 +1407,13 @@ func (w *Watcher) rejectEntry(ctx context.Context, rel string, err error, seen m
 	return w.reject(ctx, rel, err)
 }
 
-var errWatchBlocked = errors.New("watched source blocks reconciliation")
+var errWatchBlocked = errors.New("other files are still imported, but renames and deletions wait until this is fixed")
 
-func (inventory *watchInventory) blockFile(rel, hint string) {
+func (inventory *watchInventory) blockFile(rel, problem, fix, summary string) {
 	inventory.complete = false
-	err := fmt.Errorf("%w: %q. %s", errWatchBlocked, rel, hint)
-	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, hint))
+	err := fmt.Errorf("%s %q: %w. %s", problem, rel, errWatchBlocked, fix)
+	summary += " Other files are still imported. " + fix + " To see which files, run docbank watch list."
+	inventory.blocked = append(inventory.blocked, jobs.WithSummary(err, summary))
 }
 
 // blockWatchPath skips a known path whose structure changed and defers
@@ -1681,7 +1682,9 @@ func (w *Watcher) scanDirectory(
 		}
 		if err := validateSourcePath(rel); err != nil {
 			if inventory != nil {
-				inventory.blockFile(rel, "Rename the file using UTF-8. Docbank will retry automatically.")
+				inventory.blockFile(rel, "can't read the file name",
+					"Rename the file or folder, and Docbank will retry automatically.",
+					"Docbank can't read the names of one or more files.")
 				continue
 			}
 			if w.reject != nil {
@@ -1710,7 +1713,9 @@ func (w *Watcher) scanDirectory(
 		}
 		state, err := observe(w.process == nil || !w.immediate)
 		if inventory != nil && errors.Is(err, errWatchFileDenied) {
-			inventory.blockFile(rel, "Grant read access to the file. Docbank will retry automatically.")
+			inventory.blockFile(rel, "can't open the file",
+				"Give Docbank read access, and it will retry automatically.",
+				"Docbank can't open one or more files.")
 			continue
 		}
 		if err != nil {
