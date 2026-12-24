@@ -1686,9 +1686,8 @@ func (v *Vault) OpenVersionContentRange(
 func (v *Vault) openContentRange(
 	ctx context.Context, version store.ContentVersion, opts ContentRangeOptions,
 ) (io.ReadCloser, error) {
-	if v.blobs.UsesObjects() {
-		// A seekable reader would download the whole document first.
-		return v.blobs.OpenRangeContext(ctx, version.BlobHash, version.Size, opts.Offset, opts.Length)
+	if reader, ok := v.blobs.OpenObjectRange(ctx, version.BlobHash, opts.Offset, opts.Length); ok {
+		return reader, nil
 	}
 	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
 	if err != nil {

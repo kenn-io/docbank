@@ -868,6 +868,12 @@ func (s *Store) VerifyLocation(
 			packstore.ErrStoreUnavailable, location.StoreID,
 		)
 	}
+	if objects, ok := backend.(*objectPrimary); ok && location.Loose != nil {
+		// Reads stop at the recorded size, so they never see bytes after it.
+		if err := objects.check(ctx, parsed, location.Loose.LogicalSize); err != nil {
+			return 0, err
+		}
+	}
 	var stream packstore.VerifiedReadCloser
 	var logicalSize int64
 	if location.Loose != nil {

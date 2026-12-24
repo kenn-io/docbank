@@ -154,7 +154,7 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 	if err != nil {
 		return nil, NewError(http.StatusRequestedRangeNotSatisfiable, "invalid_content_range", "content byte range is invalid or unsatisfiable")
 	}
-	reader, err := d.Blobs.OpenRangeContext(ctx, version.BlobHash, version.Size, start, end-start)
+	reader, err := openContentRange(ctx, d, version, start, end-start)
 	if err != nil {
 		return nil, NewError(http.StatusInternalServerError, "internal", "opening content byte range failed (run docbank verify)")
 	}
@@ -169,6 +169,29 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 			hctx.SetHeader("Content-Digest", contentDigest(digest.Sum(nil)))
 		}
 	}}, nil
+}
+
+// openContentRange opens length bytes of the version's content at start.
+func openContentRange(ctx context.Context, d Deps, version store.ContentVersion, start, length int64) (io.ReadCloser, error) {
+	if reader, ok := d.Blobs.OpenObjectRange(ctx, version.BlobHash, start, length); ok {
+		return reader, nil
+	}
+	// Streaming to the offset reads each blob once without materializing it.
+	// Seekable opens copy and verify the whole decoded blob first.
+	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf("blob has %d bytes, expected %d", size, version.Size), reader.Close())
+	}
+	if _, err := io.CopyN(io.Discard, reader, start); err != nil {
+		return nil, errors.Join(err, reader.Close())
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, length), reader}, nil
 }
 
 func registerReadRoutes(api huma.API, d Deps) {

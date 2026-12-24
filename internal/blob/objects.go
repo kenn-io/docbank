@@ -169,36 +169,18 @@ func (p *objectPrimary) check(ctx context.Context, hash packstore.Hash, size int
 	return nil
 }
 
-// OpenRangeContext opens length bytes at offset of catalog-authorized content
-// that has the given size. It does not check them against the content's hash,
-// which covers the whole content.
-func (s *Store) OpenRangeContext(ctx context.Context, hash string, size, offset, length int64) (io.ReadCloser, error) {
+// OpenObjectRange opens length bytes at offset of catalog-authorized content
+// straight from the object store. It does not check them against the content's
+// hash, which covers the whole content. It reports false when the vault has no
+// object store or the store does not open the range. Open the whole content
+// then: that tries every copy and names the problem.
+func (s *Store) OpenObjectRange(ctx context.Context, hash string, offset, length int64) (io.ReadCloser, bool) {
 	parsed, err := packstore.ParseHash(hash)
-	if err != nil {
-		return nil, fmt.Errorf("blob hash %q: %w", hash, ErrInvalidHash)
+	if s.objects == nil || err != nil {
+		return nil, false
 	}
-	if s.objects != nil {
-		if body, err := s.objects.objects.OpenRange(ctx, objectKey(parsed), "", offset, length); err == nil {
-			return body, nil
-		}
-		// Opening the whole content tries every copy and names the problem.
-	}
-	// Streaming to the offset reads the content once without a local copy.
-	// Seekable opens copy and verify the whole decoded content first.
-	reader, actual, err := s.OpenStreamContext(ctx, hash)
-	if err != nil {
-		return nil, err
-	}
-	if actual != size {
-		return nil, errors.Join(fmt.Errorf("blob %s has %d bytes, expected %d: %w", hash, actual, size, packstore.ErrPhysicalCorrupt), reader.Close())
-	}
-	if _, err := io.CopyN(io.Discard, reader, offset); err != nil {
-		return nil, errors.Join(fmt.Errorf("reading blob %s to its offset: %w", hash, err), reader.Close())
-	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(reader, length), reader}, nil
+	body, err := s.objects.objects.OpenRange(ctx, objectKey(parsed), "", offset, length)
+	return body, err == nil
 }
 
 // OpenPack refuses packed content, which object storage never holds.

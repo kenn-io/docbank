@@ -193,9 +193,10 @@ func TestObjectVaultReportsDamagedContentPostgres(t *testing.T) {
 	hash := created.Computed.SHA256
 	path := filepath.Join(v.dir, "objects", hash[:2], hash)
 	for name, damage := range map[string]func() error{
-		"changed": func() error { return os.WriteFile(path, []byte("other document"), 0o600) },
-		"cut off": func() error { return os.WriteFile(path, []byte("first"), 0o600) },
-		"missing": func() error { return os.Remove(path) },
+		"changed":  func() error { return os.WriteFile(path, []byte("other document"), 0o600) },
+		"cut off":  func() error { return os.WriteFile(path, []byte("first"), 0o600) },
+		"extended": func() error { return os.WriteFile(path, []byte("first document and more"), 0o600) },
+		"missing":  func() error { return os.Remove(path) },
 	} {
 		require.NoError(t, damage(), name)
 		report, err := vault.Verify(t.Context(), VerifyOptions{})
@@ -309,6 +310,7 @@ type publishHook struct {
 	ObjectStore
 
 	after    func()
+	refuse   error // answers the next read
 	mu       sync.Mutex
 	requests []string
 }
@@ -335,6 +337,10 @@ func (h *publishHook) Inspect(ctx context.Context, key string) (objectstore.Meta
 
 func (h *publishHook) OpenRange(ctx context.Context, key, revision string, offset, length int64) (io.ReadCloser, error) {
 	h.notef("read %d bytes at %d", length, offset)
+	if refused := h.refuse; refused != nil {
+		h.refuse = nil
+		return nil, refused
+	}
 	return h.ObjectStore.OpenRange(ctx, key, revision, offset, length) //nolint:wrapcheck // The vault must see the store's own error.
 }
 
@@ -494,13 +500,22 @@ func TestObjectVaultMakesFewRequestsPostgres(t *testing.T) {
 	require.Equal(t, []string{"read 10 bytes at 0"}, hook.made())
 	require.Equal(t, "78", read(created.Version.ID, "7-8"))
 	require.Equal(t, []string{"read 2 bytes at 7"}, hook.made())
-	part, err := vault.OpenVersionContentRange(t.Context(), created.Version.ID, ContentRangeOptions{Offset: 7, Length: 2})
-	require.NoError(t, err)
-	body, err := io.ReadAll(part.Reader)
-	require.NoError(t, err)
-	require.NoError(t, part.Reader.Close())
-	require.Equal(t, "78", string(body))
-	require.Equal(t, []string{"read 2 bytes at 7"}, hook.made())
+	for _, requests := range [][]string{
+		{"read 2 bytes at 7"},
+		// A store that does not answer the range leaves the whole content, from
+		// any copy.
+		{"read 2 bytes at 7", "read 10 bytes at 0"},
+	} {
+		part, err := vault.OpenVersionContentRange(t.Context(), created.Version.ID, ContentRangeOptions{Offset: 7, Length: 2})
+		require.NoError(t, err)
+		body, err := io.ReadAll(part.Reader)
+		require.NoError(t, err)
+		require.NoError(t, part.Reader.Close())
+		require.Equal(t, "78", string(body))
+		require.Equal(t, requests, hook.made())
+		hook.refuse = errors.New("the store did not answer")
+	}
+	hook.refuse = nil
 	_, err = vault.Stat(t.Context(), "/first.bin")
 	require.NoError(t, err)
 	require.Empty(t, hook.made(), "the catalog answers everything but content")
