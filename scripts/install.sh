@@ -88,6 +88,11 @@ verify_checksum() {
 
 
 install_release() {
+    trim_slashes "$install_dir"
+    if [ -e "$trimmed" ] && [ ! -d "$trimmed" ]; then
+        printf 'Cannot install: %s is not a directory. Move or delete it, then try again.\n' "$install_dir" >&2
+        return 1
+    fi
     tmpdir=$(mktemp -d) || return 1
     version="${DOCBANK_VERSION:-}"
     if [ -z "$version" ]; then
@@ -107,8 +112,12 @@ install_release() {
     verify_checksum || return 1
     program="$tmpdir/$binary"
         entries=$(tar -tzf "$archive") || return 1
-    layout=$(printf '%s\n' "$entries" | LC_ALL=C sort)
-    if [ "$layout" != "$binary" ] && [ "$layout" != "$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort)" ]; then
+    expected=$binary
+    if [ "$entries" != "$binary" ]; then
+        entries=$(printf '%s\n' "$entries" | LC_ALL=C sort) || return 1
+        expected=$(printf '%s\n' "$binary" LICENSE NOTICE | LC_ALL=C sort) || return 1
+    fi
+    if [ "$entries" != "$expected" ]; then
         printf '%s must contain only %s, or also LICENSE and NOTICE\n' "$filename" "$binary" >&2
         return 1
     fi
@@ -164,6 +173,10 @@ configure_path() {
         *) printf 'Add docbank to PATH in your shell startup file. For POSIX shells, add:\n  %s\n' "$line"; return 0 ;;
     esac
     manual=
+    if [ -z "$HOME" ]; then
+        manual=1
+        set --
+    fi
     for profile do
         if [ "$(tail -n 1 "$profile" 2>/dev/null)" = "$line" ]; then continue; fi
         if enabled "${DOCBANK_NO_MODIFY_PATH:-}"; then
