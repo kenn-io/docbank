@@ -15,6 +15,7 @@ type termPackageRecord struct {
 	representative      report.Identity
 	representativeIndex int
 	hasNative           bool
+	hasNonPage          bool
 	captured            []int
 }
 
@@ -97,6 +98,7 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 		if id.NodeID == 0 {
 			continue
 		}
+		record.hasNonPage = record.hasNonPage || role != "page_image"
 		if record.representative.NodeID == 0 {
 			record.representative = id
 		}
@@ -115,11 +117,17 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 		}
 	}
 	for _, r := range records {
-		for _, i := range r.captured {
-			frame.Members[i].RecordID = r.representative.VersionID
-		}
+		r.bindMembers(frame)
 	}
 	return records, rows.Err()
+}
+
+func (r termPackageRecord) bindMembers(frame *report.Frame) {
+	for _, i := range r.captured {
+		member := &frame.Members[i]
+		member.RecordID = r.representative.VersionID
+		member.RequiredText = member.RequiredText || !r.hasNonPage
+	}
 }
 
 func (record termPackageRecord) addDates(ctx context.Context, budget report.Budget, frame *report.Frame) error {

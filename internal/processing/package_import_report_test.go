@@ -254,3 +254,22 @@ func TestPackageTermReportDateBudget(t *testing.T) {
 	}
 	require.Positive(t, loaded)
 }
+
+func TestPackageTermReportRequiresEveryImagePage(t *testing.T) {
+	t.Parallel()
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, false, 2, false, "", nil, func(records []loadfile.Record, _ *loadfile.Mapping) {
+		records[0].Files = nil
+	})
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	frame := packageReport(t, env, packageReportRequest("synthetic")).Frame
+	require.Len(t, frame.Members, 2)
+	frame.Members[0].Coverage.SearchState = report.StateComplete
+	budget := report.NewBudget(1 << 20)
+	defer func() { _ = budget.Close() }()
+	result, err := report.Calculate(t.Context(), budget, frame)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Frame.Coverage.MissingText)
+}

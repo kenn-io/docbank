@@ -222,3 +222,16 @@ func TestHourPrecisionDateWithoutZone(t *testing.T) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 }
+
+func TestDateReviewPreservesSourceTimezone(t *testing.T) {
+	candidate := DateCandidate{
+		ID: "sent", Document: Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)},
+		Role: "sent", Value: "2024-03-05T23:30", Precision: "minute", Timezone: "America/New_York",
+		Rejection: "timezone_omitted", Locator: Locator{EvidenceSHA256: strings.Repeat("b", 64)},
+	}
+	choice := &DateChoice{Document: candidate.Document, CandidateID: candidate.ID, EvidenceSHA256: candidate.Locator.EvidenceSHA256,
+		Reason: "Read as UTC", Action: "interpret", ReviewedDate: "2024-03-05", ReviewedTimezone: "UTC"}
+	if _, err := SelectDate("other", []DateCandidate{candidate}, choice, Request{Timezone: "UTC"}); !errors.Is(err, ErrInvalidChoice) {
+		t.Fatalf("expected invalid choice, got %v", err)
+	}
+}

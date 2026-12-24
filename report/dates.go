@@ -251,9 +251,9 @@ func normalizeCandidateDate(candidate DateCandidate, request Request, reportZone
 	if stamp, err := time.Parse(time.RFC3339Nano, value); err == nil {
 		return reportDate(stamp, reportZone), nil
 	}
-	sourceZone := reviewedZone
-	if sourceZone == "" && candidate.Timezone != "" && candidate.Timezone != "omitted" {
-		sourceZone = candidate.Timezone
+	sourceZone := candidate.Timezone
+	if sourceZone == "" || sourceZone == "omitted" {
+		sourceZone = reviewedZone
 	}
 	if sourceZone == "" {
 		sourceZone = request.SourceTimezone
