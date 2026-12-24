@@ -11,11 +11,11 @@ func isCalendarStart(field RawDateField) bool {
 		(key == "calendar.start" || strings.HasPrefix(key, "calendar.event.") && strings.HasSuffix(key, ".start"))
 }
 
-// calendarLocalTime reads a start or end that the calendar reader kept as raw
-// text because it names a time zone. A zone this system does not know is
-// reported as omitted, so the usual rules for a missing zone apply.
+// calendarLocalTime reads a start that the calendar reader kept as raw text
+// because it names a time zone. A zone this system does not know is reported as
+// omitted, so the usual rules for a missing zone apply.
 func calendarLocalTime(field RawDateField) (value, zone string, ok bool) {
-	if field.Namespace != "calendar" || !strings.HasSuffix(field.Key, ".raw") {
+	if !isCalendarStart(field) || !strings.HasSuffix(field.Key, ".raw") {
 		return "", "", false
 	}
 	zone = "omitted"
