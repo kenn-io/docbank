@@ -231,17 +231,22 @@ func TestReleaseBrowserExportsLogsUndeletableArchive(t *testing.T) {
 	ctx := t.Context()
 	n, err := s.NodeByPath(ctx, "/synthetic.txt")
 	require.NoError(t, err)
-	leased := queueExportJob(t, s, "first", n)
-	blocked := queueExportJob(t, s, "second", n)
-	free := queueExportJob(t, s, "third", n)
+	for _, owner := range []string{"first", "second", "third"} {
+		queueExportJob(t, s, owner, n)
+	}
 	for range 4 {
 		_, err = w.RunOne(ctx)
 		require.NoError(t, err)
 	}
-	_, _, unlease, err := w.Lease(ctx, "first", leased.ID)
+	// Exports that expire at the same instant are released in ID order, so take roles from the list.
+	finished, err := s.FinishedBrowserExportJobs(ctx, "")
+	require.NoError(t, err)
+	require.Len(t, finished, 3)
+	leased, blocked, free := finished[0], finished[1], finished[2]
+	_, _, unlease, err := w.Lease(ctx, leased.Owner, leased.ID)
 	require.NoError(t, err)
 	t.Cleanup(unlease)
-	archive := func(job bundle.Job) string {
+	archive := func(job store.BrowserExportJob) string {
 		return filepath.Join(root, processing.ExportArchiveDirectory, job.ID+".zip")
 	}
 	require.NoError(t, os.Remove(archive(blocked)))
@@ -256,5 +261,5 @@ func TestReleaseBrowserExportsLogsUndeletableArchive(t *testing.T) {
 	require.NoFileExists(t, archive(free))
 	remaining, err := s.FinishedBrowserExportJobs(ctx, "")
 	require.NoError(t, err)
-	require.Equal(t, []store.BrowserExportJob{{Owner: "first", ID: leased.ID}, {Owner: "second", ID: blocked.ID}}, remaining)
+	require.Equal(t, finished[:2], remaining)
 }
