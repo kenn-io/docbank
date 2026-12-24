@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -106,6 +108,13 @@ func TestExchangeRejectsHelpersThatDoNotAnswerTheRequest(t *testing.T) {
 	}
 	_, err := provider.Exchange(t.Context(), []string{"example-helper"}, request)
 	require.ErrorContains(t, err, "absolute executable path")
+
+	missing := filepath.Join(t.TempDir(), "missing-helper")
+	_, err = provider.Exchange(t.Context(), []string{missing, "private-argument"}, request)
+	require.ErrorIs(t, err, provider.ErrHelperFailed)
+	require.ErrorIs(t, err, fs.ErrNotExist)
+	require.ErrorContains(t, err, missing)
+	require.NotContains(t, err.Error(), "private-argument")
 }
 
 func TestDecodeResponseRejectsResultsOutsideTheContract(t *testing.T) {
