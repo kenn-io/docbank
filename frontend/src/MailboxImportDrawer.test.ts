@@ -167,19 +167,26 @@ it("asks before importing a completed mailbox again, including one on a later pa
   await fireEvent.click(await screen.findByRole("button", { name: "Import again" }));
   await vi.waitFor(() => expect(requests).toHaveLength(1));
 });
-it("asks after an import that rejected some messages", async () => {
-  const requests = await previewMailbox(1, [], () => [
-    { ...completed, state: "partial", rejected: 1 },
-  ]);
+const unscanned = { state: "partial", scanned_tail: false };
+it.each([
+  ["a complete", {}, ""],
+  ["a rejecting partial", { state: "partial", rejected: 1 }, ""],
+  ["a queued", { state: "queued", imported: 0 }, "is still queued. To watch it"],
+  ["a running", { state: "running" }, "is still running. To watch it"],
+  ["an unscanned partial", unscanned, "select Continue import."],
+  ["a failed", { state: "failed", scanned_tail: false }, "select Resume import."],
+  ["a canceled", { state: "canceled", scanned_tail: false }, "select Resume import."],
+])("asks after %s import", async (_, change, way) => {
+  const requests = await previewMailbox(1, [], () => [{ ...completed, ...change }]);
   await startImport();
-  await screen.findByRole("button", { name: "Import again" });
+  const dialog = await screen.findByRole("dialog", { name: "Import this mailbox again?" });
+  expect(dialog.textContent).toContain(way);
+  if (!way) expect(dialog.textContent).not.toContain("instead");
   expect(requests).toHaveLength(0);
 });
 it.each([
-  ["a queued", { state: "queued" }],
-  ["a running", { state: "running" }],
-  ["a failed", { state: "failed" }],
-  ["a canceled", { state: "canceled" }],
+  ["a failed", { state: "failed", imported: 0 }],
+  ["a canceled", { state: "canceled", imported: 0 }],
   ["an empty-handed partial", { state: "partial", imported: 0 }],
   ["another file's", { container_sha256: "c".repeat(64) }],
   ["another format's", { settings: { ...job.settings, dialect: "mboxo" } }],

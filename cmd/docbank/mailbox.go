@@ -68,6 +68,8 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				}
 				destinationID = dir.ID
 				if jobID == "" {
+					// The server stores an empty dialect as mboxrd.
+					dialect = cmp.Or(dialect, "mboxrd")
 					if err := checkMailboxRepeat(cmd.Context(), c, id, hash, dialect, destinationID); err != nil {
 						return err
 					}
@@ -238,7 +240,7 @@ func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source i
 
 func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash, dialect string, destinationID int64) error {
 	const limit = 20
-	var earlier string
+	var earlier *store.MailboxJob
 	for after := ""; ; {
 		jobs, err := c.MailboxJobs(ctx, after, limit)
 		if err != nil {
@@ -249,17 +251,33 @@ func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash,
 			if job.ID == id {
 				return nil
 			}
-			// "partial" stopped or rejected messages after adding the others.
-			if (job.State == "complete" || job.State == "partial") && job.Imported > 0 && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
-				earlier = job.ID
+			// A queued or running job has yet to add its messages.
+			live := job.State == "queued" || job.State == "running"
+			if (live || job.Imported > 0) && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
+				earlier = &job
 			}
 		}
-		if len(jobs) < limit || (earlier != "" && id == "") {
-			if earlier != "" {
-				return fmt.Errorf("job %s already imported messages from this mailbox into the --dest folder; pass a new --job-id to import another copy", earlier)
+		if len(jobs) < limit || (earlier != nil && id == "") {
+			if earlier != nil {
+				return mailboxRepeatError(*earlier)
 			}
 			return nil
 		}
 		after = jobs[len(jobs)-1].ID
 	}
+}
+
+// mailboxRepeatError refuses a repeat and says how to finish the earlier job.
+func mailboxRepeatError(job store.MailboxJob) error {
+	found, finish := "already imported messages from", ""
+	switch {
+	case job.State == "queued" || job.State == "running":
+		found, finish = "is "+job.State+" for", "follow it with `docbank email mailbox watch "+job.ID+"`, or "
+	case job.ScannedTail:
+	case job.State == "partial":
+		finish = "finish it with `docbank email mailbox continue " + job.ID + "`, or "
+	default: // failed or canceled
+		finish = "finish it with `docbank email mailbox resume " + job.ID + "`, or "
+	}
+	return fmt.Errorf("job %s %s this mailbox into the --dest folder; %spass a new --job-id to import another copy", job.ID, found, finish)
 }

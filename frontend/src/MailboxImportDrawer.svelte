@@ -12,6 +12,7 @@
   import { randomUUID } from "./crypto.js";
   import {
     abortMailboxContainer,
+    listMailboxJobs,
     listUnfinishedMailboxContainers,
     type MailboxContainer as UnfinishedUpload,
     type Node,
@@ -209,42 +210,48 @@
     }
   }
   // An earlier import whose messages starting this one would copy again, if any.
-  async function earlierImport(sha256: string): Promise<MailboxJob | undefined> {
-    for (let after = ""; ;) {
-      const items = await mailboxJSON<MailboxJob[]>(
-        session,
-        `/jobs?limit=20${after}`,
-        undefined,
-        lifecycle.signal,
+  async function earlierImport(sha256: string) {
+    for (let after: string | undefined; ;) {
+      const items = await listMailboxJobs(
+        { after, limit: 20 },
+        { session, signal: lifecycle.signal },
       );
-      // Sending the same import ID again retries it rather than copying it.
-      if (items.some((item) => item.id === jobID)) return;
       const match = items.find(
         (item) =>
-          // "partial" stopped or rejected messages after adding the others.
-          (item.state === "complete" || item.state === "partial") &&
-          item.imported > 0 &&
+          // A queued or running import has yet to add its messages.
+          (["queued", "running"].includes(item.state) || item.imported > 0) &&
           item.container_sha256 === sha256 &&
           item.settings.dialect === dialect &&
           item.settings.destination_id === directory.id,
       );
       if (match || items.length < 20) return match;
-      after = `&after=${encodeURIComponent(items[items.length - 1]!.id)}`;
+      after = items[items.length - 1]!.id;
     }
+  }
+  function repeatWarning(earlier: { state: string; scanned_tail: boolean; started_at: string }) {
+    const date = formatDate(earlier.started_at);
+    const another = "another copy of its messages and their attachments.";
+    if (["queued", "running"].includes(earlier.state))
+      return `An import of this mailbox into this folder, started on ${date}, is still ${earlier.state}. To watch it instead, select Cancel and reopen Import mailbox. Importing again adds ${another}`;
+    const finish = earlier.scanned_tail
+      ? ""
+      : ` To finish that import instead, select Cancel, reopen Import mailbox, and select ${earlier.state === "partial" ? "Continue import" : "Resume import"}.`;
+    return `Messages from this mailbox were already imported into this folder on ${date}.${finish} Importing it again adds ${another}`;
   }
   async function start(): Promise<void> {
     if (!container || !preview || busy) return;
     busy = true;
     error = "";
     try {
-      const earlier = await earlierImport(container.sha256);
+      // A job ID means this import was already sent, so sending it again is a retry.
+      const earlier = jobID ? undefined : await earlierImport(container.sha256);
       if (earlier) {
         // Nothing is running while the question is open.
         busy = false;
         const again = await confirmation?.confirm(
           "Import this mailbox again?",
           "Import again",
-          `Messages from this mailbox were already imported into this folder on ${formatDate(earlier.started_at)}. Importing it again adds another copy of those messages and their attachments.`,
+          repeatWarning(earlier),
         );
         if (!again) return;
         busy = true;

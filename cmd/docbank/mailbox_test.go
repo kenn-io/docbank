@@ -20,6 +20,8 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+const syntheticMbox = "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n"
+
 type mailboxCancelReader struct {
 	cancel context.CancelFunc
 	reads  int
@@ -81,7 +83,7 @@ func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
 
 func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	setupVaultHome(t)
-	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
 	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/cases/Second", "--preview")
 	require.NoError(t, err)
 	_, err = runCLI(t, "ls", "/cases")
@@ -114,7 +116,7 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 
 func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	setupVaultHome(t)
-	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
+	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
 	_, err := runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--dest", "/mail/../archive")
 	require.Error(t, err)
 
@@ -206,35 +208,82 @@ func TestMailboxDestinationsShareNewParent(t *testing.T) {
 
 func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	setupVaultHome(t)
-	source := writeSourceFile(t, "synthetic.mbox", "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n")
-	run := func(args ...string) error {
-		cmd := newMailboxCommand()
-		cmd.SetOut(io.Discard)
-		cmd.SetErr(io.Discard)
-		cmd.SetArgs(args)
-		return cmd.ExecuteContext(t.Context())
+	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
+	run := func(args ...string) (string, error) {
+		return runCLI(t, append([]string{"email", "mailbox"}, args...)...)
 	}
-	require.NoError(t, run("import", source, "--id", "first"))
-	require.NoError(t, run("watch", "first"))
-	require.ErrorContains(t, run("import", source), "--job-id")
-	require.ErrorContains(t, run("import", source, "--id", "another"), "--job-id")
-	require.NoError(t, run("import", source, "--id", "first"))
-	require.NoError(t, run("import", source, "--id", "other", "--dest", "/other"))
-	require.NoError(t, run("watch", "other"))
+	succeed := func(args ...string) string {
+		out, err := run(args...)
+		require.NoError(t, err)
+		return out
+	}
+	refuse := func(args ...string) {
+		_, err := run(args...)
+		require.ErrorContains(t, err, "pass a new --job-id")
+	}
+	succeed("import", source, "--id", "first")
+	succeed("watch", "first")
+	refuse("import", source)
+	refuse("import", source, "--id", "another")
+	refuse("import", source, "--dialect=")
+	succeed("import", source, "--id", "first")
+	succeed("import", source, "--id", "other", "--dest", "/other")
+	succeed("watch", "other")
 
 	// The empty second message is rejected, which leaves the import partial.
-	rejecting := writeSourceFile(t, "rejecting.mbox", "From a@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n\nFrom b@example.test Sat Sep 12 10:00:01 2026\n")
-	require.NoError(t, run("import", rejecting, "--id", "rejecting"))
-	require.NoError(t, run("watch", "rejecting"))
-	var status bytes.Buffer
-	cmd := newMailboxCommand()
-	cmd.SetOut(&status)
-	cmd.SetArgs([]string{"status", "rejecting"})
-	require.NoError(t, cmd.ExecuteContext(t.Context()))
-	require.Contains(t, status.String(), `"partial"`)
-	require.ErrorContains(t, run("import", rejecting, "--id", "rejecting-again"), "--job-id")
+	rejecting := writeSourceFile(t, "rejecting.mbox", syntheticMbox+"\nFrom b@example.test Sat Sep 12 10:00:01 2026\n")
+	succeed("import", rejecting, "--id", "rejecting")
+	succeed("watch", "rejecting")
+	require.Contains(t, succeed("status", "rejecting"), `"partial"`)
+	refuse("import", rejecting, "--id", "rejecting-again")
 
-	// Another dialect and a new job ID import again; both jobs stay queued.
-	require.NoError(t, run("import", source, "--dialect", "mboxo"))
-	require.NoError(t, run("import", source, "--job-id", "second"))
+	// Another dialect and a new job ID import again.
+	succeed("import", source, "--dialect", "mboxo")
+	succeed("import", source, "--job-id", "second")
+}
+
+func TestMailboxRepeatNamesHowToFinishEarlierJob(t *testing.T) {
+	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	for _, tc := range []struct {
+		state    string
+		imported int64
+		tail     bool
+		refused  bool
+		command  string
+	}{
+		{state: "queued", refused: true, command: "watch"},
+		{state: "running", imported: 1, refused: true, command: "watch"},
+		{state: "partial", imported: 1, refused: true, command: "continue"},
+		{state: "partial", imported: 1, tail: true, refused: true},
+		{state: "complete", imported: 1, tail: true, refused: true},
+		{state: "failed", imported: 1, refused: true, command: "resume"},
+		{state: "canceled", imported: 1, refused: true, command: "resume"},
+		{state: "partial"},
+		{state: "failed"},
+		{state: "canceled"},
+	} {
+		t.Run(fmt.Sprintf("%s imported=%d tail=%t", tc.state, tc.imported, tc.tail), func(t *testing.T) {
+			job := store.MailboxJob{MailboxJobRequest: store.MailboxJobRequest{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}}, State: tc.state, Imported: tc.imported, ScannedTail: tc.tail}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.MarshalWrite(w, []store.MailboxJob{job})
+			}))
+			defer server.Close()
+			c := daemonconn.New(server.URL, "test-key")
+			require.NoError(t, checkMailboxRepeat(t.Context(), c, "earlier", hash, "mboxrd", 1), "same job ID")
+			err := checkMailboxRepeat(t.Context(), c, "", hash, "mboxrd", 1)
+			if !tc.refused {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "pass a new --job-id")
+			for _, command := range []string{"watch", "continue", "resume"} {
+				if command == tc.command {
+					require.ErrorContains(t, err, "mailbox "+command+" earlier")
+				} else {
+					require.NotContains(t, err.Error(), "mailbox "+command)
+				}
+			}
+		})
+	}
 }
