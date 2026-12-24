@@ -508,6 +508,10 @@ func checkTextObject(instance pdfium.Pdfium, obj references.FPDF_PAGEOBJECT, tex
 	// PDFium collapses repeated spaces; compare its text after collapsing each
 	// Unicode whitespace sequence and trimming edges. The independent content
 	// decoder above still requires exact UTF-8, including every LF and space.
+	// PDFium reports a line-ending hyphen as U+0002 in the object text.
+	if strings.HasSuffix(text, "-") && strings.HasSuffix(decoded.Text, "\x02") {
+		decoded.Text = strings.TrimSuffix(decoded.Text, "\x02") + "-"
+	}
 	if decoded.Text != "" && strings.Join(strings.Fields(decoded.Text), " ") != strings.Join(strings.Fields(text), " ") {
 		return pdfIntegrity("fresh PDF decoded Unicode text mismatch")
 	}

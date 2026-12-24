@@ -8,7 +8,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"uuid"
 
@@ -212,4 +214,16 @@ func TestNativeRedactionWrappedHyphen(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(retained), "exam-ple")
 	require.NotContains(t, string(retained), "Secret")
+	t.Run("PDF reading order", func(t *testing.T) {
+		if _, err := exec.LookPath("pdftotext"); err != nil {
+			t.Skip("pdftotext unavailable")
+		}
+		pdf, err := fs.ReadFile(archive, "redacted.pdf")
+		require.NoError(t, err)
+		cmd := exec.CommandContext(t.Context(), "pdftotext", "-layout", "-", "-")
+		cmd.Stdin = bytes.NewReader(pdf)
+		text, err := cmd.Output()
+		require.NoError(t, err)
+		require.Contains(t, strings.Join(strings.Fields(string(text)), " "), "An exam- ple of wrapped text.")
+	})
 }

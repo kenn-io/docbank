@@ -968,12 +968,13 @@ func removedText(m TextMap, mode string, keeps, redacts []resolvedDecision, work
 }
 
 // Keep whitespace with a word so it shares that word's placement even after a mask.
+// A hyphen can mark a line break, so place the following letters separately.
 func retainedLineEnd(text string) int64 {
 	inWord, afterWord := false, false
 	for i, r := range text {
 		if unicode.IsSpace(r) {
 			afterWord = inWord
-		} else if afterWord {
+		} else if afterWord || (i > 0 && text[i-1] == '-') {
 			return int64(i)
 		} else {
 			inWord = true
