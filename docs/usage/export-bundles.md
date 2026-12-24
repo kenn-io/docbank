@@ -195,6 +195,10 @@ need to upgrade Docbank to read them.
   JPEG or PNG. RAW exports keep the chosen embedded JPEG's profile; if that
   JPEG has none, an unassociated TIFF profile stops preparation. PNG cICP color
   declarations are not supported, even when image metadata is off.
+- Without an ICC profile, a photo exports when its EXIF color space is missing,
+  sRGB, or Uncalibrated without the Adobe RGB marker (interoperability index
+  `R03`). Photos with that marker or any other EXIF color space stop preparation
+  with `unsupported color profile or animation` unless they embed an ICC profile.
 
 ### Preparation limits and recovery
 
