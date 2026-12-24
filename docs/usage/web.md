@@ -934,6 +934,9 @@ archive and lists names, sizes and dates one page at a time. Select a file to
 preview eligible text, images or PDFs. Choose **Back to archive** to return
 to the list. Browsing leaves the vault unchanged.
 
+A date stored in the ZIP without a time zone appears as written. A date with a
+time zone appears in your browser's time zone.
+
 Once the preview verifies, copy the archive version ID, entry path and entry
 SHA-256 together to cite the file. The hash covers that file alone. You can
 also [verify an entry through the HTTP API](../architecture/http-api.md#content-identity-and-verification-evidence)
