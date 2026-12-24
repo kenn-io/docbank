@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -190,19 +191,7 @@ func equalDaemonASRFields(fields map[string][]string, fromFormat string) bool {
 		return false
 	}
 	for key, values := range want {
-		if !slicesEqual(values, fields[key]) {
-			return false
-		}
-	}
-	return true
-}
-
-func slicesEqual(left, right []string) bool {
-	if len(left) != len(right) {
-		return false
-	}
-	for index := range left {
-		if left[index] != right[index] {
+		if !slices.Equal(values, fields[key]) {
 			return false
 		}
 	}
