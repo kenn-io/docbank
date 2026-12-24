@@ -315,7 +315,9 @@ func restoredContentPaths(ctx context.Context, db *sql.DB, allowPackedRestore bo
 }
 
 func (a *App) RestoredStats(ctx context.Context, db *sql.DB) (jsontext.Value, error) {
-	stats, err := computeStats(ctx, db, a.restoredScope(), false)
+	scope := restoredStatsScope
+	scope.coverage = a.restoreStats.Coverage != nil
+	stats, err := computeStats(ctx, db, scope, false)
 	if err != nil {
 		return nil, err
 	}
@@ -324,12 +326,6 @@ func (a *App) RestoredStats(ctx context.Context, db *sql.DB) (jsontext.Value, er
 	}
 	stats.CR2PreviewsRefreshed = a.restoreStats.CR2PreviewsRefreshed
 	return json.Marshal(stats)
-}
-
-func (a *App) restoredScope() statsScope {
-	scope := restoredStatsScope
-	scope.coverage = a.restoreStats.Coverage != nil
-	return scope
 }
 
 func (a *App) CheckManifest(manifest *backup.Manifest) []string {
