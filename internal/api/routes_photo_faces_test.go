@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -212,76 +214,80 @@ func TestPhotoFaceBrowserPeopleHiddenScope(t *testing.T) {
 
 func TestPeoplePageProjectionAndCursorBinding(t *testing.T) {
 	t.Parallel()
-	ts, s := newTestServer(t, nil)
-	ctx := t.Context()
-	ada, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
-	zoe, err := s.CreatePerson(ctx, "Zoe", "operator")
-	require.NoError(t, err)
-	// The People page lists only people in photos; Zoe's is newer.
-	for _, person := range []store.Person{ada, zoe} {
-		node := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", "synthetic photo of "+person.DisplayName, "image/jpeg")
-		_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
+	synctest.Test(t, func(t *testing.T) {
+		ts, s := newBubbleTestServer(t, nil)
+		ctx := t.Context()
+		ada, err := s.CreatePerson(ctx, "Ada", "operator")
 		require.NoError(t, err)
-	}
-	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	apiPath := "/api/v1/people?limit=1&recent_first=true"
-	response, body := get(t, ts, apiPath, nil)
-	apiFirst := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
-	require.NotEmpty(t, apiFirst.NextCursor)
-	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
-	path := "/api/v1/people?limit=1&photo_summary=true&recent_first=true"
-	response, body = get(t, ts, path, headers)
-	first := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
-	require.Len(t, first.Items, 1)
-	require.Equal(t, zoe.PersonID, first.Items[0].PersonID)
-	require.NotNil(t, first.Items[0].PhotoSummary)
-	require.Equal(t, int64(1), first.Items[0].PhotoSummary.LibraryCount)
-	require.Nil(t, first.Items[0].PhotoSummary.HiddenCount)
-	response, body = get(t, ts, path+"&cursor="+first.NextCursor, headers)
-	second := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
-	require.Len(t, second.Items, 1)
-	require.Equal(t, ada.PersonID, second.Items[0].PersonID)
-	require.Equal(t, int64(1), second.Items[0].PhotoSummary.LibraryCount)
-	for _, changed := range []struct {
-		query  string
-		unlock bool
-	}{
-		{query: "photo_summary=false&recent_first=true"},
-		{query: "photo_summary=true&recent_first=false"},
-		{query: "photo_summary=true&recent_first=true", unlock: true},
-	} {
-		if changed.unlock {
-			unlocked, body := do(t, ts, http.MethodPost, "/api/v1/photos/hidden/unlock", headers, map[string]string{"passcode": "synthetic-passcode"})
-			require.Equal(t, http.StatusOK, unlocked.StatusCode, body)
-			require.Len(t, unlocked.Cookies(), 1)
-			headers["Cookie"] = unlocked.Cookies()[0].String()
-			response, body = get(t, ts, apiPath+"&cursor="+apiFirst.NextCursor, map[string]string{"Cookie": headers["Cookie"]})
+		zoe, err := s.CreatePerson(ctx, "Zoe", "operator")
+		require.NoError(t, err)
+		// The People page lists only people in photos. Advance fake time so
+		// Zoe's mark is newer even when the host clock has coarse resolution.
+		for _, person := range []store.Person{ada, zoe} {
+			node := createStoredFile(t, s, s.RootID(), person.DisplayName+".jpg", "synthetic photo of "+person.DisplayName, "image/jpeg")
+			_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
+			require.NoError(t, err)
+			time.Sleep(time.Second)
+		}
+		require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
+		apiPath := "/api/v1/people?limit=1&recent_first=true"
+		response, body := get(t, ts, apiPath, nil)
+		apiFirst := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
+		require.NotEmpty(t, apiFirst.NextCursor)
+		headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+		path := "/api/v1/people?limit=1&photo_summary=true&recent_first=true"
+		response, body = get(t, ts, path, headers)
+		first := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
+		require.Len(t, first.Items, 1)
+		require.Equal(t, zoe.PersonID, first.Items[0].PersonID)
+		require.NotNil(t, first.Items[0].PhotoSummary)
+		require.Equal(t, int64(1), first.Items[0].PhotoSummary.LibraryCount)
+		require.Nil(t, first.Items[0].PhotoSummary.HiddenCount)
+		response, body = get(t, ts, path+"&cursor="+first.NextCursor, headers)
+		second := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
+		require.Len(t, second.Items, 1)
+		require.Equal(t, ada.PersonID, second.Items[0].PersonID)
+		require.Equal(t, int64(1), second.Items[0].PhotoSummary.LibraryCount)
+		for _, changed := range []struct {
+			query  string
+			unlock bool
+		}{
+			{query: "photo_summary=false&recent_first=true"},
+			{query: "photo_summary=true&recent_first=false"},
+			{query: "photo_summary=true&recent_first=true", unlock: true},
+		} {
+			if changed.unlock {
+				unlocked, body := do(t, ts, http.MethodPost, "/api/v1/photos/hidden/unlock", headers, map[string]string{"passcode": "synthetic-passcode"})
+				require.Equal(t, http.StatusOK, unlocked.StatusCode, body)
+				require.Len(t, unlocked.Cookies(), 1)
+				headers["Cookie"] = unlocked.Cookies()[0].String()
+				response, body = get(t, ts, apiPath+"&cursor="+apiFirst.NextCursor, map[string]string{"Cookie": headers["Cookie"]})
+				require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+				require.Equal(t, "cursor_expired", decodeProblem(t, body).Code)
+			}
+			response, body = get(t, ts, "/api/v1/people?limit=1&"+changed.query+"&cursor="+first.NextCursor, headers)
 			require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 			require.Equal(t, "cursor_expired", decodeProblem(t, body).Code)
 		}
-		response, body = get(t, ts, "/api/v1/people?limit=1&"+changed.query+"&cursor="+first.NextCursor, headers)
+		response, body = get(t, ts, "/api/v1/people", headers)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		require.NotContains(t, body, "photo_summary")
+		var plain api.PersonPage
+		require.NoError(t, json.Unmarshal([]byte(body), &plain))
+		require.NotEmpty(t, plain.Items)
+		require.Equal(t, ada.PersonID, plain.Items[0].PersonID)
+		response, body = get(t, ts, path, headers)
+		unlocked := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
+		require.Len(t, unlocked.Items, 1)
+		require.NotNil(t, unlocked.Items[0].PhotoSummary.HiddenCount)
+		require.Zero(t, *unlocked.Items[0].PhotoSummary.HiddenCount)
+		response, body = get(t, ts, path+"&cursor="+unlocked.NextCursor, headers)
+		require.Equal(t, http.StatusOK, response.StatusCode, body)
+		require.NoError(t, s.LockPhotoHidden(ctx))
+		response, body = get(t, ts, path+"&cursor="+unlocked.NextCursor, headers)
 		require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 		require.Equal(t, "cursor_expired", decodeProblem(t, body).Code)
-	}
-	response, body = get(t, ts, "/api/v1/people", headers)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	require.NotContains(t, body, "photo_summary")
-	var plain api.PersonPage
-	require.NoError(t, json.Unmarshal([]byte(body), &plain))
-	require.NotEmpty(t, plain.Items)
-	require.Equal(t, ada.PersonID, plain.Items[0].PersonID)
-	response, body = get(t, ts, path, headers)
-	unlocked := decodeReply[api.PersonPage](t, http.StatusOK, response, body)
-	require.Len(t, unlocked.Items, 1)
-	require.NotNil(t, unlocked.Items[0].PhotoSummary.HiddenCount)
-	require.Zero(t, *unlocked.Items[0].PhotoSummary.HiddenCount)
-	response, body = get(t, ts, path+"&cursor="+unlocked.NextCursor, headers)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	require.NoError(t, s.LockPhotoHidden(ctx))
-	response, body = get(t, ts, path+"&cursor="+unlocked.NextCursor, headers)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
-	require.Equal(t, "cursor_expired", decodeProblem(t, body).Code)
+	})
 }
 
 // Browser merge conflicts identify the exact face version to review.
