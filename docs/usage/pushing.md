@@ -272,10 +272,10 @@ mode prints one line to standard error and keeps trying:
 cannot push to the daemon, will keep trying: <error>
 ```
 
-It does not repeat the line for later errors in the same outage. Once an upload
-gets through, push prints `daemon is responding again, resuming push`. If the
-daemon comes back and nothing needs uploading, that line waits for the next
-upload. Push contacts the daemon only at startup and when it has a file to
+It does not repeat the line for later errors in the same outage. Push prints
+`daemon is responding again, resuming push` once an upload gets through, or once
+a file needs no upload or the daemon rejects it and no other file is waiting.
+Push contacts the daemon only at startup and when it has a file to
 check, so an outage while your folder is unchanged prints nothing.
 
 To stop a watch, press Ctrl+C. The final count then includes the files push

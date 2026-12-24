@@ -146,6 +146,26 @@ func (p *pusher) connectionStatus(err error) {
 	}
 }
 
+// settle drops a file the daemon has answered for and, with nothing left
+// waiting, ends an outage. The caller holds mu.
+func (p *pusher) settle(ref string) {
+	delete(p.waiting, ref)
+	if len(p.waiting) == 0 {
+		p.connectionStatus(nil)
+	}
+}
+
+// refuse rejects a file that push could not upload. Only an answer from the
+// daemon, unlike a local limit or name clash, can end an outage.
+func (p *pusher) refuse(ctx context.Context, ref string, err error) error {
+	if _, answered := daemonconn.ResponseStatus(err); answered {
+		p.mu.Lock()
+		p.settle(ref)
+		p.mu.Unlock()
+	}
+	return p.reject(ctx, ref, err)
+}
+
 // reject reports a file or subdirectory the scanner could not read. The
 // scanner reports it once and continues with the rest of the folder.
 func (p *pusher) reject(_ context.Context, ref string, err error) error {
@@ -238,7 +258,7 @@ func (p *pusher) process(ctx context.Context, file ingest.FolderFile) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	delete(p.waiting, file.Ref)
-	if outcome == "added" || outcome == "updated" {
+	if outcome != "skipped" || len(p.waiting) == 0 {
 		p.connectionStatus(nil)
 	}
 	if _, reported := p.trashed[file.Ref]; reported {
@@ -284,7 +304,7 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 	}
 	if p.opts.Watch && errors.Is(err, store.ErrPushSourceTrashed) {
 		p.mu.Lock()
-		delete(p.waiting, file.Ref)
+		p.settle(file.Ref)
 		_, reported := p.trashed[file.Ref]
 		p.trashed[file.Ref] = struct{}{}
 		p.mu.Unlock()
@@ -295,7 +315,7 @@ func (p *pusher) fail(ctx context.Context, file ingest.FolderFile, err error) er
 		}
 		return &ingest.RetryAfterError{After: max(p.opts.Folder.SettleTime.Std(), time.Second), Err: err}
 	}
-	return p.reject(ctx, file.Ref, err)
+	return p.refuse(ctx, file.Ref, err)
 }
 
 func stopsRun(err error) bool {

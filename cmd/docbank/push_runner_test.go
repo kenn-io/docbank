@@ -455,7 +455,7 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, context.Canceled, "watch must recover by refreshing the committed cursor")
 		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
-		assert.Equal(t, 0, strings.Count(status.String(), "daemon is responding again, resuming push"))
+		assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
 		assert.Equal(t, []string{"skipped"}, outcomes)
 		assert.Equal(t, pushReport{Skipped: 1}, report)
 		assert.EqualValues(t, 1, f.uploads.Load(), "the committed upload must not be repeated")
@@ -1517,6 +1517,62 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
 		assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
 	})
+}
+
+// A daemon that answers for every file push tried ends the outage, even when
+// nothing needed uploading, so the next outage is reported too.
+func TestPushWatchReportsTheNextOutageAfterRecoveringWithoutAnUpload(t *testing.T) {
+	t.Parallel()
+	for _, answer := range []string{"already pushed", "in trash", "refused"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+				opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+				if answer == "refused" {
+					f.unavailable.Store(http.StatusUnprocessableEntity)
+				} else {
+					_, err := executePush(t.Context(), f.connection, opts)
+					require.NoError(t, err)
+				}
+				if answer == "in trash" {
+					node, err := f.store.NodeByPath(t.Context(), "/archive/a.txt")
+					require.NoError(t, err)
+					_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+					require.NoError(t, err)
+				}
+				connection := f.connect(t) // A new connection has yet to prove the key.
+				f.challengeOutages.Store(1)
+				opts.Watch = true
+				var status bytes.Buffer
+				opts.Status = &status
+				events := make(chan string, 8)
+				opts.Progress = func(ref, outcome string) error { events <- ref + " " + outcome; return nil }
+				opts.Failure = func(ref string, _ error) error { events <- ref + " failed"; return nil }
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				done := make(chan error, 1)
+				go func() { _, err := executePush(ctx, connection, opts); done <- err }()
+				want := "a.txt failed"
+				if answer == "already pushed" {
+					want = "a.txt skipped"
+				}
+				require.Equal(t, want, next(t, events, "the daemon's answer"))
+				require.EqualValues(t, 1, f.challengeFails.Load(), "the startup read met the outage")
+				f.unavailable.Store(http.StatusServiceUnavailable)
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("second"), 0600))
+				require.Equal(t, "b.txt added", next(t, events, "the upload after the second outage"))
+				cancel()
+				require.Error(t, <-done)
+				assert.Equal(t, 2, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+				assert.Equal(t, 2, strings.Count(status.String(), "daemon is responding again, resuming push"))
+			})
+		})
+	}
 }
 
 func TestPushWatchCaptureOnChangeReachesFolderScanner(t *testing.T) {
