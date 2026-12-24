@@ -10,9 +10,10 @@
   import { APIError, sessionEmpty } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
   import type { Node } from "./generated/docbank.js";
-  import { formatBytes } from "./format.js";
+  import { formatBytes, formatDate } from "./format.js";
   import {
     mailboxJSON,
+    unfinishedMailboxUploads,
     uploadMailboxArchive,
     type MailboxChannel,
     type MailboxContainer,
@@ -56,12 +57,14 @@
   let container = $state<MailboxContainer | null>(null),
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
-    prior = $state<MailboxJob[]>([]);
+    prior = $state<MailboxJob[]>([]),
+    unfinished = $state<MailboxContainer[]>([]);
   let controller: AbortController | null = null;
   const lifecycle = new AbortController();
   let refreshing = false;
   onMount(() => {
     void refreshJobs();
+    void refreshUnfinished();
   });
   const active = $derived(
     [job, ...prior].some((item) => item && ["running", "queued"].includes(item.state)),
@@ -111,6 +114,32 @@
       refreshing = false;
     }
   }
+  async function refreshUnfinished(): Promise<void> {
+    try {
+      const items = await unfinishedMailboxUploads(session, lifecycle.signal);
+      if (!lifecycle.signal.aborted) unfinished = items;
+    } catch (cause) {
+      fail(cause);
+    }
+  }
+  function uploadedBytes(item: MailboxContainer): number {
+    return item.chunks.reduce((sum, chunk) => sum + chunk.size, 0);
+  }
+  async function deleteUpload(id: string): Promise<void> {
+    await sessionEmpty(`/api/v1/mailbox/containers/${encodeURIComponent(id)}`, {
+      session,
+      method: "DELETE",
+    });
+  }
+  async function discard(id: string): Promise<void> {
+    error = "";
+    try {
+      await deleteUpload(id);
+    } catch (cause) {
+      fail(cause);
+    }
+    await refreshUnfinished();
+  }
   function choose(event: Event): void {
     file = (event.currentTarget as HTMLInputElement).files?.[0] ?? null;
     container = null;
@@ -125,7 +154,6 @@
     busy = true;
     error = "";
     controller = new AbortController();
-    if (!containerID) containerID = randomUUID();
     try {
       container = await uploadMailboxArchive(
         session,
@@ -138,6 +166,9 @@
           processed = p.processed;
           total = p.total;
         },
+        (id) => {
+          containerID = id;
+        },
       );
       stage = "Previewing messages";
       preview = await mailboxJSON<MailboxPreview>(
@@ -147,8 +178,11 @@
         controller.signal,
       );
       stage = "Source verified";
+      void refreshUnfinished();
     } catch (cause) {
       fail(cause);
+      // A canceled upload is reloaded by cancel(), after its DELETE.
+      if (!(cause instanceof DOMException && cause.name === "AbortError")) void refreshUnfinished();
     } finally {
       busy = false;
       controller = null;
@@ -211,16 +245,17 @@
           lifecycle.signal,
         );
         await refreshJobs();
-      } else if (containerID && !container) {
-        await sessionEmpty(`/api/v1/mailbox/containers/${encodeURIComponent(containerID)}`, {
-          session,
-          method: "DELETE",
-        });
-        containerID = "";
-        stage = "Upload canceled";
+      } else {
+        if (containerID && !container) {
+          await deleteUpload(containerID);
+          containerID = "";
+          stage = "Upload canceled";
+        }
+        await refreshUnfinished();
       }
     } catch (cause) {
       fail(cause);
+      await refreshUnfinished();
     }
   }
 </script>
@@ -287,6 +322,31 @@
         </div>
       {/if}
     </section>
+    {#if unfinished.length && !busy}
+      <section class="tool-section" aria-labelledby="mailbox-unfinished-heading">
+        <h3 id="mailbox-unfinished-heading">Unfinished uploads</h3>
+        <p class="tool-muted">Choose the same file again to finish its upload.</p>
+        <ul class="tool-list">
+          {#each unfinished as item (item.id)}
+            {@const size = `${formatBytes(uploadedBytes(item))} of ${formatBytes(item.size)}`}
+            <li>
+              <span class="tool-row-main">
+                <span class="tool-row-wrap">{item.format.toUpperCase()} · {size} uploaded</span>
+                <small>Started {formatDate(item.created_at)}</small>
+              </span>
+              <div class="tool-row-actions">
+                <Button
+                  size="sm"
+                  ariaLabel={`Discard upload, ${size}, started ${formatDate(item.created_at)}`}
+                  disabled={Boolean(disabledReason)}
+                  onclick={() => void discard(item.id)}>Discard</Button
+                >
+              </div>
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
     {#if preview && container && !job}
       <section class="tool-section" aria-label="Import preview">
         <div class="tool-heading">

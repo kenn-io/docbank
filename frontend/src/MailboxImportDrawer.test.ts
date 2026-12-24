@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
@@ -21,6 +22,14 @@ const job = {
   reason: "Segment limit reached",
   started_at: "2026-09-12T00:00:00Z",
 };
+// The drawer lists unfinished uploads beside its job requests.
+function mockJobs(...replies: unknown[][]) {
+  const jobs = vi.fn(async () => (replies.length > 1 ? replies.shift() : replies[0]));
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path) =>
+    path.endsWith("/containers") ? [] : jobs(),
+  );
+  return jobs;
+}
 const props = {
   session: "session",
   channel: { uploadMailboxChunk: vi.fn() },
@@ -43,14 +52,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 it("keeps an unscanned partial import distinct from complete and offers continuation", async () => {
-  vi.spyOn(api, "sessionJSON").mockResolvedValue([job]);
+  mockJobs([job]);
   render(MailboxImportDrawer, props);
   expect(await screen.findByText("Unscanned messages remain.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Continue import" })).toBeTruthy();
   expect(screen.queryByText("Import complete")).toBeNull();
 });
 it("shows the most recently started import regardless of its identifier", async () => {
-  vi.spyOn(api, "sessionJSON").mockResolvedValue([
+  mockJobs([
     { ...job, id: "a-newest", started_at: "2026-09-13T00:00:00Z" },
     { ...job, id: "z-oldest" },
   ]);
@@ -61,7 +70,7 @@ it.each([{ jobs: [] }, { jobs: [{ ...job, state: "complete" }] }])(
   "does not poll without an active import: $jobs",
   async ({ jobs }) => {
     vi.useFakeTimers();
-    const request = vi.spyOn(api, "sessionJSON").mockResolvedValue(jobs);
+    const request = mockJobs(jobs);
     render(MailboxImportDrawer, props);
     await vi.advanceTimersByTimeAsync(5000);
     expect(request).toHaveBeenCalledTimes(1);
@@ -69,10 +78,10 @@ it.each([{ jobs: [] }, { jobs: [{ ...job, state: "complete" }] }])(
 );
 it("polls the selected job until it finishes and then stops", async () => {
   vi.useFakeTimers();
-  const request = vi
-    .spyOn(api, "sessionJSON")
-    .mockResolvedValueOnce([{ ...job, state: "running" }])
-    .mockResolvedValue([{ ...job, state: "complete", scanned_tail: true }]);
+  const request = mockJobs(
+    [{ ...job, state: "running" }],
+    [{ ...job, state: "complete", scanned_tail: true }],
+  );
   const oncomplete = vi.fn();
   render(MailboxImportDrawer, { ...props, oncomplete });
   await vi.advanceTimersByTimeAsync(1000);
@@ -92,6 +101,7 @@ async function previewMailbox(entryCount: number) {
     state: "sealed",
     chunks: [],
     manifest_sha256: "b".repeat(64),
+    created_at: "2026-09-12T00:00:00Z",
   });
   vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
     if (path.endsWith("/preview"))
@@ -131,4 +141,77 @@ it("keeps a separate import identity when starting again after an error", async 
   expect(requests).toHaveLength(2);
   expect(requests[0].id).not.toBe("source");
   expect(requests[0]).toEqual(requests[1]);
+});
+
+const unfinished: mailbox.MailboxContainer = {
+  id: "earlier",
+  sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  size: 64 * 1024 ** 2 + 3,
+  format: "mbox",
+  state: "uploading",
+  created_at: "2026-09-12T00:00:00Z",
+  manifest_sha256: "",
+  chunks: [],
+};
+function mockUnfinished(upload: mailbox.MailboxContainer) {
+  let uploads = [upload];
+  const declared: string[] = [];
+  vi.spyOn(api, "sessionJSON").mockImplementation(async (path, options) => {
+    if (!path.endsWith("/containers")) return [];
+    if (options.method !== "POST") return uploads;
+    declared.push(JSON.parse(options.body as string).id);
+    return upload;
+  });
+  const remove = vi.spyOn(api, "sessionEmpty").mockImplementation(async () => {
+    uploads = [];
+  });
+  return { declared, remove };
+}
+async function chooseAndUpload(file: File) {
+  await fireEvent.change(screen.getByLabelText("Choose MBOX or Takeout ZIP"), {
+    target: { files: [file] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+}
+it("finishes an interrupted upload of the chosen file under its original ID", async () => {
+  const data = new Uint8Array(64 * 1024 ** 2 + 3);
+  const hash = createHash("sha256").update(data).digest("hex");
+  const saved = data.subarray(0, 64 * 1024 ** 2);
+  const { declared } = mockUnfinished({
+    ...unfinished,
+    sha256: hash,
+    chunks: [
+      { index: 0, sha256: createHash("sha256").update(saved).digest("hex"), size: saved.length },
+    ],
+  });
+  const uploadMailboxChunk = vi.fn(async () => {});
+  render(MailboxImportDrawer, { ...props, channel: { uploadMailboxChunk } });
+  await chooseAndUpload(new File([data], "mail.mbox"));
+  await vi.waitFor(() => expect(uploadMailboxChunk).toHaveBeenCalledTimes(1), { timeout: 20000 });
+  expect(uploadMailboxChunk.mock.calls[0].slice(0, 2)).toEqual(["earlier", 1]);
+  expect(declared).toEqual(["earlier"]);
+}, 30000);
+it("discards an unfinished upload and removes its row", async () => {
+  const { remove } = mockUnfinished(unfinished);
+  render(MailboxImportDrawer, props);
+  await fireEvent.click(await screen.findByRole("button", { name: /^Discard upload/ }));
+  await vi.waitFor(() => expect(screen.queryByText("Unfinished uploads")).toBeNull());
+  expect(remove).toHaveBeenCalledWith("/api/v1/mailbox/containers/earlier", {
+    session: "session",
+    method: "DELETE",
+  });
+});
+it("cancels a resumed upload under its original ID", async () => {
+  const { remove } = mockUnfinished({ ...unfinished, size: 3 });
+  const uploadMailboxChunk = vi.fn(() => new Promise<void>(() => {}));
+  render(MailboxImportDrawer, { ...props, channel: { uploadMailboxChunk } });
+  await chooseAndUpload(new File(["abc"], "mail.mbox"));
+  await vi.waitFor(() => expect(uploadMailboxChunk).toHaveBeenCalled());
+  await fireEvent.click(screen.getByRole("button", { name: "Cancel upload" }));
+  await vi.waitFor(() =>
+    expect(remove).toHaveBeenCalledWith("/api/v1/mailbox/containers/earlier", {
+      session: "session",
+      method: "DELETE",
+    }),
+  );
 });

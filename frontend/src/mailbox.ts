@@ -1,4 +1,5 @@
 import { sessionJSON } from "./api-transport.js";
+import { randomUUID } from "./crypto.js";
 import { hashFile, type TransferProgress } from "./upload.js";
 
 export interface MailboxChunk {
@@ -12,6 +13,7 @@ export interface MailboxContainer {
   size: number;
   format: "mbox" | "zip";
   state: string;
+  created_at: string;
   manifest_sha256: string;
   chunks: MailboxChunk[];
 }
@@ -68,6 +70,12 @@ export function mailboxJSON<T>(
     signal,
   });
 }
+export function unfinishedMailboxUploads(
+  session: string,
+  signal?: AbortSignal,
+): Promise<MailboxContainer[]> {
+  return mailboxJSON<MailboxContainer[]>(session, "/containers", undefined, signal);
+}
 export async function uploadMailboxArchive(
   session: string,
   channel: MailboxChannel,
@@ -75,11 +83,18 @@ export async function uploadMailboxArchive(
   id: string,
   signal: AbortSignal,
   onprogress: (stage: string, progress: TransferProgress) => void,
+  onsource: (id: string) => void = () => {},
 ): Promise<MailboxContainer> {
   if (file.size < 1 || file.size > 256 * 1024 ** 3)
     throw new Error("Select a nonempty archive up to 256 GiB.");
   const hash = await hashFile(file, signal, (p) => onprogress("Verifying source", p));
   const format = file.name.toLowerCase().endsWith(".zip") ? "zip" : "mbox";
+  if (!id) {
+    const unfinished = await unfinishedMailboxUploads(session, signal);
+    id =
+      unfinished.find((u) => u.sha256 === hash && u.size === file.size && u.format === format)
+        ?.id ?? randomUUID();
+  }
   const c = await mailboxJSON<MailboxContainer>(
     session,
     "/containers",
@@ -88,6 +103,7 @@ export async function uploadMailboxArchive(
   );
   if (c.id !== id || c.sha256 !== hash || c.size !== file.size || c.format !== format)
     throw new Error("Container identity did not match the selected file.");
+  onsource(id);
   const chunks: MailboxChunk[] = [];
   const saved = new Map(c.chunks.map((chunk) => [chunk.index, chunk]));
   const chunkBytes = 64 * 1024 ** 2;

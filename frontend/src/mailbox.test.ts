@@ -12,6 +12,7 @@ const container: MailboxContainer = {
   format: "mbox",
   state: "uploading",
   chunks: [chunk],
+  created_at: "2026-09-12T00:00:00Z",
   manifest_sha256: "",
 };
 const sealed = {
@@ -85,4 +86,53 @@ it.each([
     ),
   ).rejects.toThrow(/chunk.*match/i);
   expect(uploadMailboxChunk).not.toHaveBeenCalled();
+});
+
+it.each([{ sha256: "a".repeat(64) }, { size: 4 }, { format: "zip" as const }])(
+  "starts a new upload when the unfinished one differs: %j",
+  async (difference) => {
+    const request = vi
+      .spyOn(api, "sessionJSON")
+      .mockResolvedValueOnce([{ ...container, ...difference }])
+      .mockImplementationOnce(async (_path, options) => ({
+        ...container,
+        id: (JSON.parse(options.body as string) as { id: string }).id,
+      }))
+      .mockRejectedValue(new Error("stop after declaring"));
+    const onsource = vi.fn();
+    await expect(
+      uploadMailboxArchive(
+        "session",
+        { uploadMailboxChunk: vi.fn() },
+        new File(["abc"], "mail.mbox"),
+        "",
+        new AbortController().signal,
+        () => {},
+        onsource,
+      ),
+    ).rejects.toThrow("stop after declaring");
+    const declared = (JSON.parse(request.mock.calls[1][1].body as string) as { id: string }).id;
+    expect(declared).not.toBe("source");
+    expect(onsource).toHaveBeenCalledWith(declared);
+  },
+);
+
+it("keeps a passed-in identity without listing unfinished uploads", async () => {
+  const request = vi
+    .spyOn(api, "sessionJSON")
+    .mockResolvedValueOnce(container)
+    .mockResolvedValueOnce(sealed);
+  await uploadMailboxArchive(
+    "session",
+    { uploadMailboxChunk: vi.fn() },
+    new File(["abc"], "mail.mbox"),
+    "source",
+    new AbortController().signal,
+    () => {},
+  );
+  expect(request.mock.calls.map((call) => call[0])).toEqual([
+    "/api/v1/mailbox/containers",
+    "/api/v1/mailbox/containers/source/seal",
+  ]);
+  expect(request.mock.calls[0][1].method).toBe("POST");
 });

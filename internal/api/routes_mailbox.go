@@ -28,7 +28,7 @@ func mailboxBrowserRequestAllowed(r *http.Request) bool {
 	switch parts[0] {
 	case "containers":
 		if len(parts) == 1 {
-			return r.Method == http.MethodPost
+			return r.Method == http.MethodGet || r.Method == http.MethodPost
 		}
 		if parts[1] == "" {
 			return false
@@ -146,6 +146,14 @@ func registerMailboxRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate) {
 			return
 		}
 		writeJSON(w, 201, c)
+	})
+	mux.HandleFunc("GET /api/v1/mailbox/containers", func(w http.ResponseWriter, r *http.Request) {
+		out, err := d.Store.UnfinishedMailboxContainers(r.Context(), mailboxOwner(d))
+		if err != nil {
+			writeMailboxError(w, err)
+			return
+		}
+		writeJSON(w, 200, out)
 	})
 	mux.HandleFunc("GET /api/v1/mailbox/containers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		c, err := d.Store.MailboxContainer(r.Context(), mailboxOwner(d), r.PathValue("id"))

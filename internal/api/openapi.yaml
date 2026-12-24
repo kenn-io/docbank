@@ -27887,6 +27887,24 @@ paths:
           description: Mailbox request failed
       summary: Register an application-independent EML archive
   /api/v1/mailbox/containers:
+    get:
+      operationId: listUnfinishedMailboxContainers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/MailboxContainer"
+                type: array
+          description: List owned uploads that can still be finished
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Mailbox request failed
+      summary: List owned uploads that can still be finished
     post:
       operationId: beginMailboxContainer
       requestBody:

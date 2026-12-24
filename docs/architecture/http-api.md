@@ -74,6 +74,7 @@ authenticated vault principal, never from a supplied owner field.
 
 | Route | Contract |
 | --- | --- |
+| `GET /containers` | List unfinished uploads that haven't expired, newest first, with their saved chunks. |
 | `POST /containers` | Declare stable `id`, `sha256`, `size`, and `format` (`mbox` or `zip`). JSON is limited to 1 MiB. |
 | `PUT /containers/{id}/chunks/{index}` | Stream one ordered 64 MiB chunk (short final chunk allowed), declaring `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size`. The response repeats the verified identity. |
 | `GET /containers/{id}` · `POST /containers/{id}/seal` · `DELETE /containers/{id}` | Inspect, verify the complete source and seal it, or abort an incomplete upload. Sealed sources cannot be aborted. |

@@ -708,7 +708,14 @@ own computer.
 
 Each message occurrence becomes its own email document. Repeated messages stay
 as separate occurrences, and attachments become child documents. An interrupted
-import resumes after its last saved message. See
+import resumes after its last saved message.
+
+If an upload stops before it finishes, for example because you reload the page,
+choose the same file again. Docbank sends only the missing 64 MiB pieces. The
+drawer lists unfinished uploads for up to 24 hours; choose **Discard** to drop
+one. You can have two at a time.
+
+See
 [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status and
 receipts.
 

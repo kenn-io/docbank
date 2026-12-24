@@ -30,7 +30,14 @@ The import creates missing `--dest` folders; `--preview` does not.
 
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
-the import job uses `--id`. If you want to import the same source into another
+the import job uses `--id`. In the web app, choose the same file again instead.
+
+You can have two unfinished uploads at a time. A third is refused, and the
+message names the two IDs. Finish one by importing its file with that `--id`,
+drop it with `docbank email mailbox discard <upload-id>`, or wait until 24 hours
+after it started.
+
+If you want to import the same source into another
 destination without uploading it again, pass a different `--job-id`.
 
 Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass

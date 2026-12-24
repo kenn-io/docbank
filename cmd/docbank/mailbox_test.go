@@ -127,6 +127,20 @@ func TestMailboxImportRejectsInvalidDestinationBeforeUpload(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
+func TestMailboxDiscardRemovesUnfinishedUpload(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "stuck", SHA256: strings.Repeat("a", 64), Size: 3, Format: "mbox"})
+	require.NoError(t, err)
+
+	out, err := runCLI(t, "email", "mailbox", "discard", "stuck")
+	require.NoError(t, err)
+	require.Empty(t, out)
+	_, err = c.MailboxContainer(t.Context(), "stuck")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
 func TestMailboxDestinationsShareNewParent(t *testing.T) {
 	setupVaultHome(t)
 	c, err := daemonconn.Ensure(t.Context())
