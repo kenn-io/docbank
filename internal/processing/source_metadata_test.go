@@ -2095,6 +2095,7 @@ func TestExtractSourceMetadataPDFMention(t *testing.T) {
 }
 
 func TestPDFZeroOffsetTimestamp(t *testing.T) {
+	t.Parallel()
 	for _, raw := range []string{"D:20261224020756Z00'00'", "D:20261224020756+00'00'"} {
 		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticMetadataPDFWithInfo(2,
 			"<< /CreationDate ("+raw+") >>"))
@@ -2109,6 +2110,7 @@ func TestPDFZeroOffsetTimestamp(t *testing.T) {
 }
 
 func TestExtractID3RecordingDate(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, date, clock, tdrc, want, raw, warning string
 	}{
@@ -2153,6 +2155,7 @@ func TestExtractID3RecordingDate(t *testing.T) {
 }
 
 func TestCalendarDatesOmitted(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name             string
 		count, malformed int
@@ -2188,6 +2191,7 @@ func TestCalendarDatesOmitted(t *testing.T) {
 }
 
 func TestCalendarLegacyFieldLimit(t *testing.T) {
+	t.Parallel()
 	event := "BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nEND:VEVENT\r\n"
 	payload := "BEGIN:VCALENDAR\r\n" + strings.Repeat(event, document.MaxSourceMetadataFields+1) + "END:VCALENDAR\r\n"
 	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
