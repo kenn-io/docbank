@@ -14,7 +14,7 @@ const MIMESniffBytes = 1024
 
 // sniffWindow keeps a PDF marker quoted past byte 512 from typing another file.
 func sniffWindow(extension string, head []byte) []byte {
-	if extension == "" || strings.EqualFold(extension, ".pdf") || !mimetype.Detect(head).Is("application/pdf") {
+	if strings.EqualFold(extension, ".pdf") || !mimetype.Detect(head).Is("application/pdf") {
 		return head
 	}
 	return head[:min(len(head), 512)]

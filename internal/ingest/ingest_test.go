@@ -195,11 +195,6 @@ func TestAddEMLDeclaresMessageRFC822WithoutChangingSource(t *testing.T) {
 	}
 }
 
-func TestDetectMimeLatePDFMarkerWithoutExtension(t *testing.T) {
-	head := []byte(strings.Repeat(" ", 600) + "%PDF-1.7\n")
-	require.Equal(t, "application/pdf", DetectMIME("report", head))
-}
-
 func TestDetectMimeIgnoresLatePDFMarkerInTextNotes(t *testing.T) {
 	head := []byte(strings.Repeat("note ", 120) + "A PDF file starts with %PDF-1.7.\n")
 	for _, name := range []string{"note.md", "note.txt"} {
