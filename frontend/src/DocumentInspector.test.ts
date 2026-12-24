@@ -70,20 +70,15 @@ it("opens folder protection from its actions and copies the command", async () =
   expect(menu.querySelectorAll('[role="menuitem"]')[1]?.textContent).toContain("Move to trash");
   await fireEvent.click(screen.getByRole("menuitem", { name: "Protect permanently…" }));
   const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
-  const text = (element: Element) => element.textContent?.replace(/\s+/g, " ").trim();
-  expect(text(dialog)).toContain(
-    "Once protection is on, documents outside protected folders can't be added, changed, moved, or removed. Anywhere in the vault, even in protected folders, you can't:",
+  const text = dialog.textContent?.replace(/\s+/g, " ");
+  expect(text).toContain(
+    "Enabling protection can't be undone, and metadata from the whole vault is kept permanently. Documents outside protected folders can't be added, changed, moved, or removed.",
   );
-  expect([...dialog.querySelectorAll("li")].map(text)).toEqual([
-    "Documents: set replacement links or effective dates, empty trash, or prune versions",
-    "Albums: create or change them",
-    "Hidden photos and passcode: hide or unhide photos, or set, change, remove, or reset the passcode. If you forget it, Hidden can never be opened again.",
-    "People: add or change people and face names",
-    "Photo files: add new pictures or files to Photos, exclude photos or add them back, attach or detach a photo's files, choose which one it shows, or make writable copies",
-    "Saved searches and Smart sets: save, change, delete, or freeze them, or run or export them through the API or agents",
-  ]);
-  expect(text(dialog)).toContain(
-    "Still works: tags and ratings inside protected folders, and opening existing saved searches in the web app.",
+  expect(text).toContain(
+    "Everywhere, including protected folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.",
+  );
+  expect(screen.getByRole("link", { name: "Full list" }).getAttribute("href")).toBe(
+    "https://docbank.ai/docs/usage/audited-history/",
   );
   await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");

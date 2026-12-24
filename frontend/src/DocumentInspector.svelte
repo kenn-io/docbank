@@ -438,36 +438,15 @@
     <p>Permanent protection must be enabled from the command line. Preview this folder:</p>
     <CopyCommand label="protection command" command={protectCommand} />
     <p>
-      The preview includes retained versions and vault-wide metadata. Enabling protection can't be
-      undone.
+      Enabling protection can't be undone, and metadata from the whole vault is kept permanently.
+      Documents outside protected folders can't be added, changed, moved, or removed.
     </p>
     <p>
-      Once protection is on, documents outside protected folders can't be added, changed, moved, or
-      removed.
-    </p>
-    <p>Anywhere in the vault, even in protected folders, you can't:</p>
-    <ul class="protect-limits">
-      <li>
-        <strong>Documents:</strong> set replacement links or effective dates, empty trash, or prune versions
-      </li>
-      <li><strong>Albums:</strong> create or change them</li>
-      <li>
-        <strong>Hidden photos and passcode:</strong> hide or unhide photos, or set, change, remove, or
-        reset the passcode. If you forget it, Hidden can never be opened again.
-      </li>
-      <li><strong>People:</strong> add or change people and face names</li>
-      <li>
-        <strong>Photo files:</strong> add new pictures or files to Photos, exclude photos or add them
-        back, attach or detach a photo's files, choose which one it shows, or make writable copies
-      </li>
-      <li>
-        <strong>Saved searches and Smart sets:</strong> save, change, delete, or freeze them, or run or
-        export them through the API or agents
-      </li>
-    </ul>
-    <p>
-      Still works: tags and ratings inside protected folders, and opening existing saved searches in
-      the web app.
+      Everywhere, including protected folders, you can't import, hide, or unhide photos, add or
+      change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.
+      <a href="https://docbank.ai/docs/usage/audited-history/" target="_blank" rel="noreferrer"
+        >Full list</a
+      >
     </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>
@@ -558,14 +537,6 @@
     font-weight: 500;
   }
   p {
-    font-size: var(--font-size-sm);
-    line-height: 1.5;
-  }
-  .protect-limits {
-    display: grid;
-    gap: var(--space-4);
-    margin: 0;
-    padding-left: var(--space-8);
     font-size: var(--font-size-sm);
     line-height: 1.5;
   }

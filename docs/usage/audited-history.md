@@ -50,7 +50,8 @@ reachable permanently, so garbage collection cannot remove that content.
     After you enable the first scope, these actions fail anywhere in the vault,
     including for photos inside audited folders, and this cannot be undone:
 
-    - **Documents:** set replacement links or effective dates.
+    - **Documents:** set replacement links or effective dates, empty trash with
+      `trash empty --run`, or prune versions with `versions prune --run`.
     - **Albums:** create, rename, star, duplicate, or delete an album, choose
       its cover, or add and remove photos.
     - **Hidden photos:** hide or unhide a photo, or set, change, or remove the

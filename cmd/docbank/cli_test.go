@@ -467,13 +467,11 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanPreview, err := runCLI(t, "audit", "enable", "/Taxes")
 	require.NoError(t, err, humanPreview)
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
-	assert.Contains(t, humanPreview, "including outside the selected scope")
-	assert.Contains(t, humanPreview, "\n\nAfter this step, documents outside audited folders can't be added, changed, moved, or removed.\n")
-	assert.Contains(t, humanPreview, "Anywhere in the vault, even in audited folders, Photos takes no new pictures, and you can't create or change albums, hide or unhide photos, add or change people or face names, add files to Photos, exclude photos or add excluded ones back, attach or detach photo files, choose which file a photo shows, or make writable copies.")
-	assert.Contains(t, humanPreview, "You also can't set document replacement links or effective dates, or run `trash empty --run` or `versions prune --run`.")
-	assert.Contains(t, humanPreview, "The Hidden passcode can't be set, changed, removed, or reset. Forget it and Hidden can never be opened again.")
-	assert.Contains(t, humanPreview, "Saved searches and Smart sets can't be saved, changed, deleted, or frozen, or be run or exported by API or agents. Existing ones still open in the web app.")
-	assert.Contains(t, humanPreview, "\n\nPreview expires: ")
+	const limits = "\n\nEnabling audit can't be undone, and metadata from the whole vault is kept permanently.\n" +
+		"Documents outside audited folders can't be added, changed, moved, or removed.\n" +
+		"Everywhere, including audited folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.\n" +
+		"Full list: https://docbank.ai/docs/usage/audited-history/\n\nPreview expires: "
+	assert.Contains(t, humanPreview, limits)
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken)
 	require.ErrorContains(t, err, "--acknowledge-permanent-retention")
@@ -495,7 +493,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanSecondPreview, err := runCLI(t, "audit", "enable", "/Contracts")
 	require.NoError(t, err, humanSecondPreview)
 	assert.Contains(t, humanSecondPreview, "this scope adds no second genesis")
-	assert.Contains(t, humanSecondPreview, "Anywhere in the vault, even in audited folders, Photos takes no new pictures")
+	assert.Contains(t, humanSecondPreview, limits)
 	out, err = runCLI(t, "audit", "enable", "--run", "--token", secondPreview.PreviewToken,
 		"--acknowledge-permanent-retention", "--json")
 	require.NoError(t, err, out)
