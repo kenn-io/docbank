@@ -541,7 +541,7 @@ func (s *Store) ingestFileTx(
 			if !sameWatch {
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("creating exact ingest %q under node %d: %w", name, parentID, ErrExists)
 			}
-			finalName, err = nextFreeNameFromTx(ctx, tx, parentID, name, 2)
+			finalName, err = nextFreeNameTx(ctx, tx, parentID, name)
 			if err != nil {
 				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 			}

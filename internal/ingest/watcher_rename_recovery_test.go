@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -367,6 +368,24 @@ func TestWatchRenameOldPathReuseKeepsDistinctIdentity(t *testing.T) {
 	requireSiblingVersions(t, ing, reused.ID, 2)
 	require.Equal(t, id, mustNodeAt(t, ing.Store, "/archive/draft.md").ID)
 	requireSiblingVersions(t, ing, id, 1)
+}
+
+func TestWatchRenameCollisionWithRollbackFailure(t *testing.T) {
+	watcher, root, _, source, _ := watcherFinalPair(t)
+	b := filepath.Join(source, "b.md")
+	require.NoError(t, os.Remove(b))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.NoError(t, os.Rename(filepath.Join(source, "a.md"), b))
+
+	rollback := errors.New("rollback failed")
+	watcher.mutate = func(_ context.Context, fn func() error) error {
+		err := fn()
+		if errors.Is(err, store.ErrExists) {
+			return errors.Join(err, rollback)
+		}
+		return err
+	}
+	require.ErrorIs(t, watcher.scan(t.Context(), root), rollback)
 }
 
 func TestWatchRenameOntoDeletedSource(t *testing.T) {

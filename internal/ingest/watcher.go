@@ -56,17 +56,10 @@ func (ing *Ingester) recordWatchedFile(ctx context.Context, watchName, destinati
 		return result, err
 	}
 
-	parent, err := ing.Store.MkdirAll(ctx, destination)
+	parentPath := path.Join(destination, path.Dir(sourceRef))
+	parent, err := ing.Store.MkdirAll(ctx, parentPath)
 	if err != nil {
-		// A blocked watch root affects every file, so don't classify it as a file conflict.
-		return result, fmt.Errorf("creating watched destination %q: %v", destination, err)
-	}
-	if dir := path.Dir(sourceRef); dir != "." {
-		parentPath := path.Join(destination, dir)
-		parent, err = ing.Store.MkdirAll(ctx, parentPath)
-		if err != nil {
-			return result, fmt.Errorf("creating watched directory %q: %w", parentPath, err)
-		}
+		return result, fmt.Errorf("creating watched destination %q: %w", parentPath, err)
 	}
 	run, err := ing.Store.BeginIngest(ctx, "watch", watchName)
 	if err != nil {
@@ -1423,7 +1416,7 @@ func (w *Watcher) blockWatchPath(inventory *watchInventory, rel, reason string) 
 // Only hold files for missing tags, trashed documents, or taken names. A joined
 // rollback or cleanup failure must still fail the scan.
 func onlyHeldWatchErrors(err error) bool {
-	if err == store.ErrWatchSourceTrashed || err == store.ErrExists || err == store.ErrNotDir { //nolint:errorlint // Inspect each joined cause separately.
+	if err == store.ErrWatchSourceTrashed || err == store.ErrExists { //nolint:errorlint // Inspect each joined cause separately.
 		return true
 	}
 	if _, ok := err.(*store.TagResolutionError); ok { //nolint:errorlint // errors.As would also match a tag failure joined with others.
@@ -1884,8 +1877,8 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 			finishCtx = admission
 		}
 		fileErr := pending[i].err
-		if (errors.Is(fileErr, store.ErrExists) || errors.Is(fileErr, store.ErrNotDir)) && onlyHeldWatchErrors(fileErr) {
-			w.logger.Warn("skipping this watched file because its name or a parent folder's name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
+		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
+			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			f.observation.processed, f.observation.accepted, f.observation.retryAt = true, nil, time.Time{}
 			w.observations[f.source.ref] = f.observation
 			continue

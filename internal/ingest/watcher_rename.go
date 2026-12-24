@@ -230,7 +230,7 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 			retained[candidate.oldRef] = struct{}{}
 			continue
 		}
-		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrExists) {
+		if errors.Is(err, store.ErrNotFound) || (errors.Is(err, store.ErrExists) && onlyHeldWatchErrors(err)) {
 			// Import the new path normally if emptying the trash removed the old
 			// binding, or if the new path already has its own document.
 			continue

@@ -202,13 +202,9 @@ func (s *Store) refreshTrashedNodeWorkTx(ctx context.Context, tx *sql.Tx, nodes 
 // nextFreeNameTx finds the smallest free suffix candidate among live
 // siblings: name, "name (2)", "name (3)", ...
 func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string) (string, error) {
-	return nextFreeNameFromTx(ctx, tx, parentID, name, 1)
-}
-
-func nextFreeNameFromTx(ctx context.Context, tx *sql.Tx, parentID int64, name string, start int) (string, error) {
 	base, ext := splitSuffix(name)
 	// Keep the common original-name and first-suffix cases as point lookups.
-	for n := start; n <= 2; n++ {
+	for n := 1; n <= 2; n++ {
 		candidate := suffixedName(base, ext, n)
 		var one int
 		err := tx.QueryRowContext(ctx,
