@@ -59,9 +59,6 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 		if err != nil {
 			return err
 		}
-		if node.TrashedAt != nil {
-			return fmt.Errorf("watched node %d is trashed", expectedNodeID)
-		}
 		if node.IsDir() {
 			return fmt.Errorf("watched node %d: %w", node.ID, ErrNotFile)
 		}
