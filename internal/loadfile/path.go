@@ -23,6 +23,9 @@ func slashPath(value string) string {
 // Only use the stripped path when the first folder names a declared volume.
 func splitVolumePath(path string) (string, string, bool) {
 	first, rest, found := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	if strings.HasPrefix(path, "/") && strings.Contains(first, ":") {
+		return "", "", false
+	}
 	return first, rest, found && first != "" && first != "." && first != ".."
 }
 
