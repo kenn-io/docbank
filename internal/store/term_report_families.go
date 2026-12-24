@@ -53,58 +53,115 @@ func (g *termRelationGroups) join(a, b string) {
 	}
 }
 
-func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool, records []termPackageRecord) error {
+// readTermReportFamilyVersions follows email and load-file links in both
+// directions from the report members, so chains that alternate between them
+// stay connected outside the selection. Historical or trashed versions cannot
+// connect groups.
+func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) (string, error) {
 	versionIDs := make([]string, len(frame.Members))
 	for i, member := range frame.Members {
 		versionIDs[i] = member.Identity.VersionID
 	}
 	selected, err := json.Marshal(versionIDs)
 	if err != nil {
-		return err
+		return "", err
 	}
-	// Traverse both directions so shared children retain connected parents outside
-	// the selected collection. Historical or trashed versions cannot connect groups.
-	traversal := `
-		SELECT value FROM json_each($1)
-		UNION
-		SELECT r.child_version_id FROM family_versions f
-		JOIN email_document_publications p ON p.parent_version_id=f.version_id
-		JOIN email_document_relations r ON r.operation_id=p.operation_id
-		JOIN content_versions cv ON cv.version_id=r.child_version_id
-		JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
-		WHERE n.kind='file' AND n.trashed_at IS NULL
-		UNION
-		SELECT p.parent_version_id FROM family_versions f
-		JOIN email_document_relations r ON r.child_version_id=f.version_id
-		JOIN email_document_publications p ON p.operation_id=r.operation_id
-		JOIN content_versions cv ON cv.version_id=p.parent_version_id
+	// A row is either a file version or a load-file record. Passing through the
+	// record reaches its files without pairing them with every linked file.
+	const current = `JOIN content_versions cv ON cv.version_id=%s
 		JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 		WHERE n.kind='file' AND n.trashed_at IS NULL`
+	const received = `(SELECT snapshot_id FROM packages WHERE direction='received')`
+	// A record with no current file is visited but connects nothing further.
+	connects := `EXISTS (SELECT 1 FROM collection_snapshot_representations r ` + fmt.Sprintf(current, "r.content_version_id") + `
+		AND r.snapshot_id=f.snapshot_id AND r.occurrence_id=f.occurrence_id)`
+	traversal := `
+		SELECT value,NULL,NULL FROM json_each($1)
+		UNION
+		SELECT r.child_version_id,NULL,NULL FROM family f
+		JOIN email_document_publications p ON p.parent_version_id=f.version_id
+		JOIN email_document_relations r ON r.operation_id=p.operation_id
+		` + fmt.Sprintf(current, "r.child_version_id") + `
+		UNION
+		SELECT p.parent_version_id,NULL,NULL FROM family f
+		JOIN email_document_relations r ON r.child_version_id=f.version_id
+		JOIN email_document_publications p ON p.operation_id=r.operation_id
+		` + fmt.Sprintf(current, "p.parent_version_id") + `
+		UNION
+		SELECT NULL,r.snapshot_id,r.occurrence_id FROM family f
+		CROSS JOIN collection_snapshot_representations r ON r.content_version_id=f.version_id
+		WHERE r.snapshot_id IN ` + received + `
+		UNION
+		SELECT r.content_version_id,NULL,NULL FROM family f
+		CROSS JOIN collection_snapshot_representations r ON r.snapshot_id=f.snapshot_id AND r.occurrence_id=f.occurrence_id
+		` + fmt.Sprintf(current, "r.content_version_id") + `
+		UNION
+		SELECT NULL,l.snapshot_id,l.target_id FROM family f
+		CROSS JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id
+		WHERE ` + connects
 	if postgres {
-		// PostgreSQL allows one recursive reference. Expand each frontier
-		// version with the parent and child index lookups inside that step.
+		// PostgreSQL allows one recursive reference. Expand each frontier row
+		// with index lookups inside that step, and join load-file links beside it.
 		traversal = `
-			SELECT value COLLATE "C" FROM jsonb_array_elements_text(CAST($1 AS jsonb))
+			SELECT value COLLATE "C",CAST(NULL AS TEXT) COLLATE "C",CAST(NULL AS BYTEA)
+			FROM jsonb_array_elements_text(CAST($1 AS jsonb))
 			UNION
-			SELECT relative.version_id FROM family_versions f
+			SELECT relative.* FROM family f
+			LEFT JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id AND ` + connects + `
 			CROSS JOIN LATERAL (
-				SELECT r.child_version_id AS version_id FROM email_document_publications p
+				SELECT r.child_version_id,CAST(NULL AS TEXT),CAST(NULL AS BYTEA) FROM email_document_publications p
 				JOIN email_document_relations r ON r.operation_id=p.operation_id
-				WHERE p.parent_version_id=f.version_id
+				` + fmt.Sprintf(current, "r.child_version_id") + ` AND p.parent_version_id=f.version_id
 				UNION ALL
-				SELECT p.parent_version_id FROM email_document_relations r
+				SELECT p.parent_version_id,CAST(NULL AS TEXT),CAST(NULL AS BYTEA) FROM email_document_relations r
 				JOIN email_document_publications p ON p.operation_id=r.operation_id
-				WHERE r.child_version_id=f.version_id
-			) relative
-			JOIN content_versions cv ON cv.version_id=relative.version_id
-			JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
-			WHERE n.kind='file' AND n.trashed_at IS NULL`
+				` + fmt.Sprintf(current, "p.parent_version_id") + ` AND r.child_version_id=f.version_id
+				UNION ALL
+				SELECT CAST(NULL AS TEXT),r.snapshot_id,r.occurrence_id FROM collection_snapshot_representations r
+				WHERE r.content_version_id=f.version_id AND r.snapshot_id IN ` + received + `
+				UNION ALL
+				SELECT r.content_version_id,CAST(NULL AS TEXT),CAST(NULL AS BYTEA) FROM collection_snapshot_representations r
+				` + fmt.Sprintf(current, "r.content_version_id") + ` AND r.snapshot_id=f.snapshot_id AND r.occurrence_id=f.occurrence_id
+				UNION ALL
+				SELECT CAST(NULL AS TEXT),l.snapshot_id,l.target_id WHERE l.target_id IS NOT NULL
+			) relative`
 	}
-	rows, err := q.QueryContext(ctx, `WITH RECURSIVE family_versions(version_id) AS (`+traversal+`
-	) SELECT p.operation_id,COALESCE(r.occurrence_order,0),r.child_version_id,r.operation_id IS NOT NULL
-		FROM family_versions f JOIN email_document_publications p ON p.parent_version_id=f.version_id
+	rows, err := q.QueryContext(ctx, `WITH RECURSIVE package_links(snapshot_id,source_id,target_id) AS MATERIALIZED (
+		SELECT snapshot_id,occurrence_id,parent_occurrence_id FROM collection_snapshot_members
+		WHERE snapshot_id IN `+received+` AND parent_occurrence_id<>''
+		UNION ALL
+		SELECT snapshot_id,parent_occurrence_id,occurrence_id FROM collection_snapshot_members
+		WHERE snapshot_id IN `+received+` AND parent_occurrence_id<>''
+	), family(version_id,snapshot_id,occurrence_id) AS (`+traversal+`
+	) SELECT version_id FROM family WHERE version_id IS NOT NULL`, string(selected))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	reachable := make([]string, 0, len(versionIDs))
+	for rows.Next() {
+		var versionID string
+		if err := rows.Scan(&versionID); err != nil {
+			return "", err
+		}
+		if _, err := budget.Reserve(ctx, int64(64+len(versionID))); err != nil {
+			return "", err
+		}
+		reachable = append(reachable, versionID)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	encoded, err := json.Marshal(reachable)
+	return string(encoded), err
+}
+
+func readTermReportFamilies(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool, records []termPackageRecord, reachable string) error {
+	rows, err := q.QueryContext(ctx, `SELECT p.operation_id,COALESCE(r.occurrence_order,0),r.child_version_id,r.operation_id IS NOT NULL
+		FROM `+(metadataJSONDialect{postgres}).arrayValues("$1")+`
+		`+orderedSQLiteJoin(postgres)+` email_document_publications p ON p.parent_version_id=value
 		LEFT JOIN email_document_relations r ON r.operation_id=p.operation_id
-		ORDER BY p.operation_id,r.occurrence_order`, string(selected))
+		ORDER BY p.operation_id,r.occurrence_order`, reachable)
 	if err != nil {
 		return err
 	}

@@ -22,16 +22,14 @@ type termPackageRecord struct {
 
 // Prefer the first captured native, then the main file, then the first captured file in node order.
 // A relative outside the report needs only a stable current identity.
-func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) ([]termPackageRecord, error) {
-	ids := make([]string, len(frame.Members))
-	indexes := make(map[string]int, len(ids))
+func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) ([]termPackageRecord, string, error) {
+	indexes := make(map[string]int, len(frame.Members))
 	for i, m := range frame.Members {
-		ids[i] = m.Identity.VersionID
-		indexes[ids[i]] = i
+		indexes[m.Identity.VersionID] = i
 	}
-	selected, err := json.Marshal(ids)
+	reachable, err := readTermReportFamilyVersions(ctx, q, budget, frame, postgres)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	join := orderedSQLiteJoin(postgres)
 	// Visit missing relatives to flag incomplete families, but never use
@@ -66,9 +64,9 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 	LEFT JOIN content_versions cv ON cv.version_id=r.content_version_id
 	LEFT JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 		AND n.trashed_at IS NULL AND n.kind='file'
-	ORDER BY m.snapshot_id,m.ordinal,n.id`, string(selected))
+	ORDER BY m.snapshot_id,m.ordinal,n.id`, reachable)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { _ = rows.Close() }()
 	var records []termPackageRecord
@@ -79,18 +77,18 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 		var id report.Identity
 		var role, authority string
 		if err := rows.Scan(&snapshot, &occurrence, &encoded, &checksum, &id.NodeID, &id.VersionID, &id.SHA256, &role, &authority); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if _, err := budget.Reserve(ctx, 256); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if snapshot != lastSnapshot || occurrence != lastOccurrence {
 			if _, err := budget.Reserve(ctx, int64(len(encoded))); err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			member, err := decodeSnapshotMember(encoded, checksum)
 			if err != nil {
-				return nil, err
+				return nil, "", err
 			}
 			records = append(records, termPackageRecord{snapshot: snapshot, member: member, checksum: checksum})
 			lastSnapshot, lastOccurrence = snapshot, occurrence
@@ -125,7 +123,7 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 	for _, r := range records {
 		r.bindMembers(frame)
 	}
-	return records, rows.Err()
+	return records, reachable, rows.Err()
 }
 
 func (record termPackageRecord) bindMembers(frame *report.Frame) {

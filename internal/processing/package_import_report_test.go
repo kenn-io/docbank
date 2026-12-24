@@ -3,12 +3,14 @@ package processing
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
 	_ "time/tzdata"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -338,4 +340,54 @@ func TestReportReleasesPrivateMetadata(t *testing.T) {
 		return b.Used()
 	}
 	require.InDelta(t, retained(10), retained(8192), 1024)
+}
+
+func TestPackageTermReportLinkedEmailParents(t *testing.T) {
+	t.Parallel()
+	checkPackageReportLinkedEmailParents(t, sqlitePackageImportCatalog)
+}
+
+func TestPackageTermReportLinkedEmailParentsPostgres(t *testing.T) {
+	t.Parallel()
+	checkPackageReportLinkedEmailParents(t, postgresPackageReportCatalog)
+}
+
+func checkPackageReportLinkedEmailParents(t *testing.T, open openPackageImportCatalog) {
+	t.Helper()
+	env := buildPackageImportFixture(t, open, 2, false, false, false, "", nil, loadfile.Family{}, loadfile.Family{ParentDocID: "DOC-A"})
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, "complete", mustPackage(t, env).State)
+	dirs, err := env.Catalog.Children(t.Context(), env.Catalog.RootID())
+	require.NoError(t, err)
+	files, err := env.Catalog.Children(t.Context(), dirs[0].ID)
+	require.NoError(t, err)
+	require.Len(t, files, 2)
+
+	f := emailPipelineFixture{catalog: env.Catalog, blobs: env.Blobs, spool: t.TempDir()}
+	req := packageReportRequest("firstmarker")
+	req.AllDocuments = false
+	req.SelectedDocuments = &report.SelectedDocuments{}
+	for i, n := range files {
+		content := env.Contents[0]
+		if n.BlobHash != packageImportTestHash(content) {
+			content = env.Contents[1]
+		}
+		subject := []string{"firstmarker", "secondmarker"}[i]
+		source := strings.Replace(emailPipelineSource, "Synthetic message", subject, 1)
+		source = strings.Replace(source, "Content-Disposition: attachment", "Content-Transfer-Encoding: base64\r\nContent-Disposition: attachment", 1)
+		source = strings.Replace(source, "attachmentonlymarker", base64.StdEncoding.EncodeToString(content), 1)
+		target := f.add(t, subject+".eml", source, "message/rfc822")
+		view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+		pub := pipelineDocumentRequest(t, f, view, subject)
+		child := document.EmailDocumentIdentity{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
+		pub.Reuse = []document.EmailDocumentReuse{{PartPath: "1.2", Child: child, Revision: n.Revision}}
+		mustPublishEmail(t, f.catalog, f.blobs, pub)
+		req.SelectedDocuments.Documents = append(req.SelectedDocuments.Documents, report.Identity{NodeID: pub.Parent.NodeID, VersionID: pub.Parent.VersionID, SHA256: pub.Parent.SHA256})
+	}
+	result := packageReport(t, env, req)
+	require.Equal(t, int64(1), result.Counts[0].Hits)
+	require.Equal(t, int64(2), result.Counts[0].HitsPlusFamily)
 }
