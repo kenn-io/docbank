@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"go.kenn.io/docbank/internal/blob"
@@ -583,7 +584,12 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 		state, failure = store.StorageOperationFailed, importErr.Error()
 	case len(report.Errors) > 0:
 		state = store.StorageOperationFailed
-		failure = fmt.Sprintf("photo import failures: %d; first %s: %v", len(report.Errors), report.Errors[0].Path, report.Errors[0].Err)
+		var message strings.Builder
+		fmt.Fprintf(&message, "photo import failures: %d", len(report.Errors))
+		for _, fileErr := range report.Errors {
+			fmt.Fprintf(&message, "; %s: %v", fileErr.Path, fileErr.Err)
+		}
+		failure = message.String()
 	}
 	encoded, err := json.Marshal(report.Receipt)
 	if err != nil {

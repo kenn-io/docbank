@@ -179,6 +179,31 @@ func TestPhotoImportUnreadableDirectory(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrPermission)
 }
 
+func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
+	root := t.TempDir()
+	blocked := filepath.Join(root, "lost+found")
+	photo := filepath.Join(root, "broken.jpg")
+	require.NoError(t, os.Mkdir(blocked, 0o000))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("can read directories without permission")
+	}
+	require.NoError(t, os.WriteFile(photo, []byte("jpeg"), 0o000))
+
+	ing := newTestIngester(t)
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+	require.NoError(t, err)
+	runner := PhotoImportRunner{Ingester: ing}
+	require.NoError(t, runner.Run(t.Context(), operation.ID))
+	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
+	require.NoError(t, err)
+	t.Log(finished.Error)
+	assert.Equal(t, store.StorageOperationFailed, finished.State)
+	assert.Contains(t, finished.Error, blocked+": ")
+	assert.Contains(t, finished.Error, photo+": ")
+}
+
 func TestPhotoImportDiscovery(t *testing.T) {
 	root := t.TempDir()
 	keep := filepath.Join(root, "capture.JPG")
