@@ -1963,11 +1963,13 @@ func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
+	t.Parallel()
 	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })
 	t.Run("after resume", func(t *testing.T) { testForgottenDoclingTask(t, true) })
 }
 
 func testForgottenDoclingTask(t *testing.T, resume bool) {
+	t.Helper()
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	provider := &resumableWorkerProvider{workerProvider: newWorkerProvider(t)}
