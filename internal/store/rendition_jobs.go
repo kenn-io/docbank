@@ -607,9 +607,9 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
 			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
-			  AND provider_attempts < $6 AND phase NOT IN ('build_staged','generation_staged')
-			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($2,$3,$4,$5)`,
-			now, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID, RenditionProviderAttemptLimit); err != nil {
+			  AND provider_attempts < $2 AND phase NOT IN ('build_staged','generation_staged')
+			  AND `+metadataJSONDialect{}.text("execution_identity_json", "authorization.provider_id")+` IN ($3,$4,$5,$6)`,
+			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
