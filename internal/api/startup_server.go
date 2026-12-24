@@ -41,7 +41,6 @@ const upgradingPage = `<!doctype html>
       background: #1d4ed8; color: #fafaf8; }
     h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
     p { margin: 0; color: #42454c; }
-    code { white-space: nowrap; }
     @media (hover: none) and (pointer: coarse) {
       body { font-size: 16px; }
       div { font-size: 17px; }
