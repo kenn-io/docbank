@@ -1879,7 +1879,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		fileErr := pending[i].err
 		if errors.Is(fileErr, store.ErrWatchSourceTrashed) && onlyHeldWatchErrors(fileErr) {
 			if f.observation.retryAt.IsZero() {
-				w.logger.Warn("skipping watched file", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
+				w.logger.Warn("skipping this watched file while its document is in trash; restore the document to resume", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)
 			}
 			fileErr = &RetryAfterError{After: max(w.config.SettleTime.Std(), time.Second), Err: fileErr}
 		}

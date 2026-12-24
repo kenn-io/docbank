@@ -655,13 +655,18 @@ files, pruning versions, running GC, or rewriting existing packs. Portable
 provenance, every retained version, and its verified bytes.
 
 The watcher uses the exact destination name and does not add a collision
-suffix. If you trash a watched document, the watcher logs a warning and skips
-that file until you restore the document. Other files keep syncing.
+suffix.
 
-If unrelated content already occupies the destination, the watcher stops
-with an error. Check `docbank jobs` for the
-named `watch:<name>` job and any terminal error, correct the problem, and
-restart the daemon. Successful additions, updates, and unchanged observations
-appear in the daemon log. See
+If you save a watched file while its document is in trash, the watcher skips
+that file and logs a warning with the document's `id:N`. Other files keep
+syncing. To resume, run
+[`docbank document restore <id:N>`](../cli-reference.md#docbank-document-restore).
+The watcher then imports the file's current content as a new version if it
+changed.
+
+If unrelated content already occupies the destination, the watcher stops with
+an error. Check `docbank jobs` for the named `watch:<name>` job and any
+terminal error, correct the problem, and restart the daemon. Successful
+additions, updates, and unchanged observations appear in the daemon log. See
 [Configuration](../configuration.md#watched-inboxes) for the complete field
 contract.
