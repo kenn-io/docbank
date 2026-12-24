@@ -55,6 +55,28 @@ var msgvaultSenderMetadata = newMetadataTable(metadataTable[metadataMsgvaultSend
 	},
 })
 
+var errMsgvaultSentAt = fmt.Errorf("%w: sender.sent_at must be a UTC RFC3339 time ending in Z, "+
+	"without trailing zeros in the fraction", ErrInvalidPerson)
+
+// invalidValue says which format the sender's kind requires.
+func (r metadataMsgvaultSender) invalidValue() error {
+	rule := "sender.kind must be vcard_uid, email, phone, handle, or withdrawn"
+	switch r.Kind {
+	case "vcard_uid":
+		rule = fmt.Sprintf("sender.value must be a contact UID of 1 to %d bytes, without control characters or outer spaces",
+			document.MaxPersonExternalUIDBytes)
+	case "email":
+		rule = "sender.value must be an email address, such as name@example.com"
+	case "phone":
+		rule = "sender.value must be a phone number of up to 15 digits, or + and 7 to 15 digits not starting with 0"
+	case "handle":
+		rule = "sender.value must be service/handle, such as chat/alice"
+	case "withdrawn":
+		rule = "sender.value must be empty when kind is withdrawn"
+	}
+	return fmt.Errorf("%w: %s", ErrInvalidPerson, rule)
+}
+
 func (r *metadataMsgvaultSender) validateForWrite() error {
 	if err := r.normalizeAddress(); err != nil {
 		return err
@@ -69,7 +91,7 @@ func (r *metadataMsgvaultSender) normalizeAddress() error {
 	}
 	identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(r.Kind), r.Value)
 	if err != nil {
-		return ErrInvalidPerson
+		return r.invalidValue()
 	}
 	r.Value = identity.ValueNormalized
 	return nil
@@ -80,11 +102,11 @@ func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	if r.SentAt != "" {
 		sent, err := parseProvenanceTime(r.SentAt)
 		if err != nil || sent.Year() < 1 {
-			return a, ErrInvalidPerson
+			return a, errMsgvaultSentAt
 		}
 		key, err := document.EventInstantUTCKey(sent)
 		if err != nil {
-			return a, ErrInvalidPerson
+			return a, errMsgvaultSentAt
 		}
 		a.AxisKey = strings.TrimSuffix(key, "Z")
 		a.LastAxisKey = a.AxisKey
@@ -93,26 +115,26 @@ func (r metadataMsgvaultSender) actor() (DocumentPeopleActor, error) {
 	case "vcard_uid":
 		key, err := document.ExternalPersonActorKey("msgvault", r.ArchiveID, r.Value)
 		if err != nil || strings.TrimSpace(r.Value) != r.Value {
-			return a, ErrInvalidPerson
+			return a, r.invalidValue()
 		}
 		a.ActorKey = key
 		a.Address = r.Value
 	case "email", "phone", "handle":
 		identity, err := document.NormalizePersonIdentity(document.PersonIdentityKind(r.Kind), r.Value)
 		if err != nil {
-			return a, ErrInvalidPerson
+			return a, r.invalidValue()
 		}
 		a.ActorKey, err = document.ActorKey(identity)
 		if err != nil {
-			return a, ErrInvalidPerson
+			return a, r.invalidValue()
 		}
 		a.Address = r.Value
 	case "withdrawn":
 		if r.Value != "" {
-			return a, ErrInvalidPerson
+			return a, r.invalidValue()
 		}
 	default:
-		return a, ErrInvalidPerson
+		return a, r.invalidValue()
 	}
 	a.EvidenceID = fmt.Sprintf("%x", sha256.Sum256([]byte(r.ArchiveID+":"+a.ActorKey)))
 	a.ClaimCount = 1

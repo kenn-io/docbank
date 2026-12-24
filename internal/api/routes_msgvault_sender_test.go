@@ -291,3 +291,33 @@ func TestMsgvaultSenderResolvesAfterImport(t *testing.T) {
 		})
 	}
 }
+
+func TestMsgvaultSenderRejectionNamesFieldAndFormat(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	file, err := s.CreateFile(t.Context(), s.RootID(), "mirror.txt", testHash("mirror"), 6, "text/plain")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		sender api.MsgvaultSender
+		detail string
+	}{
+		{api.MsgvaultSender{Kind: "email", Value: "sender@example.test", SentAt: "2026-01-02T03:04:05.000Z"},
+			"sender.sent_at must be a UTC RFC3339 time ending in Z, without trailing zeros in the fraction"},
+		{api.MsgvaultSender{Kind: "email", Value: "invalid"}, "sender.value must be an email address"},
+		{api.MsgvaultSender{Kind: "phone", Value: "none"}, "sender.value must be a phone number"},
+		{api.MsgvaultSender{Kind: "handle", Value: "alice"}, "sender.value must be service/handle"},
+		{api.MsgvaultSender{Kind: "vcard_uid", Value: " uid"}, "sender.value must be a contact UID"},
+		{api.MsgvaultSender{Kind: "withdrawn", Value: "sender@example.test"}, "sender.value must be empty"},
+	} {
+		body, err := json.Marshal(api.MsgvaultSenderRequest{NodeID: file.ID, VersionID: file.CurrentVersionID,
+			ArchiveID: strings.Repeat("a", 64), MessageRef: strings.Repeat("b", 64), Sender: &tc.sender})
+		require.NoError(t, err)
+		response, payload := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/people/msgvault-sender",
+			map[string]string{"X-Api-Key": testAPIKey}, string(body))
+		require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, payload)
+		var problem api.Error
+		require.NoError(t, json.Unmarshal([]byte(payload), &problem))
+		require.Equal(t, "invalid_person", problem.Code)
+		require.Contains(t, problem.Detail, tc.detail)
+	}
+}
