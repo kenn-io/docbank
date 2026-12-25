@@ -223,6 +223,11 @@
     justify-self: stretch;
   }
 
+  /* Set the skipped files apart from the restart action below them. */
+  .meaning > :global(div[role="status"]:not(:last-child)) {
+    margin-bottom: var(--space-4);
+  }
+
   /* The section title names the setting, so the row leads with its state. */
   .row :global(.kit-search-by-meaning) {
     grid-template-columns: max-content max-content;
