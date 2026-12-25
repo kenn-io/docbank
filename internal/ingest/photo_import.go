@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"golang.org/x/text/unicode/norm"
 )
 
 type PhotoImportCandidate struct {
@@ -58,8 +59,9 @@ type PhotoImportReport struct {
 	Errors    []FileError
 }
 
-// GroupPhotoCandidates returns deterministic same-folder, same-stem groups.
-// A video always keeps its own group.
+// GroupPhotoCandidates returns deterministic same-folder, same-stem groups,
+// split where pictures have different Takeout dates. A video always keeps its
+// own group.
 func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup {
 	grouped := make(map[string]*PhotoImportGroup)
 	for _, candidate := range candidates {
@@ -80,7 +82,56 @@ func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup 
 	for _, key := range keys {
 		group := *grouped[key]
 		sort.Slice(group.Members, func(i, j int) bool { return group.Members[i].Path < group.Members[j].Path })
-		groups = append(groups, group)
+		groups = append(groups, splitByCaptureTime(group.Members)...)
+	}
+	return groups
+}
+
+// splitByCaptureTime gives same-name pictures with different Takeout dates
+// their own groups. An XMP named for a dated picture goes with it. Every other
+// undated file goes with the first dated RAW, else JPEG, else picture.
+func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
+	byDate := make(map[string]int)
+	byName := make(map[string]int)
+	fallback, best := 0, 0
+	for _, member := range members {
+		if member.CaptureTime == "" {
+			continue
+		}
+		index, ok := byDate[member.CaptureTime]
+		if !ok {
+			index = len(byDate)
+			byDate[member.CaptureTime] = index
+		}
+		byName[strings.ToLower(norm.NFC.String(filepath.Base(member.Path)))] = index
+		source := store.ClassifyPhotoSource(member.Path)
+		rank := 1
+		if source.Kind == store.PhotoSourceRAW {
+			rank = 3
+		} else if source.MediaType == "image/jpeg" {
+			rank = 2
+		}
+		if rank > best {
+			fallback, best = index, rank
+		}
+	}
+	if len(byDate) < 2 {
+		return []PhotoImportGroup{{Members: members}}
+	}
+	groups := make([]PhotoImportGroup, len(byDate))
+	for _, member := range members {
+		index, ok := byDate[member.CaptureTime]
+		if !ok {
+			index = fallback
+			if member.Kind == store.PhotoSourceSidecar {
+				name := filepath.Base(member.Path)
+				named := strings.TrimSuffix(name, filepath.Ext(name))
+				if i, found := byName[strings.ToLower(norm.NFC.String(named))]; found {
+					index = i
+				}
+			}
+		}
+		groups[index].Members = append(groups[index].Members, member)
 	}
 	return groups
 }
@@ -630,8 +681,9 @@ type PhotoGroupCommit struct {
 	CaptureTimes []string
 }
 
-// CommitPhotoGroup grants authority to verified browser members in one
-// group transaction and discards whatever the commit leaves unused.
+// CommitPhotoGroup grants authority to verified browser members and discards
+// whatever the commit leaves unused. Each Takeout date gets its own group
+// transaction, and the result covers them all.
 func (ing *Ingester) CommitPhotoGroup(
 	ctx context.Context, commit PhotoGroupCommit, prepared []*PreparedUpload,
 ) (result store.PhotoImportResult, retErr error) {
@@ -641,6 +693,8 @@ func (ing *Ingester) CommitPhotoGroup(
 		}
 	}()
 	members := make([]store.PhotoImportMember, len(prepared))
+	candidates := make([]PhotoImportCandidate, len(prepared))
+	byPath := make(map[string]store.PhotoImportMember, len(prepared))
 	for i, upload := range prepared {
 		members[i] = store.PhotoImportMember{
 			Name:          upload.name,
@@ -653,8 +707,31 @@ func (ing *Ingester) CommitPhotoGroup(
 		if i < len(commit.CaptureTimes) {
 			members[i].CaptureTime = commit.CaptureTimes[i]
 		}
+		candidates[i] = PhotoImportCandidate{
+			Path: commit.Paths[i], Kind: store.ClassifyPhotoSource(commit.Paths[i]).Kind,
+			CaptureTime: members[i].CaptureTime,
+		}
+		byPath[commit.Paths[i]] = members[i]
 	}
-	return ing.Store.IngestPhotoGroup(ctx, commit.Run, store.PhotoImportGroup{
-		DestinationPlan: commit.Destination, Members: members, CreateOnly: true,
-	})
+	// The browser planned this group before it had the dates.
+	for _, group := range splitByCaptureTime(candidates) {
+		split := make([]store.PhotoImportMember, len(group.Members))
+		for i, candidate := range group.Members {
+			split[i] = byPath[candidate.Path]
+		}
+		saved, err := ing.Store.IngestPhotoGroup(ctx, commit.Run, store.PhotoImportGroup{
+			DestinationPlan: commit.Destination, Members: split, CreateOnly: true,
+		})
+		if err != nil {
+			return result, err
+		}
+		if result.Asset.ID == "" {
+			result.Asset = saved.Asset
+		}
+		result.Nodes = append(result.Nodes, saved.Nodes...)
+		result.Added = result.Added || saved.Added
+		result.Ambiguity = cmp.Or(result.Ambiguity, saved.Ambiguity)
+	}
+	result.Skipped = !result.Added
+	return result, nil
 }

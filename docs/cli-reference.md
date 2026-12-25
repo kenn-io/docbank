@@ -490,7 +490,8 @@ file nodes.
 
 `photos import` queues a background import of a folder on the daemon host and
 prints the operation ID. It creates one photo per same-folder, same-name group
-discovered in the scan. Run `docbank jobs show <operation-id> --json` to read
+discovered in the scan, or one per date when the group's Google Takeout dates
+differ. Run `docbank jobs show <operation-id> --json` to read
 its progress and receipt, including every group the run left unpaired and the
 number of unsupported files it skipped, or run
 `docbank jobs cancel <operation-id>` to stop it. Current duplicate owners

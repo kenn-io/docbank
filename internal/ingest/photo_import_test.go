@@ -83,6 +83,82 @@ func TestPhotoImportGrouping(t *testing.T) {
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 2)
 	})
+	const march, november = "2023-03-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string // name to Takeout date
+		want  [][]string
+	}{
+		{"one date or none stays together",
+			map[string]string{"a.ARW": march, "a.JPG": march, "a.PNG": ""},
+			[][]string{{"a.ARW", "a.JPG", "a.PNG"}}},
+		{"an unqualified XMP stays with the RAW",
+			map[string]string{"a.ARW": november, "a.JPG": november, "a.GIF": march, "a.xmp": ""},
+			[][]string{{"a.ARW", "a.JPG", "a.xmp"}, {"a.GIF"}}},
+		{"a qualified XMP goes with its picture",
+			map[string]string{"a.JPG": march, "a.PNG": november, "a.PNG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.PNG", "a.PNG.xmp"}}},
+		{"RAWs with different dates split",
+			map[string]string{"a.ARW": march, "a.DNG": november},
+			[][]string{{"a.ARW"}, {"a.DNG"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var candidates []PhotoImportCandidate
+			for name, date := range tc.files {
+				candidates = append(candidates, PhotoImportCandidate{
+					Path: name, Kind: store.ClassifyPhotoSource(name).Kind, CaptureTime: date,
+				})
+			}
+			var got [][]string
+			for _, group := range GroupPhotoCandidates(candidates) {
+				var names []string
+				for _, member := range group.Members {
+					names = append(names, member.Path)
+				}
+				got = append(got, names)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPhotoImportTakeoutDatesSplitSameName(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"IMG_1234.JPG": "march", "IMG_1234.PNG": "november",
+		"IMG_1234.JPG.json": `{"photoTakenTime":{"timestamp":"1677751200"}}`,
+		"IMG_1234.PNG.json": `{"photoTakenTime":{"timestamp":"1700505000"}}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
+	}
+	ing := newTestIngester(t)
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), first.Receipt.Added)
+	assert.Zero(t, first.Receipt.Ambiguous)
+	march, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.JPG").ID)
+	require.NoError(t, err)
+	november, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.PNG").ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, march.ID, november.ID)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	dates := map[string]string{}
+	for _, item := range page.Items {
+		require.NotNil(t, item.Fields.CaptureTime)
+		dates[item.AssetID] = *item.Fields.CaptureTime
+	}
+	require.Len(t, dates, 2)
+	assert.Contains(t, dates[march.ID], "2023-03-02")
+	assert.Contains(t, dates[november.ID], "2023-11-20")
+
+	repeated, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), repeated.Receipt.Skipped)
+	assert.Zero(t, repeated.Receipt.Added)
 }
 
 func TestPhotoImportAmbiguity(t *testing.T) {
