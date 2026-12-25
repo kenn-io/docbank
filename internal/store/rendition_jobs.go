@@ -83,29 +83,67 @@ func (s *Store) doclingRecordingSQL() string {
 		d.text("execution_identity_json", "authorization.media_family") + ` IN ('audio','video')`
 }
 
+// RenditionServers holds the rendition descriptors configured profiles use.
+// Their recordings take turns at Docling. A task saved under any other
+// descriptor may never be collected, so it holds nothing.
+type RenditionServers map[string]bool
+
 func (s *Store) descriptorFingerprintSQL() string {
 	return metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.descriptor_fingerprint")
 }
 
+type doclingTranscription struct {
+	descriptor string
+	overdue    bool
+}
+
+// doclingBusy lists the recordings Docling still has at now.
+func (s *Store) doclingBusy(ctx context.Context, q metadataQuerier, now string) (_ []doclingTranscription, retErr error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+s.descriptorFingerprintSQL()+`,
+		CASE WHEN state='retry_wait' AND failure_code='ambiguous' THEN 1 ELSE 0 END
+		FROM rendition_jobs WHERE `+s.doclingBusySQL("$1"), now)
+	if err != nil {
+		return nil, fmt.Errorf("listing transcriptions in progress: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	var busy []doclingTranscription
+	for rows.Next() {
+		var transcription doclingTranscription
+		if err := rows.Scan(&transcription.descriptor, &transcription.overdue); err != nil {
+			return nil, fmt.Errorf("reading a transcription in progress: %w", err)
+		}
+		busy = append(busy, transcription)
+	}
+	return busy, rows.Err()
+}
+
 // requireDoclingFreeTx refuses to upload a recording while Docling still has
-// another from the same descriptor. A task saved under a removed or changed
-// profile may never be collected, so it holds nothing.
-func (s *Store) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID, now string) error {
-	var busy, overdue int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),
-		COALESCE(SUM(CASE WHEN state='retry_wait' AND failure_code='ambiguous' THEN 1 ELSE 0 END),0)
-		FROM rendition_jobs WHERE `+s.doclingBusySQL("$1")+` AND `+s.descriptorFingerprintSQL()+`=
-		(SELECT `+s.descriptorFingerprintSQL()+` FROM rendition_jobs WHERE job_id=$2 AND `+s.doclingRecordingSQL()+`)`,
-		now, jobID).Scan(&busy, &overdue); err != nil {
-		return fmt.Errorf("checking for a transcription in progress: %w", err)
+// another.
+func (s *Store) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID, now string, servers RenditionServers) error {
+	var recording int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM rendition_jobs WHERE job_id=$1 AND `+s.doclingRecordingSQL(),
+		jobID).Scan(&recording)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
 	}
-	if overdue > 0 {
-		return ErrRenditionJobTranscriptionOverdue
+	if err != nil {
+		return fmt.Errorf("reading the recording to transcribe: %w", err)
 	}
-	if busy > 0 {
-		return ErrRenditionJobLeaseHeld
+	busy, err := s.doclingBusy(ctx, tx, now)
+	if err != nil {
+		return err
 	}
-	return nil
+	var held error
+	for _, other := range busy {
+		switch {
+		case !servers[other.descriptor]:
+		case other.overdue:
+			return ErrRenditionJobTranscriptionOverdue
+		default:
+			held = ErrRenditionJobLeaseHeld
+		}
+	}
+	return held
 }
 
 // doclingBusySQL matches a recording Docling still has: one with a saved task,
@@ -666,7 +704,7 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 // phase without a durable provider handle is quarantined unless its immutable
 // binding qualifies for replay-safe preparation.
 func (s *Store) ClaimRenditionJob(
-	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, error) {
 	if err := validateCatalogSHA256(jobID, "rendition job ID"); err != nil {
 		return RenditionJobClaim{}, err
@@ -748,7 +786,7 @@ func (s *Store) ClaimRenditionJob(
 		}
 		// Only an upload waits; a saved task is always collected.
 		if phase == RenditionPhaseQueued {
-			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(timestampLayout)); err != nil {
+			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(timestampLayout), servers); err != nil {
 				return err
 			}
 		}
@@ -789,19 +827,24 @@ func (s *Store) ClaimRenditionJob(
 // ClaimRenditionJob; an ambiguous expired candidate is quarantined and the
 // scan continues without preventing unrelated work from progressing.
 func (s *Store) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, bool, error) {
+	now := at.UTC().Format(timestampLayout)
+	busy, err := s.doclingBusy(ctx, s.db, now)
+	if err != nil {
+		return RenditionJobClaim{}, false, err
+	}
 	// Waiting recordings are left out here so they can't fill the limit and hide
 	// other jobs, including the transcription they wait for.
+	waiting := ""
+	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] }) {
+		waiting = ` AND NOT (phase='queued' AND ` + s.doclingRecordingSQL() + `)`
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT job_id FROM rendition_jobs
 		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
-		   OR (state='running' AND lease_expires_at<=$2))
-		  AND NOT (phase='queued' AND `+s.doclingRecordingSQL()+`
-		   AND `+s.descriptorFingerprintSQL()+` IN (SELECT `+s.descriptorFingerprintSQL()+`
-		   FROM rendition_jobs WHERE `+s.doclingBusySQL("$2")+`))
-		ORDER BY available_at,job_id LIMIT $3`,
-		at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout), cmp.Or(s.renditionClaimScanLimit, 64))
+		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
+		ORDER BY available_at,job_id LIMIT $3`, now, now, cmp.Or(s.renditionClaimScanLimit, 64))
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
@@ -820,7 +863,7 @@ func (s *Store) ClaimNextRenditionJob(
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
 	for _, id := range ids {
-		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease)
+		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease, servers)
 		if err == nil {
 			return claim, true, nil
 		}

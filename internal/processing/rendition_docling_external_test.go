@@ -99,8 +99,13 @@ func doclingClient(t *testing.T, server *doclingServer, profile docling.Profile)
 // doclingASRClient is the real direct transcription client talking to server.
 func doclingASRClient(t *testing.T, server *doclingServer) *docling.ASRClient {
 	t.Helper()
+	return doclingASRClientAt(t, server, 100_000)
+}
+
+// Each transcript limit is its own descriptor, as each profile's is.
+func doclingASRClientAt(t *testing.T, server *doclingServer, maxChars int) *docling.ASRClient {
+	t.Helper()
 	server.asr = true
-	const maxChars = 100_000
 	fingerprint, err := docling.ASRPolicyFingerprint(maxChars)
 	require.NoError(t, err)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
@@ -238,12 +243,23 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 
 func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 	t.Parallel()
-	for name, overdue := range map[string]bool{"waits for a short one": false, "stops at an overdue one": true} {
+	for name, test := range map[string]struct{ overdue, otherProfile bool }{
+		"waits for a short one":       {},
+		"waits for another profile's": {otherProfile: true},
+		"stops at an overdue one":     {overdue: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				server := &doclingServer{}
-				setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
+				var other []document.RenditionProvider
+				uploads := 2
+				if test.otherProfile {
+					// Its transcript doesn't serve setup's profile, which sends the file again.
+					other = append(other, doclingASRClientAt(t, server, 50_000))
+					uploads = 3
+				}
+				setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server), other...)
 				plan, err := setup.Plan(t.Context(), "local")
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(t.Context())
@@ -257,7 +273,7 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 				synctest.Wait()
 				require.Equal(t, 1, server.uploads)
 
-				if overdue {
+				if test.overdue {
 					time.Sleep(15 * time.Minute)
 					apply()
 					require.ErrorContains(t, <-applied, "a file is still converting")
@@ -274,10 +290,40 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 				server.finished = true
 				require.NoError(t, <-transcribed)
 				require.NoError(t, <-applied)
-				assert.Equal(t, 2, server.uploads)
+				assert.Equal(t, uploads, server.uploads)
 			})
 		})
 	}
+}
+
+// A task saved by a profile that's gone is never collected, so it holds nothing.
+func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		removed, kept := &doclingServer{}, &doclingServer{finished: true}
+		transcribe, removeFirst := processing.TwoProfileRecordings(t, [2]document.RenditionProvider{
+			doclingASRClientAt(t, removed, 100_000),
+			doclingASRClientAt(t, kept, 50_000),
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		first, second := make(chan error, 1), make(chan error, 1)
+		go func() { first <- transcribe[0](ctx) }()
+		synctest.Wait()
+		require.Equal(t, 1, removed.uploads)
+		time.Sleep(time.Minute)
+		cancel()
+		require.ErrorIs(t, <-first, context.Canceled)
+		removeFirst()
+
+		ctx, cancel = context.WithCancel(t.Context())
+		go func() { second <- transcribe[1](ctx) }()
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+
+		require.Equal(t, 1, kept.uploads)
+		require.NoError(t, <-second)
+		cancel()
+	})
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {

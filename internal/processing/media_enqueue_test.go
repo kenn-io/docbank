@@ -799,7 +799,7 @@ func TestWatchImportAdmission(t *testing.T) {
 				require.Equal(t, "expired", got)
 			}
 			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, state == "active", queued)
 			if queued {
@@ -839,7 +839,7 @@ func TestWatchImportMediaAdmission(t *testing.T) {
 				mustServiceRevoke(t, f.service)
 			}
 			require.NoError(t, f.service.AdmitImportedRendition(t.Context(), node, "speech"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "media-state-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "media-state-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, tc.consent == "active", queued)
 			if !queued {
@@ -949,7 +949,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 			mov := importFile("phone.mov", "video/quicktime", mediatest.H264AACMOV())
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v3"))
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v4"))
-			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			_, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.False(t, queued, "the v3 grant cannot authorize MOV under either contract")
 
@@ -965,7 +965,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 				require.Empty(t, plan.RenditionIneligibleReason)
 			}
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), wrong, "v4"))
-			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err := f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.Equal(t, !disclose, queued, "the v4 grant covers the profile, so only the suffix check refuses")
 			if queued {
@@ -975,7 +975,7 @@ func TestWatchQuickTimeImportAdmission(t *testing.T) {
 			}
 
 			require.NoError(t, service.AdmitImportedRendition(t.Context(), mov, "v4"))
-			claim, queued, err = f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute)
+			claim, queued, err = f.catalog.ClaimNextRenditionJob(t.Context(), "synthetic-worker", time.Now(), time.Minute, nil)
 			require.NoError(t, err)
 			require.True(t, queued)
 			work, err := f.catalog.RenditionJobWorkByClaim(t.Context(), claim, time.Now())
