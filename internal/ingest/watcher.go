@@ -131,6 +131,8 @@ type watchObservation struct {
 	digest              string
 	accepted            *watchAcceptedSource
 	settlingInterrupted bool
+	// tagHold is why the last import attempt held this file for its tags.
+	tagHold error
 }
 
 type watchRoot struct {
@@ -319,6 +321,8 @@ type Watcher struct {
 	notificationErr  error
 	// scanFailure is the fatal scan cause held while admissions remain pending.
 	scanFailure error
+	// tagHoldWarned records that the current tag hold has been logged.
+	tagHoldWarned bool
 	// worked records that a scan changed the vault since the worker last
 	// parked between scans.
 	worked bool
@@ -359,6 +363,23 @@ func scanSummary(scanErr error) string {
 		return safe.Summary
 	}
 	return ""
+}
+
+// tagHold returns why new files are held for an unavailable tag, warning once
+// when the hold starts.
+func (w *Watcher) tagHold() error {
+	for _, observation := range w.observations {
+		if observation.tagHold == nil {
+			continue
+		}
+		if !w.tagHoldWarned {
+			w.logger.Warn("watch is holding new files for an unavailable tag", "watch", w.config.Name, "error", observation.tagHold)
+			w.tagHoldWarned = true
+		}
+		return observation.tagHold
+	}
+	w.tagHoldWarned = false
+	return nil
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -499,7 +520,9 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	degraded := false
 	blocked := false
 	var notificationFailure, inventoryFailure error
-	report := func() { w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure)) }
+	report := func() {
+		w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure, w.tagHold()))
+	}
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {
 		if !degraded {
@@ -1797,6 +1820,7 @@ func (w *Watcher) settleObservation(ctx context.Context, source watchSource, sta
 	if fingerprintChanged || observation.settlingInterrupted {
 		observation = watchObservation{
 			fingerprint: fingerprint, stableSince: observedAt, digest: observation.digest, accepted: observation.accepted,
+			tagHold: observation.tagHold,
 		}
 		w.observations[rel] = observation
 	}
@@ -1810,6 +1834,7 @@ func (w *Watcher) settleObservation(ctx context.Context, source watchSource, sta
 		if err == nil && digest != observation.digest {
 			observation = watchObservation{
 				fingerprint: fingerprint, stableSince: observedAt, digest: digest, accepted: observation.accepted,
+				tagHold: observation.tagHold,
 			}
 			w.observations[rel] = observation
 		}
@@ -1905,6 +1930,12 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		inventory.blockDeniedFile(f.source.ref, fileErr)
 		if fileErr == nil {
 			finishCtx = admission
+		}
+		f.observation.tagHold = nil
+		if tagErr, ok := errors.AsType[*store.TagResolutionError](fileErr); ok && onlyHeldWatchErrors(fileErr) {
+			// The name is already public in the watch's tag_error, so browsers may see it.
+			f.observation.tagHold = jobs.WithSummary(tagErr, tagErr.Error())
+			w.observations[f.source.ref] = f.observation
 		}
 		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)

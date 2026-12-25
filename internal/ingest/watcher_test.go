@@ -1632,6 +1632,44 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	require.Zero(t, total)
 }
 
+func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		var logs bytes.Buffer
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "inbox", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			SettleTime: config.Duration(45 * time.Minute), ScanInterval: config.Duration(30 * time.Minute),
+		}, runTestMutation, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
+		require.NoError(t, supervisor.StartWorker("watch:inbox", watcher.Run))
+		next := func() jobs.Snapshot {
+			time.Sleep(30 * time.Minute)
+			synctest.Wait()
+			return supervisor.Snapshot()[0]
+		}
+		synctest.Wait()
+		require.Empty(t, next().Error)
+		const unavailable = `tag "receipts" is unavailable`
+		held := next()
+		require.Equal(t, jobs.StatusRunning, held.Status)
+		require.Equal(t, unavailable, held.Error)
+		require.Equal(t, unavailable, held.ErrorSummary)
+		// A held file being rewritten stays held while it settles again.
+		require.NoError(t, os.WriteFile(filepath.Join(source, "scan.txt"), []byte("second version"), 0o600))
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), logs.String())
+		_, err := ing.Store.CreateTag(t.Context(), "receipts")
+		require.NoError(t, err)
+		require.Empty(t, next().Error)
+		mustNodeAt(t, ing.Store, "/archive/scan.txt")
+	})
+}
+
 func TestOnlyHeldWatchErrorsKeepsJoinedFailures(t *testing.T) {
 	missing := &store.TagResolutionError{Name: "receipts", Err: store.ErrNotFound}
 	cleanup := errors.New("cleaning loose blob abc: permission denied")
