@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"go.kenn.io/kit/packstore"
 )
 
 type metadataPhotoAsset struct {
@@ -49,7 +51,6 @@ type metadataPhotoFile struct {
 	Creator                  string              `json:"creator" db:"creator"`
 	Copyright                string              `json:"copyright" db:"copyright"`
 	Rotation                 int                 `json:"rotation" db:"rotation"`
-	SidecarCaptureTime       *string             `json:"sidecar_capture_time,omitempty" db:"sidecar_capture_time"`
 
 	Type        string  `json:"type"`
 	FileID      string  `json:"file_id" db:"file_id"`
@@ -255,6 +256,27 @@ const photoAuthoredStorageSchemaVersion = 32
 // Takeout .json files.
 const photoSidecarDateStorageSchemaVersion = 54
 
+type metadataPhotoSidecarDate struct {
+	Type        string `json:"type"`
+	BlobSHA256  string `json:"blob_sha256" db:"blob_sha256"`
+	CaptureTime string `json:"capture_time" db:"capture_time"`
+}
+
+// A backup holds only the bytes a content version still names.
+var photoSidecarDateMetadata = newMetadataTable(metadataTable[metadataPhotoSidecarDate]{record: metadataPhotoSidecarDate{Type: "photo_sidecar_date"}, table: "photo_sidecar_dates",
+	suffix:   "WHERE EXISTS (SELECT 1 FROM content_versions v WHERE v.blob_hash=photo_sidecar_dates.blob_sha256) ORDER BY blob_sha256",
+	validate: validatePhotoSidecarDateRecord, checkExport: true})
+
+func validatePhotoSidecarDateRecord(v metadataPhotoSidecarDate) error {
+	if _, err := packstore.ParseHash(v.BlobSHA256); err != nil {
+		return fmt.Errorf("invalid photo sidecar date hash: %w", err)
+	}
+	if _, err := time.Parse(time.RFC3339, v.CaptureTime); err != nil {
+		return fmt.Errorf("invalid photo sidecar capture time: %w", err)
+	}
+	return nil
+}
+
 func validatePhotoAssetMetadataRecord(v metadataPhotoAsset) error {
 	if v.Type != metadataPhotoAssetType || validateUUIDv4(v.AssetID) != nil || !photoKindValid(v.Kind) || v.Revision < 1 || v.RepresentativeRank != nil && *v.RepresentativeRank < 1 {
 		return errors.New("invalid photo asset metadata")
@@ -293,11 +315,6 @@ func validatePhotoFileMetadataRecord(v metadataPhotoFile) error {
 	}
 	if v.Revision < 1 {
 		return errors.New("invalid photo file revision")
-	}
-	if v.SidecarCaptureTime != nil {
-		if _, err := time.Parse(time.RFC3339, *v.SidecarCaptureTime); err != nil {
-			return fmt.Errorf("invalid photo file capture time: %w", err)
-		}
 	}
 	values := PhotoAuthored{FlagOwner: v.FlagOwner, Confirmed: v.Confirmed, Rating: v.Rating, Flag: v.Flag, Label: v.Label, Caption: v.Caption, Creator: v.Creator, Copyright: v.Copyright, Rotation: v.Rotation}
 	if err := ValidatePhotoAuthored(values); err != nil {
@@ -602,11 +619,6 @@ func photoMetadataTablesForSchema(version int) []metadataRecordCodec {
 		if version < photoAuthoredStorageSchemaVersion && table.kind() == metadataPhotoFileType {
 			tables[i] = photoFileBeforeAuthoredMetadata
 		}
-		if version >= photoAuthoredStorageSchemaVersion && version < photoSidecarDateStorageSchemaVersion && table.kind() == metadataPhotoFileType {
-			before := *photoFileMetadata
-			before.table = "(SELECT *, NULL AS sidecar_capture_time FROM photo_files)"
-			tables[i] = &before
-		}
 		if version < photoHiddenStorageSchemaVersion && table.kind() == metadataPhotoAssetType {
 			tables[i] = photoAssetMetadataBeforeHidden
 		}
@@ -616,6 +628,9 @@ func photoMetadataTablesForSchema(version int) []metadataRecordCodec {
 	}
 	if version >= photoSuggestionsStorageSchemaVersion {
 		tables = append(tables, photoSuggestionMetadata)
+	}
+	if version >= photoSidecarDateStorageSchemaVersion {
+		tables = append(tables, photoSidecarDateMetadata)
 	}
 	if version >= photoHiddenStorageSchemaVersion {
 		return append(tables, photoHiddenMetadataTables...)

@@ -225,9 +225,7 @@ func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoI
 	}
 	var captureTime string
 	if candidate.DateFile != "" {
-		if captureTime, err = readTakeoutDate(candidate.DateFile); err != nil {
-			return store.PhotoImportMember{}, errors.Join(err, ing.cleanupLoose(ctx, content.hash))
-		}
+		captureTime = readTakeoutDate(candidate.DateFile)
 	}
 	source := store.ClassifyPhotoSource(candidate.Path)
 	return store.PhotoImportMember{

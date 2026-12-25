@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -187,7 +188,24 @@ func checkPhotoImportTakeoutDate(t *testing.T, open ingesterFixtureFactory) {
 	row := browse()
 	assert.Nil(t, row.FileModifiedTime)
 	require.NotNil(t, row.Fields.CaptureTime)
-	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, "2015-07-04"), *row.Fields.CaptureTime)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+}
+
+func TestPhotoImportUnreadableTakeoutFile(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file its owner can't read")
+	}
+	root := t.TempDir()
+	photo := filepath.Join(root, "a.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
+	require.NoError(t, os.WriteFile(photo+".json", []byte(`{}`), 0o000))
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Added)
+	assert.Zero(t, report.Receipt.Failed)
 }
 
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {

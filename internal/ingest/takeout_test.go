@@ -58,6 +58,6 @@ func TestTakeoutCaptureTime(t *testing.T) {
 		`{"title":"a.jpg"}`:                               "",
 		`not json`:                                        "",
 	} {
-		assert.Equal(t, want, TakeoutCaptureTime([]byte(data)), data)
+		assert.Equal(t, want, takeoutCaptureTime([]byte(data)), data)
 	}
 }

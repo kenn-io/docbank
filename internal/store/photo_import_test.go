@@ -1192,24 +1192,26 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
 		require.NotNil(t, row.Fields.CaptureTime)
 		require.Equal(t, day, (*row.Fields.CaptureTime)[:len(day)])
 	}
+	// A .json date shows as the local day of its instant.
+	july4 := time.Date(2015, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
 	exif := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/exif.jpg", "exif", "2015-07-04T12:00:00Z")))
 	mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/chat.jpg", "chat", "2015-07-04T12:00:00Z")))
-	requireCaptured(s, "exif.jpg", "2015-07-04")
-	requireCaptured(s, "chat.jpg", "2015-07-04")
+	requireCaptured(s, "exif.jpg", july4)
+	requireCaptured(s, "chat.jpg", july4)
 
 	// A date inside the file wins, even when indexed later.
 	browsePhotoMetadata(t, s, exif.Nodes[0], "exif", exifCapture("2010-01-02T12:00:00Z"))
 	requireCaptured(s, "exif.jpg", "2010-01-02")
-	requireCaptured(restoredFromExport(t, s), "chat.jpg", "2015-07-04")
+	requireCaptured(restoredFromExport(t, s), "chat.jpg", july4)
 
 	// An identical picture elsewhere shares the photo and keeps the first date.
 	mustIngestGroup(t, s, run, photoImportTestGroup(member("/b/chat.jpg", "chat", "2016-08-05T12:00:00Z")))
 	require.Len(t, browsePhotoPage(t, s, `{}`).Items, 2)
-	requireCaptured(s, "chat.jpg", "2015-07-04")
+	requireCaptured(s, "chat.jpg", july4)
 
 	// New bytes at the path take only their own date.
-	mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/scan.jpg", "scan", "2015-07-04T12:00:00Z")))
-	requireCaptured(s, "scan.jpg", "2015-07-04")
+	scan := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/scan.jpg", "scan", "2015-07-04T12:00:00Z")))
+	requireCaptured(s, "scan.jpg", july4)
 	edited := member("/a/scan.jpg", "edited scan", "")
 	edited.OriginalMtime = "2026-12-21T12:00:00Z"
 	mustIngestGroup(t, s, run, photoImportTestGroup(edited))
@@ -1217,6 +1219,19 @@ func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
 	row := item(s, "scan.jpg")
 	require.Nil(t, row.Fields.CaptureTime)
 	require.NotNil(t, row.FileModifiedTime)
+
+	// Each version of a file shows the date of its own bytes.
+	july2020 := time.Date(2020, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
+	later := member("/a/scan.jpg", "later scan", "2020-07-04T12:00:00Z")
+	later.OriginalMtime = "2026-12-22T12:00:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(later))
+	requireCaptured(s, "scan.jpg", july2020)
+	current, err := s.NodeByID(t.Context(), scan.Nodes[0].ID)
+	require.NoError(t, err)
+	reverted, _, _, err := s.RevertContent(t.Context(), current.ID, current.Revision, scan.Nodes[0].CurrentVersionID)
+	require.NoError(t, err)
+	require.Equal(t, current.ID, reverted.ID)
+	requireCaptured(s, "scan.jpg", july4)
 }
 
 func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local

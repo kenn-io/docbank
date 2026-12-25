@@ -775,7 +775,9 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	reply := readPhotoResponse(t, conn)
 	require.Equal(t, "added", reply.Receipt.Status)
 
-	expression, err := query.Parse([]byte(`{"filters":{"capture_after":"2015-07-04","capture_before":"2015-07-05"}}`))
+	day := time.Unix(1436011200, 0).Local()
+	expression, err := query.Parse(fmt.Appendf(nil, `{"filters":{"capture_after":%q,"capture_before":%q}}`,
+		day.Format(time.DateOnly), day.AddDate(0, 0, 1).Format(time.DateOnly)))
 	require.NoError(t, err)
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)

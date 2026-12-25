@@ -498,13 +498,6 @@ func (s *Store) replacePhotoImportSourceTx(ctx context.Context, tx *sql.Tx, run 
 	if err != nil {
 		return Node{}, false, err
 	}
-	// The new bytes take only the date recorded beside them.
-	if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET sidecar_capture_time=NULL WHERE node_id=$1`, prior.ID); err != nil {
-		return Node{}, false, fmt.Errorf("clearing replaced photo date: %w", err)
-	}
-	if err := s.refreshPhotoTimelineTx(ctx, tx, prior.ID); err != nil {
-		return Node{}, false, err
-	}
 	return observed, true, nil
 }
 
@@ -735,7 +728,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 			result.Ambiguity = photoImportAmbiguity(reason, group.Members, nodes, roles, owners)
 			result.Added = added || created
 			result.Skipped = !result.Added
-			return s.savePhotoCaptureTimesTx(ctx, tx, nodes, group.Members)
+			return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
 		}
 
 		targetID := ""
@@ -809,15 +802,15 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 		result.Asset = target
 		result.Added = added || attached
 		result.Skipped = !result.Added
-		return s.savePhotoCaptureTimesTx(ctx, tx, nodes, group.Members)
+		return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
 	})
 	return result, retErr
 }
 
-// savePhotoCaptureTimesTx records each member's date on its photo file. The
-// first date stays, so identical pictures sharing one file keep it.
-func (s *Store) savePhotoCaptureTimesTx(ctx context.Context, tx *sql.Tx, nodes []Node, members []PhotoImportMember) error {
-	for i, member := range members {
+// savePhotoCaptureTimesTx records each member's date against its bytes. The
+// first date stays, so identical pictures keep it.
+func (s *Store) savePhotoCaptureTimesTx(ctx context.Context, tx *sql.Tx, members []PhotoImportMember) error {
+	for _, member := range members {
 		if member.CaptureTime == "" {
 			continue
 		}
@@ -825,12 +818,27 @@ func (s *Store) savePhotoCaptureTimesTx(ctx context.Context, tx *sql.Tx, nodes [
 		if err != nil {
 			return fmt.Errorf("reading capture time of %q: %w", member.Name, err)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET sidecar_capture_time=$1
-			WHERE node_id=$2 AND sidecar_capture_time IS NULL`, localCaptureTime(instant), nodes[i].ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO photo_sidecar_dates(blob_sha256,capture_time)
+			VALUES($1,$2) ON CONFLICT(blob_sha256) DO NOTHING`, member.BlobHash, localCaptureTime(instant)); err != nil {
 			return fmt.Errorf("saving capture time of %q: %w", member.Name, err)
 		}
-		if err := s.refreshPhotoTimelineTx(ctx, tx, nodes[i].ID); err != nil {
-			return err
+		// PostgreSQL has no timeline triggers; every file with these bytes moves.
+		var nodes []int64
+		if err := queryRows(ctx, tx, `SELECT DISTINCT f.node_id FROM content_versions v
+			JOIN photo_files f ON f.node_id=v.node_id WHERE v.blob_hash=$1`, []any{member.BlobHash}, func(rows *sql.Rows) error {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			nodes = append(nodes, id)
+			return nil
+		}); err != nil {
+			return fmt.Errorf("finding files dated by %q: %w", member.Name, err)
+		}
+		for _, id := range nodes {
+			if err := s.refreshPhotoTimelineTx(ctx, tx, id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

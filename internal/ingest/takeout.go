@@ -1,11 +1,10 @@
 package ingest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
-	"errors"
-	"fmt"
 	"io"
-	"io/fs"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -80,9 +79,9 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 	return dates
 }
 
-// TakeoutCaptureTime returns photoTakenTime from a Takeout .json file as a UTC
+// takeoutCaptureTime returns photoTakenTime from a Takeout .json file as a UTC
 // RFC 3339 time, or "" when it holds no usable one.
-func TakeoutCaptureTime(data []byte) string {
+func takeoutCaptureTime(data []byte) string {
 	var file struct {
 		PhotoTakenTime struct {
 			Timestamp string `json:"timestamp"`
@@ -103,23 +102,31 @@ func TakeoutCaptureTime(data []byte) string {
 	return taken.Format(time.RFC3339)
 }
 
-// readTakeoutDate reads the date of a matched .json file. A file gone since
-// the scan, or grown past the limit, leaves its picture undated.
-func readTakeoutDate(file string) (_ string, retErr error) {
+// ReadTakeoutUpload reads the date of an uploaded .json file, checking the
+// bytes as PrepareUpload checks a stored member.
+func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, error) {
+	data, err := io.ReadAll(&io.LimitedReader{R: r, N: size + 1})
+	if err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(data)
+	if err := checkUploadContent(int64(len(data)), size, hex.EncodeToString(digest[:]), expectedHash); err != nil {
+		return "", err
+	}
+	return takeoutCaptureTime(data), nil
+}
+
+// readTakeoutDate reads the date of a matched .json file. One that can't be
+// read, or grew past the limit, leaves its picture undated.
+func readTakeoutDate(file string) string {
 	f, err := blob.OpenNoFollow(file)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
 	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", file, err)
+		return ""
 	}
-	defer func() { retErr = errors.Join(retErr, f.Close()) }()
+	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, TakeoutDateLimit+1))
-	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", file, err)
+	if err != nil || len(data) > TakeoutDateLimit {
+		return ""
 	}
-	if len(data) > TakeoutDateLimit {
-		return "", nil
-	}
-	return TakeoutCaptureTime(data), nil
+	return takeoutCaptureTime(data)
 }

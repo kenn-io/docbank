@@ -89,7 +89,9 @@ func (s *Store) refreshPhotoTimelineTx(ctx context.Context, tx *sql.Tx, nodeID i
 	}
 	var fileID string
 	var sidecar *string
-	err := tx.QueryRowContext(ctx, `SELECT file_id,sidecar_capture_time FROM photo_files WHERE node_id=$1`, nodeID).Scan(&fileID, &sidecar)
+	err := tx.QueryRowContext(ctx, `SELECT f.file_id,d.capture_time FROM photo_files f
+  LEFT JOIN nodes n ON n.id=f.node_id LEFT JOIN content_versions v ON v.version_id=n.current_version_id
+  LEFT JOIN photo_sidecar_dates d ON d.blob_sha256=v.blob_hash WHERE f.node_id=$1`, nodeID).Scan(&fileID, &sidecar)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -148,7 +150,7 @@ func (s *Store) refreshPhotoTimelineTx(ctx context.Context, tx *sql.Tx, nodeID i
    COALESCE(NULLIF(t.capture_sort_key,''),$2,substr(c.original_mtime,1,19)||'.'||substr(
     CASE WHEN substr(c.original_mtime,20,1)='.' THEN substr(c.original_mtime,21,length(c.original_mtime)-21) ELSE '' END||'000000000',1,9)),
    COALESCE(NULLIF(t.capture_date,''),$3,substr(c.original_mtime,1,10)),
-   CASE WHEN NULLIF(t.capture_sort_key,'') IS NULL AND f.sidecar_capture_time IS NULL THEN c.original_mtime END,
+   CASE WHEN NULLIF(t.capture_sort_key,'') IS NULL AND d.capture_time IS NULL THEN c.original_mtime END,
    CASE WHEN NULLIF(t.capture_sort_key,'') IS NOT NULL AND t.capture_time_precision IN ('second','fraction')
     THEN CASE WHEN t.capture_time_timezone IN ('utc','offset') THEN 'z' ELSE 'f' END||c.folder_key END
   FROM photo_files f JOIN nodes n ON n.id=f.node_id
@@ -156,8 +158,9 @@ func (s *Store) refreshPhotoTimelineTx(ctx context.Context, tx *sql.Tx, nodeID i
   JOIN photo_source_claims c ON c.file_id=f.file_id
   LEFT JOIN source_metadata_heads h ON h.source_sha256=v.blob_hash
   LEFT JOIN photo_technical_metadata t ON t.generation_id=h.generation_id
+  LEFT JOIN photo_sidecar_dates d ON d.blob_sha256=v.blob_hash
   WHERE f.file_id=$1 AND f.role<>'sidecar' AND (NULLIF(t.capture_sort_key,'') IS NOT NULL
-   OR f.sidecar_capture_time IS NOT NULL OR c.original_mtime IS NOT NULL)`, fileID, sidecarKey, sidecarDay)
+   OR d.capture_time IS NOT NULL OR c.original_mtime IS NOT NULL)`, fileID, sidecarKey, sidecarDay)
 	return err
 }
 

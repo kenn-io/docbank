@@ -1243,7 +1243,7 @@ var photoBrowseSelect = `a.asset_id,a.kind,a.revision,f.file_id,n.id,v.version_i
 	// Set only when the file's mtime, not a capture date, placed the photo.
 	`pl.modified_time,CASE WHEN a.kind='photo' THEN COALESCE(pl.folder_key,'') ELSE '' END,` + photoStackCameraColumns + `,COALESCE(mg.extractor_fingerprint,''),` + photoTechnicalSelect +
 	// The sidecar date counts only when the file has none of its own.
-	`,CASE WHEN COALESCE(p.capture_sort_key,'')='' THEN f.sidecar_capture_time END`
+	`,CASE WHEN COALESCE(p.capture_sort_key,'')='' THEN (SELECT capture_time FROM photo_sidecar_dates WHERE blob_sha256=v.blob_hash) END`
 
 // scanPhotoBrowseRows scans any columns selected after the browse row into extra.
 func scanPhotoBrowseRows(rows *sql.Rows, position PhotoBrowsePosition, extra ...any) ([]PhotoBrowseRow, error) {
