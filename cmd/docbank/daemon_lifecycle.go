@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
@@ -159,9 +158,9 @@ func newestDaemonLog(layout home.Layout) string {
 		return ""
 	}
 	for _, entry := range slices.Backward(entries) {
-		name := entry.Name()
-		if strings.HasPrefix(name, daemonLogPrefix+"-") && strings.HasSuffix(name, ".log") {
-			return filepath.Join(layout.LogsDir(), name)
+		// The pattern is constant and valid, so Match cannot fail.
+		if ok, _ := filepath.Match(daemonLogPrefix+"-????-??-??.log", entry.Name()); ok {
+			return filepath.Join(layout.LogsDir(), entry.Name())
 		}
 	}
 	return ""

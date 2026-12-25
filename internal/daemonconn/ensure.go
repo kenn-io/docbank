@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,20 +102,23 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 	return nil
 }
 
-// errWindowsAddressInUse is WSAEADDRINUSE, which syscall.EADDRINUSE does not
-// match on Windows.
-const errWindowsAddressInUse = syscall.Errno(10048)
-
-func isAddressInUse(err error) bool {
-	return errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, errWindowsAddressInUse)
-}
-
 // isDatabaseDamaged matches SQLite's own messages for SQLITE_NOTADB and
-// SQLITE_CORRUPT, which both drivers report unchanged.
+// SQLITE_CORRUPT, which both drivers report unchanged. Only the innermost
+// errors count, because a wrapper can quote a file name.
 func isDatabaseDamaged(err error) bool {
+	if many, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return slices.ContainsFunc(many.Unwrap(), isDatabaseDamaged)
+	}
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
+		err = inner
+	}
 	message := err.Error()
 	return strings.Contains(message, "file is not a database") ||
-		strings.Contains(message, "database disk image is malformed")
+		strings.Contains(message, "database disk image is malformed") ||
+		strings.Contains(message, "malformed database schema")
 }
 
 func probeOptions() kitdaemon.ProbeOptions {

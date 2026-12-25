@@ -332,6 +332,37 @@ func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
 	assert.Contains(t, string(logged), "file is not a database")
 }
 
+func TestNewestDaemonLogSkipsOtherFiles(t *testing.T) {
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, os.Mkdir(layout.LogsDir(), 0o700))
+	for _, name := range []string{"docbank-2026-01-01.log", "docbank-2026-01-02.log", "docbank-mcp.log"} {
+		require.NoError(t, os.WriteFile(filepath.Join(layout.LogsDir(), name), nil, 0o600))
+	}
+	assert.Equal(t, filepath.Join(layout.LogsDir(), "docbank-2026-01-02.log"), newestDaemonLog(layout))
+}
+
+func TestRunFailureLogNeedsAnUnownedVaultWithLogs(t *testing.T) {
+	layout := home.Layout{Root: t.TempDir()}
+	t.Setenv("DOCBANK_HOME", layout.Root)
+	failure := errors.New("synthetic start failure")
+
+	logRunFailure(failure)
+	assert.NoDirExists(t, layout.LogsDir())
+
+	require.NoError(t, os.Mkdir(layout.LogsDir(), 0o700))
+	lock, err := layout.TryLockExclusive()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = lock.Release() })
+	logRunFailure(failure)
+	assert.Empty(t, newestDaemonLog(layout))
+
+	require.NoError(t, lock.Release())
+	logRunFailure(failure)
+	logged, err := os.ReadFile(newestDaemonLog(layout))
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), failure.Error())
+}
+
 func daemonLifetimeCLI(t *testing.T) (string, func(...string) string) {
 	t.Helper()
 	bin := buildDocbank(t)

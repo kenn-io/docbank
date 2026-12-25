@@ -65,10 +65,6 @@ var daemonRunCmd = &cobra.Command{
 // logRunFailure keeps a background daemon's error in the service log, which
 // outlives the starter's temporary output. It creates no log folder.
 func logRunFailure(runErr error) {
-	// Another process owns the folder, and its log is not ours to write.
-	if errors.Is(runErr, home.ErrVaultLocked) {
-		return
-	}
 	layout, err := home.Resolve()
 	if err != nil {
 		return
@@ -76,6 +72,13 @@ func logRunFailure(runErr error) {
 	if _, err := os.Stat(layout.LogsDir()); err != nil {
 		return
 	}
+	// serveDaemon has released the vault, so own it again to write. While
+	// another process owns it, its log is not ours to write.
+	lock, err := layout.TryLockExclusive()
+	if err != nil {
+		return
+	}
+	defer func() { _ = lock.Release() }()
 	logger, result, err := kitlogging.NewLogger(kitlogging.Options{
 		// The starter already gets the error on stderr.
 		Stderr: io.Discard,

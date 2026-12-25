@@ -964,7 +964,7 @@ func daemonStartMessage(err error) string {
 	case errors.Is(err, daemonconn.ErrDaemonPortInUse):
 		return "Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."
 	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
-		return "Docbank can't open this vault because an unreleased development build created it. Run docbank daemon status to find the log."
+		return "Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."
 	default:
 		return ""
 	}

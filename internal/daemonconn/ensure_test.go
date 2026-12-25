@@ -98,6 +98,14 @@ func recordProcessExitWaits(t *testing.T) *processExitWaits {
 	return waits
 }
 
+func TestDaemonStartProblemIgnoresQuotedNames(t *testing.T) {
+	var output strings.Builder
+	quoted := fmt.Errorf("reading %q: %w", "file is not a database", io.ErrUnexpectedEOF)
+	require.NoError(t, WriteDaemonStartProblem(&output, errors.Join(quoted)))
+	require.NoError(t, WriteDaemonStartProblem(&output, quoted))
+	assert.Empty(t, output.String())
+}
+
 func TestDaemonStartFailureDiagnostic(t *testing.T) {
 	held, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -113,6 +121,8 @@ func TestDaemonStartFailureDiagnostic(t *testing.T) {
 	damagedErr := errors.New("opening metadata store: file is not a database (26)")
 	malformedErr := errors.New("opening metadata store: database disk image is malformed (11)")
 
+	schemaErr := errors.New("opening metadata store: malformed database schema (nodes) (11)")
+
 	for _, test := range []struct {
 		name, output, want string
 		cause              error
@@ -123,6 +133,8 @@ func TestDaemonStartFailureDiagnostic(t *testing.T) {
 		{"port in use", childOutput(portErr), "daemon exited before becoming ready: error: " + portErr.Error(), ErrDaemonPortInUse},
 		{"not a database", childOutput(damagedErr), "daemon exited before becoming ready: error: " + damagedErr.Error(), ErrDaemonDatabaseDamaged},
 		{"malformed database", childOutput(malformedErr), "daemon exited before becoming ready: error: " + malformedErr.Error(), ErrDaemonDatabaseDamaged},
+		{"malformed schema", childOutput(schemaErr), "daemon exited before becoming ready: error: " + schemaErr.Error(), ErrDaemonDatabaseDamaged},
+		{"joined close error", childOutput(errors.Join(fmt.Errorf("opening database: %w", damagedErr), io.ErrClosedPipe)), "daemon exited before becoming ready: error: opening database: " + damagedErr.Error() + "\n" + io.ErrClosedPipe.Error(), ErrDaemonDatabaseDamaged},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output, err := os.CreateTemp(t.TempDir(), "bootstrap")
