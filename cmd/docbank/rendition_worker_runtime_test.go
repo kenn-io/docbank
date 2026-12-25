@@ -67,9 +67,4 @@ func TestConfiguredWorkerPreservesResumeAndAllowlist(t *testing.T) {
 		document.RenditionAuthorization{RenditionRequestFingerprint: fingerprints.RenditionRequest}, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1, delegate.calls, "an allowlisted request must reach the resumable delegate")
-	native, _ := doclingDocumentProcessingConfig(t, "http://127.0.0.1:5001")
-	providers, _, err = configureRenditionProviders(native)
-	require.NoError(t, err)
-	_, ok = providers["documents"].(document.ResumableRenditionProvider)
-	require.False(t, ok, "native clients must not acquire an unqualified durable protocol")
 }

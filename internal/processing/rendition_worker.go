@@ -211,6 +211,7 @@ type renditionWorkerCatalog interface {
 		store.ProviderOperationAuthorization, *store.ProviderEgressFence, error)
 	CheckpointRenditionProvider(ctx context.Context, claim store.RenditionJobClaim,
 		handle string, at time.Time) error
+	RequeueRenditionJob(ctx context.Context, claim store.RenditionJobClaim, at time.Time) error
 	MarkRenditionJobRetry(ctx context.Context, claim store.RenditionJobClaim,
 		failure store.RenditionFailureCode, at, availableAt time.Time) error
 	MarkRenditionJobOperatorRequired(ctx context.Context, claim store.RenditionJobClaim,
@@ -628,8 +629,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		return true, worker.classifyProviderError(
-			ctx, claim, work, err, durableResume.Load(), providerAttempt)
+		return true, worker.classifyProviderError(ctx, claim, work, err,
+			durableResume.Load() && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID, providerAttempt)
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.
@@ -900,6 +901,14 @@ func (worker *RenditionWorker) classifyProviderError(
 			return worker.markSafeTransient(ctx, claim)
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
+	}
+	if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID &&
+		providerError.Code() == document.RenditionErrorUnknownJob && providerAttempt < store.RenditionProviderAttemptLimit {
+		return worker.mutate(ctx, func() error {
+			return worker.retryCatalog(ctx, func() error {
+				return worker.catalog.RequeueRenditionJob(ctx, claim, worker.clock().UTC())
+			})
+		})
 	}
 	if providerError.Code() == document.RenditionErrorAmbiguousSubmission {
 		if durableResume {

@@ -236,7 +236,13 @@ for a given content-version and processing-profile pair.
 Workers store attempts, leases, and provider-operation state separately from
 completed builds. A resumable provider can keep polling a recorded operation
 without reopening source bytes. If a submission outcome is ambiguous, the
-worker resumes a known operation, such as a saved Docling task. Without one,
+worker resumes a known operation, such as a saved Docling task. A saved Docling
+task is resumed only after a restart. That wait ends `total_timeout` or 10
+minutes, whichever is shorter, after Docling accepted the task; an older task is
+checked once. A task still unfinished then needs an operator, as does one that
+times out on its first run. If Docling no longer has
+that task, the worker requests fresh authorization and uploads the file again
+only if it has made fewer than three provider attempts. Without a saved task,
 photo descriptions, PDF text extraction, and conversion-worker jobs run again
 when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
