@@ -125,9 +125,6 @@ type RenditionJobRequest struct {
 	// RetryFailed marks a person's request, which sends a failed provider
 	// conversion again in case its cause is fixed.
 	RetryFailed bool
-	// RetryFailedBefore, when set, limits RetryFailed to jobs that failed
-	// before it, so one run sends identical files to the provider once.
-	RetryFailedBefore time.Time
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -418,10 +415,6 @@ func (s *Store) EnqueueRenditionJob(
 			}
 		}
 		if request.RetryFailed {
-			var before string
-			if !request.RetryFailedBefore.IsZero() {
-				before = request.RetryFailedBefore.UTC().Format(timestampLayout)
-			}
 			if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
 				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
 				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
@@ -429,9 +422,8 @@ func (s *Store) EnqueueRenditionJob(
 				authorization_revocation_fence=NULL,failure_code=NULL,
 				failure_characters=NULL,failure_character_limit=NULL,updated_at=$2
 				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
-				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded','provider_rejected')
-				  AND ($4='' OR updated_at<$4)`,
-				now, now, jobID, before); err != nil {
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded','provider_rejected')`,
+				now, now, jobID); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}

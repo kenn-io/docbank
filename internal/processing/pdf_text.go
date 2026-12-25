@@ -299,7 +299,7 @@ func (r *PDFTextRunner) process(ctx context.Context, item store.DocumentSummary)
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
-				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, false, time.Time{}, &prepared)
+				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, false, &prepared)
 			}
 		}
 	}

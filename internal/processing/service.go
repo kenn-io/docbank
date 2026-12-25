@@ -306,10 +306,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct {
-	retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool
-	retryFailedBefore                                                              time.Time
-}
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
 
@@ -1458,7 +1455,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		// Background setup always sets run options; a person's start sets none.
 		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
 		// A build someone asked for, or an explicit setup, not a background lane.
-		!options.noTaskWait || options.retryUnavailable, options.retryFailedBefore, prepared)
+		!options.noTaskWait || options.retryUnavailable, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

@@ -124,9 +124,6 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
-	// started is when this explicit setup began. A conversion that fails after
-	// it is not sent again in the same setup.
-	started time.Time
 	// failures holds, by content version, the files an explicit setup could
 	// not convert. mu guards it.
 	failures map[string]LocalTextSkipped
@@ -537,10 +534,9 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		}
 	}
 	names := make([]string, 0, len(plan.Profiles))
-	started := store.Now()
 	failures := make(map[string]LocalTextSkipped)
 	for _, profile := range plan.Profiles {
-		failed, err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name, started)
+		failed, err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name)
 		if err != nil {
 			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
 		}
@@ -558,8 +554,8 @@ func sortedSkipped(failures map[string]LocalTextSkipped) []LocalTextSkipped {
 	return slices.SortedFunc(maps.Values(failures), func(a, b LocalTextSkipped) int { return cmp.Compare(a.Path, b.Path) })
 }
 
-func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string, started time.Time) (map[string]LocalTextSkipped, error) {
-	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true, started: started}
+func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) (map[string]LocalTextSkipped, error) {
+	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
 	err := errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
 	return fill.failures, err
 }
@@ -629,7 +625,7 @@ func (setup *LocalTextSetup) activate(
 		}
 	}()
 	if plan.Profile != config.LocalTextProfile {
-		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true, started: store.Now()}
+		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true}
 		err = errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
 		if err != nil {
 			return nil, err
@@ -998,8 +994,7 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true,
-		retryFailedBefore: setup.started}
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true}
 	var jobIDs []string
 	var err error
 	directOnly := false

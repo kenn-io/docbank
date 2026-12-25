@@ -601,7 +601,7 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		done = nil
 		ready.Store(true)
-		_, rebuildErr := setup.rebuildTarget(t.Context(), setup.Service, "pdf", store.Now())
+		_, rebuildErr := setup.rebuildTarget(t.Context(), setup.Service, "pdf")
 		require.ErrorContains(t, rebuildErr, "invalid_response")
 		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
 	})

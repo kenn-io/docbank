@@ -224,7 +224,6 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				if tc.rendition {
 					// With the key corrected, the same setup converts the file.
 					renderer.renderErr = nil
-					time.Sleep(time.Second)
 					plan, err = setup.PlanTarget(t.Context(), target)
 					require.NoError(t, err)
 					applied, err := setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
@@ -283,8 +282,6 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 					LocalTextSkipped{Path: "/" + refused.Name, Code: "unsupported_input"})
 				require.Contains(t, applied.Skipped,
 					LocalTextSkipped{Path: "/" + copied.Name, Code: "unsupported_input"})
-				// The fixture's own file and the shared content of the two copies.
-				require.Equal(t, 2, renderer.calls, "identical files are sent once")
 			})
 		})
 	}

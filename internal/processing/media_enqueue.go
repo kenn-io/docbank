@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -109,7 +108,7 @@ func (service *Service) EnqueueAuthorized(
 		return Job{}, err
 	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
-		false, retryFailed, time.Time{}, nil)
+		false, retryFailed, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -126,7 +125,7 @@ func (service *Service) enqueueRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, time.Time{}, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -137,7 +136,6 @@ func (service *Service) enqueuePreparedRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 	explicitStart, retryFailed bool,
-	retryFailedBefore time.Time,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -165,7 +163,6 @@ func (service *Service) enqueuePreparedRendition(
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
 			Authorization: authorization, ExplicitStart: explicitStart, RetryFailed: retryFailed,
-			RetryFailedBefore: retryFailedBefore,
 		})
 		return enqueueErr
 	})
@@ -421,7 +418,7 @@ func (service *Service) failMediaProcessing(
 	}
 	return service.mediaMutation(context.WithoutCancel(ctx), func() error {
 		_, updateErr := service.catalog.FailMediaProcessing(context.WithoutCancel(ctx),
-			continuation.OperationID, continuation.ProcessingPrincipal, continuation.JobID)
+			continuation.OperationID, continuation.ProcessingPrincipal)
 		return updateErr
 	})
 }

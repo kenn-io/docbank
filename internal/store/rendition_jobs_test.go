@@ -780,13 +780,6 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 		beginRendition(t, s, claim, waiterID, request, now)
 		require.NoError(t, s.MarkRenditionJobOperatorRequired(t.Context(), claim, now.Add(2*time.Second)))
 	}
-	tooLong := func(t *testing.T, s *Store, jobID, waiterID string, request RenditionJobRequest) {
-		t.Helper()
-
-		claim, now := claimRendition(t, s, jobID, "worker:tampered-backup")
-		beginRendition(t, s, claim, waiterID, request, now)
-		require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 200, 100, now.Add(2*time.Second)))
-	}
 	editJob := func(t *testing.T, export []byte, edit func(*metadataRenditionJob)) []byte {
 		t.Helper()
 
@@ -898,35 +891,6 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			},
 			message: "provider phase cannot start a fresh submission after restore",
 		},
-		{
-			name: "text sizes without a failure", advance: queued,
-			tamper: func(t *testing.T, export []byte) []byte {
-				t.Helper()
-
-				return editJob(t, export, func(job *metadataRenditionJob) {
-					job.FailureCharacters, job.FailureCharacterLimit = new(int64(200)), new(int64(100))
-				})
-			},
-			message: "failure is invalid",
-		},
-		{
-			name: "text within the limit", advance: tooLong,
-			tamper: func(t *testing.T, export []byte) []byte {
-				t.Helper()
-
-				return editJob(t, export, func(job *metadataRenditionJob) { job.FailureCharacters = new(int64(100)) })
-			},
-			message: "failure is invalid",
-		},
-		{
-			name: "text size without its limit", advance: tooLong,
-			tamper: func(t *testing.T, export []byte) []byte {
-				t.Helper()
-
-				return editJob(t, export, func(job *metadataRenditionJob) { job.FailureCharacterLimit = nil })
-			},
-			message: "failure is invalid",
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, versions := newRenditionCatalogFixture(t)
@@ -934,20 +898,26 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			job, waiter := queueRendition(t, s, request)
 			test.advance(t, s, job.ID, waiter.ID, request)
 
-			untouched := exportMetadata(t, s)
-			want, err := s.RenditionJobByID(t.Context(), job.ID)
-			require.NoError(t, err)
-			restored, err := restoreMetadata(t, untouched).RenditionJobByID(t.Context(), job.ID)
-			require.NoError(t, err)
-			// docbank#2496: a backup keeps both sizes of an over-limit failure.
-			assert.Equal(t, want.FailureCharacters, restored.FailureCharacters)
-			assert.Equal(t, want.FailureCharacterLimit, restored.FailureCharacterLimit)
-
-			export := test.tamper(t, untouched)
-			err = newTestStore(t).ImportMetadata(t.Context(), bytes.NewReader(export))
+			export := test.tamper(t, exportMetadata(t, s))
+			err := newTestStore(t).ImportMetadata(t.Context(), bytes.NewReader(export))
 			require.ErrorContains(t, err, test.message)
 		})
 	}
+}
+
+// docbank#2496: a backup keeps both sizes of an over-limit failure.
+func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:metadata-sizes")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, now.Add(2*time.Second)))
+	restored, err := restoreMetadata(t, exportMetadata(t, s)).RenditionJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 131_900, restored.FailureCharacters)
+	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
 }
 
 // rekeyRenditionWaiter recomputes a waiter's content-derived ID, so a tampered

@@ -407,7 +407,7 @@ func checkRemoteRecordingManualStatus(t *testing.T, open publicationFixtureFacto
 		secondTranscript, "second-success-final", "succeeded")
 	failedRetry := queueRemoteAttempt(t, fixture.catalog, service, retained.SourceID, secondImport,
 		secondTranscript, "second-failed", "queued")
-	_, err = fixture.catalog.FailMediaProcessing(t.Context(), failedRetry.OperationID, service.principal, failedRetry.JobID)
+	_, err = fixture.catalog.FailMediaProcessing(t.Context(), failedRetry.OperationID, service.principal)
 	require.NoError(t, err)
 	status = mustMediaStatus(t, service, retained.SourceID)
 	require.Equal(t, failedRetry.OperationID, status.OperationID)
