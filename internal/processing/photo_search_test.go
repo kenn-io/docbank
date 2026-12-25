@@ -53,7 +53,7 @@ func TestPhotoSemanticScopeKeepsBarePickFilter(t *testing.T) {
 
 func TestPhotoSemanticScopeKeepsFiltersWithLoneGuillemets(t *testing.T) {
 	t.Parallel()
-	_, scope, supported := photoSemanticScope(query.Query{V: 1, Mode: "semantic", Syntax: "advanced", Text: `name:a«b "z" tag:c»`})
+	_, scope, supported := photoSemanticScope(query.Query{V: 1, Mode: "semantic", Syntax: "advanced", Text: `name:«b x«y tag:c»`})
 	require.True(t, supported)
 	expression, err := query.ParseExpression(scope.Text, scope.Syntax)
 	require.NoError(t, err)

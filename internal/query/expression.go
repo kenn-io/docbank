@@ -17,9 +17,9 @@ const (
 	phraseQuotes = `"` + curlyQuotes
 )
 
-// guillemetPhrase matches a « closed by » before any unescaped newline, quote
-// mark, or other guillemet.
-var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\\n«»` + phraseQuotes + `])*»`)
+// guillemetPhrase matches a « closed by » before any unescaped newline or
+// other guillemet.
+var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\\n«»])*»`)
 
 // ExpressionKind identifies one node in a parsed search expression.
 type ExpressionKind string

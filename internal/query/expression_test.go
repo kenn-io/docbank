@@ -159,6 +159,8 @@ func TestParseExpressionAdvancedMatchesQuoteMarksByKind(t *testing.T) {
 	}{
 		{text: `"a “b” c"`, kind: ExpressionPhrase, value: "a “b” c"},
 		{text: `“a "b" c”`, kind: ExpressionPhrase, value: `a "b" c`},
+		{text: `«The “Big” Plan»`, kind: ExpressionPhrase, value: "The “Big” Plan"},
+		{text: `«12" pipe»`, kind: ExpressionPhrase, value: `12" pipe`},
 		{text: `12”pipe`, kind: ExpressionTerm, value: "12”pipe"},
 		{text: `12“pipe`, kind: ExpressionTerm, value: "12“pipe"},
 		{text: `«a \" b»`, kind: ExpressionPhrase, value: `a " b`},
