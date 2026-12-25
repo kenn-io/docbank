@@ -1986,9 +1986,7 @@ it("tells a watching tab to reopen Add photos once the other import ends", async
     await b.findByText("An import is running in another tab.");
     a.finish();
     await a.tab.findByText("Added: 1");
-    b.getByText(
-      "This notice won’t update automatically. After the import finishes or stops, close and reopen Add photos to check its progress.",
-    );
+    b.getByText("After the import finishes or stops, reopen Add photos.");
   } finally {
     Reflect.deleteProperty(navigator, "locks");
   }
