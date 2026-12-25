@@ -11,7 +11,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -49,9 +48,6 @@ Exit 1 if any file failed (each failure is listed).`,
 	Short:   "Import files, folders, or a URL into the vault",
 	Args:    cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		if err := cliflag.RejectBlank(cmd, "exclude"); err != nil {
-			return usageError(err)
-		}
 		urlMode := false
 		for _, arg := range args {
 			if arg == "" {

@@ -41,9 +41,14 @@ func newAgentSetupCommand() *cobra.Command {
 	})
 	run := cmd.RunE
 	cmd.RunE = func(c *cobra.Command, args []string) error {
-		// The kit command detects every agent when the list is empty.
-		if err := cliflag.RejectBlank(c, "agent"); err != nil {
-			return usageError(err)
+		// The kit command detects every agent when the list is empty; refuse
+		// that only where setup would write to them.
+		check, _ := c.Flags().GetBool("check")
+		printOnly, _ := c.Flags().GetBool("print")
+		if !check && !printOnly {
+			if err := cliflag.RejectBlank(c, "agent"); err != nil {
+				return usageError(err)
+			}
 		}
 		if err := resolveSetupAgents(c.Flags()); err != nil {
 			return usageError(err)
