@@ -385,7 +385,9 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return detectErr
 	}
 	d.parts[partIndex].Media.Detected = &detected
-	if partial != nil && partial.invalid || skipped != nil && skipped.dropped {
+	if partial != nil && partial.invalid {
+		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferInvalid, document.EmailOperationTransfer, path, nil, "transfer encoding is damaged; the text stops there and may be incomplete")...)
+	} else if skipped != nil && skipped.dropped {
 		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferInvalid, document.EmailOperationTransfer, path, nil, "transfer encoding is malformed")...)
 	}
 	if partial != nil && partial.unclosed {
