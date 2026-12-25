@@ -392,24 +392,6 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 			return report, err
 		}
 	}
-	// A .json file written since the scan can outrank the one a picture was
-	// dated by, so the dates must still agree now that every picture is observed.
-	if len(candidates) > 0 {
-		var rescan PhotoImportReport
-		current, _, err := rescan.discoverPhotoCandidatesChecked(root, checkPreparation)
-		if err != nil {
-			return report, err
-		}
-		dates := make(map[string]string, len(current))
-		for _, candidate := range current {
-			dates[candidate.Path] = candidate.CaptureTime
-		}
-		for _, candidate := range candidates {
-			if observeErrors[candidate.Path] == nil && dates[candidate.Path] != candidate.CaptureTime {
-				observeErrors[candidate.Path] = ErrSourceChanged
-			}
-		}
-	}
 	for index, group := range groups {
 		if err := admit(); err != nil {
 			return report, err

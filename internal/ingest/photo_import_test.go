@@ -198,7 +198,7 @@ func TestPhotoImportTakeoutDate(t *testing.T) {
 
 // A picture whose date changes after the scan waits for the next run, whether
 // the change comes before the import starts on its groups or between them.
-func TestPhotoImportOutrankingTakeoutFile(t *testing.T) {
+func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	t.Parallel()
 	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
 	newer := []byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`)
@@ -212,7 +212,7 @@ func TestPhotoImportOutrankingTakeoutFile(t *testing.T) {
 			switch done {
 			case 0:
 				return errors.Join(os.WriteFile(filepath.Join(root, "a.jpg"), []byte("replaced picture"), 0o600),
-					os.WriteFile(filepath.Join(root, "a.jpg.json"), newer, 0o600))
+					os.WriteFile(filepath.Join(root, "a.jpg.supplemental-metadata.json"), newer, 0o600))
 			case 1:
 				return os.WriteFile(filepath.Join(root, "b.jpg.json"), newer, 0o600)
 			}
