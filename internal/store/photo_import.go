@@ -222,7 +222,7 @@ func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
 // browserPhotoPathSQL is the browser path a photo's matched bytes came from.
 const browserPhotoPathSQL = `COALESCE(c.original_path, (SELECT p.original_path
  FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
- WHERE b.content_version_id=cv.version_id ORDER BY b.observed_at, p.identity LIMIT 1))`
+ WHERE b.content_version_id=cv.version_id AND substr(p.original_path,1,8)='browser:' ORDER BY b.observed_at, p.identity LIMIT 1))`
 
 // browserPhotoSourceSQL selects the eligible earlier browser photos: live,
 // visible, included, non-sidecar, and claimed by a canonical browser folder.

@@ -692,6 +692,23 @@ func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.
 		assert.Equal(t, fakeHash(hash), changed.BlobHash)
 	}
 	assertImportKeeps(t, s, source("two", "a"), first.Nodes, "crop")
+
+	// Pruning the intermediate source version must not promote an older read back to latest.
+	pruned := importPhotoJob(t, s, source("three", "pruned-a"))
+	updated := importPhotoJob(t, s, source("three", "pruned-b"))
+	require.Equal(t, pruned.Nodes[0].ID, updated.Nodes[0].ID)
+	editImportedNode(t, s, pruned.Nodes[0].ID, "pruned-c")
+	current, err := s.NodeByID(t.Context(), pruned.Nodes[0].ID)
+	require.NoError(t, err)
+	receipt, err := s.PruneContentVersions(t.Context(), current.ID, current.Revision,
+		VersionPruneSelector{VersionIDs: []string{updated.Nodes[0].CurrentVersionID}}, true)
+	require.NoError(t, err)
+	require.True(t, receipt.Changed)
+	reverted := importPhotoJob(t, s, source("three", "pruned-a"))
+	assert.True(t, reverted.Added)
+	assert.False(t, reverted.Skipped)
+	assert.Equal(t, current.ID, reverted.Nodes[0].ID)
+	assert.Equal(t, fakeHash("pruned-a"), reverted.Nodes[0].BlobHash)
 }
 
 func checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t *testing.T, open func(*testing.T) *Store) {
@@ -1199,6 +1216,23 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:third/preview.JPG", "browser:third/sibling.JPG"}, resolved)
+	// An earlier URL origin must not hide the browser folder after a Docbank edit.
+	urlRun, err := s.BeginIngest(ctx, "url", "https://example.com/photo.jpg")
+	require.NoError(t, err)
+	urlNode, _, err := s.IngestFile(ctx, urlRun, s.RootID(), "from-url.JPG", fakeHash("from-url"), 4, "image/jpeg", "https://example.com/photo.jpg", "")
+	require.NoError(t, err)
+	browserRun, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	matched, err := s.IngestPhotoGroup(ctx, browserRun, photoImportTestGroup(photoImportTestMember("browser:from-url/preview.JPG", PhotoRoleImage, fakeHash("from-url"), "image/jpeg")))
+	require.NoError(t, err)
+	require.Equal(t, urlNode.ID, matched.Nodes[0].ID)
+	editImportedNode(t, s, urlNode.ID, "from-url-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/URL/preview.JPG", BlobHash: fakeHash("from-url")},
+		{OriginalPath: "browser:new/URL/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:from-url/preview.JPG", "browser:from-url/sibling.JPG"}, resolved)
 	// Hidden and excluded photos never lend their source to a continuation.
 	for _, state := range []string{"hidden", "excluded"} {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: "+state)
