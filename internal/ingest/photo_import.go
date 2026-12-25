@@ -128,6 +128,7 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 		return []PhotoImportGroup{{Members: members}}
 	}
 	groups := make([]PhotoImportGroup, len(byDate))
+	var alone []PhotoImportGroup
 	for _, member := range members {
 		index, ok := byDate[member.CaptureTime]
 		if !ok {
@@ -140,12 +141,12 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 			}
 		}
 		if index < 0 {
-			groups = append(groups, PhotoImportGroup{Members: []PhotoImportCandidate{member}})
+			alone = append(alone, PhotoImportGroup{Members: []PhotoImportCandidate{member}})
 			continue
 		}
 		groups[index].Members = append(groups[index].Members, member)
 	}
-	return groups
+	return slices.Concat(groups, alone)
 }
 
 func (report *PhotoImportReport) addFailure(path string, err error) {
