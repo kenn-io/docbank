@@ -25,6 +25,13 @@ func TestResolveWindowBackupFolderQuotedPath(t *testing.T) {
 	require.Equal(t, folder, got)
 }
 
+func TestResolveWindowBackupFolderTwoQuotedPaths(t *testing.T) {
+	t.Parallel()
+	folder := filepath.Join(t.TempDir(), "My Backups")
+	_, err := ResolveWindowBackupFolder(t.TempDir(), `"`+folder+`" "`+folder+`"`)
+	require.EqualError(t, err, "backup folder must be an absolute path")
+}
+
 func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
