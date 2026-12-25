@@ -300,7 +300,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
 
@@ -1083,7 +1083,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
-		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress)
+		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress, request.runOptions)
 		if announced.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
@@ -1398,6 +1398,7 @@ type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID st
 
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
+	options processingRunOptions,
 ) (renditionRun, error) {
 	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 		service.pdfPasswordsMu.Lock()
@@ -1451,10 +1452,12 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		ctx, cancel = service.continueRun(ctx)
 		defer cancel()
 	}
-	return service.runRenditionJob(ctx, job.ID, waiter.ID)
+	return service.runRenditionJob(ctx, job.ID, waiter.ID, options)
 }
 
-func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string) (renditionRun, error) {
+func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string,
+	options processingRunOptions,
+) (renditionRun, error) {
 	if current, statusErr := service.catalog.RenditionJobByID(ctx, jobID); statusErr == nil &&
 		current.State == store.RenditionJobCompleted {
 		return service.renditionResult(ctx, waiterID)
@@ -1489,6 +1492,10 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		}
 		if err != nil {
 			return renditionRun{}, err
+		}
+		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous {
+			return renditionRun{}, runtimeUnavailable(errors.New("a document is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {

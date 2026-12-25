@@ -629,8 +629,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		return true, worker.classifyProviderError(ctx, claim, work, err,
-			durableResume.Load() && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID, providerAttempt)
+		return true, worker.classifyProviderError(ctx, claim, work, err, durableResume.Load(), providerAttempt)
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.
@@ -897,8 +896,14 @@ func (worker *RenditionWorker) classifyProviderError(
 	}
 	providerError, classified := err.(*document.RenditionProviderError) //nolint:errorlint
 	if !classified {
-		if durableResume {
+		// A saved Docling task is checked again only when the upload
+		// authorization expired; its other unclassified errors end the job.
+		if durableResume && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID {
 			return worker.markSafeTransient(ctx, claim)
+		}
+		if durableResume && errors.Is(err, document.ErrRenditionAuthorizationExpired) {
+			now := worker.clock().UTC()
+			return worker.markRetry(ctx, claim, store.RenditionFailureAmbiguous, now, now.Add(30*time.Second))
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
@@ -920,8 +925,13 @@ func (worker *RenditionWorker) classifyProviderError(
 					delay = renditionProviderRetryDelay(providerAttempt)
 				}
 			}
-			return worker.markRetry(
-				ctx, claim, store.RenditionFailureTransient, now, now.Add(delay))
+			// Ambiguous marks an unfinished saved Docling task, which local
+			// text setup does not wait for.
+			code := store.RenditionFailureTransient
+			if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID {
+				code = store.RenditionFailureAmbiguous
+			}
+			return worker.markRetry(ctx, claim, code, now, now.Add(delay))
 		}
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
