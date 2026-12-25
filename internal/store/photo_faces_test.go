@@ -305,8 +305,16 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	}
 	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
 
+	// Every later import brings edits of the same exposure.
+	reimport := func() PhotoImportResult {
+		var hashes []string
+		for _, name := range []string{"raw-v1", "raw-v2", "raw-v3", "raw-v4", "raw-v5", "jpg", "jpg-v2", "jpg-v3"} {
+			hashes = append(hashes, fakeHash(name))
+		}
+		return mustIngestGroup(t, s, run, sameCapture(photoImportTestGroup(raw, jpeg), hashes...))
+	}
 	raw.BlobHash = fakeHash("raw-v2")
-	edited := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	edited := reimport()
 	require.Equal(t, rawNode.ID, edited.Nodes[0].ID)
 	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
 
@@ -325,13 +333,13 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated", CreatedAt: lin.CreatedAt}
 	mustMarkPerson(t, s, current, lin.PersonID, "")
 	raw.BlobHash = fakeHash("raw-v3")
-	edited = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	edited = reimport()
 	require.Equal(t, []PhotoFacePerson{offeredLin}, earlier())
 	marked = mustMarkPerson(t, s, shown, lin.PersonID, "")
 	mustDecideFace(t, s, shown, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
 	superseded := shown
 	jpeg.BlobHash = fakeHash("jpg-v2")
-	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	shown = reimport().Nodes[1].CurrentVersionID
 	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin}, earlier())
 
 	// A person cleared on both files and marked again on one is offered after both are replaced.
@@ -348,7 +356,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 		mustMarkPerson(t, s, order.first, order.personID, "")
 	}
 	raw.BlobHash, jpeg.BlobHash = fakeHash("raw-v4"), fakeHash("jpg-v3")
-	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	shown = reimport().Nodes[1].CurrentVersionID
 	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin, offeredMaria, offeredNoa}, earlier())
 	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
 	require.Equal(t, []PhotoFacePerson{offeredLin, offeredMaria, offeredNoa}, earlier())
@@ -357,7 +365,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	mia := mustPerson(t, s, "Mia", "operator")
 	raw.BlobHash = fakeHash("raw-v5")
 	mustMarkPerson(t, s, mustNode(t, s, rawNode.ID).CurrentVersionID, mia.PersonID, "")
-	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	reimport()
 	shown = superseded
 	require.Empty(t, earlier())
 }

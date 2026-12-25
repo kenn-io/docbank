@@ -651,6 +651,9 @@ func (s *Store) photoImportChangedSourceTx(
 		if err != nil {
 			return Node{}, false, err
 		}
+		if priorIdentity.Unreadable {
+			continue
+		}
 		// When both files carry complete capture identities, they must agree
 		// even if the incoming hash already exists in version history (e.g. a
 		// vault affected before capture-identity checks were enforced).

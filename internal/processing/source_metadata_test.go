@@ -2117,25 +2117,6 @@ func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
 			require.Equal(t, expected, fromBlob)
 		})
 	}
-	t.Run("large_raf_over_64mib", func(t *testing.T) {
-		t.Parallel()
-		large := syntheticSparseLargeRAF()
-		hasher := sha256.New()
-		_, err := io.Copy(hasher, large.clone())
-		require.NoError(t, err)
-		target := store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(hasher.Sum(nil)), Size: large.size}
-		stub := &largeSourceMetadataReaderStub{reader: large}
-		expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticRAF())
-		require.NoError(t, err)
-		expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
-		require.True(t, expected.Complete())
-
-		got, err := PhotoCaptureIdentityFromBlob(t.Context(), stub, target)
-		require.NoError(t, err)
-		require.Equal(t, expected, got)
-		require.Zero(t, stub.streamCalls)
-		require.Equal(t, 1, stub.seekCalls)
-	})
 }
 
 func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {

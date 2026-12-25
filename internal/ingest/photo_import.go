@@ -608,8 +608,8 @@ func (ing *Ingester) resolvePhotoCaptureIdentities(
 				if ctx.Err() != nil {
 					return nil, ctx.Err()
 				}
-				// Unavailable prior bytes leave the identity unknown so the import adds a new photo rather than overwriting.
-				identities[prior.SourceSHA256] = store.PhotoCaptureIdentity{}
+				// Never replace a photo that can't be read now; the import adds a new one.
+				identities[prior.SourceSHA256] = store.PhotoCaptureIdentity{Unreadable: true}
 				continue
 			}
 			identities[prior.SourceSHA256] = id

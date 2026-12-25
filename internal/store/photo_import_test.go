@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -853,42 +854,48 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 		assert.Equal(t, first.Nodes[1].ID, rescan.Nodes[1].ID)
 	})
 
-	t.Run("preexisting_swapped_history_does_not_overwrite", func(t *testing.T) {
-		s := open(t)
-		ctx := t.Context()
-		dir := filepath.Join(t.TempDir(), "swapped")
-		path := filepath.Join(dir, "IMG_0001.JPG")
+	for _, unreadable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preexisting_swapped_history_does_not_overwrite/unreadable=%t", unreadable), func(t *testing.T) {
+			s := open(t)
+			ctx := t.Context()
+			dir := filepath.Join(t.TempDir(), "swapped")
+			path := filepath.Join(dir, "IMG_0001.JPG")
 
-		// Simulate a vault already hit by the old bug: one node with versions [A, B]
-		// where A and B have complete, different capture identities and B is current.
-		photoA := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("swap-a"), "image/jpeg")
-		first := importPhotoJob(t, s, photoImportTestGroup(photoA))
-		photoBHash := photoImportTestHash("swap-b")
-		swapped := importPhotoJob(t, s, sameCapture(photoImportTestGroup(
-			photoImportTestMember(path, PhotoRoleImage, photoBHash, "image/jpeg")), photoA.BlobHash, photoBHash))
-		replaced := swapped.Nodes[0]
-		require.Equal(t, first.Nodes[0].ID, replaced.ID)
-		photoAID := publishTestPhotoCaptureMetadata(t, s, photoA.BlobHash, extractor, "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "BODY-1")
-		publishTestPhotoCaptureMetadata(t, s, photoBHash, extractor, "2025-02-15T14:30:00", "Canon", "Canon EOS R5", "BODY-1")
+			// Simulate a vault already hit by the old bug: one node with versions [A, B]
+			// where A and B have complete, different capture identities and B is current.
+			photoA := photoImportTestMember(path, PhotoRoleImage, photoImportTestHash("swap-a"), "image/jpeg")
+			first := importPhotoJob(t, s, photoImportTestGroup(photoA))
+			photoBHash := photoImportTestHash("swap-b")
+			swapped := importPhotoJob(t, s, sameCapture(photoImportTestGroup(
+				photoImportTestMember(path, PhotoRoleImage, photoBHash, "image/jpeg")), photoA.BlobHash, photoBHash))
+			replaced := swapped.Nodes[0]
+			require.Equal(t, first.Nodes[0].ID, replaced.ID)
+			photoAID := publishTestPhotoCaptureMetadata(t, s, photoA.BlobHash, extractor, "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "BODY-1")
+			publishTestPhotoCaptureMetadata(t, s, photoBHash, extractor, "2025-02-15T14:30:00", "Canon", "Canon EOS R5", "BODY-1")
 
-		// Candidate lookup must still include A and B so complete identities can be compared.
-		candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []PhotoImportMember{photoA}, staleExtractor)
-		require.NoError(t, err)
-		assert.Equal(t, []int{0}, candidates.Incoming)
-		require.Len(t, candidates.Prior, 1)
-		assert.Equal(t, photoBHash, candidates.Prior[0].SourceSHA256)
+			// Candidate lookup must still include A and B so complete identities can be compared.
+			candidates, err := s.PhotoImportChangedSourceCandidates(ctx, []PhotoImportMember{photoA}, staleExtractor)
+			require.NoError(t, err)
+			assert.Equal(t, []int{0}, candidates.Incoming)
+			require.Len(t, candidates.Prior, 1)
+			assert.Equal(t, photoBHash, candidates.Prior[0].SourceSHA256)
 
-		// Mounting card A again must add A as a new photo instead of replacing current photo B.
-		remount := photoImportTestGroup(photoA)
-		remount.CaptureIdentities = map[string]PhotoCaptureIdentity{photoA.BlobHash: photoAID}
-		res := importPhotoJob(t, s, remount)
-		assert.True(t, res.Added)
-		assert.NotEqual(t, first.Nodes[0].ID, res.Nodes[0].ID)
-		assert.NotEqual(t, first.Asset.ID, res.Asset.ID)
-		keptB, err := s.NodeByID(ctx, first.Nodes[0].ID)
-		require.NoError(t, err)
-		assert.Equal(t, replaced.BlobHash, keptB.BlobHash)
-	})
+			// Mounting card A again must add A as a new photo instead of replacing current photo B.
+			remount := photoImportTestGroup(photoA)
+			remount.CaptureIdentities = map[string]PhotoCaptureIdentity{photoA.BlobHash: photoAID}
+			if unreadable {
+				// The drive that holds B is away, so B can't be compared.
+				remount.CaptureIdentities[photoBHash] = PhotoCaptureIdentity{Unreadable: true}
+			}
+			res := importPhotoJob(t, s, remount)
+			assert.True(t, res.Added)
+			assert.NotEqual(t, first.Nodes[0].ID, res.Nodes[0].ID)
+			assert.NotEqual(t, first.Asset.ID, res.Asset.ID)
+			keptB, err := s.NodeByID(ctx, first.Nodes[0].ID)
+			require.NoError(t, err)
+			assert.Equal(t, replaced.BlobHash, keptB.BlobHash)
+		})
+	}
 }
 
 func checkPhotoImportCreateOnlyPreservesGroupContent(t *testing.T, open func(*testing.T) *Store) {

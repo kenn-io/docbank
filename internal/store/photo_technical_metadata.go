@@ -113,6 +113,8 @@ type PhotoCaptureIdentity struct {
 	CameraMake     string
 	CameraModel    string
 	BodySerial     string
+	// Unreadable marks a file whose bytes could not be read, so nothing is known.
+	Unreadable bool
 }
 
 // Complete reports whether the capture time and the camera are known. A maker
