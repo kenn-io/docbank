@@ -120,11 +120,7 @@ func TestCollectionQualityDoesNotMeasureDocumentsAgainstPhotoReader(t *testing.T
 	imported := importCollection(t, ts.URL, ts.Client(), "manual.txt", "synthetic manual", nil)
 	quality := func(query string) api.ProcessingCoverage {
 		resp, body := get(t, ts, "/api/v1/collections/"+imported.IngestID+"/quality"+query, nil)
-		reply := decodeReply[struct {
-			Collection struct {
-				Coverage api.ProcessingCoverage `json:"coverage"`
-			} `json:"collection"`
-		}](t, http.StatusOK, resp, body)
+		reply := decodeReply[api.CollectionQuality](t, http.StatusOK, resp, body)
 		return reply.Collection.Coverage
 	}
 	byDefault := quality("")
@@ -146,11 +142,7 @@ func TestCollectionQualityKeepsCustomTextProfileBesidePhotoReader(t *testing.T) 
 	})
 	imported := importCollection(t, ts.URL, ts.Client(), "manual.txt", "synthetic manual", nil)
 	resp, body := get(t, ts, "/api/v1/collections/"+imported.IngestID+"/quality", nil)
-	reply := decodeReply[struct {
-		Collection struct {
-			Coverage api.ProcessingCoverage `json:"coverage"`
-		} `json:"collection"`
-	}](t, http.StatusOK, resp, body)
+	reply := decodeReply[api.CollectionQuality](t, http.StatusOK, resp, body)
 	require.Equal(t, "configured", reply.Collection.Coverage.Configuration)
 	require.Equal(t, "archive", reply.Collection.Coverage.Profile)
 }
