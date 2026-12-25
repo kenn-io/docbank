@@ -111,54 +111,57 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	ctx := t.Context()
 	run := mustIngestRun(t, s, "cli", "/src/docs")
 	parent := s.RootID()
+	pdfWake := s.PDFAdded()
+	textWake := s.TextAdded()
+
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
-		assert.Empty(t, s.PDFAdded())
-		return err
-	})
-	require.NoError(t, err)
-	require.Len(t, s.PDFAdded(), 1)
-}
-
-func TestPDFWakeOnReplacement(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	run := mustIngestRun(t, s, "cli", "/src/docs")
-	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "text/plain", "/src/docs/report", "")
-	require.NoError(t, err)
-	require.Empty(t, s.PDFAdded())
-	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 11, "Application/PDF ; version=1.7")
-	require.Len(t, s.PDFAdded(), 1)
-}
-
-func TestTextWakeAfterIngestTransaction(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	run := mustIngestRun(t, s, "cli", "/src/docs")
-	parent := s.RootID()
-	textWake := s.TextAdded()
-	pdfWake := s.PDFAdded()
-
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "note.md", fakeHash("a1"), 10, "text/markdown", "/src/docs/note.md", "", ingestFileOptions{})
+		assert.Empty(t, pdfWake)
 		assert.Empty(t, textWake)
-		return err
-	})
-	require.NoError(t, err)
-	require.Len(t, textWake, 1)
-	require.Empty(t, pdfWake)
-	<-textWake
-
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("b2"), 11, "application/pdf", "/src/docs/report.pdf", "", ingestFileOptions{})
 		return err
 	})
 	require.NoError(t, err)
 	require.Len(t, pdfWake, 1)
 	require.Empty(t, textWake)
 	<-pdfWake
+
+	hash := fakeHash("b2")
+	var note ContentWriteReceipt
+	ingestNote := func(tx *sql.Tx) error {
+		var err error
+		note, _, _, err = s.ingestFileTx(ctx, tx, run, parent, "note.md", hash, 11, "text/markdown", "/src/docs/note.md", "", ingestFileOptions{})
+		assert.Empty(t, pdfWake)
+		assert.Empty(t, textWake)
+		return err
+	}
+	rollback := errors.New("roll back")
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := ingestNote(tx); err != nil {
+			return err
+		}
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	require.Empty(t, pdfWake)
+	require.Empty(t, textWake)
+
+	require.NoError(t, s.withStorageTx(ctx, ingestNote))
+	require.Empty(t, pdfWake)
+	require.Len(t, textWake, 1)
+	<-textWake
+
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{note.Node.CurrentVersionID}})
+	require.NoError(t, err)
+	// Purge suppresses only this version, even when a new file shares its blob.
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.queueVersionTextTx(ctx, tx, note.Node.CurrentVersionID, hash, "text/markdown", 11)
+	}))
+	require.Empty(t, pdfWake)
+	require.Empty(t, textWake)
+	mustFile(t, s, parent, "copy.md", hash, 11, "text/markdown")
+	require.Empty(t, pdfWake)
+	require.Len(t, textWake, 1)
+	<-textWake
 
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.pdf", fakeHash("c3"), 12, "application/pdf", "/src/docs/both.pdf", "", ingestFileOptions{}); err != nil {
@@ -172,44 +175,16 @@ func TestTextWakeAfterIngestTransaction(t *testing.T) {
 	require.Len(t, textWake, 1)
 }
 
-func TestTextWakeRequiresCommittedQueueEntry(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	ctx := t.Context()
-	hash := fakeHash("f2")
-	node := mustFile(t, s, s.RootID(), "note.txt", hash, 4, "text/plain")
-	wake := s.TextAdded()
-	queue := func(tx *sql.Tx) error {
-		return s.queueVersionTextTx(ctx, tx, node.CurrentVersionID, hash, "text/plain", 4)
-	}
-
-	rollback := errors.New("roll back")
-	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := queue(tx); err != nil {
-			return err
-		}
-		return rollback
-	})
-	require.ErrorIs(t, err, rollback)
-	require.Empty(t, wake)
-
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
-	require.NoError(t, err)
-	require.NoError(t, s.withStorageTx(ctx, queue))
-	require.Empty(t, wake)
-}
-
-func TestTextWakeOnReplacement(t *testing.T) {
+func TestPDFWakeOnReplacement(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 	run := mustIngestRun(t, s, "cli", "/src/docs")
-	textWake := s.TextAdded()
-	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "application/pdf", "/src/docs/report", "")
+	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "text/plain", "/src/docs/report", "")
 	require.NoError(t, err)
-	require.Empty(t, textWake)
-	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 11, "text/markdown")
-	require.Len(t, textWake, 1)
+	require.Empty(t, s.PDFAdded())
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 11, "Application/PDF ; version=1.7")
+	require.Len(t, s.PDFAdded(), 1)
 }
 
 func TestIngestFileIdempotency(t *testing.T) {

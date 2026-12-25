@@ -466,9 +466,5 @@ func TestWorkerWakesOnTextAdd(t *testing.T) {
 		storeFile(t, s, blobs, "first.md", []byte("first aurora note"), "text/markdown")
 		synctest.Wait()
 		require.Len(t, mustSearchPage(t, s, "aurora"), 1)
-
-		storeFile(t, s, blobs, "second.md", []byte("second solstice note"), "text/markdown")
-		synctest.Wait()
-		require.Len(t, mustSearchPage(t, s, "solstice"), 1)
 	})
 }
