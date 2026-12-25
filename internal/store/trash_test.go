@@ -39,6 +39,14 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 	}
 }
 
+func TestRestoreFindsFilesByIDSQLite(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	plan := explainQueryPlan(t, s, s.restoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
+	require.Contains(t, plan, "INTEGER PRIMARY KEY")
+	require.NotContains(t, plan, "nodes_trashed")
+}
+
 func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -49,7 +57,7 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 
-	_, origPath, err := s.Trash(ctx, docs.ID, -1)
+	trashed, origPath, err := s.Trash(ctx, docs.ID, -1)
 	require.NoError(t, err)
 	assert.Equal(t, "/docs", origPath)
 
@@ -70,10 +78,12 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	assert.Equal(t, "/docs (2)", restoredPath)
 	assert.Equal(t, "docs (2)", restored.Name)
 	assert.Nil(t, restored.TrashedAt)
+	assert.Equal(t, trashed.Revision+1, restored.Revision)
 
 	back, err := s.NodeByPath(ctx, "/docs (2)/a.txt")
 	require.NoError(t, err)
 	assert.Equal(t, f.ID, back.ID)
+	assert.Equal(t, trashedChild.Revision+1, back.Revision)
 }
 
 func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
