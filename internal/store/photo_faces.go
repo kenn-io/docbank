@@ -222,14 +222,9 @@ func (s *Store) PersonFacePreviews(ctx context.Context, personID, gridRecipe str
 	return page, err
 }
 
-// PhotoFacePersonNames reads faces, assertions, and their people in one snapshot.
-func (s *Store) PhotoFacePersonNames(ctx context.Context, versionID string) ([]PhotoFace, []PersonDocumentAssertion, []PhotoFacePerson, error) {
-	faces, assertions, people, _, err := s.PhotoFacePeople(ctx, versionID)
-	return faces, assertions, people, err
-}
-
-// PhotoFacePeople also returns people marked on an earlier version of the file
-// with no later mark decision up to the requested version.
+// PhotoFacePeople reads faces, assertions, and their people in one snapshot. It
+// also returns people marked on an earlier version of the file with no later
+// mark decision up to the requested version.
 func (s *Store) PhotoFacePeople(ctx context.Context, versionID string) ([]PhotoFace, []PersonDocumentAssertion, []PhotoFacePerson, []PhotoFacePerson, error) {
 	people := make([]PhotoFacePerson, 0)
 	var earlier []PhotoFacePerson

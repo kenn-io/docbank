@@ -103,14 +103,6 @@
       choosing = false;
     }
   }
-  async function addEarlier(personID: string) {
-    choosing = true;
-    try {
-      await faces.mark(personID);
-    } finally {
-      choosing = false;
-    }
-  }
   async function remove(face: PhotoFace) {
     const version = faces.version;
     const captured = { ...face };
@@ -321,7 +313,7 @@
         size="sm"
         ariaLabel={`Add whole-photo mark for ${person.display_name}`}
         disabled={choosing || faces.busy || faces.loading}
-        onclick={() => addEarlier(person.person_id)}>Add whole-photo mark</Button
+        onclick={() => faces.mark(person.person_id)}>Add whole-photo mark</Button
       >
     </div>
   {/each}
