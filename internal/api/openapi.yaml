@@ -836,6 +836,8 @@ components:
           type: string
         provider_metadata_checksum:
           type: string
+        rereads:
+          type: string
         sha256:
           type: string
       required:
