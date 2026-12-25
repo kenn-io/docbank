@@ -45,20 +45,22 @@ func TestExportPlanIncludesEveryPDFReadingPostgres(t *testing.T) {
 func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	for _, tc := range []struct {
-		name                        string
-		lowEmpty, highEmpty         bool
-		named, plainText, oversized bool
-		allowUnavailable            bool
-		want                        []string
-		wantErr                     error
+		name                string
+		lowEmpty, highEmpty bool
+		named, plainText    bool
+		// Large settings are about 40 KiB: one such reading fits an export
+		// document record, two do not.
+		lowLarge, highLarge bool
+		want                []string
+		wantErr             error
 	}{
 		{name: "both", want: []string{"text.md low", "text-2.md high"}},
 		{name: "lower fingerprint empty", lowEmpty: true, want: []string{"text.md high"}},
 		{name: "higher fingerprint empty", highEmpty: true, want: []string{"text.md low"}},
 		{name: "named profile", named: true, want: []string{"text.md high"}},
 		{name: "not a PDF", plainText: true, want: []string{"text.md low"}},
-		{name: "settings too large", oversized: true, wantErr: bundle.ErrLimit},
-		{name: "settings too large and unavailable allowed", oversized: true, allowUnavailable: true},
+		{name: "large settings that fit", highLarge: true, want: []string{"text.md low", "text-2.md high"}},
+		{name: "document record too large", lowLarge: true, highLarge: true, wantErr: bundle.ErrLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
@@ -70,13 +72,15 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			node, err := s.CreateFile(t.Context(), s.RootID(), name, sourceHash, 20, mediaType)
 			require.NoError(t, err)
 
-			low, high := readingProfile(t, "first", tc.oversized), readingProfile(t, "second", tc.oversized)
-			if high.Fingerprint < low.Fingerprint {
-				low, high = high, low
+			// Settings size changes the fingerprint, so pick the seeds that
+			// keep "low" sorting before "high".
+			var low, high store.ProcessingProfileRecord
+			for i := 0; i == 0 || high.Fingerprint < low.Fingerprint; i++ {
+				low = readingProfile(t, fmt.Sprintf("low %d", i), tc.lowLarge)
+				high = readingProfile(t, fmt.Sprintf("high %d", i), tc.highLarge)
 			}
-			if tc.oversized {
-				require.LessOrEqual(t, len(low.CanonicalProfile), 32<<10)
-				require.Greater(t, 2*len(low.CanonicalProfile), bundle.MaxMemberBytes-8<<10)
+			if tc.highLarge {
+				require.Greater(t, len(high.CanonicalProfile), 32<<10)
 			}
 			hashes := map[string]string{}
 			profiles := map[string]string{"low": low.Fingerprint, "high": high.Fingerprint}
@@ -88,7 +92,7 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 			require.NoError(t, err)
-			policy := bundle.RolePolicy{Role: "text", AllowUnavailable: tc.allowUnavailable}
+			policy := bundle.RolePolicy{Role: "text"}
 			if tc.named {
 				policy.ProfileFingerprint = high.Fingerprint
 			}
@@ -109,11 +113,6 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			assert.Equal(t, 1, preview.Total)
 			require.Len(t, preview.Roles, 1)
 			assert.Equal(t, len(tc.want), preview.Roles[0].Files)
-			if tc.allowUnavailable {
-				assert.Equal(t, []bundle.Role{{Role: "text", Status: "unavailable"}}, documents[0].Roles)
-				assert.Equal(t, 1, preview.Roles[0].UnavailableMembers)
-				return
-			}
 			assert.Equal(t, 1, preview.Roles[0].AvailableMembers)
 			require.Len(t, documents[0].Roles, len(tc.want))
 			base := fmt.Sprintf("documents/%d/%s/", node.ID, node.CurrentVersionID)
@@ -137,9 +136,8 @@ func readingHash(value string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// readingProfile builds one reader's settings. Oversized settings are about
-// 29 KiB: one reading fits an export document record, two do not.
-func readingProfile(t *testing.T, seed string, oversized bool) store.ProcessingProfileRecord {
+// readingProfile builds one reader's settings.
+func readingProfile(t *testing.T, seed string, large bool) store.ProcessingProfileRecord {
 	t.Helper()
 	hash := readingHash("profile")
 	profile := document.ProcessingProfileV1{
@@ -165,7 +163,7 @@ func readingProfile(t *testing.T, seed string, oversized bool) store.ProcessingP
 		},
 		Retrieval: document.RetrievalPolicyV1{LexicalLimit: 100, VectorLimit: 100},
 	}
-	for i := 0; oversized && i < 7; i++ {
+	for i := 0; large && i < 11; i++ {
 		long := strings.Repeat("x", 1024)
 		profile.Embeddings = append(profile.Embeddings, document.EmbeddingBindingV1{
 			Activation: document.EmbeddingOptional, AuthorizationFingerprint: hash,

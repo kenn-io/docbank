@@ -522,12 +522,11 @@ func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Doc
 func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, p bundle.RolePolicy, base, mediaType string) (roles []bundle.Role, err error) {
 	kind, _, _ := mime.ParseMediaType(mediaType)
 	everyReading := p.ProfileFingerprint == "" && kind == "application/pdf"
-	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,b.unit_count,x.blob_hash,x.size,x.checksum,p.canonical_profile FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id JOIN rendition_artifacts x ON x.build_id=b.build_id JOIN processing_profiles p ON p.profile_fingerprint=a.profile_fingerprint WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum AND length(p.canonical_profile)<=32768 ORDER BY CASE WHEN b.unit_count=0 THEN 1 ELSE 0 END,h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
+	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,b.unit_count,x.blob_hash,x.size,x.checksum,p.canonical_profile FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id JOIN rendition_artifacts x ON x.build_id=b.build_id JOIN processing_profiles p ON p.profile_fingerprint=a.profile_fingerprint WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum ORDER BY CASE WHEN b.unit_count=0 THEN 1 ELSE 0 END,h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
-	recipeBytes := 0
 	for rows.Next() {
 		r := bundle.Role{Role: "text", Status: "available", Path: base + "text.md", MediaType: "text/markdown; charset=utf-8"}
 		var attachment, build, profile, request, evidence, checksum, source string
@@ -554,15 +553,7 @@ func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, 
 		if err != nil {
 			return nil, err
 		}
-		recipeBytes += len(r.Recipe) + 1024
 		if len(roles) > 0 {
-			// Several recipes share one document record; leave room for the rest of it.
-			if recipeBytes > bundle.MaxMemberBytes-8<<10 {
-				if p.AllowUnavailable {
-					return nil, bundle.ErrUnavailable
-				}
-				return nil, bundle.ErrLimit
-			}
 			r.Path = fmt.Sprintf("%stext-%d.md", base, len(roles)+1)
 		}
 		roles = append(roles, r)
