@@ -178,15 +178,16 @@ func TestMailboxImportRefusesRepeatStartedDuringUpload(t *testing.T) {
 	other := store.MailboxJobRequest{ID: "other", ContainerID: "other", ContainerSHA256: hex.EncodeToString(hash[:]), Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: root.ID}}
 
 	// The other import starts while this command is still uploading.
-	resetFlags(rootCmd)
-	rootCmd.SetOut(io.Discard)
-	rootCmd.SetErr(onUpload(func() {
+	// Use a fresh command tree: Cobra retains its context after execution,
+	// and this test's context is canceled before the next test runs.
+	command := newMailboxCommand()
+	command.SetOut(io.Discard)
+	command.SetErr(onUpload(func() {
 		_, err := c.BeginMailboxJob(t.Context(), other)
 		require.NoError(t, err)
 	}))
-	rootCmd.SetArgs([]string{"email", "mailbox", "import", source})
-	err = rootCmd.ExecuteContext(t.Context())
-	rootCmd.SetArgs(nil)
+	command.SetArgs([]string{"import", source})
+	err = command.ExecuteContext(t.Context())
 	require.ErrorContains(t, err, "job other")
 	require.ErrorContains(t, err, "pass a new --job-id")
 }
