@@ -54,16 +54,33 @@
     stage = $state(""),
     processed = $state(0),
     total = $state(0);
+  const nameAllowed = $derived(/^[A-Za-z0-9._-]*$/.test(name));
   let containerID = "",
     operationID = "";
   let sourceSealed = false;
   let preview = $state<PackagePreflight | null>(null),
     job = $state<PackageImportJob | null>(null);
-  let controller = new AbortController(),
-    poll: ReturnType<typeof setInterval> | undefined;
-  onDestroy(() => {
-    controller.abort();
-    if (poll) clearInterval(poll);
+  let controller = new AbortController();
+  onDestroy(() => controller.abort());
+  const runningID = $derived(
+    job && ["queued", "running"].includes(job.state) ? job.operation_id : "",
+  );
+  $effect(() => {
+    const id = runningID;
+    if (!id) return;
+    // Retired with the import it watches, so a late reply cannot replace a newer view.
+    const retired = new AbortController();
+    let waiting = false;
+    const timer = setInterval(async () => {
+      if (waiting) return;
+      waiting = true;
+      await refresh(id, retired.signal);
+      waiting = false;
+    }, 1000);
+    return () => {
+      retired.abort();
+      clearInterval(timer);
+    };
   });
   function fail(cause: unknown): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
@@ -142,27 +159,19 @@
         controller.signal,
       );
       preview = null;
-      poll = setInterval(() => void refresh(), 1000);
     } catch (cause) {
       fail(cause);
     } finally {
       busy = false;
     }
   }
-  async function refresh(): Promise<void> {
-    if (!operationID || controller.signal.aborted) return;
+  async function refresh(id: string, signal: AbortSignal): Promise<void> {
     try {
-      const previous = job?.state;
-      job = await readPackageImport(session, operationID, controller.signal);
-      if (!["queued", "running"].includes(job.state)) {
-        if (poll) clearInterval(poll);
-        poll = undefined;
-        if (
-          ["complete", "partial"].includes(job.state) &&
-          ["queued", "running"].includes(previous ?? "")
-        )
-          await oncomplete();
-      }
+      const latest = await readPackageImport(session, id, signal);
+      if (signal.aborted) return;
+      job = latest;
+      error = "";
+      if (["complete", "partial"].includes(latest.state)) await oncomplete();
     } catch (cause) {
       fail(cause);
     }
@@ -294,7 +303,16 @@
           <div class="tool-grid">
             <div class="tool-field tool-span-3">
               <label for="loadfile-name">Package name</label>
-              <TextInput id="loadfile-name" bind:value={name} block />
+              <TextInput
+                id="loadfile-name"
+                bind:value={name}
+                invalid={!nameAllowed}
+                ariaDescribedby="loadfile-name-hint"
+                block
+              />
+              <small id="loadfile-name-hint" class={nameAllowed ? "tool-muted" : "tool-error"}
+                >Use only A–Z, a–z, 0–9, period, underscore, or hyphen. No spaces.</small
+              >
             </div>
             <div class="tool-field tool-span-3">
               <label for="loadfile-party">Sending party</label>
@@ -328,6 +346,7 @@
               disabled={busy ||
                 currentPreview.blocking ||
                 !name ||
+                !nameAllowed ||
                 name.length > 128 ||
                 party.length > 64}
               onclick={() => void start()}>Import package</Button
