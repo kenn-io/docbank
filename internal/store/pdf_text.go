@@ -2,9 +2,12 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"strings"
+
+	"go.kenn.io/docbank/document"
 )
 
 // mimeBaseSQL preserves SQLite substring behavior when NUL precedes a parameter.
@@ -85,6 +88,28 @@ func (s *Store) PDFTextCandidates(ctx context.Context, versions []string, profil
 		builds[version] = build
 	}
 	return builds, rows.Err()
+}
+
+// ScannedPDFReading returns the profile fingerprint of a version's active
+// nonempty scanned PDF reading: current if saved, else the latest published, else ErrNotFound.
+func (s *Store) ScannedPDFReading(ctx context.Context, versionID, current string) (_ string, retErr error) {
+	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
+	if validateUUIDv4(versionID) != nil || current != "" && validateCatalogSHA256(current, "processing profile fingerprint") != nil {
+		return "", ErrNotFound
+	}
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	var profile string
+	err := s.db.QueryRowContext(ctx, `SELECT h.profile_fingerprint FROM rendition_heads h
+		JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+		 AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
+		JOIN rendition_builds b ON b.build_id=a.build_id
+		WHERE h.content_version_id=$1 AND b.unit_count > 0 AND `+d.text("b.provider_receipt_json", "provider_id")+`=$2
+		ORDER BY (h.profile_fingerprint=$3) DESC, h.published_at DESC, h.profile_fingerprint DESC
+		LIMIT 1`, versionID, document.PDFPagesProviderID, current).Scan(&profile)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return profile, err
 }
 
 func pdfWaitingSQL(version string, profiles ...string) string {

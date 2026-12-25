@@ -933,9 +933,12 @@ one-based PDF page numbers that have no text layer. Each response inspects at
 most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage` is `partial`, narrow the source fence to inspect more pages.
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
-rendition receipts also expose `pages_without_text` for the source PDF
-independently of the selected profile, or `page_coverage: "unavailable"` when
-the daemon could not read its evidence.
+rendition receipts exclude pages covered by the returned text from the source
+PDF's `pages_without_text` list, or report `page_coverage: "unavailable"` when
+the daemon could not read its evidence. When a PDF needs both readings, the
+receipt also includes `scanned` with its own `profile_fingerprint`, `attachment_id`,
+`build_id`, and `artifact`. Download each artifact separately. Each `artifact.pages`
+lists the one-based page numbers of its Markdown sections in order.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:

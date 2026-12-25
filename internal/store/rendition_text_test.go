@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json/jsontext"
 	"fmt"
 	"testing"
 	"time"
@@ -237,4 +238,68 @@ func checkEmptyPDFChunkSettlement(t *testing.T, open func(*testing.T) *Store) {
 	targets, err = s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 2, 100)
 	require.NoError(t, err)
 	require.Contains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "a new source version needs its own outcome")
+}
+
+func checkScannedPDFReading(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	versions := seedRenditionCatalogVersions(t, s)
+	versionID := versions[0]
+
+	_, err := s.ScannedPDFReading(ctx, versionID, "")
+	require.ErrorIs(t, err, ErrNotFound)
+
+	publish := func(tag, providerID, publishedAt string, profile ProcessingProfileRecord) {
+		build := catalogRenditionBuild(s, profile)
+		if tag == "empty" {
+			build.Units, build.LexicalSegments = nil, nil
+			build.Completeness, build.PartialSuccess = document.EvidencePartial, true
+		}
+		build.ID = testSHA256([]byte("scanned-build-" + tag))
+		build.ProviderOperationID = "op-" + tag
+		build.ProviderReceipt = jsontext.Value(fmt.Sprintf(`{"provider_id":%q}`, providerID))
+		require.NoError(t, s.StageRenditionBuild(ctx, build))
+		attachment := RenditionAttachmentRecord{
+			ID: testSHA256([]byte("scanned-att-" + tag)), VaultID: s.VaultID(),
+			ContentVersionID: versionID, BuildID: build.ID, Profile: profile, AttachedAt: publishedAt,
+		}
+		_, err := s.PublishRendition(ctx, attachment, RenditionHeadRecord{
+			ContentVersionID: versionID, ProcessingProfileFingerprint: profile.Fingerprint,
+			AttachmentID: attachment.ID, PublishedAt: publishedAt,
+		})
+		require.NoError(t, err)
+	}
+
+	typedProfile := catalogProcessingProfile(t, false)
+	publish("typed", document.PDFTextProviderID, "2026-08-22T12:00:00.000000000Z", typedProfile)
+	_, err = s.ScannedPDFReading(ctx, versionID, "")
+	require.ErrorIs(t, err, ErrNotFound, "typed readings must be ignored")
+
+	olderProfile := catalogProcessingProfile(t, true)
+	publish("older", document.PDFPagesProviderID, "2026-08-22T10:00:00.000000000Z", olderProfile)
+	got, err := s.ScannedPDFReading(ctx, versionID, "")
+	require.NoError(t, err)
+	assert.Equal(t, olderProfile.Fingerprint, got)
+
+	newerProfile := embeddingCatalogProfile(t)
+	publish("newer", document.PDFPagesProviderID, "2026-08-22T11:00:00.000000000Z", newerProfile)
+	got, err = s.ScannedPDFReading(ctx, versionID, "")
+	require.NoError(t, err)
+	assert.Equal(t, newerProfile.Fingerprint, got, "latest published scanned reading wins without a current match")
+
+	got, err = s.ScannedPDFReading(ctx, versionID, olderProfile.Fingerprint)
+	require.NoError(t, err)
+	assert.Equal(t, olderProfile.Fingerprint, got, "current scanned reading wins over a newer one")
+
+	got, err = s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
+	require.NoError(t, err)
+	assert.Equal(t, newerProfile.Fingerprint, got, "current typed profile is not returned as a scanned reading")
+
+	empty := embeddingCatalogProfileVariant(t)
+	publish("empty", document.PDFPagesProviderID, "2026-08-22T13:00:00.000000000Z", empty)
+	got, err = s.ScannedPDFReading(ctx, versionID, empty.Fingerprint)
+	require.NoError(t, err)
+	assert.Equal(t, newerProfile.Fingerprint, got, "an empty current reading must not hide earlier text")
 }

@@ -35171,10 +35171,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -35202,6 +35203,7 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
 }
@@ -35219,6 +35221,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {

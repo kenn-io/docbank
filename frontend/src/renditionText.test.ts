@@ -339,7 +339,11 @@ async function resolveReady(size: number, digest: string, selected = source) {
   return resolved;
 }
 
-function renditionHeaders(ready: ReadyRenditionText, digest: string, bytes: Uint8Array): Headers {
+function renditionHeaders(
+  ready: NonNullable<ReadyRenditionText["scanned"]>,
+  digest: string,
+  bytes: Uint8Array,
+): Headers {
   return new Headers({
     "Content-Type": "text/markdown; charset=utf-8",
     "Content-Length": String(bytes.length),
@@ -353,3 +357,44 @@ function renditionHeaders(ready: ReadyRenditionText, digest: string, bytes: Uint
     "X-Docbank-Rendition-Artifact": ready.artifact.id,
   });
 }
+
+it("interleaves verified PDF sections and keeps both readings on a stamped page", async () => {
+  const pdf = { ...source, mimeType: "application/pdf" };
+  const signal = new AbortController().signal;
+  const typed = renditionArtifact("Start\n\n\\-\\-\\-\n\ncontinued\n\n---\n\nFooter\n");
+  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n");
+  const file = (bytes: Uint8Array, pages: number[]) => ({
+    ...artifact,
+    pages,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  const reply = receipt({
+    source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    generation_id: "",
+    artifact: file(typed, [1, 3]),
+    scanned: {
+      profile_fingerprint: "1".repeat(64),
+      attachment_id: "2".repeat(64),
+      build_id: observation.buildID,
+      artifact: file(scan, [2, 3]),
+    },
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(reply));
+  const ready = await resolveRenditionText("session", pdf, 9, "", undefined, signal);
+  if (ready.state !== "ready" || !ready.scanned) throw new Error("expected both readings");
+  const first = () =>
+    new Response(typed, { headers: renditionHeaders(ready, ready.artifact.sha256, typed) });
+  const headers = renditionHeaders(ready.scanned, ready.scanned.artifact.sha256, scan);
+  const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal);
+  fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
+  await expect(read()).resolves.toBe(
+    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n\n---\n\nTerms\n",
+  );
+
+  fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));
+  await expect(read()).rejects.toThrow("missing scan");
+  ready.scanned.artifact.pages = [2];
+  fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
+  await expect(read()).rejects.toThrow("page count mismatch");
+});
