@@ -53,7 +53,7 @@ func write(w io.Writer, jobs []bundle.Job) error {
 	}
 	rows := [][]string{{"JOB", "STATE", "CREATED", "EXPIRES", "BYTES"}}
 	for _, job := range jobs {
-		rows = append(rows, []string{job.ID, string(job.State), job.CreatedAt, job.ExpiresAt, strconv.FormatInt(job.CompletedBytes, 10)})
+		rows = append(rows, []string{job.ID, job.State, job.CreatedAt, job.ExpiresAt, strconv.FormatInt(job.CompletedBytes, 10)})
 	}
 	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing export jobs: %w", err)
