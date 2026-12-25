@@ -128,7 +128,7 @@ linters:
             ceilings:
               - go.kenn.io/docbank/cmd/docbank=63000
               - go.kenn.io/docbank/internal/api=47000
-              - go.kenn.io/docbank/internal/api_test=37000
+              - go.kenn.io/docbank/internal/api_test=36500
               - go.kenn.io/docbank/internal/mcp=32000
               - go.kenn.io/docbank/internal/processing=82000
               - go.kenn.io/docbank/internal/store=236500

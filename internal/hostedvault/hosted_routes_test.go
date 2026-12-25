@@ -1,4 +1,4 @@
-package api_test
+package hostedvault_test
 
 import (
 	"bytes"
@@ -58,12 +58,32 @@ type hostedBrowserFixture struct {
 	uploadDone        chan struct{}
 
 	forwarder  *hostedvault.Forwarder
-	localStore *testStore
+	localDir   string
 	stagingDir string
 	webTS      *httptest.Server
 	apiTS      *httptest.Server
 	apiKey     string
 	configRev  string
+}
+
+// newLocalServer builds the daemon API of an empty local vault.
+func newLocalServer(t *testing.T, mutate func(*api.Deps)) (server *api.Server, dir, key string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = s.Close() })
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "blobs", "tmp"), 0o700))
+	blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = blobs.Close() })
+	d := api.Deps{Store: s, Blobs: blobs, VaultRoot: dir, Cfg: config.Default()}
+	d.Cfg.Server.APIKey = "test-api-key"
+	mutate(&d)
+	server = api.NewServer(d)
+	t.Cleanup(server.Close)
+	return server, dir, d.Cfg.Server.APIKey
 }
 
 func newHostedBrowserFixture(t *testing.T, mutate func(*api.Deps)) *hostedBrowserFixture {
@@ -263,7 +283,7 @@ func newHostedBrowserFixture(t *testing.T, mutate func(*api.Deps)) *hostedBrowse
 	webTS := httptest.NewUnstartedServer(nil)
 	webURL := "http://" + webTS.Listener.Addr().String()
 
-	localStore, key := newTestAPIServer(t, func(d *api.Deps) {
+	local, localDir, key := newLocalServer(t, func(d *api.Deps) {
 		d.Hosted = f.forwarder
 		d.EnforceLocalWebListener = true
 		d.WebURL = webURL
@@ -273,14 +293,14 @@ func newHostedBrowserFixture(t *testing.T, mutate func(*api.Deps)) *hostedBrowse
 			mutate(d)
 		}
 	})
-	webTS.Config.Handler = localStore.Server.LocalWebHandler()
+	webTS.Config.Handler = local.LocalWebHandler()
 	webTS.Start()
 	t.Cleanup(webTS.Close)
 
-	apiTS := httptest.NewServer(localStore.Server.Handler())
+	apiTS := httptest.NewServer(local.Handler())
 	t.Cleanup(apiTS.Close)
 
-	f.localStore = localStore
+	f.localDir = localDir
 	f.webTS = webTS
 	f.apiTS = apiTS
 	f.apiKey = key
@@ -778,7 +798,7 @@ func TestHostedWebDownloadVerificationAndStagingIsolation(t *testing.T) {
 	require.Contains(t, ready.URL, "?ticket=")
 
 	// Verify VaultRoot contains NO web-downloads directory.
-	_, err := os.Stat(filepath.Join(filepath.Dir(f.localStore.DBPath), "web-downloads"))
+	_, err := os.Stat(filepath.Join(f.localDir, "web-downloads"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
 	// While ticket holds the entire budget, a second hosted download is rejected cleanly.
