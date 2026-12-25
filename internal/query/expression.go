@@ -17,9 +17,9 @@ const (
 	phraseQuotes = `"` + curlyQuotes
 )
 
-// guillemetPhrase matches a « closed by » before any unescaped quote mark or
-// other guillemet.
-var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\«»` + phraseQuotes + `])*»`)
+// guillemetPhrase matches a « closed by » before any unescaped newline, quote
+// mark, or other guillemet.
+var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\\n«»` + phraseQuotes + `])*»`)
 
 // ExpressionKind identifies one node in a parsed search expression.
 type ExpressionKind string
@@ -287,7 +287,7 @@ func (lexer *expressionLexer) word() (expressionToken, error) {
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
 		r, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') || (strings.ContainsRune("«“„", r) && lexer.atPhrase()) {
+		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') {
 			break
 		}
 		if r == '\\' {

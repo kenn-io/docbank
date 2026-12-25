@@ -136,18 +136,6 @@ func TestParseExpressionAdvancedPhraseNearAndEscapes(t *testing.T) {
 	assert.Equal(t, 0, expr.Distance)
 }
 
-func TestParseExpressionAdvancedEndsAWordWhereAPhraseOpens(t *testing.T) {
-	for _, text := range []string{`foo"bar baz"`, `foo“bar baz”`, `foo„bar baz“`, `foo«bar baz»`} {
-		expr, err := ParseExpression(text, "advanced")
-		require.NoError(t, err, text)
-		require.Equal(t, ExpressionAnd, expr.Kind, text)
-		require.Len(t, expr.Children, 2, text)
-		assert.Equal(t, "foo", expr.Children[0].Value, text)
-		assert.Equal(t, ExpressionPhrase, expr.Children[1].Kind, text)
-		assert.Equal(t, "bar baz", expr.Children[1].Value, text)
-	}
-}
-
 func TestParseExpressionAdvancedReadsOtherQuoteMarksAsPhrases(t *testing.T) {
 	for _, text := range []string{`“alpha beta”`, `„alpha beta“`, `«alpha beta»`} {
 		expr, err := ParseExpression(text, "advanced")
@@ -172,6 +160,7 @@ func TestParseExpressionAdvancedMatchesQuoteMarksByKind(t *testing.T) {
 		{text: `"a “b” c"`, kind: ExpressionPhrase, value: "a “b” c"},
 		{text: `“a "b" c”`, kind: ExpressionPhrase, value: `a "b" c`},
 		{text: `12”pipe`, kind: ExpressionTerm, value: "12”pipe"},
+		{text: `12“pipe`, kind: ExpressionTerm, value: "12“pipe"},
 		{text: `«a \" b»`, kind: ExpressionPhrase, value: `a " b`},
 		{text: `«a \» b»`, kind: ExpressionPhrase, value: "a » b"},
 		{text: `«a\»`, kind: ExpressionTerm, value: "«a»"},
@@ -186,6 +175,14 @@ func TestParseExpressionAdvancedMatchesQuoteMarksByKind(t *testing.T) {
 			assert.Equal(t, len(testCase.text), expr.End)
 		})
 	}
+}
+
+func TestParseExpressionAdvancedKeepsACurlyQuoteInAPath(t *testing.T) {
+	expr, err := ParseExpression(`path:/6“pipe.pdf`, "advanced")
+	require.NoError(t, err)
+	assert.Equal(t, "path", expr.Field)
+	require.Len(t, expr.Children, 1)
+	assert.Equal(t, "/6“pipe.pdf", expr.Children[0].Value)
 }
 
 func TestParseExpressionAdvancedDecodesOnlyEscapedSyntax(t *testing.T) {

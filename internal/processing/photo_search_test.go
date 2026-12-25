@@ -51,6 +51,17 @@ func TestPhotoSemanticScopeKeepsBarePickFilter(t *testing.T) {
 	}
 }
 
+func TestPhotoSemanticScopeKeepsFiltersWithLoneGuillemets(t *testing.T) {
+	t.Parallel()
+	_, scope, supported := photoSemanticScope(query.Query{V: 1, Mode: "semantic", Syntax: "advanced", Text: `name:a«b "z" tag:c»`})
+	require.True(t, supported)
+	expression, err := query.ParseExpression(scope.Text, scope.Syntax)
+	require.NoError(t, err)
+	require.Len(t, expression.Children, 2)
+	require.Equal(t, "name", expression.Children[0].Field)
+	require.Equal(t, "tag", expression.Children[1].Field)
+}
+
 func TestDocumentSearchSelectsTextBindingInMixedProfile(t *testing.T) {
 	t.Parallel()
 	t.Run("image-only profile", func(t *testing.T) {
