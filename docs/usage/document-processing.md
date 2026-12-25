@@ -236,15 +236,21 @@ server, or restore the certificate your profile expects, and the job continues
 without a second build. You can interrupt `processing build` while it waits; the daemon
 keeps the job, and `processing status <job-id>` shows its progress.
 
-A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
-tries of a page fail and any of them lost its reply or got an HTTP 500 or 503, even
-if the last try couldn't connect. Earlier attempts that couldn't connect or were
-rate limited count toward that limit. Docbank waits at least one minute after the
-first such attempt and two after the second.
+Docbank tries each page of a scanned PDF up to three times. When a page runs out
+of tries, the job waits and reads the PDF again from the first page.
 
-An HTTP 429 doesn't count toward that limit. Docbank waits on the page for the
-reader's `Retry-After`, or 30 seconds between tries, and if the limit lasts, retries
-the job no sooner than a minute later unless `Retry-After` says otherwise.
+- If a try lost its reply or got an HTTP 408 or 5xx, the job waits at least one
+  minute for each attempt already made. It ends as `failed` if this happens on
+  its third or a later attempt. Every earlier attempt counts, including ones that
+  couldn't connect or were rate limited.
+- For an HTTP 429, Docbank waits for the reader's `Retry-After`, or 30 seconds,
+  before trying the page again. If the limit lasts and the attempt had no charged
+  reply, such as a limit on the first page, the job retries until the limit lifts,
+  no sooner than a minute later unless `Retry-After` says otherwise. If the reader
+  had already answered a page or a try, the attempt counts like a lost reply, so
+  you aren't billed for the same pages without end.
+- A rejected token ends the job at once.
+- A scan that takes longer than its 10-minute authorization ends as `failed`.
 
 Run `processing build` again to retry a failed scanned PDF, for example after you
 fix a rejected token. Restarts and the background scan leave it failed, because

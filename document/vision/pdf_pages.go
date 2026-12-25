@@ -117,6 +117,10 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 	var raw []byte
 	// A sent page may be charged, so later dial failures must keep the retry limit.
 	possiblySent := usage.Requests > 0
+	// A new job attempt pays again for replies this one already got.
+	billed := usage.Requests > 0
+	// readerErr is a failed try that says nothing about the page itself.
+	var readerErr error
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
@@ -128,6 +132,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		classified, ok := errors.AsType[*document.RenditionProviderError](err)
 		possiblySent = possiblySent || !ok || classified.Code() != document.RenditionErrorCapacity
+		billed = billed || !ok || classified.Code() != document.RenditionErrorCapacity && classified.Code() != document.RenditionErrorRateLimited
 		if ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
 				err = cause
@@ -138,20 +143,33 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			if possiblySent && !limited {
 				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
 			}
-			if attempt < 2 {
-				delay := classified.RetryAfter()
-				if delay <= 0 {
-					delay = 100 * time.Millisecond
-					if limited {
-						// Waiting here avoids rereading earlier pages under a per-minute limit.
-						delay = 30 * time.Second
-					}
+			delay := classified.RetryAfter()
+			if delay <= 0 {
+				delay = 100 * time.Millisecond
+				if limited {
+					// Waiting here avoids rereading earlier pages under a per-minute limit.
+					delay = 30 * time.Second
+				}
+			}
+			// A wait past the authorization would lose the reader's answer, so the job waits instead.
+			deadline, bounded := ctx.Deadline()
+			if attempt < 2 && (!bounded || delay < time.Until(deadline)) {
+				if !errors.Is(err, errPageUnreadable) {
+					readerErr = err
 				}
 				if waitErr := operation.Wait(delay); waitErr != nil {
 					return "", waitErr
 				}
 				usage.Retries++
 				continue
+			}
+			// A page is unreadable only if no try failed for another reason.
+			if readerErr != nil && errors.Is(err, errPageUnreadable) {
+				err = readerErr
+			}
+			// A 429 after charged replies counts toward the limit, so they aren't bought forever.
+			if last, ok := errors.AsType[*document.RenditionProviderError](err); ok && billed && last.Code() == document.RenditionErrorRateLimited {
+				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", last.RetryAfter(), err)
 			}
 		}
 		return "", err

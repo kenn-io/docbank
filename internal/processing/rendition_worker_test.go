@@ -768,11 +768,13 @@ func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
 		code  document.RenditionErrorCode
 		waits []time.Duration
 		state store.RenditionJobState
+		slow  time.Duration
 	}{
 		{"rate limit never ends the job", document.RenditionErrorRateLimited,
-			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait},
+			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0},
 		{"transient failures wait longer each time", document.RenditionErrorTransient,
-			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed},
+			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed, 0},
+		{"a scan outlasting its authorization fails", "", nil, store.RenditionJobFailed, time.Hour},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -781,7 +783,16 @@ func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
 				descriptor := provider.descriptor
 				descriptor.ID = document.PDFPagesProviderID
 				provider.descriptor = mustRenditionDescriptor(t, descriptor)
-				provider.renderErr = workerProviderError(t, test.code)
+				if test.code != "" {
+					provider.renderErr = workerProviderError(t, test.code)
+				} else {
+					release := make(chan struct{})
+					provider.renderRelease = release
+					go func() {
+						time.Sleep(test.slow)
+						close(release)
+					}()
+				}
 				profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
 					p.Rendition.AdapterContract = document.PDFPagesAdapterContract
 				})

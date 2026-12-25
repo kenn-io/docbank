@@ -284,11 +284,11 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 	}
 }
 
-// pageTwoServer answers page 2 of a scan with bad and every other page with its words.
-func pageTwoServer(t *testing.T, pages int, bad func(w http.ResponseWriter, try int) bool) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+// badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words.
+func badPageProvider(t *testing.T, pages, badPage int, bad func(w http.ResponseWriter, try int) bool) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
 	t.Helper()
 	data := mediatest.PDFScanPages(pages)
-	second, err := pdfproduction.RenderPDFPage(t.Context(), data, 1, 5000, 1600)
+	image, err := pdfproduction.RenderPDFPage(t.Context(), data, badPage-1, 5000, 1600)
 	require.NoError(t, err)
 	tries := 0
 	transport := roundTripper(func(r *http.Request) (*http.Response, error) {
@@ -298,7 +298,7 @@ func pageTwoServer(t *testing.T, pages int, bad func(w http.ResponseWriter, try 
 		}
 		recorder := httptest.NewRecorder()
 		recorder.Header().Set("Content-Type", "application/json")
-		if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(second))) {
+		if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(image))) {
 			tries++
 			if bad(recorder, tries) {
 				return recorder.Result(), nil
@@ -336,7 +336,7 @@ func TestPDFPagesSkipsAnUnreadablePage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := pageTwoServer(t, 3, tc.reply)
+				p, upload, auth := badPageProvider(t, 3, 2, tc.reply)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
@@ -351,29 +351,44 @@ func TestPDFPagesSkipsAnUnreadablePage(t *testing.T) {
 	}
 }
 
-func TestPDFPagesLaterPageFailure(t *testing.T) {
-	status := func(code, failures int) func(http.ResponseWriter, int) bool {
+func TestPDFPagesReaderFailure(t *testing.T) {
+	status := func(code, failures int, retryAfter string) func(http.ResponseWriter, int) bool {
 		return func(w http.ResponseWriter, try int) bool {
 			if try > failures {
 				return false
+			}
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
 			}
 			w.WriteHeader(code)
 			return true
 		}
 	}
+	unavailableThenCutOff := func(w http.ResponseWriter, try int) bool {
+		if try == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+		return finishedReply(`{"text":"wor`, "length")(w, try)
+	}
 	for _, tc := range []struct {
-		name  string
-		reply func(http.ResponseWriter, int) bool
-		want  document.RenditionErrorCode
-		wait  time.Duration
+		name       string
+		badPage    int
+		reply      func(http.ResponseWriter, int) bool
+		want       document.RenditionErrorCode
+		wait       time.Duration
+		retryAfter time.Duration
 	}{
-		{"refused request", status(http.StatusBadRequest, 1), document.RenditionErrorPolicyRejected, 0},
-		{"brief rate limit", status(http.StatusTooManyRequests, 1), "", 30 * time.Second},
-		{"lasting rate limit", status(http.StatusTooManyRequests, 3), document.RenditionErrorRateLimited, time.Minute},
+		{"refused request", 2, status(http.StatusBadRequest, 1, ""), document.RenditionErrorPolicyRejected, 0, 0},
+		{"brief rate limit", 2, status(http.StatusTooManyRequests, 1, ""), "", 30 * time.Second, 0},
+		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, time.Minute, 0},
+		{"rate limit after a reply", 2, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorTransient, time.Minute, 0},
+		{"rate limit past the authorization", 1, status(http.StatusTooManyRequests, 1, "3600"), document.RenditionErrorRateLimited, 0, time.Hour},
+		{"unavailable then cut off", 2, unavailableThenCutOff, document.RenditionErrorTransient, 200 * time.Millisecond, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := pageTwoServer(t, 2, tc.reply)
+				p, upload, auth := badPageProvider(t, 2, tc.badPage, tc.reply)
 				start := time.Now()
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.Equal(t, tc.wait, time.Since(start))
@@ -385,6 +400,7 @@ func TestPDFPagesLaterPageFailure(t *testing.T) {
 				var failure *document.RenditionProviderError
 				require.ErrorAs(t, err, &failure)
 				require.Equal(t, tc.want, failure.Code())
+				require.Equal(t, tc.retryAfter, failure.RetryAfter())
 			})
 		})
 	}

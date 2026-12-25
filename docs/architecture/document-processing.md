@@ -265,13 +265,14 @@ The worker schedules a retry.
 A 503 reply or a failure after connecting still leaves these submissions
 ambiguous, and so does any failed Reducto parse request, even when its
 connection was refused. Scanned PDF pages are the exception: Docbank retries a
-lost reply, a 500, or a 503, waiting at least one minute per attempt already made.
-If such an error ends the job's third or a later attempt, the job ends as
-`failed` with no operator step. Earlier attempts that never connected or were
-rate limited count toward that limit. A 429 keeps its rate-limit meaning, so it
-never ends the job: Docbank waits on the page, then delays the whole job. A
-build that a person asks for, unlike a restart or the background scan, reopens a
-failed scanned PDF job with its attempt count cleared.
+lost reply, a 408, or any 5xx, waiting at least one minute per attempt already
+made. If such an error ends the job's third or a later attempt, the job ends as
+`failed` with no operator step. Every earlier attempt counts toward that limit,
+including ones that never connected or were rate limited. A 429 that outlasts
+the page's tries counts too once the attempt has a charged reply. Before that it
+never ends the job. A scan that outlasts its authorization also ends as
+`failed`. A build that a person asks for, unlike a restart or the background
+scan, reopens a failed scanned PDF job with its attempt count cleared.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
