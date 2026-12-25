@@ -438,8 +438,15 @@
     <p>Permanent protection must be enabled from the command line. Preview this folder:</p>
     <CopyCommand label="protection command" command={protectCommand} />
     <p>
-      The preview includes retained versions and vault-wide metadata. Enabling protection can't be
-      undone.
+      Enabling protection can't be undone, and metadata from the whole vault is kept permanently.
+      Documents outside protected folders can't be added, changed, moved, or removed.
+    </p>
+    <p>
+      Everywhere, including protected folders, you can't import, hide, or unhide photos, add or
+      change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.
+      <a href="https://docbank.ai/docs/usage/audited-history/" target="_blank" rel="noreferrer"
+        >Full list</a
+      >
     </p>
     {#snippet footer()}<Button onclick={() => (protect = false)}>Close</Button>{/snippet}
   </Modal>
@@ -532,5 +539,8 @@
   p {
     font-size: var(--font-size-sm);
     line-height: 1.5;
+  }
+  p a {
+    color: var(--accent-blue);
   }
 </style>

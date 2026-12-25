@@ -277,6 +277,50 @@ it.each(["job", "events"])("retains admission when the %s read expires", async (
   h.session.dispose();
 });
 
+it("drops a held job the server has deleted", async () => {
+  const h = await harness();
+  await h.session.preview();
+  await h.session.start();
+  expect(h.state().active?.job?.state).toBe("queued");
+  h.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await h.session.reconnect();
+  expect(h.state().active).toBeUndefined();
+  expect(h.state().reviewed).toBeUndefined();
+  expect(h.state().status).toBe("error");
+  h.session.dispose();
+});
+
+it("stops offering a ZIP the server has deleted when its download is refused", async () => {
+  const h = await harness();
+  const original = h.fetcher.getMockImplementation()!;
+  h.fetcher.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.endsWith("/download")) return new Response(null, { status: 404 });
+    const result = await original(url, init);
+    if (!path.includes("/jobs/") || path.includes("/events")) return result;
+    return Response.json({
+      ...(await result.json()),
+      state: "completed",
+      sequence: 2,
+      completed_roles: 1,
+      completed_bytes: 12,
+      receipt: {
+        format: "docbank-bundle-v1",
+        plan_fingerprint: hash,
+        sha256: hash,
+        size: 512,
+        entries: 4,
+      },
+    });
+  });
+  await h.session.preview();
+  await h.session.start();
+  expect(h.state().status).toBe("completed");
+  await h.session.download("Gone.zip");
+  expect(h.state().status).toBe("expired");
+  h.session.dispose();
+});
+
 it("validates download filenames and retains completed exports through ticket retries and pending downloads", async () => {
   const h = await harness();
   const original = h.fetcher.getMockImplementation()!;

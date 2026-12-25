@@ -8,6 +8,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -190,11 +192,27 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 		if idTaken {
 			return ErrMailboxConflict
 		}
+		// URL normalization strips these, so the upload could not be discarded.
+		// Checked only here: reads must still accept stored ones.
+		if r.ID == "." || r.ID == ".." {
+			return ErrMailboxInvalid
+		}
 		var all, owned int
 		if err = tx.QueryRowContext(ctx, `SELECT count(*),COALESCE(sum(CASE WHEN owner=$1 THEN 1 ELSE 0 END),0) FROM mailbox_containers WHERE state='uploading'`, storedString(s.postgresSchema != "", r.Owner)).Scan(&all, &owned); err != nil {
 			return err
 		}
-		if all >= 8 || owned >= 2 {
+		if owned >= 2 {
+			ids, err := unfinishedMailboxIDs(ctx, tx, r.Owner, s.postgresSchema != "")
+			if err != nil {
+				return err
+			}
+			quoted := make([]string, len(ids))
+			for i, id := range ids {
+				quoted[i] = strconv.Quote(id)
+			}
+			return mailboxQuotaError(fmt.Sprintf("you already have %d unfinished uploads: %s; finish or discard one, or wait for one to expire 24 hours after it started", len(ids), strings.Join(quoted, ", ")))
+		}
+		if all >= 8 {
 			return ErrMailboxLimit
 		}
 		c = MailboxContainer{MailboxContainerRequest: r, State: "uploading", CreatedAt: nowRFC3339(), Chunks: []MailboxChunk{}}
@@ -205,6 +223,46 @@ func (s *Store) BeginMailboxContainer(ctx context.Context, r MailboxContainerReq
 }
 func (s *Store) MailboxContainer(ctx context.Context, owner, id string) (MailboxContainer, error) {
 	return loadMailboxContainerWithLimit(ctx, s.db, owner, id, s.postgresSchema != "", s.mailboxMaxChunksLimit())
+}
+
+func unfinishedMailboxIDs(ctx context.Context, q metadataQuerier, owner string, postgres bool) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM mailbox_containers WHERE owner=$1 AND state='uploading' ORDER BY created_at DESC,id`, storedString(postgres, owner))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, errors.Join(rows.Err(), rows.Close())
+}
+
+// UnfinishedMailboxContainers lists the owner's uploads that can still be
+// finished, newest first.
+func (s *Store) UnfinishedMailboxContainers(ctx context.Context, owner string) ([]MailboxContainer, error) {
+	ids, err := unfinishedMailboxIDs(ctx, s.db, owner, s.postgresSchema != "")
+	if err != nil {
+		return nil, err
+	}
+	out := []MailboxContainer{}
+	for _, id := range ids {
+		c, err := s.MailboxContainer(ctx, owner, id)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if mailboxSessionActive(c) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 // PutMailboxChunk records a verified durable blob under the caller's mutation

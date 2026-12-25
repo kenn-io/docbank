@@ -182,7 +182,7 @@ const sentence = "PDFs aren't covered by search by meaning yet.";
 const body = "Total due 42.";
 const bodyHash = createHash("sha256").update(body).digest("hex");
 
-// The daemon as it answers a PDF: only its own PDF reader has text.
+// The daemon as it answers a PDF: only a request that names no profile has text.
 function stubPDFDaemon(current: SelectedSource) {
   vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
@@ -190,7 +190,7 @@ function stubPDFDaemon(current: SelectedSource) {
       profile?: string;
       observed?: { profile_fingerprint: string };
     };
-    const ready = request.profile === "docbank-pdf-text";
+    const ready = request.profile === undefined;
     return Response.json({
       state: ready
         ? "ready"
@@ -249,7 +249,7 @@ it.each([
   render(VerifiedText, { ...currentProps, source: pdf, profileName });
   expect(await screen.findByText(body)).toBeTruthy();
   expect(screen.queryAllByText(sentence)).toHaveLength(sentences);
-  expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
+  expect(sent(fetchMock).profile).toBeUndefined();
 });
 
 const savedFingerprint = "c".repeat(64);
@@ -264,15 +264,14 @@ const savedNoText = {
 };
 
 it.each([
-  ["a text file", { ...source, name: "notes.txt", mimeType: "text/plain" }, uncovered, undefined],
-  ["a PDF under a profile that reads PDFs", pdf, props, undefined],
-  ["a saved result that recorded no text", pdf, savedNoText, savedFingerprint],
-])("keeps the profile of %s", async (_, current, currentProps, fingerprint) => {
+  ["a text file", { ...source, name: "notes.txt", mimeType: "text/plain" }, uncovered, "archive"],
+  ["a PDF under a profile that reads PDFs", pdf, props, "archive"],
+  ["a saved PDF result under a profile that can't read it", pdf, savedNoText, undefined],
+])("sends the right profile for %s", async (_, current, currentProps, profile) => {
   const fetchMock = stubPDFDaemon(current);
   render(VerifiedText, { ...currentProps, source: current, profileName: "archive" });
   await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
-  expect(sent(fetchMock).profile).toBe("archive");
-  expect(sent(fetchMock).observed?.profile_fingerprint).toBe(fingerprint);
+  expect(sent(fetchMock).profile).toBe(profile);
   expect(screen.queryByText(sentence)).toBeNull();
 });
 

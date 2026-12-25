@@ -1586,11 +1586,42 @@ func TestCheckoutReimportAfterEditKeepsAsset(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, page.Items, 1, "re-import created a duplicate asset")
 				require.Equal(t, asset.ID, afterAsset.ID)
+				require.Equal(t, before.CurrentVersionID, after.CurrentVersionID)
+				require.Equal(t, before.BlobHash, after.BlobHash)
+				require.Equal(t, 2, versions)
+				require.Zero(t, second.Receipt.Added)
+				require.Equal(t, int64(1), second.Receipt.Skipped)
+
+				// A changed source file of the same exposure still lands as a new version on the same asset.
+				require.NoError(t, os.WriteFile(filepath.Join(root, "photo.jpg"), []byte("updated source photo"), 0o600))
+				capture := store.PhotoCaptureIdentity{CaptureSortKey: "2025-01-10T09:00:00", CameraModel: "synthetic"}
+				third, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", ingest.PhotoImportOptions{
+					SettleInterval: time.Millisecond,
+					CaptureIdentity: ingest.PhotoCaptureIdentityExtractor{
+						FromReader: func(context.Context, io.ReaderAt, int64) (store.PhotoCaptureIdentity, error) { return capture, nil },
+						FromBlob: func(context.Context, store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+							return capture, nil
+						},
+					},
+				})
+				require.NoError(t, err)
+				require.Empty(t, third.Errors)
+				after, err = s.Store.NodeByID(t.Context(), node.ID)
+				require.NoError(t, err)
+				afterAsset, err = s.Store.PhotoAssetForNode(t.Context(), node.ID)
+				require.NoError(t, err)
+				page, err = s.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression, PageSize: 10}, nil)
+				require.NoError(t, err)
+				_, versions, err = s.Store.ContentVersions(t.Context(), node.ID, 100, 0)
+				require.NoError(t, err)
+				require.Len(t, page.Items, 1, "re-import created a duplicate asset")
+				require.Equal(t, asset.ID, afterAsset.ID)
 				require.NotEqual(t, before.CurrentVersionID, after.CurrentVersionID)
-				require.Equal(t, node.BlobHash, after.BlobHash)
+				require.NotEqual(t, before.BlobHash, after.BlobHash)
+				require.NotEqual(t, node.BlobHash, after.BlobHash)
 				require.Equal(t, 3, versions)
-				require.Equal(t, int64(1), second.Receipt.Added)
-				require.Zero(t, second.Receipt.Skipped)
+				require.Equal(t, int64(1), third.Receipt.Added)
+				require.Zero(t, third.Receipt.Skipped)
 			})
 		})
 	}

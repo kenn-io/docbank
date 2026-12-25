@@ -38,6 +38,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -108,7 +109,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling turns with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -300,7 +301,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
 
@@ -474,7 +475,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	}
 	renditionRuntimes := config.RenditionRuntimes
 	if renditionRuntimes == nil {
-		renditionRuntimes = NewRenditionRuntimeRegistry()
+		renditionRuntimes = renditionRegistryBeside(config.EmbeddingHoldsFrom)
 	}
 	mediaOrigins := make(map[string]MediaOriginPolicy, len(config.MediaOrigins))
 	maps.Copy(mediaOrigins, config.MediaOrigins)
@@ -1083,7 +1084,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
-		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress)
+		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress, request.runOptions)
 		if announced.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
@@ -1252,7 +1253,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 			return ErrPurgePlanChanged
 		}
-		report, purgeErr := PurgeDerivatives(ctx, service.catalog, service.blobs, store.PurgeRequest{
+		report, purgeErr := maintenance.PurgeDerivatives(ctx, service.catalog, service.blobs, store.PurgeRequest{
 			ContentVersionIDs: plan.Request.ContentVersionIDs, AttachmentIDs: plan.Request.AttachmentIDs,
 			BuildIDs: plan.Request.BuildIDs, All: plan.Request.All})
 		if !report.CatalogCommitted {
@@ -1398,6 +1399,7 @@ type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID st
 
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
+	options processingRunOptions,
 ) (renditionRun, error) {
 	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 		service.pdfPasswordsMu.Lock()
@@ -1441,7 +1443,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
+		// Background setup always sets run options; a person's start sets none.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1451,10 +1454,12 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		ctx, cancel = service.continueRun(ctx)
 		defer cancel()
 	}
-	return service.runRenditionJob(ctx, job.ID, waiter.ID)
+	return service.runRenditionJob(ctx, job.ID, waiter.ID, options)
 }
 
-func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string) (renditionRun, error) {
+func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string,
+	options processingRunOptions,
+) (renditionRun, error) {
 	if current, statusErr := service.catalog.RenditionJobByID(ctx, jobID); statusErr == nil &&
 		current.State == store.RenditionJobCompleted {
 		return service.renditionResult(ctx, waiterID)
@@ -1487,8 +1492,13 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		if err != nil {
+		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		if err != nil && !overdue {
 			return renditionRun{}, err
+		}
+		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous) {
+			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
@@ -2814,9 +2824,9 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	if err != nil {
 		return RenditionExecution{}, err
 	}
-	if work.ExecutionIdentity.Upload.InputBinding != "" {
+	if identity := work.ExecutionIdentity.Upload; identity.InputBinding != "" || identity.Rereads != "" {
 		metadata := prepared.Upload.Metadata()
-		metadata.InputBinding = work.ExecutionIdentity.Upload.InputBinding
+		metadata.InputBinding, metadata.Rereads = identity.InputBinding, identity.Rereads
 		prepared.Upload = &boundAuthorizedUpload{AuthorizedUpload: prepared.Upload, metadata: metadata}
 	}
 	execution := RenditionExecution{Provider: runtime.provider, Upload: prepared.Upload,

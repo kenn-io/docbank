@@ -97,7 +97,13 @@
     <SelectDropdown
       title="Coverage profile"
       value={profile || profileOptions.selected}
-      options={profileOptions.names.map((value) => ({ value, label: value }))}
+      options={[
+        // The dropdown shows its first option when none matches, so name the empty choice.
+        ...(profile || profileOptions.selected
+          ? []
+          : [{ value: "", label: "Choose a profile", disabled: true }]),
+        ...profileOptions.names.map((value) => ({ value, label: value })),
+      ]}
       onchange={onprofile}
     />
   {/if}

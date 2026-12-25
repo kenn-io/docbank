@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -70,7 +71,94 @@ var (
 	ErrRenditionJobTerminal         = errors.New("rendition job is terminal")
 	ErrRenditionJobStaleAuthority   = errors.New("rendition job authority is stale")
 	ErrRenditionJobWaiterReselected = errors.New("rendition job waiter authority was reselected")
+	// ErrRenditionJobTranscriptionOverdue refuses a recording while Docling
+	// still has one that has outlasted its wait limit.
+	ErrRenditionJobTranscriptionOverdue = fmt.Errorf("%w: a transcription is past its wait limit", ErrRenditionJobLeaseHeld)
+	// ErrRenditionJobUnfinished refuses a request under changed settings while the
+	// provider still holds a conversion, or while a Docling recording is still
+	// queued under the previous settings. Only the settings that sent or queued it
+	// can run that job, so nothing else joins it; the published result is reused later.
+	ErrRenditionJobUnfinished = errors.New("a file is still converting; try again later")
 )
+
+// doclingRecordingSQL matches a job that transcribes a recording through Docling.
+func (s *Store) doclingRecordingSQL() string {
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	return d.text("execution_identity_json", "authorization.provider_id") + `='` + document.DoclingProviderID + `' AND ` +
+		d.text("execution_identity_json", "authorization.media_family") + ` IN ('audio','video')`
+}
+
+// RenditionServers holds the rendition descriptors configured profiles use.
+// Their recordings take turns at Docling. A task saved under any other
+// descriptor may never be collected, so it holds nothing.
+type RenditionServers map[string]bool
+
+func (s *Store) descriptorFingerprintSQL() string {
+	return metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.descriptor_fingerprint")
+}
+
+type doclingTranscription struct {
+	descriptor string
+	overdue    bool
+}
+
+// doclingBusy lists the recordings Docling still has at now.
+func (s *Store) doclingBusy(ctx context.Context, q metadataQuerier, now string) (_ []doclingTranscription, retErr error) {
+	rows, err := q.QueryContext(ctx, `SELECT `+s.descriptorFingerprintSQL()+`,
+		CASE WHEN state='retry_wait' AND failure_code='ambiguous' THEN 1 ELSE 0 END
+		FROM rendition_jobs WHERE `+s.doclingBusySQL("$1"), now)
+	if err != nil {
+		return nil, fmt.Errorf("listing transcriptions in progress: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	var busy []doclingTranscription
+	for rows.Next() {
+		var transcription doclingTranscription
+		if err := rows.Scan(&transcription.descriptor, &transcription.overdue); err != nil {
+			return nil, fmt.Errorf("reading a transcription in progress: %w", err)
+		}
+		busy = append(busy, transcription)
+	}
+	return busy, rows.Err()
+}
+
+// requireDoclingFreeTx refuses to upload a recording while Docling still has
+// another.
+func (s *Store) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID, now string, servers RenditionServers) error {
+	var recording int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM rendition_jobs WHERE job_id=$1 AND `+s.doclingRecordingSQL(),
+		jobID).Scan(&recording)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading the recording to transcribe: %w", err)
+	}
+	busy, err := s.doclingBusy(ctx, tx, now)
+	if err != nil {
+		return err
+	}
+	var held error
+	for _, other := range busy {
+		switch {
+		case !servers[other.descriptor]:
+		case other.overdue:
+			return ErrRenditionJobTranscriptionOverdue
+		default:
+			held = ErrRenditionJobLeaseHeld
+		}
+	}
+	return held
+}
+
+// doclingBusySQL matches a recording Docling still has: one with a saved task,
+// or one being uploaded under a lease that is live at the now placeholder.
+// Docling can fail either recording when it gets a second one meanwhile.
+func (s *Store) doclingBusySQL(now string) string {
+	return s.doclingRecordingSQL() + ` AND (phase='provider' AND provider_resume_handle IS NOT NULL
+		AND state IN ('queued','running','retry_wait')
+		OR phase IN ('queued','provider') AND state='running' AND lease_expires_at>` + now + `)`
+}
 
 // RenditionJobErrorRetryable reports whether err is a transient catalog
 // failure that can be retried. Workers may retry these errors while their fenced lease
@@ -105,8 +193,7 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks a photo description requested by an explicit start,
-	// which may replace another profile's dismissed suggestion.
+	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
 }
 
@@ -269,21 +356,27 @@ func (s *Store) EnqueueRenditionJob(
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
 			err := func() (retErr error) {
-				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint
- FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
- JOIN rendition_jobs j ON j.job_id=a.build_id
- WHERE h.content_version_id=$1 AND j.source_sha256=$2 AND j.rendition_request_fingerprint=$3
- AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6) ORDER BY j.job_id`,
-					request.ContentVersionID, sourceSHA256, profile.RenditionRequestFingerprint,
-					profile.EvidenceLexicalFingerprint, policyFingerprint, jobID)
+				heldSQL := `j.state IN ('queued','running','retry_wait') AND (j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL OR ` + s.doclingRecordingSQL() + `)`
+				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint,
+ `+heldSQL+` AS held
+ FROM rendition_jobs j
+ WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
+ AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
+ AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+   WHERE h.content_version_id=$5 AND a.build_id=j.job_id)
+  OR `+heldSQL+`
+   AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6 AND state<>'failed'))
+ ORDER BY held,j.job_id`,
+					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,
+					policyFingerprint, request.ContentVersionID, jobID)
 				if err != nil {
 					return err
 				}
 				defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 				for rows.Next() {
 					var retainedID, retainedJSON, retainedFingerprint string
-					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint); err != nil {
+					var held bool
+					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint, &held); err != nil {
 						return err
 					}
 					stored, err := document.ParseRenditionExecutionIdentityV1([]byte(retainedJSON))
@@ -292,11 +385,15 @@ func (s *Store) EnqueueRenditionJob(
 					}
 					stored.Upload.CapabilityRecordChecksum, stored.Upload.ProviderMetadataChecksum = request.ExecutionIdentity.Upload.CapabilityRecordChecksum, request.ExecutionIdentity.Upload.ProviderMetadataChecksum
 					stored.Authorization.CapabilityRecordChecksum, stored.Authorization.ProviderMetadataChecksum = request.ExecutionIdentity.Authorization.CapabilityRecordChecksum, request.ExecutionIdentity.Authorization.ProviderMetadataChecksum
+					stored.Upload.Rereads = "" // a reread of the head's build must not match it
 					_, matchingFingerprint, err := document.CanonicalRenditionExecutionIdentityV1(stored)
 					if err != nil {
 						return err
 					}
 					if matchingFingerprint == executionFingerprint {
+						if held {
+							return ErrRenditionJobUnfinished
+						}
 						jobID, executionJSON, executionFingerprint = retainedID, jsontext.Value(retainedJSON), retainedFingerprint
 						break
 					}
@@ -387,6 +484,12 @@ func (s *Store) EnqueueRenditionJob(
 			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing retained worker task: %w", err)
 		}
+		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase='provider' AND failure_code='terminal'`, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
+			}
+		}
 		var state RenditionJobState
 		if err := tx.QueryRowContext(ctx,
 			`SELECT state FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state); err != nil {
@@ -425,7 +528,7 @@ func (s *Store) EnqueueRenditionJob(
 		if err != nil {
 			return fmt.Errorf("joining rendition job: %w", err)
 		}
-		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
+		if derived && request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO photo_description_explicit_waiters(waiter_id) VALUES($1) ON CONFLICT DO NOTHING`, waiterID); err != nil {
 				return fmt.Errorf("recording explicit start: %w", err)
 			}
@@ -594,7 +697,7 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 
 const requeueRenditionSQL = `
 	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
-	lease_expires_at=NULL,provider_started=0,execution_snapshot_json=NULL,
+	lease_expires_at=NULL,provider_started=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
 	selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
 	authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1`
 
@@ -603,7 +706,7 @@ const requeueRenditionSQL = `
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		now := at.UTC().Format(timestampLayout)
-		// Leave Docling's audio and video transcription claims held.
+		// Never submit Docling's audio and video transcriptions again here.
 		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
 			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
@@ -612,7 +715,7 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
 		return err
 	})
 }
@@ -621,7 +724,7 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 // phase without a durable provider handle is quarantined unless its immutable
 // binding qualifies for replay-safe preparation.
 func (s *Store) ClaimRenditionJob(
-	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, error) {
 	if err := validateCatalogSHA256(jobID, "rendition job ID"); err != nil {
 		return RenditionJobClaim{}, err
@@ -701,6 +804,12 @@ func (s *Store) ClaimRenditionJob(
 		if available.After(at) {
 			return ErrRenditionJobLeaseHeld
 		}
+		// Only an upload waits; a saved task is always collected.
+		if phase == RenditionPhaseQueued {
+			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(timestampLayout), servers); err != nil {
+				return err
+			}
+		}
 		epoch++
 		result, err := tx.ExecContext(ctx, `
 			UPDATE rendition_jobs SET state='running',claim_owner=$1,claim_epoch=$2,
@@ -738,14 +847,24 @@ func (s *Store) ClaimRenditionJob(
 // ClaimRenditionJob; an ambiguous expired candidate is quarantined and the
 // scan continues without preventing unrelated work from progressing.
 func (s *Store) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, bool, error) {
+	now := at.UTC().Format(timestampLayout)
+	busy, err := s.doclingBusy(ctx, s.db, now)
+	if err != nil {
+		return RenditionJobClaim{}, false, err
+	}
+	// Waiting recordings are left out here so they can't fill the limit and hide
+	// other jobs, including the transcription they wait for.
+	waiting := ""
+	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] }) {
+		waiting = ` AND NOT (phase='queued' AND ` + s.doclingRecordingSQL() + `)`
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT job_id FROM rendition_jobs
-		WHERE (state IN ('queued','retry_wait') AND available_at<=$1)
-		   OR (state='running' AND lease_expires_at<=$2)
-		ORDER BY available_at,job_id LIMIT 64`,
-		at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout))
+		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
+		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
+		ORDER BY available_at,job_id LIMIT $3`, now, now, cmp.Or(s.renditionClaimScanLimit, 64))
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
@@ -764,7 +883,7 @@ func (s *Store) ClaimNextRenditionJob(
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
 	for _, id := range ids {
-		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease)
+		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease, servers)
 		if err == nil {
 			return claim, true, nil
 		}
@@ -1155,13 +1274,25 @@ func (s *Store) CheckpointRenditionProvider(
 	})
 }
 
-// MarkRenditionJobRetry releases a claim after a definitive transient result.
+// RequeueRenditionJob drops a forgotten task and requires fresh authorization for the next upload.
+func (s *Store) RequeueRenditionJob(ctx context.Context, claim RenditionJobClaim, at time.Time) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := requireRenditionClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, requeueRenditionSQL+" WHERE job_id=$2", at.UTC().Format(timestampLayout), claim.JobID)
+		return err
+	})
+}
+
+// MarkRenditionJobRetry releases a claim to be tried again, after a transient
+// failure or while a saved provider task's outcome is still unknown (ambiguous).
 func (s *Store) MarkRenditionJobRetry(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
-	if code != RenditionFailureTransient {
-		return errors.New("rendition retry requires the transient failure class")
+	if code != RenditionFailureTransient && code != RenditionFailureAmbiguous {
+		return errors.New("rendition retry requires the transient or ambiguous failure class")
 	}
 	if availableAt.Before(at) {
 		return errors.New("rendition retry availability precedes failure")

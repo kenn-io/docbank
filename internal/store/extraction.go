@@ -77,9 +77,7 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 }
 
 func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
-	// Match the base media type used by PDFTextTargetsAfter.
-	base, _, _ := strings.Cut(mimeType, ";")
-	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
+	if size > 0 && isPDFType(mimeType) {
 		s.activeWriteTxs.Store(tx, true)
 	}
 	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
@@ -550,7 +548,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			}
 			if suppressed {
 				if s.postgresSchema == "" {
-					if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+					if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1 AND extractor=$2
 				)`, result.BlobHash, result.Extractor); err != nil {
 						return fmt.Errorf("removing suppressed extraction search row: %w", err)
@@ -751,7 +749,7 @@ func replaceContentFTSTx(
 		return fmt.Errorf("resolving extracted-text row: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM content_fts WHERE rowid = $1`, rowID,
+		`DELETE FROM content_index WHERE row_id = $1`, rowID,
 	); err != nil {
 		return fmt.Errorf("removing prior content search row: %w", err)
 	}
@@ -759,7 +757,7 @@ func replaceContentFTSTx(
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO content_fts(rowid,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
+		`INSERT INTO content_index(row_id,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
 		rowID, blobHash, extractor, text,
 	); err != nil {
 		return fmt.Errorf("indexing extracted text: %w", err)

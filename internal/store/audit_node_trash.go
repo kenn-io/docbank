@@ -21,13 +21,13 @@ type auditedTrashSnapshot struct {
 }
 
 func (s *Store) trashAuditedTx(
-	ctx context.Context, tx *sql.Tx, node Node, ifRev int64,
+	ctx context.Context, tx *sql.Tx, node Node, ifRev int64, wholePhoto bool,
 ) (Node, string, error) {
 	snapshot, err := s.prepareAuditedTrash(ctx, tx, node, ifRev)
 	if err != nil {
 		return Node{}, "", err
 	}
-	if err := s.trashNodeTx(ctx, tx, node, snapshot.recordedAt); err != nil {
+	if err := s.trashSubtreeTx(ctx, tx, node, snapshot.recordedAt, wholePhoto); err != nil {
 		return Node{}, "", err
 	}
 	resultingNodes := make(map[int64]Node, len(snapshot.priorNodes))

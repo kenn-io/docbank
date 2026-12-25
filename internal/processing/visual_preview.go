@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/query"
 )
 
 const (
@@ -76,20 +77,7 @@ func VisualPreviewSupportsMediaType(mediaType string) bool {
 }
 
 func visualPreviewFormat(mediaType string) string {
-	switch visualPreviewSourceMediaType(mediaType) {
-	case "image/jpeg":
-		return "jpeg"
-	case "image/png":
-		return "png"
-	case "image/gif":
-		return "gif"
-	case "image/webp":
-		return "webp"
-	case "image/x-sony-arw", "image/x-adobe-dng", "image/x-canon-cr2", "image/x-nikon-nef", "image/x-fuji-raf":
-		return "raw"
-	default:
-		return ""
-	}
+	return query.VisualPreviewFormat(mediaType)
 }
 
 // VisualPreviewTarget identifies one exact immutable source to process.
