@@ -478,7 +478,7 @@ func TestPhotoDescriptionEmptyScanPause(t *testing.T) {
 		claimed := make(chan error, 1)
 		go func() {
 			time.Sleep(2 * time.Minute)
-			_, ok, err := f.catalog.ClaimNextRenditionJob(ctx, "synthetic-worker", f.service.clock(), time.Hour, nil)
+			_, ok, err := f.catalog.ClaimNextRenditionJob(ctx, "synthetic-worker", f.service.clock(), time.Hour)
 			if err == nil && !ok {
 				err = errors.New("no photo description job was ready to claim")
 			}

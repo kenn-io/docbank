@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1481,10 +1480,8 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
 // provider. indexed counts the files it has queued for embedding, and
-// transcribeLast processes, outside setup, the file setup reaches last. As in
-// the daemon, setup's own services have only that profile; other gives the
-// running service a second one, which transcribeLast then uses.
-func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other ...document.RenditionProvider) (
+// transcribeLast processes, outside setup, the file setup reaches last.
+func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 	_ *LocalTextSetup, indexed func() int, transcribeLast func(context.Context) error,
 ) {
 	t.Helper()
@@ -1496,30 +1493,21 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
-	profiles := map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
-		RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
-		EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
-		Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-	}}
-	running := maps.Clone(profiles)
-	transcribing := "pdf"
-	if len(other) != 0 {
-		transcribing = "second"
-		running[transcribing] = twoProfiles(t, [2]document.RenditionProvider{other[0], other[0]})[transcribing]
-	}
-	newService := func(profiles map[string]ProfileConfig, live *Service) (*Service, error) {
+	newService := func() (*Service, error) {
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
-			Profiles: profiles, EmbeddingHoldsFrom: live})
+			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+				RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+				EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+				Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+			}}})
 		if err == nil {
 			t.Cleanup(service.Stop)
 		}
 		return service, err
 	}
-	service, err := newService(running, nil)
+	service, err := newService()
 	require.NoError(t, err)
-	for name := range running {
-		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
-	}
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
 	extension, mediaType := ".pdf", "application/pdf"
 	first, second := mediatest.PDF(), append(mediatest.PDF(), "\n%second file\n"...)
 	if provider.Descriptor().SupportedFormats[0].MediaFamily == "audio" {
@@ -1532,7 +1520,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
 	}
 	setup := &LocalTextSetup{Service: service, Selected: "pdf",
-		Candidate: func(string, string) (*Service, error) { return newService(profiles, service) },
+		Candidate: func(string, string) (*Service, error) { return newService() },
 		Startup:   func(context.Context, bool, string) error { return nil },
 		Save:      func(string, string) error { return nil },
 	}
@@ -1547,7 +1535,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 	}
 	last := slices.MaxFunc(nodes, func(a, b store.Node) int { return strings.Compare(a.CurrentVersionID, b.CurrentVersionID) })
 	transcribeLast = func(ctx context.Context) error {
-		selector := Selector{Profile: transcribing, NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
+		selector := Selector{Profile: "pdf", NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
 		plan, err := service.Plan(ctx, selector)
 		if err != nil {
 			return err
@@ -1556,59 +1544,4 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 		return err
 	}
 	return setup, indexed, transcribeLast
-}
-
-// TwoProfileRecordings returns, for two profiles with their own providers, a
-// call each that transcribes that profile's own recording.
-// removeFirst restarts the service without the first profile.
-func TwoProfileRecordings(t *testing.T, providers [2]document.RenditionProvider) (
-	transcribe [2]func(context.Context) error, removeFirst func(),
-) {
-	t.Helper()
-	fixture := newPublicationFixture(t)
-	names := [2]string{"first", "second"}
-	profiles := twoProfiles(t, providers)
-	var service *Service
-	start := func() {
-		var err error
-		service, err = NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
-			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
-		require.NoError(t, err)
-		t.Cleanup(service.Stop)
-	}
-	start()
-	for i, name := range names {
-		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
-		recording := mediatest.WAV()
-		recording[len(recording)-1] ^= byte(i)
-		node := importWatched(t, fixture, "inbox", "/", name+".wav", recording, "audio/wav")
-		transcribe[i] = func(ctx context.Context) error {
-			selector := Selector{Profile: name, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-			plan, err := service.Plan(ctx, selector)
-			if err != nil {
-				return err
-			}
-			_, err = service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
-			return err
-		}
-	}
-	return transcribe, func() {
-		service.Stop()
-		delete(profiles, names[0])
-		start()
-	}
-}
-
-func twoProfiles(t *testing.T, providers [2]document.RenditionProvider) map[string]ProfileConfig {
-	t.Helper()
-	profiles := make(map[string]ProfileConfig, len(providers))
-	for i, name := range [2]string{"first", "second"} {
-		var portable document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, providers[i].Descriptor()).CanonicalProfile, &portable))
-		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
-		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
-		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
-			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"}}
-	}
-	return profiles
 }

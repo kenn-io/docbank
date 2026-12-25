@@ -448,7 +448,7 @@ func checkDocumentCatalogLatestProcessingStateUsesJobTransitionRecency(t *testin
 	require.NotEqual(t, first.ID, second.ID)
 
 	transitionedAt := time.Now().UTC().Add(time.Second)
-	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:catalog", transitionedAt, time.Minute, nil)
+	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:catalog", transitionedAt, time.Minute)
 	require.NoError(t, err)
 
 	page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil,

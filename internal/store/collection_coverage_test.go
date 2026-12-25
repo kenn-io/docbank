@@ -209,7 +209,7 @@ func TestCollectionCoverageLatestExactAttemptUsesWaiterAndJobTimes(t *testing.T)
 	first.ExecutionIdentity.Authorization.SourceSHA256 = nodes[0].BlobHash
 	oldJob, _ := queueRendition(t, s, first)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute, nil)
+	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute)
 	require.NoError(t, err)
 	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, at.Add(time.Second)))
 	second := first
@@ -310,7 +310,7 @@ func collectionCoverageFail(t *testing.T, s *Store, node Node, profile Processin
 	request.ExecutionIdentity.Authorization.SourceSHA256 = node.BlobHash
 	job, _ := queueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute, nil)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute)
 	require.NoError(t, err)
 	if operator {
 		require.NoError(t, s.MarkRenditionJobOperatorRequired(t.Context(), claim, at.Add(time.Second)))

@@ -966,17 +966,17 @@ Docling finishes, fails, or no longer has the task. `processing build` stays
 open until the job ends, which can take hours. Background indexing moves on to
 other files and comes back to this one.
 
-Docbank sends Docling one audio or video recording at a time. A
-waiting recording shows `queued`. Documents wait while Docbank waits on a
+For each Docling profile, Docbank sends one audio or video recording at a time.
+A waiting recording shows `queued`. Documents wait while Docbank waits on a
 transcription, up to the limit above, then keep converting.
 
-Deleting a recording, revoking processing consent, or changing or removing the
-Docling profile while it's transcribing doesn't stop Docling. Docbank can then
-send the next recording while Docling is still busy, and Docling can fail one of
-them.
+Deleting a recording, revoking processing consent, changing or removing the
+Docling profile, or switching search setup to a new profile while it's
+transcribing doesn't stop Docling. Docbank can then send the next recording while
+Docling is still busy, and Docling can fail one of them.
 
-A transcription that never finishes holds back every other recording in the
-vault, including recordings for other Docling servers.
+A transcription that never finishes holds back every later recording that uses
+the same Docling profile.
 
 Local text search setup for that Docling profile waits for the same limit. If a
 file is still converting, setup sends the other documents and then stops with an

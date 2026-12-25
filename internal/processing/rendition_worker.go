@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -62,13 +61,12 @@ type RenditionRuntimeRegistry struct {
 	runtimes map[string]RenditionRuntime
 	ready    chan struct{}
 	sealed   bool
-	others   store.RenditionServers // descriptors of the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
 func NewRenditionRuntimeRegistry() *RenditionRuntimeRegistry {
 	return &RenditionRuntimeRegistry{
-		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}), others: store.RenditionServers{},
+		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}),
 	}
 }
 
@@ -147,27 +145,6 @@ func (registry *RenditionRuntimeRegistry) lookup(fingerprint string) (RenditionR
 	return nil, ErrRenditionRuntimeUnavailable
 }
 
-// renditionRegistryBeside returns an empty registry that also knows live's
-// descriptors, so a service with its own profiles waits for live's recordings.
-func renditionRegistryBeside(live *Service) *RenditionRuntimeRegistry {
-	registry := NewRenditionRuntimeRegistry()
-	if live != nil {
-		registry.others = live.renditions.servers()
-	}
-	return registry
-}
-
-// servers lists the descriptors configured profiles use.
-func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
-	registry.mu.RLock()
-	defer registry.mu.RUnlock()
-	servers := maps.Clone(registry.others)
-	for fingerprint := range registry.runtimes {
-		servers[fingerprint] = true
-	}
-	return servers
-}
-
 // Prepare dispatches to the exact registered descriptor runtime.
 func (registry *RenditionRuntimeRegistry) Prepare(
 	ctx context.Context, work store.RenditionJobWork, now time.Time,
@@ -222,8 +199,7 @@ type RenditionMutationGate interface {
 }
 
 type renditionWorkerCatalog interface {
-	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
-		servers store.RenditionServers) (
+	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration) (
 		store.RenditionJobClaim, bool, error)
 	RenditionJobWorkByClaim(ctx context.Context, claim store.RenditionJobClaim, at time.Time) (
 		store.RenditionJobWork, error)
@@ -255,7 +231,7 @@ type renditionWorkerCatalog interface {
 
 type targetedRenditionWorkerCatalog interface {
 	ClaimRenditionJob(ctx context.Context, jobID, owner string, at time.Time,
-		lease time.Duration, servers store.RenditionServers) (store.RenditionJobClaim, error)
+		lease time.Duration) (store.RenditionJobClaim, error)
 }
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.
@@ -434,7 +410,7 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, claimErr = target.ClaimRenditionJob(ctx, jobID, worker.owner,
-				worker.clock().UTC(), worker.leaseDuration, worker.servers())
+				worker.clock().UTC(), worker.leaseDuration)
 			if errors.Is(claimErr, store.ErrRenditionJobLeaseHeld) &&
 				!errors.Is(claimErr, store.ErrRenditionJobTranscriptionOverdue) {
 				return nil
@@ -454,15 +430,6 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 	return processed, err
 }
 
-// servers is empty for a runtime other than the registry, and then no
-// recording waits for another.
-func (worker *RenditionWorker) servers() store.RenditionServers {
-	if registry, ok := worker.runtime.(*RenditionRuntimeRegistry); ok {
-		return registry.servers()
-	}
-	return nil
-}
-
 // runOne gates each catalog or physical mutation independently. Provider
 // execution remains outside the daemon-wide gate so queued maintenance does
 // not reject unrelated HTTP mutations for the duration of remote processing.
@@ -476,7 +443,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, found, claimErr = worker.catalog.ClaimNextRenditionJob(
-				ctx, worker.owner, now, worker.leaseDuration, worker.servers())
+				ctx, worker.owner, now, worker.leaseDuration)
 			return claimErr
 		})
 	})

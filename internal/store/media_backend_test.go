@@ -294,7 +294,7 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	request.ExecutionIdentity.Upload.MediaType, request.ExecutionIdentity.Authorization.MediaType = "audio/wav", "audio/wav"
 	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC()
-	claim, err := s.ClaimRenditionJob(ctx, job.ID, "media-worker", at, time.Minute, nil)
+	claim, err := s.ClaimRenditionJob(ctx, job.ID, "media-worker", at, time.Minute)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(ctx, claim, waiter.ID, at, renditionJobTestSnapshot(request))
 	require.NoError(t, err)

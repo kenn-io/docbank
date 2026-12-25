@@ -909,7 +909,7 @@ func photoDescriptionResult(caption string) *document.RenditionResult {
 func startPhotoDescription(t *testing.T, s *Store, request RenditionJobRequest, at time.Time) (RenditionJob, RenditionJobWaiter, RenditionJobClaim) {
 	t.Helper()
 	job, waiter := mustEnqueueRendition(t, s, request)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "description-worker", at, time.Hour, nil)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "description-worker", at, time.Hour)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
 	require.NoError(t, err)
@@ -1181,7 +1181,7 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 		require.Equal(t, job.ID, joined.ID)
 
 		at := time.Now().UTC().Add(time.Minute)
-		claim, err := s.ClaimRenditionJob(ctx, job.ID, "description-worker", at, time.Hour, nil)
+		claim, err := s.ClaimRenditionJob(ctx, job.ID, "description-worker", at, time.Hour)
 		require.NoError(t, err, "the explicit request is still waiting for its description")
 		_, err = s.BeginRenditionProvider(ctx, claim, waiter.ID, at, renditionJobTestSnapshot(explicit))
 		require.NoError(t, err)
@@ -1205,7 +1205,7 @@ func checkPhotoDescriptionLeaseExpiryRetriesInsteadOfQuarantining(t *testing.T, 
 	at := time.Now().UTC().Add(time.Minute)
 	job, _, _ := startPhotoDescription(t, s, request, at)
 	// The daemon stops mid call and the lease runs out. A description has no side effects, so the next claim just runs it again.
-	_, err := s.ClaimRenditionJob(ctx, job.ID, "restarted-worker", at.Add(2*time.Hour), time.Hour, nil)
+	_, err := s.ClaimRenditionJob(ctx, job.ID, "restarted-worker", at.Add(2*time.Hour), time.Hour)
 	require.NoError(t, err)
 	retried, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)

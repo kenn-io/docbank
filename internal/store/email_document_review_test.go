@@ -162,7 +162,7 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			request.ExecutionIdentity.Authorization.SourceBytes = child.Size
 			job, waiter := queueRendition(t, s, request)
 			at := time.Now().UTC().Add(time.Second)
-			claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "email-status-worker", at, time.Minute, nil)
+			claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "email-status-worker", at, time.Minute)
 			require.NoError(t, err)
 			_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at.Add(time.Second), renditionJobTestSnapshot(request))
 			require.NoError(t, err)

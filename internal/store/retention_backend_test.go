@@ -108,7 +108,7 @@ func checkCleanupSharedProcessingPostgres(t *testing.T) {
 			job, waiter := mustEnqueueRendition(t, source, request)
 			_, remaining := mustEnqueueRendition(t, source, other)
 			now := time.Now().UTC()
-			claim, err := source.ClaimRenditionJob(ctx, job.ID, "worker:cleanup", now, time.Minute, nil)
+			claim, err := source.ClaimRenditionJob(ctx, job.ID, "worker:cleanup", now, time.Minute)
 			require.NoError(t, err)
 			_, err = source.BeginRenditionProvider(ctx, claim, waiter.ID, now, renditionJobTestSnapshot(request))
 			require.NoError(t, err)
