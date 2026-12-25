@@ -174,6 +174,7 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 		{"hyphenated", "Müller-Smith met Smith", "muller", []string{"\x01Müller\x02"}},
 		{"word too long to index", "jálapeño jalape" + strings.Repeat("ñ", 1100), "jalape", []string{"\x01jálapeño\x02"}},
 		{"control byte before punctuation", "\x01— café Müller", "muller", []string{"\x01Müller\x02"}},
+		{"source highlight markers", "\x01secret\x02 " + filler + "Müller", "muller", []string{"\x01Müller\x02"}},
 		{"one word with more spellings than the cap", "müller " + crowded, "cafe muller", []string{"\x01müller\x02"}},
 		{"typed and folded spelling", "Straße and Strasse", "Straße", []string{"\x01Straße\x02 and \x01Strasse\x02"}},
 	} {
