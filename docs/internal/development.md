@@ -1299,7 +1299,8 @@ case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
 PostgreSQL Unicode word-prefix regexp, with `match_text` on both sides. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. A `person:` name that nobody has exactly is compared
+whole, through the same functions. Recent-name exclusions use a native `bytea[]` parameter.
 
 #### Querying opaque JSON
 

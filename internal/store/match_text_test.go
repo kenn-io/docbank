@@ -14,6 +14,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
@@ -91,6 +92,36 @@ func checkMatchExamplesInPeople(t *testing.T, newStore func(*testing.T) *Store) 
 		require.NoError(t, err)
 		found := slices.ContainsFunc(people, func(person PersonSearchResult) bool { return person.PersonID == ids[i] })
 		assert.Equal(t, example.Match, found, "%+q in %+q", example.Query, example.Text)
+	}
+}
+
+// person: takes the exact name first, then any one name equal under the
+// matching rule.
+func checkPersonFilterFollowsMatchRule(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
+	create := func(name string) string {
+		person, err := s.CreatePerson(t.Context(), name, "operator")
+		require.NoError(t, err)
+		return person.PersonID
+	}
+	anna, plain, accented := create("Anna Müller"), create("Rene"), create("René")
+	resolve := func(name string) (string, error) {
+		ref, err := queryResolver{q: s.db, postgres: s.postgresSchema != ""}.Resolve(t.Context(), query.ReferencePerson, name, false)
+		return ref.Dependency.ID, err
+	}
+	for name, want := range map[string]string{
+		"Anna Muller": anna, "ANNA MÜLLER": anna, "Rene": plain, "rené": accented,
+	} {
+		id, err := resolve(name)
+		require.NoError(t, err, name)
+		assert.Equal(t, want, id, name)
+	}
+	_, err := resolve("Rêne")
+	require.ErrorContains(t, err, "use a person ID")
+	for _, name := range []string{"Anna", "Muller"} {
+		_, err = resolve(name)
+		require.ErrorIs(t, err, query.ErrUnknownReference, name)
 	}
 }
 

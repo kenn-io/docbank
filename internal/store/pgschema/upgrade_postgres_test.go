@@ -47,6 +47,17 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 		bodies = append(bodies, body.ID)
 	}
 	mine := create("мой отпуск.txt")
+	// One rendition segment, without the build a published rendition needs.
+	_, err = db.ExecContext(ctx, `ALTER TABLE documents.rendition_lexical_index DROP CONSTRAINT rendition_lexical_index_build_id_fkey`)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO documents.rendition_lexical_index(row_id,build_id,segment_id,text,search_text)
+		VALUES(1,'synthetic','\x01',convert_to('мой отпуск','UTF8'),'мой отпуск')`)
+	require.NoError(t, err)
+	segmentHas := func(word string) (has bool) {
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT search_vector @@ plainto_tsquery('simple',$1)
+			FROM documents.rendition_lexical_index WHERE row_id=1`, word).Scan(&has))
+		return has
+	}
 	require.NoError(t, asInstalled())
 	found := func(query string) []int64 {
 		hits, _, err := s.SearchPage(ctx, query, 1000)
@@ -58,11 +69,14 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 		return ids
 	}
 	require.Contains(t, found("мои"), mine.ID, "version 11 takes й for и")
+	require.True(t, segmentHas("мои"), "version 11 indexes rendition text the same way")
 
 	_, err = pgschema.Setup(ctx, db, cfg)
 	require.NoError(t, err)
 	assert.NotContains(t, found("мои"), mine.ID)
 	assert.Contains(t, found("мой"), mine.ID)
+	assert.False(t, segmentHas("мои"), "rendition text is recomputed")
+	assert.True(t, segmentHas("мой"))
 	for i, example := range textmatchtest.Examples() {
 		// Word search matches from the start of a word and ignores punctuation.
 		switch norm.NFC.String(example.Query) + " " + norm.NFC.String(example.Text) {

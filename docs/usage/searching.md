@@ -111,8 +111,7 @@ Case never matters. Latin and Greek letters match with or without accents, `ё`
 matches `е`, `ß` matches `ss`, `ø`, `đ`, and `ł` match `o`, `d`, and `l`, and
 full-width letters and digits match normal ones. Letters such as `й` and `и`
 stay different. The same rule covers people search, photo text, the tag picker,
-and Find in document; `person:` filters and saved highlight terms don't change.
-A name typed in Chinese, Japanese, or Korean also matches inside a person's name.
+and Find in document; saved highlight terms don't change. A name typed in Chinese, Japanese, or Korean also matches inside a person's name.
 
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
@@ -275,8 +274,10 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. Names match exactly after Unicode folding. Duplicate
-names require an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. The exact name wins, ignoring case. When nobody has it,
+the whole name is compared by the [word-matching rules](#how-do-words-match-in-lexical-search),
+so `person:"Anna Muller"` finds Anna Müller. A name that fits several people
+requires an ID, and merged IDs resolve to the surviving person.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match
