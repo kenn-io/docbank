@@ -19,6 +19,8 @@ func TestPersonNameStartsWithWord(t *testing.T) {
 		{"2jane", "jane", false},
 		{"john smith", "mith", false},
 		{"john smith", "", true},
+		{"李小龙", "小龙", true},
+		{"ada\x00李明", "明", false},
 	} {
 		require.Equal(t, tc.matches, PersonNameStartsWithWord(tc.name, tc.prefix), "%q / %q", tc.name, tc.prefix)
 	}

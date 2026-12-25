@@ -6,6 +6,7 @@
     autoReposition,
     dismissable,
     floatingPopoverStyle,
+    foldText,
     isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
@@ -90,7 +91,7 @@
     catalog.filter(
       (tag) =>
         !excludedTagIDs.includes(tag.id) &&
-        (!searchable || tag.name.toLocaleLowerCase().includes(typedName.toLocaleLowerCase())),
+        (!searchable || foldText(tag.name).includes(foldText(typedName))),
     ),
   );
   const canCreate = $derived(

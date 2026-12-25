@@ -6,12 +6,12 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/kit/cliflag"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var (
@@ -58,25 +58,31 @@ var cardsCheckCmd = &cobra.Command{
 		if cardsJSON {
 			return writeCLIJSON(cmd.OutOrStdout(), report)
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "STATE\tREASON\tPATH")
-		for _, row := range report.Items {
-			rowReason := strings.Join(strings.Fields(row.Reason), " ")
-			displayReason := rowReason
-			if row.Citation != nil && rowReason != "" {
-				displayReason = fmt.Sprintf("citation %d: %s", *row.Citation, rowReason)
-			}
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", row.State, displayReason, row.Path)
-			for _, issue := range row.CitationIssues {
-				issueReason := strings.Join(strings.Fields(issue.Reason), " ")
-				if row.Citation != nil && issue.Citation == *row.Citation && issueReason == rowReason {
-					continue
-				}
-				_, _ = fmt.Fprintf(w, "  citation %d\t%s\n", issue.Citation, issueReason)
-			}
-		}
-		return w.Flush()
+		return writeCardsTable(cmd.OutOrStdout(), report.Items)
 	},
+}
+
+func writeCardsTable(out io.Writer, items []answercard.ReportItem) error {
+	rows := [][]string{{"STATE", "REASON", "PATH"}}
+	for _, row := range items {
+		rowReason := strings.Join(strings.Fields(row.Reason), " ")
+		displayReason := rowReason
+		if row.Citation != nil && rowReason != "" {
+			displayReason = fmt.Sprintf("citation %d: %s", *row.Citation, rowReason)
+		}
+		rows = append(rows, []string{row.State, displayReason, row.Path})
+		for _, issue := range row.CitationIssues {
+			issueReason := strings.Join(strings.Fields(issue.Reason), " ")
+			if row.Citation != nil && issue.Citation == *row.Citation && issueReason == rowReason {
+				continue
+			}
+			rows = append(rows, []string{fmt.Sprintf("  citation %d", issue.Citation), issueReason})
+		}
+	}
+	if err := termtext.WriteTable(out, rows); err != nil {
+		return fmt.Errorf("writing card states: %w", err)
+	}
+	return nil
 }
 
 var cardsApproveCmd = &cobra.Command{

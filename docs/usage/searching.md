@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -106,6 +106,22 @@ search, `brightness_min:0.4 color_blue_min:0.5` selects bright, blue-leaning
 photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
+
+You can ignore case and accents when you type. For example, `muller` finds
+`Müller`, and `MÜLLER` finds `muller`. These letters also match each other:
+
+- `ß` and `ss`, as in `Straße` and `strasse`.
+- `ø` and `o`, `đ` and `d`, and `ł` and `l`.
+- Russian `ё` and `е`. Other Cyrillic letters, such as `й` and `и`, stay
+  different.
+- Full-width letters and digits, such as `Ａ` and `１`, and the usual `A` and `1`.
+
+Accents are optional only on Latin and Greek letters. The same rules apply when
+you search people or photo text, pick a tag, or use Find in document. Saved
+highlight sets ignore case, but their accents must match.
+
+People search matches the start of any word in a name. If you type Chinese,
+Japanese, or Korean, it matches anywhere in the name.
 
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
@@ -268,8 +284,11 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. Names match exactly after Unicode folding. Duplicate
-names require an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. Type the full name; case doesn't matter.
+Docbank looks for that spelling first. If nobody has it, Docbank
+[ignores accents](#how-do-words-match-in-lexical-search) too, so
+`person:"Anna Muller"` finds Anna Müller. If several people match, use an ID.
+The ID of a merged person finds the person you kept.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match

@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 // MaxSearchSourceFenceIDs is the shared hard bound for exact search authority.
@@ -3100,7 +3101,7 @@ func ftsQuery(input string) string {
 	for t := range strings.FieldsSeq(input) {
 		// Fields are non-empty; the fixed literal analyzer has no other
 		// failure mode. Keep DocBank's prefix operator outside its quotes.
-		prepared, _ := lexical.Literal().PrepareLiteral(t)
+		prepared, _ := lexical.Literal().PrepareLiteral(textmatch.Fold(t))
 		terms = append(terms, prepared.Match+"*")
 	}
 	return strings.Join(terms, " ")
@@ -3160,7 +3161,7 @@ func prepareSearch(query string) (string, []string, bool) {
 	for _, word := range natural.Words {
 		var forms []string
 		for _, form := range word.Forms {
-			literal, _ := analyzer.PreparePhrase(form)
+			literal, _ := analyzer.PreparePhrase(textmatch.Fold(form))
 			match := literal.Match
 			if slices.ContainsFunc(typed, func(t string) bool { return strings.TrimFunc(t, wordless) == form }) {
 				match += "*"
@@ -3171,7 +3172,7 @@ func prepareSearch(query string) (string, []string, bool) {
 		terms = append(terms, word.Text)
 	}
 	for _, phrase := range natural.Phrases {
-		literal, _ := analyzer.PreparePhrase(phrase)
+		literal, _ := analyzer.PreparePhrase(textmatch.Fold(phrase))
 		groups = append(groups, literal.Match)
 		terms = append(terms, `"`+phrase+`"`)
 	}

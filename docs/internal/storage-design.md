@@ -793,7 +793,7 @@ until audit-aware mutation records exist.
 
 ### People search
 
-Person name search evaluates `docbank_person_name_starts_with_word_v1` at read time against folded display names, preserving literal punctuation and Unicode word starts. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
+Person name search ignores case and accents. At read time, it applies `docbank_match_text_v1` to each display name, then `docbank_person_name_starts_with_word_v1` checks whether a word in the name starts with the typed text. Punctuation must match exactly. Text that starts with a Chinese, Japanese, or Korean letter matches anywhere in the name. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
 
 ### Photo face authority
 

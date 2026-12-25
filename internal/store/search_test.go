@@ -3156,7 +3156,7 @@ func TestFTSPrefixPreparationPreservesBytes(t *testing.T) {
 	t.Parallel()
 	for input, expected := range map[string]string{
 		"": "", " \t\n": "", "alpha beta": `"alpha"* "beta"*`,
-		`a"b OR c*`:          `"a""b"* "OR"* "c*"*`,
+		`a"b OR c*`:          `"a""b"* "or"* "c*"*`,
 		"alpha\u00a0日本語":     `"alpha"* "日本語"*`,
 		`name:thing (value)`: `"name:thing"* "(value)"*`,
 	} {
