@@ -35,8 +35,8 @@ func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
 func TestWriteWatchedInboxesLinesUpWideNames(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{
-		{Name: "請求書の控え", CaptureOnChange: true},
-		{Name: "inbox"},
+		{Name: "scans", Tags: []string{"請求書の控え"}, SettleTime: "1h0m0s"},
+		{Name: "inbox", SettleTime: "2h0m0s"},
 	}))
 	column := func(table, value string) int {
 		for line := range strings.SplitSeq(table, "\n") {
@@ -47,7 +47,7 @@ func TestWriteWatchedInboxesLinesUpWideNames(t *testing.T) {
 		require.Fail(t, "missing column value", value)
 		return 0
 	}
-	assert.Equal(t, column(out.String(), "STATUS"), column(out.String(), "unavailable"))
+	assert.Equal(t, column(out.String(), "1h0m0s"), column(out.String(), "2h0m0s"))
 }
 
 func TestWriteWatchedInboxesExplainsEmptyConfig(t *testing.T) {
