@@ -89,7 +89,7 @@
   let retryLookup: (() => void) | undefined;
   let sessionOnly = $state(false);
   let storageNotice = $state("");
-  // The tab running an import holds this lock, so other tabs leave its saved progress alone.
+  // A tab holds this lock while it plans, imports, or dismisses, so other tabs leave the saved progress alone.
   // A plain HTTP server has no Web Locks.
   const importLock = $derived(`docbank-photo-import:${vaultID}`);
   let elsewhere = $state(false);
@@ -301,15 +301,19 @@
     return true;
   }
 
+  // Settles once the browser has released this tab's last lock.
+  let lockRequest: Promise<unknown> = Promise.resolve();
+
   // Resolves with the lock's release, or undefined when another tab holds it.
-  function takeImportLock(): Promise<(() => void) | undefined> {
-    if (typeof navigator.locks === "undefined") return Promise.resolve(() => {});
+  async function takeImportLock(): Promise<(() => void) | undefined> {
+    if (typeof navigator.locks === "undefined") return () => {};
+    // A release takes effect later; without this wait the tab could find its own lock held.
+    await lockRequest.catch(() => {});
     return new Promise((resolve, reject) => {
-      navigator.locks
-        .request(importLock, { ifAvailable: true }, (lock) =>
-          lock ? new Promise<void>((release) => resolve(release)) : resolve(undefined),
-        )
-        .catch(reject);
+      lockRequest = navigator.locks.request(importLock, { ifAvailable: true }, (lock) =>
+        lock ? new Promise<void>((release) => resolve(release)) : resolve(undefined),
+      );
+      lockRequest.catch(reject);
     });
   }
 
@@ -346,16 +350,26 @@
     recovery = undefined;
   }
 
+  let dismissing = false;
   async function dismiss(): Promise<void> {
-    if (!recovery || running || planning || (await runsElsewhere())) return;
-    const recovered = recovering;
+    if (!recovery || running || planning || dismissing) return;
+    dismissing = true;
+    let release: (() => void) | undefined;
     try {
+      release = await takeImportLock();
+      if (!release) {
+        await runsElsewhere();
+        return;
+      }
+      const recovered = recovering;
       await settle();
+      if (recovered) clearSelection();
     } catch (cause) {
       showError(cause);
-      return;
+    } finally {
+      release?.();
+      dismissing = false;
     }
-    if (recovered) clearSelection();
   }
 
   async function choose(files: File[], kind: PickerKind): Promise<void> {
@@ -379,7 +393,6 @@
       planning = false;
       if (!confirmed || destroyed || checkpoint !== expected) return;
     }
-    if (await runsElsewhere()) return;
     pickerKind = kind;
     resumes = resume;
     interruptedPlan = undefined;
@@ -409,7 +422,13 @@
     planning = true;
     if (!reconnect) clearPlan();
     error = "";
+    let release: (() => void) | undefined;
     try {
+      release = await takeImportLock();
+      if (!release) {
+        await runsElsewhere();
+        return;
+      }
       const { digest } = photoImportManifest(files);
       const resumed = resumes ? recovery?.sourceID : undefined;
       if (
@@ -523,6 +542,7 @@
       if (!active.signal.aborted && !destroyed) showError(cause);
     } finally {
       hashProgress = undefined;
+      release?.();
       planning = false;
       controller = null;
     }

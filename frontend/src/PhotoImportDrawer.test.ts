@@ -1854,3 +1854,74 @@ it.each(["opened during it", "dismisses", "replaces"] as const)(
     }
   },
 );
+
+it.each(["dismisses a resume still hashing", "replaces before Add is clicked"] as const)(
+  "holds off a second tab while one tab is planning: it %s",
+  async (race) => {
+    stubLocks();
+    try {
+      let planned!: (plan: Plan) => void;
+      const slow = {
+        planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+        uploadPhotoGroup: vi.fn(),
+      };
+      const resume = race === "dismisses a resume still hashing";
+      if (resume) {
+        const { photoImportManifest } = await import("./photoImportStorage.js");
+        savedImports.set("planning-tabs", {
+          sourceID: "saved-source",
+          revision: "saved",
+          destination: "/",
+          manifestVersion: 2,
+          manifestHash: photoImportManifest([files()[0]]).digest,
+          pickerKind: "files",
+        });
+      }
+      const fast = transport({ import_id: "planned" });
+      const open = (channel: PhotoImportTransport) => {
+        const view = render(PhotoImportDrawer, drawerProps(channel, "planning-tabs"));
+        return within(view.baseElement.appendChild(view.container));
+      };
+      const choose = (tab: ReturnType<typeof open>, file: File) =>
+        fireEvent.change(tab.getByLabelText("Choose photo files"), { target: { files: [file] } });
+      const ready = (tab: ReturnType<typeof open>) =>
+        waitFor(() =>
+          expect(tab.getByRole("button", { name: "Choose files" })).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+      // Tab a plans slowly when it resumes; otherwise it has planned before tab b starts to.
+      const a = open(resume ? slow : fast);
+      await ready(a);
+      if (!resume) {
+        await choose(a, files()[0]);
+        await a.findByRole("button", { name: "Add 1 group" });
+      }
+      const b = open(resume ? fast : slow);
+      await ready(b);
+      if (resume) {
+        await fireEvent.click(a.getByRole("button", { name: "Choose the same files…" }));
+        await choose(a, files()[0]);
+        await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+        const saved = savedImports.get("planning-tabs");
+        await fireEvent.click(b.getByRole("button", { name: "Dismiss" }));
+        await b.findByText("An import is running in another tab.");
+        expect(savedImports.get("planning-tabs")).toBe(saved);
+        planned({ import_id: "resumed", groups: [[0]], unsupported: [] });
+        await a.findByRole("button", { name: "Add 1 remaining group" });
+      } else {
+        await choose(b, files()[2]);
+        await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
+        await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+        await fireEvent.click(a.getByRole("button", { name: "Add 1 group" }));
+        await a.findByText("An import is running in another tab.");
+        expect(fast.uploadPhotoGroup).not.toHaveBeenCalled();
+        planned({ import_id: "replacement", groups: [[0]], unsupported: [] });
+        await b.findByRole("button", { name: "Add 1 group" });
+      }
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  },
+);
