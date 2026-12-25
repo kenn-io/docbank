@@ -988,6 +988,21 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		profile.Rendition.Descriptor.ID = document.DoclingProviderID
 	})
 	// Each seed is its own build of the same synthetic source.
+	otherServerProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Descriptor.ID = document.DoclingProviderID
+		profile.Rendition.Descriptor.Fingerprint = fakeHash("a9")
+	})
+	servers := RenditionServers{fakeHash("a3"): "http://docling-a:5001", fakeHash("a9"): "http://docling-b:5001"}
+	otherServerRequest := func(versionID, seed string) RenditionJobRequest {
+		request := renditionJobTestRequest(versionID, otherServerProfile)
+		identity := &request.ExecutionIdentity
+		identity.Upload.MediaFamily, identity.Upload.MediaType = "audio", "audio/wav"
+		identity.Authorization.MediaFamily, identity.Authorization.MediaType = "audio", "audio/wav"
+		identity.Authorization.ProviderID = document.DoclingProviderID
+		identity.Authorization.DescriptorFingerprint = fakeHash("a9")
+		identity.Authorization.PolicyFingerprint = testSHA256([]byte(seed))
+		return request
+	}
 	doclingRequest := func(versionID, family, mediaType, seed string) RenditionJobRequest {
 		request := renditionJobTestRequest(versionID, doclingProfile)
 		identity := &request.ExecutionIdentity
@@ -1054,16 +1069,20 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			h.claim, h.now = claimRendition(t, s, job.ID, "worker:holder")
 			test.reach(t, h)
 			second, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", "second"))
+			elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
 
-			_, err := s.ClaimRenditionJob(t.Context(), second.ID, "worker:second", h.now.Add(test.after), lease)
+			_, err := s.ClaimRenditionJob(t.Context(), second.ID, "worker:second", h.now.Add(test.after), lease, servers)
 
 			if test.want == nil {
 				require.NoError(t, err)
-				return
+			} else {
+				require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
+				assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
+					errors.Is(err, ErrRenditionJobTranscriptionOverdue))
 			}
-			require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
-			assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
-				errors.Is(err, ErrRenditionJobTranscriptionOverdue))
+			// Another server's recording never waits for this one.
+			_, err = s.ClaimRenditionJob(t.Context(), elsewhere.ID, "worker:elsewhere", h.now.Add(test.after), lease, servers)
+			require.NoError(t, err)
 		})
 	}
 	t.Run("waiting recordings hide nothing", func(t *testing.T) {
@@ -1080,19 +1099,20 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", strconv.Itoa(i)))
 		}
 		pdf, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "pdf", "application/pdf", "pdf"))
+		elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
 		require.NoError(t, s.MarkRenditionJobRetry(t.Context(), claim, RenditionFailureAmbiguous,
 			now.Add(3*time.Second), now.Add(time.Minute)))
 
 		var claimed []string
-		for range 3 {
-			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute)
+		for range 4 {
+			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute, servers)
 			require.NoError(t, err)
 			if found {
 				claimed = append(claimed, next.JobID)
 			}
 		}
 
-		assert.ElementsMatch(t, []string{pdf.ID, parked.ID}, claimed)
+		assert.ElementsMatch(t, []string{pdf.ID, parked.ID, elsewhere.ID}, claimed)
 	})
 }
 

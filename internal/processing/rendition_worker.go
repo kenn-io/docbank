@@ -145,6 +145,19 @@ func (registry *RenditionRuntimeRegistry) lookup(fingerprint string) (RenditionR
 	return nil, ErrRenditionRuntimeUnavailable
 }
 
+// servers names the server each registered provider sends files to.
+func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
+	registry.mu.RLock()
+	defer registry.mu.RUnlock()
+	servers := make(store.RenditionServers, len(registry.runtimes))
+	for fingerprint, runtime := range registry.runtimes {
+		if bound, ok := runtime.(*providerRenditionRuntime); ok {
+			servers[fingerprint] = bound.server
+		}
+	}
+	return servers
+}
+
 // Prepare dispatches to the exact registered descriptor runtime.
 func (registry *RenditionRuntimeRegistry) Prepare(
 	ctx context.Context, work store.RenditionJobWork, now time.Time,
@@ -199,7 +212,8 @@ type RenditionMutationGate interface {
 }
 
 type renditionWorkerCatalog interface {
-	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration) (
+	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
+		servers ...store.RenditionServers) (
 		store.RenditionJobClaim, bool, error)
 	RenditionJobWorkByClaim(ctx context.Context, claim store.RenditionJobClaim, at time.Time) (
 		store.RenditionJobWork, error)
@@ -231,7 +245,7 @@ type renditionWorkerCatalog interface {
 
 type targetedRenditionWorkerCatalog interface {
 	ClaimRenditionJob(ctx context.Context, jobID, owner string, at time.Time,
-		lease time.Duration) (store.RenditionJobClaim, error)
+		lease time.Duration, servers ...store.RenditionServers) (store.RenditionJobClaim, error)
 }
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.
@@ -410,7 +424,7 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, claimErr = target.ClaimRenditionJob(ctx, jobID, worker.owner,
-				worker.clock().UTC(), worker.leaseDuration)
+				worker.clock().UTC(), worker.leaseDuration, worker.servers())
 			if errors.Is(claimErr, store.ErrRenditionJobLeaseHeld) &&
 				!errors.Is(claimErr, store.ErrRenditionJobTranscriptionOverdue) {
 				return nil
@@ -430,6 +444,14 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 	return processed, err
 }
 
+// servers is empty for a runtime that doesn't say where it sends files.
+func (worker *RenditionWorker) servers() store.RenditionServers {
+	if registry, ok := worker.runtime.(*RenditionRuntimeRegistry); ok {
+		return registry.servers()
+	}
+	return nil
+}
+
 // runOne gates each catalog or physical mutation independently. Provider
 // execution remains outside the daemon-wide gate so queued maintenance does
 // not reject unrelated HTTP mutations for the duration of remote processing.
@@ -443,7 +465,7 @@ func (worker *RenditionWorker) runOne(ctx context.Context) (
 		return worker.catalogOnce(ctx, func() error {
 			var claimErr error
 			claim, found, claimErr = worker.catalog.ClaimNextRenditionJob(
-				ctx, worker.owner, now, worker.leaseDuration)
+				ctx, worker.owner, now, worker.leaseDuration, worker.servers())
 			return claimErr
 		})
 	})

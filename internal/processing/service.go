@@ -597,7 +597,8 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			runtime := &providerRenditionRuntime{provider: supplied.RenditionProvider,
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
-				visionProviderFailed: service.invalidateVisionReadiness, service: service}
+				visionProviderFailed: service.invalidateVisionReadiness, service: service,
+				server: configured.renderDisclosure.Endpoint}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
@@ -2764,6 +2765,7 @@ type providerRenditionRuntime struct {
 	catalog              *store.Store
 	mediaMaxBytes        int64
 	provider             document.RenditionProvider
+	server               string // where provider sends files
 	blobs                *blob.Store
 	spoolDirectory       string
 	clock                func() time.Time

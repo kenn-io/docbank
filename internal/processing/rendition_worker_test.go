@@ -1452,7 +1452,7 @@ func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
 }
 
 func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, _ ...store.RenditionServers,
 ) (store.RenditionJobClaim, bool, error) {
 	catalog.claimAttempts.Add(1)
 	if catalog.failClaimsForever || catalog.claimFailures.Add(-1) >= 0 {

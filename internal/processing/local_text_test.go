@@ -1545,3 +1545,42 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 	}
 	return setup, indexed, transcribeLast
 }
+
+// TwoServerRecordings returns, for two profiles with their own providers and
+// endpoints, a call each that transcribes that profile's own recording.
+func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, endpoints [2]string) (
+	transcribe [2]func(context.Context) error,
+) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	names := [2]string{"first", "second"}
+	profiles := make(map[string]ProfileConfig, len(names))
+	for i, name := range names {
+		var portable document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, providers[i].Descriptor()).CanonicalProfile, &portable))
+		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
+		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
+		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: endpoints[i]}}
+	}
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
+	require.NoError(t, err)
+	t.Cleanup(service.Stop)
+	for i, name := range names {
+		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
+		recording := mediatest.WAV()
+		recording[len(recording)-1] ^= byte(i)
+		node := importWatched(t, fixture, "inbox", "/", name+".wav", recording, "audio/wav")
+		transcribe[i] = func(ctx context.Context) error {
+			selector := Selector{Profile: name, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+			plan, err := service.Plan(ctx, selector)
+			if err != nil {
+				return err
+			}
+			_, err = service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+			return err
+		}
+	}
+	return transcribe
+}

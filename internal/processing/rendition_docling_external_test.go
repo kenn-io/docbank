@@ -99,8 +99,13 @@ func doclingClient(t *testing.T, server *doclingServer, profile docling.Profile)
 // doclingASRClient is the real direct transcription client talking to server.
 func doclingASRClient(t *testing.T, server *doclingServer) *docling.ASRClient {
 	t.Helper()
+	return doclingASRClientAt(t, server, "http://127.0.0.1:5001", 100_000)
+}
+
+// Each transcript limit is its own descriptor, as each profile's is.
+func doclingASRClientAt(t *testing.T, server *doclingServer, origin string, maxChars int) *docling.ASRClient {
+	t.Helper()
 	server.asr = true
-	const maxChars = 100_000
 	fingerprint, err := docling.ASRPolicyFingerprint(maxChars)
 	require.NoError(t, err)
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
@@ -115,7 +120,7 @@ func doclingASRClient(t *testing.T, server *doclingServer) *docling.ASRClient {
 	})
 	require.NoError(t, err)
 	client, err := docling.NewASR(docling.ASRProfile{
-		Origin: "http://127.0.0.1:5001", Descriptor: descriptor,
+		Origin: origin, Descriptor: descriptor,
 		MaxTranscriptChars: maxChars,
 	}, nil, &http.Client{Transport: server})
 	require.NoError(t, err)
@@ -262,6 +267,49 @@ func TestLocalTextSetupWaitsForAShortDoclingTranscription(t *testing.T) {
 		require.NoError(t, <-applied)
 		assert.Equal(t, 2, server.uploads)
 	})
+}
+
+func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
+	t.Parallel()
+	for name, shared := range map[string]bool{"same server": true, "separate servers": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				// The first server never finishes its first task.
+				stalled, other := &doclingServer{}, &doclingServer{finished: true}
+				endpoints := [2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"}
+				if shared {
+					endpoints[1] = endpoints[0]
+				}
+				transcribe := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
+					doclingASRClientAt(t, stalled, endpoints[0], 100_000),
+					doclingASRClientAt(t, other, endpoints[1], 50_000),
+				}, endpoints)
+				ctx, cancel := context.WithCancel(t.Context())
+				first, second := make(chan error, 1), make(chan error, 1)
+				go func() { first <- transcribe[0](ctx) }()
+				synctest.Wait()
+				go func() { second <- transcribe[1](ctx) }()
+
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, 1, stalled.uploads)
+				if shared {
+					require.Zero(t, other.uploads)
+					require.Empty(t, second)
+				} else {
+					require.Equal(t, 1, other.uploads)
+					require.NoError(t, <-second)
+				}
+
+				cancel()
+				require.ErrorIs(t, <-first, context.Canceled)
+				if shared {
+					require.ErrorIs(t, <-second, context.Canceled)
+				}
+			})
+		})
+	}
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
