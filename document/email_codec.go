@@ -730,17 +730,20 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 	return nil
 }
 
-// SelectEmailBody prefers HTML, unless its charset was guessed or its encoding
-// was damaged and the plain text is sound: garbled or cut text hides the words
-// from search.
+// TextDoubtful reports whether the text of a body part may be garbled or cut:
+// its charset was guessed or its encoding was damaged.
+func (part EmailPartV1) TextDoubtful() bool {
+	return slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
+		return slices.Contains([]EmailDiagnosticCode{EmailDiagnosticCharsetInvalid, EmailDiagnosticCharsetUnsupported,
+			EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported}, diagnostic.Code)
+	})
+}
+
+// SelectEmailBody prefers HTML, unless its text is doubtful and the plain text
+// is not: garbled or cut text hides the words from search.
 func SelectEmailBody(parts []EmailPartV1, html, plain *string) *string {
 	doubtful := func(path string) bool {
-		return slices.ContainsFunc(parts, func(part EmailPartV1) bool {
-			return part.Path == path && slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
-				return slices.Contains([]EmailDiagnosticCode{EmailDiagnosticCharsetInvalid, EmailDiagnosticCharsetUnsupported,
-					EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported}, diagnostic.Code)
-			})
-		})
+		return slices.ContainsFunc(parts, func(part EmailPartV1) bool { return part.Path == path && part.TextDoubtful() })
 	}
 	if html == nil || plain != nil && doubtful(*html) && !doubtful(*plain) {
 		return plain

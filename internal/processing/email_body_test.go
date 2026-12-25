@@ -184,16 +184,15 @@ func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 // Only the visible text of the selected body takes up room.
 func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
 	t.Parallel()
-	large, body := strings.Repeat("a", 9<<20), strings.Repeat("b", 9<<20)
+	large, body := strings.Repeat("a", 60), strings.Repeat("b", 60)
 	for _, tc := range []struct{ name, first, selected, want string }{
 		{"no room before the body", large, body, body + "\n\nfooter"},
-		{"blank body", large, strings.Repeat(" ", 9<<20), large + "\n\nfooter"},
+		{"blank body", large, strings.Repeat(" ", 60), large + "\n\nfooter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			got := emailSearchTextOf(t, 1, tc.first, tc.selected, "footer")
-			require.Len(t, got, len(tc.want))
-			require.Equal(t, renditionBytesSHA256([]byte(tc.want)), renditionBytesSHA256([]byte(got)))
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
@@ -212,7 +211,7 @@ func emailSearchTextOf(t *testing.T, selected int, texts ...string) string {
 		message.Alternatives = append(message.Alternatives, document.EmailAlternativeV1{PartPath: path, Kind: "plain",
 			DisplayState: document.EmailDisplayAvailable, Display: &document.EmailArtifactRefV1{SHA256: blob.Hash, Size: blob.Size}})
 	}
-	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[selected])
+	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[selected], 100)
 	require.NoError(t, err)
 	return text
 }

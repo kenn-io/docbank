@@ -219,7 +219,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		}
 	default:
 		partPath = new(selected.PartPath)
-		text, err = emailSearchText(ctx, blobs, view.Evidence.Inventory.Parts, root, *selected)
+		text, err = emailSearchText(ctx, blobs, view.Evidence.Inventory.Parts, root, *selected, emailBodyMaxBytes)
 		if unavailable, ok := errors.AsType[emailBodyUnavailableError](err); ok {
 			text, reason = "", string(unavailable)
 		} else if err != nil {
@@ -256,10 +256,12 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 
 // emailSearchText returns the text a mail program shows for one message: each
 // inline text part in order, and one version of each multipart/alternative. The
-// version holding the selected body wins unless it has no text.
-func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.EmailPartV1, message document.EmailMessageV1, selected document.EmailAlternativeV1) (string, error) {
+// version holding the selected body wins unless it has no text. Parts that would
+// take the text past maxBytes are left out.
+func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.EmailPartV1, message document.EmailMessageV1, selected document.EmailAlternativeV1, maxBytes int) (string, error) {
 	children := map[string][]string{}
 	mediaTypes := map[string]string{}
+	var doubtful []string
 	for _, part := range parts {
 		if part.MessagePath != message.Path {
 			continue
@@ -269,6 +271,9 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 		}
 		if part.Media.Declared != nil {
 			mediaTypes[part.Path] = *part.Media.Declared
+		}
+		if part.TextDoubtful() {
+			doubtful = append(doubtful, part.Path)
 		}
 	}
 	bodies := map[string]document.EmailAlternativeV1{}
@@ -307,7 +312,7 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 			if out.Len() > 0 {
 				separator = "\n\n"
 			}
-			if out.Len()+len(separator)+len(text)+reserved <= emailBodyMaxBytes {
+			if out.Len()+len(separator)+len(text)+reserved <= maxBytes {
 				out.WriteString(separator + text)
 			}
 			return nil
@@ -321,20 +326,20 @@ func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.Ema
 			}
 			return nil
 		}
-		// Later versions are richer, so try them first after the selected one.
+		// Later versions are richer, so try them first after the selected one. A
+		// damaged version comes last.
 		slices.Reverse(versions)
-		slices.SortStableFunc(versions, func(a, b string) int {
-			holds := func(child string) bool {
-				return selected.PartPath == child || strings.HasPrefix(selected.PartPath, child+".")
-			}
+		rank := func(child string) int {
+			within := func(path string) bool { return path == child || strings.HasPrefix(path, child+".") }
 			switch {
-			case holds(a):
-				return -1
-			case holds(b):
-				return 1
+			case within(selected.PartPath):
+				return 0
+			case slices.ContainsFunc(doubtful, within):
+				return 2
 			}
-			return 0
-		})
+			return 1
+		}
+		slices.SortStableFunc(versions, func(a, b string) int { return rank(a) - rank(b) })
 		before := out.Len()
 		for _, child := range versions {
 			if err := walk(child); err != nil || out.Len() > before {
