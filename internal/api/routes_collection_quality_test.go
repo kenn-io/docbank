@@ -8,8 +8,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 func collectionCoverageConfig(d *api.Deps, names ...string) {
@@ -106,31 +108,44 @@ func TestCollectionQualityKeepsAutomaticPDFProfileUnconfigured(t *testing.T) {
 	require.Equal(t, "unconfigured", quality.Collection.Coverage.Configuration)
 	require.Empty(t, quality.Collection.Coverage.Profile)
 	require.Nil(t, quality.Collection.Coverage.Counts)
+
+	// Its lists measure with the profile the Text tab reads.
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{"query": map[string]any{}})
+	require.False(t, decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body).Coverage.TextDefaultDiffers)
 }
 
-func TestCollectionQualityDefaultsToPhotoReaderWithPDFReader(t *testing.T) {
-	t.Parallel()
+//nolint:paralleltest // PDFium uses process-wide resources.
+func TestCollectionQualityDoesNotMeasureDocumentsAgainstPhotoReader(t *testing.T) {
 	ts, _ := newTestServer(t, func(d *api.Deps) {
-		cfg, err := d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		configureAutomaticPDFText(t, d)
+		withReader, err := d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
-		d.Cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
+		d.Cfg, err = withReader.WithPDFReader(config.ImageReaderProfile)
 		require.NoError(t, err)
 	})
 	imported := importCollection(t, ts.URL, ts.Client(), "manual.txt", "synthetic manual", nil)
-	for _, query := range []string{"", "?profile=" + config.ImageReaderProfile + "-pdf-pages"} {
+	quality := func(query string) api.ProcessingCoverage {
 		resp, body := get(t, ts, "/api/v1/collections/"+imported.IngestID+"/quality"+query, nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var quality struct {
+		reply := decodeReply[struct {
 			Collection struct {
 				Coverage api.ProcessingCoverage `json:"coverage"`
 			} `json:"collection"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(body), &quality))
-		require.Equal(t, "configured", quality.Collection.Coverage.Configuration)
-		want := config.ImageReaderProfile
-		if query != "" {
-			want += "-pdf-pages"
-		}
-		require.Equal(t, want, quality.Collection.Coverage.Profile)
+		}](t, http.StatusOK, resp, body)
+		return reply.Collection.Coverage
 	}
+	byDefault := quality("")
+	require.Equal(t, "unconfigured", byDefault.Configuration)
+	require.Nil(t, byDefault.Counts)
+	require.Equal(t, []string{config.ImageReaderProfile, config.ImageReaderProfile + "-pdf-pages"}, byDefault.Profiles)
+	require.Equal(t, config.ImageReaderProfile, quality("?profile="+config.ImageReaderProfile).Profile)
+
+	// The Text coverage filter measures with the built-in PDF reader.
+	_, builtin, err := processing.NewPDFTextProfile()
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(builtin.Profile)
+	require.NoError(t, err)
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{"query": map[string]any{}})
+	snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
+	require.Equal(t, fingerprints.Profile, snapshot.Coverage.ProfileFingerprint)
+	require.True(t, snapshot.Coverage.TextDefaultDiffers)
 }

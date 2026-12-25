@@ -1325,10 +1325,10 @@ collection-filtered text search.
 
 Choose **Quality** to inspect document distributions, duplicate content counts,
 zero-byte files, media/extension mismatches, and text coverage. If you have
-multiple processing profiles, choose one before reading coverage. Without a
-configured profile, coverage is unavailable; that does not mean zero failures
-or complete processing, and a configured policy does not mean an extraction
-adapter is running.
+multiple processing profiles, choose one before reading coverage. Coverage never
+picks a photo or scanned PDF reader for you. Without a configured profile,
+coverage is unavailable; that does not mean zero failures or complete processing,
+and a configured policy does not mean an extraction adapter is running.
 
 Coverage distinguishes complete, partial, failed, unprocessed, and activated
 output with no text. Retained searchable output takes precedence over a failed

@@ -303,7 +303,7 @@ func registerSavedQueryRunRoute(
 		if err != nil {
 			return nil, workspaceQueryError(err)
 		}
-		response, err := fromStoreWorkspacePage(page)
+		response, err := workspaceResponse(d, page)
 		if err != nil {
 			return nil, NewError(http.StatusInternalServerError, "internal", "could not encode saved query run")
 		}

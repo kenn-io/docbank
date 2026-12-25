@@ -46,7 +46,7 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 		if err != nil {
 			return nil, workspaceQueryError(err)
 		}
-		response, err := fromStoreWorkspacePage(page)
+		response, err := workspaceResponse(d, page)
 		if err != nil {
 			return nil, NewError(http.StatusInternalServerError, "internal", "could not encode workspace query")
 		}
@@ -72,7 +72,7 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 		if err != nil {
 			return nil, workspaceQueryError(err)
 		}
-		response, err := fromStoreWorkspacePage(page)
+		response, err := workspaceResponse(d, page)
 		if err != nil {
 			return nil, NewError(http.StatusInternalServerError, "internal", "could not encode workspace query page")
 		}
@@ -80,11 +80,23 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 	})
 }
 
+// workspaceResponse also tells a reader when the Text tab, naming no profile, reads
+// with another one than the list measured coverage with.
+func workspaceResponse(d Deps, page store.SnapshotPage) (WorkspaceQueryResponse, error) {
+	response, err := fromStoreWorkspacePage(page)
+	if err != nil || page.Coverage.Configuration == "unconfigured" {
+		return response, err
+	}
+	text, err := selectCollectionProfile(d, "", true)
+	response.Coverage.TextDefaultDiffers = text.Coverage != page.Coverage
+	return response, err
+}
+
 func workspaceQueryCoverage(d Deps, photos bool, profile string) (store.CoverageSelection, error) {
 	if photos && profile == "" {
 		return store.CoverageSelection{Configuration: "unconfigured"}, nil
 	}
-	selection, err := selectCollectionProfile(d, profile, true)
+	selection, err := selectCoverageProfile(d, profile, true)
 	return selection.Coverage, err
 }
 
