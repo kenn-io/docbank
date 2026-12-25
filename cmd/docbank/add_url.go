@@ -1,6 +1,7 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -80,6 +82,9 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}
+		if _, ok := errors.AsType[*http.MaxBytesError](retErr); ok {
+			retErr = fmt.Errorf("download exceeds %d bytes", maxBytes)
+		}
 	}()
 	_, params, _ := mime.ParseMediaType(resp.Header.Get("Content-Disposition"))
 	var name string
@@ -89,8 +94,33 @@ func fetchURL(ctx context.Context, client http.Client, raw string, allowHTTP boo
 			break
 		}
 	}
+	var encodings []string
+	for _, line := range resp.Header.Values("Content-Encoding") {
+		for value := range strings.SplitSeq(line, ",") {
+			if coding := strings.ToLower(strings.TrimSpace(value)); coding != "" && coding != "identity" {
+				encodings = append(encodings, coding)
+			}
+		}
+	}
+	var body io.Reader = resp.Body
+	encoding := strings.Join(encodings, ", ")
+	ext := strings.ToLower(path.Ext(name))
+	switch {
+	case encoding == "", encoding == "br" && ext == ".br", encoding == "zstd" && ext == ".zst":
+	case encoding == "gzip" || encoding == "x-gzip":
+		if !slices.Contains([]string{".gz", ".gzip", ".tgz", ".taz", ".svgz", ".emz", ".wmz", ".vgz"}, ext) {
+			reader, err := gzip.NewReader(http.MaxBytesReader(nil, resp.Body, maxBytes))
+			if err != nil {
+				return nil, fmt.Errorf("downloading: server marked the response as gzip, but it could not be decompressed: %w", err)
+			}
+			defer func() { _ = reader.Close() }()
+			body = reader
+		}
+	default:
+		return nil, fmt.Errorf("server sent unsupported Content-Encoding %q; download the file another way and add it locally", encoding)
+	}
 	hash := sha256.New()
-	size, prefix, err := hashPutSource(name, io.LimitReader(resp.Body, maxBytes+1), io.MultiWriter(file, hash))
+	size, prefix, err := hashPutSource(name, io.LimitReader(body, maxBytes+1), io.MultiWriter(file, hash))
 	if err != nil {
 		return nil, fmt.Errorf("downloading: %w", err)
 	}

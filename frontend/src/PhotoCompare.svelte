@@ -3,7 +3,7 @@
   import { settleReads } from "./photoEvents.js";
   import { restorePhotoReviewFocus } from "./photoReview.js";
   import "./photoReview.css";
-  import { Button, Modal } from "@kenn-io/kit-ui";
+  import { Button, Modal, isComposingKey } from "@kenn-io/kit-ui";
   import type { Photos } from "./photos.svelte.js";
   import type { PhotoPreviewCache } from "./photoPreviewCache.js";
   import type { PhotoBrowseRow } from "./generated/docbank.js";
@@ -102,7 +102,8 @@
     target = result.ids;
   }
   function key(event: KeyboardEvent) {
-    if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing || event.repeat) return;
+    if (event.ctrlKey || event.altKey || event.metaKey || isComposingKey(event) || event.repeat)
+      return;
     if (event.key === "Escape") {
       event.preventDefault();
       onclose();

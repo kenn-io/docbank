@@ -43,6 +43,12 @@ const anonymousSearchParameters = -1
 
 // PostgreSQL shares the natural-query policy; native constructors own tokenization.
 func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
+	return postgresTermsExpression(query, offset, "lexical_text")
+}
+
+// postgresTermsExpression applies normalize, a SQL function, to each term.
+// An empty name keeps the terms as typed.
+func postgresTermsExpression(query string, offset int, normalize string) sqlquery.Predicate {
 	args := []any{}
 	bind := func(value string) string {
 		args = append(args, value)
@@ -53,7 +59,7 @@ func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
 	}
 	natural, quotes, err := analyzeSearch(query)
 	if err != nil {
-		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple',lexical_text(" + bind(query) + "))", Args: args}
+		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple'," + normalize + "(" + bind(query) + "))", Args: args}
 	}
 	typed := strings.Fields(strings.ReplaceAll(strings.ToLower(quotes), `"`, " "))
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
@@ -62,15 +68,15 @@ func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
 		forms := []string{}
 		for _, form := range word.Forms {
 			if slices.ContainsFunc(typed, func(text string) bool { return strings.TrimFunc(text, wordless) == form }) {
-				forms = append(forms, "to_tsquery('pg_catalog.simple',phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(form)+"))::text||':*')")
+				forms = append(forms, "to_tsquery('pg_catalog.simple',phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(form)+"))::text||':*')")
 			} else {
-				forms = append(forms, "phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(form)+"))")
+				forms = append(forms, "phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(form)+"))")
 			}
 		}
 		groups = append(groups, "("+strings.Join(forms, " || ")+")")
 	}
 	for _, phrase := range natural.Phrases {
-		groups = append(groups, "phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(phrase)+"))")
+		groups = append(groups, "phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(phrase)+"))")
 	}
 	return sqlquery.Predicate{SQL: strings.Join(groups, " && "), Args: args}
 }
@@ -170,17 +176,37 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 	if err != nil {
 		return nil, err
 	}
-	expression := postgresSearchExpression(query, 0)
+	// Headlines read the original text, so mark words as stored: folded or as typed.
+	// Only when that marks nothing, add the document's own spellings that fold to a
+	// query word, because rereading a file costs much more. Query words take
+	// turns under a cap that keeps PostgreSQL's stack safe. Blanks can hold the
+	// chr(1) separator. Hyphenated words are left to parts, to mark only one half.
+	folded := postgresSearchExpression(query, 0)
+	typed := postgresTermsExpression(query, len(folded.Args), "")
+	expression := sqlquery.Predicate{
+		SQL:  "(" + folded.SQL + ") || (" + typed.SQL + ")",
+		Args: slices.Concat(folded.Args, typed.Args),
+	}
 	table, key := "extracted_text", "id"
 	if generation != "" {
 		table, key = "rendition_lexical_index", "row_id"
 	}
 	args := slices.Concat(expression.Args, []any{string(encoded)})
-	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq)
- SELECT ts_headline('pg_catalog.simple',i.search_text,(SELECT tsq FROM requested_query),
- 'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))
+	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq,
+ regexp_replace((`+folded.SQL+`)::text,'&|<[^>]*>','|','g')::tsquery AS anyterm,
+ 'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2) AS options)
+ SELECT CASE WHEN plain.headline ~ (chr(1)||'[^'||chr(1)||chr(2)||']*'||chr(2)) THEN plain.headline
+ ELSE ts_headline('pg_catalog.simple',translate(i.search_text,chr(1)||chr(2),'  '),coalesce(q.tsq || (
+  SELECT string_agg(nullif(plainto_tsquery('pg_catalog.simple',token)::text,''),'|')::tsquery
+  FROM (SELECT token FROM (SELECT array_agg(DISTINCT token COLLATE "C") AS tokens FROM ts_parse('pg_catalog.default',i.search_text)
+    WHERE octet_length(i.search_text)<>length(i.search_text) AND tokid NOT IN (12,13,15,17) AND octet_length(token)<>length(token)) words, unnest(tokens,string_to_array(lexical_text(array_to_string(tokens,chr(1))),chr(1))) spelled(token,folded)
+   , regexp_matches(q.anyterm::text,'''[^'']*''(?::\*)?','g') asked(term) WHERE to_tsvector('pg_catalog.simple',folded) @@ q.anyterm
+     AND to_tsvector('pg_catalog.simple',folded) @@ term[1]::tsquery ORDER BY row_number() OVER (PARTITION BY term) LIMIT 1000) matched), q.tsq),
+ q.options) END
  FROM json_array_elements_text($`+strconv.Itoa(len(args))+`::json) WITH ORDINALITY picked(id,position)
- JOIN `+table+` i ON i.`+key+`=picked.id::bigint ORDER BY picked.position`, args...)
+ JOIN `+table+` i ON i.`+key+`=picked.id::bigint CROSS JOIN requested_query q
+ CROSS JOIN LATERAL (SELECT ts_headline('pg_catalog.simple',translate(i.search_text,chr(1)||chr(2),'  '),q.tsq,q.options) AS headline OFFSET 0) plain
+ ORDER BY picked.position`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading PostgreSQL content excerpts: %w", err)
 	}

@@ -20,8 +20,8 @@ func TestMetadataQualificationSurvivesToolchainChanges(t *testing.T) {
 		version     string
 		fingerprint string
 	}{
-		{"go1.27.0", "d8d636f996ca5fd2b8908557a5243cdcf3061e6db4787b584f17bc5bc1e92f63"},
-		{"go1.27.1", "c8408c6a318e7c4d445f8bb0f3ecbfb29ed266f9d6eaba21c8e88cdd6e1cb358"},
+		{"go1.27.0", "b01964729cfb9d7fd2fa4aa31aba355d2334bb0f534d498088463b19ae696a1e"},
+		{"go1.27.1", "b88bec11f7e511e9577f3e1336712d4f3c84ed05d0c383b9ee5e89cfdcb9d46f"},
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			t.Parallel()
@@ -90,7 +90,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 	}
 	qualifiedMetadata := map[string]bool{
 		"calendar": true, "docx": true, "eml": true, "gif": true, "jpeg": true,
-		"mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
+		"m4a": true, "mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
 		"tiff": true, "webp": true, "xlsx": true,
 	}
 	for _, format := range record.Formats {

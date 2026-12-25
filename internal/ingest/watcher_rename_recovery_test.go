@@ -3,6 +3,7 @@ package ingest
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -141,6 +142,39 @@ func TestWatchRenameAdmissionRechecksIdentityAndOldPath(t *testing.T) {
 			assert.True(t, found, "accepted document must keep its original source reference")
 			_, err := ing.Store.NodeByPath(t.Context(), "/archive/notes/final.md")
 			require.ErrorIs(t, err, store.ErrNotFound)
+		})
+	}
+}
+
+func TestWatchRenameAfterEmptyTrash(t *testing.T) {
+	for _, scenario := range []string{"new name", "reused name"} {
+		t.Run(scenario, func(t *testing.T) {
+			watcher, root, ing, source, _ := watcherFinalPair(t)
+			ctx := t.Context()
+			old := filepath.Join(source, "a.md")
+			requireRenameEvidence(t, old)
+			if scenario == "reused name" {
+				require.NoError(t, os.Remove(filepath.Join(source, "b.md")))
+				require.NoError(t, watcher.scan(ctx, root))
+			}
+			original := mustNodeAt(t, ing.Store, "/archive/a.md")
+			_, _, err := ing.Store.Trash(ctx, original.ID, original.Revision)
+			require.NoError(t, err)
+			_, err = ing.Store.TrashEmpty(ctx, 0, true)
+			require.NoError(t, err)
+
+			name := "renamed.md"
+			if scenario == "reused name" {
+				name = "b.md"
+			}
+			require.NoError(t, os.Rename(old, filepath.Join(source, name)))
+			require.NoError(t, watcher.scan(ctx, root))
+			renamed := mustNodeAt(t, ing.Store, "/archive/"+name)
+			requireWatchArchivedSource(t, ing, renamed.ID, name, "first")
+
+			require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+			require.NoError(t, watcher.scan(ctx, root))
+			mustNodeAt(t, ing.Store, "/archive/new.md")
 		})
 	}
 }
@@ -303,25 +337,65 @@ func TestWatchIncompletePassHonorsDirtyHintAndKeepsSubscription(t *testing.T) {
 	assert.True(t, watcher.observations["retained.md"].processed)
 }
 
+func TestWatchRenameOntoPushSource(t *testing.T) {
+	watcher, root, ing, _, _ := promptRenameFixture(t, runTestMutation)
+	sibling := mustNodeAt(t, ing.Store, "/archive/unstable/other.md")
+	push := store.PushSource{Name: "notes", Ref: "notes/final.md"}
+	_, _, err := ing.Store.AcceptPush(t.Context(), push, store.PushContent{
+		RunID: "32874149-2180-41fc-a926-49de41656b51", ParentPath: "/archive/notes", Name: "final.md",
+		Hash: sibling.BlobHash, Size: 5, MIMEType: "text/markdown",
+	})
+	require.NoError(t, err)
+	before := mustPushCursors(t, ing.Store)
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.Equal(t, before, mustPushCursors(t, ing.Store))
+}
+
 func TestWatchRenameOldPathReuseKeepsDistinctIdentity(t *testing.T) {
 	watcher, root, ing, source, id := promptRenameFixture(t, runTestMutation)
 	require.NoError(t, watcher.scan(t.Context(), root))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.md"), []byte("new file"), 0o644))
-	err := watcher.scan(t.Context(), root)
-	require.Error(t, err)
-	cursors, cursorErr := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, cursorErr)
-	require.Len(t, cursors, 2)
-	assert.Equal(t, "notes/final.md", cursors[0].Ref)
-	parent, err := ing.Store.MkdirAll(t.Context(), "/organized")
-	require.NoError(t, err)
-	_, _, err = ing.Store.Move(t.Context(), id, parent.ID, "old.md", store.UnconditionalRev)
-	require.NoError(t, err)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	cursors = mustPushCursors(t, ing.Store)
-	require.Len(t, cursors, 3)
-	assert.Equal(t, "draft.md", cursors[0].Ref)
-	assert.NotEqual(t, id, cursors[0].NodeID)
+	reused := mustNodeAt(t, ing.Store, "/archive/draft (2).md")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "draft.md"), []byte("edited new file"), 0o600))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	requireSiblingVersions(t, ing, reused.ID, 2)
+	require.Equal(t, id, mustNodeAt(t, ing.Store, "/archive/draft.md").ID)
+	requireSiblingVersions(t, ing, id, 1)
+}
+
+func TestWatchRenameCollisionWithRollbackFailure(t *testing.T) {
+	watcher, root, _, source, _ := watcherFinalPair(t)
+	b := filepath.Join(source, "b.md")
+	require.NoError(t, os.Remove(b))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	requireRenameEvidence(t, filepath.Join(source, "a.md"))
+	require.NoError(t, os.Rename(filepath.Join(source, "a.md"), b))
+
+	rollback := errors.New("rollback failed")
+	watcher.mutate = func(_ context.Context, fn func() error) error {
+		err := fn()
+		if errors.Is(err, store.ErrExists) {
+			return errors.Join(err, rollback)
+		}
+		return err
+	}
+	require.ErrorIs(t, watcher.scan(t.Context(), root), rollback)
+}
+
+func TestWatchRenameOntoDeletedSource(t *testing.T) {
+	watcher, root, ing, source, id := watcherFinalPair(t)
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
+	b := filepath.Join(source, "b.md")
+	require.NoError(t, os.Remove(b))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	require.NoError(t, os.Rename(filepath.Join(source, "a.md"), b))
+	require.NoError(t, watcher.scan(t.Context(), root))
+	updated := mustNodeAt(t, ing.Store, "/archive/b.md")
+	require.Equal(t, id, updated.ID)
+	require.Equal(t, original.BlobHash, updated.BlobHash)
+	requireSiblingVersions(t, ing, id, 2)
+	requireSiblingVersions(t, ing, original.ID, 1)
 }
 
 func TestWatchKnownSubtreeReplacedBySymlinkReportsBlock(t *testing.T) {

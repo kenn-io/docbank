@@ -22,7 +22,7 @@ func checkPeopleBrowseUnicode(t *testing.T, newStore func(*testing.T) *Store) {
 		names  []string
 	}{
 		{"jane", []string{"Jane", "Mary_Jane", "𐐀·Jane"}},
-		{"明", []string{"李·明"}},
+		{"明", []string{"李·明", "李明"}},
 		{"brien", []string{"Jo O’Brien"}},
 		{"[x].*", []string{"A [x].*"}},
 		{"\\path", []string{"A \\path"}},

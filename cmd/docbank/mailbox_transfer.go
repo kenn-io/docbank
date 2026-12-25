@@ -61,7 +61,7 @@ message. Output: JSON durable transfer receipt.`,
 			if !info.Mode().IsRegular() || info.Size() > 128<<20 {
 				return store.ErrMailboxLimit
 			}
-			hash, err := hashMailboxSource(cmd.Context(), source, info.Size())
+			hash, err := daemonconn.HashMailboxSource(cmd.Context(), source, info.Size())
 			if err != nil {
 				return err
 			}

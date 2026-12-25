@@ -457,8 +457,8 @@ func restoreDatabaseDigest(databasePath string) (digest string, resultErr error)
 }
 
 // InspectRestoredStorage reads the physical inventory of a proved restore
-// while its caller still owns target-tree coordination. It does not run
-// maintenance or change blob authority.
+// while its caller still owns target-tree coordination. Opening the store runs
+// startup maintenance. Inspection does not change blob authority.
 func InspectRestoredStorage(
 	ctx context.Context,
 	target, databasePath string,

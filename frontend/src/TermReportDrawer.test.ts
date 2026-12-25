@@ -345,7 +345,7 @@ it.each([false, true])(
     const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
     const candidate = {
       id: "date-1",
-      document,
+      document: { node_id: 2, version_id: "v2", sha256: "b".repeat(64) },
       role: "document_date",
       raw: rendition ? String.raw`01\/02\/2026` : "01/02/2026",
       source_class: "content",
@@ -422,6 +422,7 @@ it.each([false, true])(
     );
     await waitFor(() => expect(revisions).toHaveLength(1));
     expect(revisions[0].choices[0]).toMatchObject({
+      document: candidate.document,
       action: "interpret",
       reviewed_date: "2026-01-02",
       reviewed_timezone: "UTC",
@@ -449,7 +450,10 @@ it.each([false, true])(
       screen.getByRole("button", { name: "Create report with these date choices" }),
     );
     await waitFor(() => expect(revisions).toHaveLength(2));
-    expect(revisions[1].choices[0]).toMatchObject({ action: "select" });
+    expect(revisions[1].choices[0]).toMatchObject({
+      action: "select",
+      document: candidate.document,
+    });
     expect(revisions[1].choices[0]).not.toHaveProperty("reviewed_role");
   },
 );

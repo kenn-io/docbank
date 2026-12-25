@@ -41,6 +41,9 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	currentTarget := requireDocumentEventTarget(t, s, current.ID)
 	currentRecord := coverageDocumentEventRecord(t, s.VaultID(), current.ID,
 		"b22", "vault_recorded", true)
+	currentRecord.Diagnostics = append(currentRecord.Diagnostics, document.DocumentEventDiagnosticV1{
+		Code: "calendar_dates_omitted", Detail: "Some dates were omitted.", SourceKey: "metadata/safe/calendar",
+	})
 	currentDigest := requireDocumentEventInputsSHA256(t, s, currentTarget)
 	_, err = s.PublishDocumentEvents(t.Context(), currentTarget, DocumentEventsDeriverFingerprint,
 		currentDigest, mustMarshalDocumentEvents(t, currentRecord))
@@ -50,7 +53,7 @@ func checkDocumentEventCoverageReportUsesOnlyFreshCurrentFileHeads(t *testing.T,
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), coverage.Indexed)
 	assert.Zero(t, coverage.Pending)
-	assert.Equal(t, int64(1), coverage.InvalidDates)
+	assert.Equal(t, int64(2), coverage.InvalidDates)
 	assert.Equal(t, int64(1), coverage.OperationalFallbacks)
 
 	mustExec(t, s.db, `INSERT INTO document_event_dirty(content_version_id,revision,reason)

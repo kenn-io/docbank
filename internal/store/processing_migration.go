@@ -306,7 +306,7 @@ func (s *Store) migrateLegacyPlainTextTx(
 	// extracted_text remains portable and recoverable. Its FTS projection is
 	// deliberately empty after the new lexical head becomes authoritative.
 	if s.postgresSchema == "" {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts`); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM content_index`); err != nil {
 			return LegacyMigrationReport{}, fmt.Errorf("fencing legacy plain-text search authority: %w", err)
 		}
 	}
@@ -420,7 +420,7 @@ func (s *Store) legacyPlainTextWorkPendingTx(
 		OR (NOT EXISTS(SELECT 1 FROM rendition_lexical_heads)
 		    AND (EXISTS(SELECT 1 FROM selected)
 		         OR EXISTS(SELECT 1 FROM extracted_text)))`
-	pendingQuery := beforeLegacyIndex + `EXISTS(SELECT 1 FROM content_fts)` + afterLegacyIndex
+	pendingQuery := beforeLegacyIndex + `EXISTS(SELECT 1 FROM content_index)` + afterLegacyIndex
 	if s.postgresSchema != "" {
 		pendingQuery = beforeLegacyIndex + `FALSE` + afterLegacyIndex
 	}

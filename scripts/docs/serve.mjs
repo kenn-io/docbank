@@ -2,6 +2,7 @@ import { watch as watchPath } from "node:fs";
 import { lstat, open } from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { pipeline } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { buildSite } from "./build.mjs";
@@ -181,17 +182,16 @@ async function serveFile(siteRoot, request, response, logger) {
     await handle.close();
     throw error;
   }
-  if (request.method === "HEAD") {
+  // pipeline() throws without closing the file if the client has already left.
+  if (request.method === "HEAD" || response.destroyed) {
     response.end();
     await handle.close();
     return;
   }
-  const stream = handle.createReadStream();
-  stream.on("error", (error) => {
-    logger.error(error);
-    response.destroy(error);
+  pipeline(handle.createReadStream(), response, (error) => {
+    // A client that disconnects early is not a server error.
+    if (error && error.code !== "ERR_STREAM_PREMATURE_CLOSE") logger.error(error);
   });
-  stream.pipe(response);
 }
 
 

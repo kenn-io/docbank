@@ -74,6 +74,7 @@ authenticated vault principal, never from a supplied owner field.
 
 | Route | Contract |
 | --- | --- |
+| `GET /containers` | List unfinished uploads that haven't expired, newest first, with their saved chunks. |
 | `POST /containers` | Declare stable `id`, `sha256`, `size`, and `format` (`mbox` or `zip`). JSON is limited to 1 MiB. |
 | `PUT /containers/{id}/chunks/{index}` | Stream one ordered 64 MiB chunk (short final chunk allowed), declaring `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size`. The response repeats the verified identity. |
 | `GET /containers/{id}` · `POST /containers/{id}/seal` · `DELETE /containers/{id}` | Inspect, verify the complete source and seal it, or abort an incomplete upload. Sealed sources cannot be aborted. |
@@ -2002,7 +2003,12 @@ person IDs and include saved `depicted` links with action `assert` as well as
 suppressed links still referenced by a face; check `action` before treating a
 person as depicted. Each assertion includes its ID, canonical `person_id`,
 version, revision, and recording time. Whole-photo marks appear in `assertions`
-even when there are no face boxes. MCP `get_photo_faces` returns canonical
+even when there are no face boxes. `earlier_people`, omitted when empty, lists
+up to 1,000 non-retired people marked on another version of any image or RAW
+file in the photo, including a paired file's current version, with no later depicted decision on that file or on the
+requested version. Each carries `created_at`, which tells apart people who
+share a name. A superseded version returns none. They are not depicted on the requested version
+until you mark them. MCP `get_photo_faces` returns canonical
 `people` only for its current face/assertion page and recalculates them when
 the response byte limit trims that page.
 
@@ -2104,10 +2110,13 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/assets/{asset_id}` and
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
-and the asset ETag. The default display order is RAW, image, then video; the
-vault `image` preference puts image before RAW, and an asset override wins over
-both. A sidecar must point to a same-asset RAW or image member and is never
-displayable.
+and the asset ETag. The default display order is RAW, image, then video. The
+vault `image` preference puts image before RAW. If Docbank can't
+preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
+TIFF, the asset displays its first previewable RAW or image in the same order,
+when it has one. That fallback skips trashed members while the asset has a live
+RAW or image. An asset override wins over all of these. A sidecar must point
+to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,
 display, and settings mutations require `If-Match`. The store verifies the
@@ -2594,8 +2603,11 @@ the requested bytes, a window's cost grows in proportion to its offset.
 `GET /versions/{version_id}/zip-entries` returns `items`, `total`, `limit`
 (default 100, maximum 1000), and `offset` (default 0) in directory order.
 Each item has a sanitized `path`, uncompressed `size` in bytes, `modified` date,
-and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. Use the
-returned path exactly. Docbank normalizes separators and traversal segments,
+and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags.
+When `modified_is_local` is `true`, `modified` is the time as written in the
+ZIP, with no time zone. Its trailing `Z` isn't a real zone, so show the clock
+value without converting it: `09:00:00Z` means 09:00. The field is omitted
+otherwise. Use the returned path exactly. Docbank normalizes separators and traversal segments,
 escapes invalid UTF-8 bytes and percent signs, and replaces controls and
 bidirectional formatting characters.
 Paths that become identical are ambiguous across the entire archive.

@@ -35,6 +35,63 @@ test("shows detected faces in the inspector and loupe", async ({ page }) => {
   }
 });
 
+test("offers people marked on an earlier version", async ({ page }) => {
+  await mkdir(path.join(repository, ".superpowers"), { recursive: true });
+  const root = await fixedTempDir(path.join(repository, ".superpowers", "faces-earlier-proof-"));
+  const fixture = photoFixture(root);
+  try {
+    await mkdir(output!, { recursive: true });
+    const folder = path.join(root, "camera");
+    await mkdir(folder);
+    const photograph = async (color: string) => {
+      await page.setContent(`<body style="margin:0;height:100vh;background:${color}"></body>`);
+      await page.screenshot({ path: path.join(folder, "portrait.jpg") });
+      await fixture.run("photos", "import", folder);
+    };
+    await photograph("#386066");
+    const url = new URL(await fixture.run("web", "--no-browser"));
+    const session = new URLSearchParams(url.hash.slice(1)).get("web_session")!;
+    url.pathname = "/photos";
+    const photo = () =>
+      withPhotoAPI(
+        url,
+        async () =>
+          (
+            await api.listPhotoAssets(
+              {
+                query: {
+                  text: "",
+                  syntax: "simple",
+                  sort: { field: "name", direction: "asc" },
+                },
+                page_size: 10,
+              },
+              { session },
+            )
+          ).items[0],
+      );
+    await expect.poll(async () => (await photo())?.content_version_id).toBeTruthy();
+    const marked = (await photo())!.content_version_id;
+    const maria = JSON.parse(await fixture.run("people", "create", "Maria"));
+    await fixture.run("photos", "faces", "create", marked, "--person", maria.person_id);
+    await photograph("#66503a");
+    await expect.poll(async () => (await photo())?.content_version_id).not.toBe(marked);
+    await page.goto(url.href);
+    await page.getByRole("button", { name: "Select portrait.jpg", exact: true }).click();
+    const people = page.getByRole("region", { name: "People", exact: true });
+    const add = people.getByRole("button", { name: "Add whole-photo mark for Maria" });
+    await add.scrollIntoViewIfNeeded();
+    await captureThemes(page, output!, "after-photo-people-earlier-version");
+    await add.click();
+    await expect(
+      people.getByRole("button", { name: "Clear whole-photo mark", exact: true }),
+    ).toBeVisible();
+    await captureThemes(page, output!, "after-photo-people-earlier-added");
+  } finally {
+    await fixture.dispose();
+  }
+});
+
 async function captureDialogThemes(
   page: Page,
   dialog: Locator,
