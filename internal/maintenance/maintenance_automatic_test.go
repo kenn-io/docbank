@@ -1,4 +1,4 @@
-package processing
+package maintenance
 
 import (
 	"bytes"
@@ -530,7 +530,7 @@ func TestTryPackReturnsBusyWithoutWaitingForStorageLease(t *testing.T) {
 
 		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("try-pack content"))
 		require.NoError(t, err)
-		mustFile(t, metadata, metadata.RootID(), "try-pack.txt", hash, size, "text/plain")
+		mustFile(t, metadata, metadata.RootID(), "try-pack.txt", hash, size)
 
 		entered := make(chan struct{})
 		release := make(chan struct{})

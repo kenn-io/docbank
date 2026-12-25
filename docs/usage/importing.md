@@ -31,10 +31,22 @@ The import creates missing `--dest` folders; `--preview` does not.
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
 the import job uses `--id`. If you want to import the same source into another
-destination without uploading it again, pass a different `--job-id`.
+destination without uploading it again, keep the `--id` and pass a new
+`--job-id`.
 
 In the web app, retry by choosing the same file again, then **Upload and
 preview**.
+
+Importing a mailbox again adds another copy of its messages and attachments, so
+Docbank first looks for an earlier import of the same file, with the same
+dialect, into the same folder. An import counts if it is queued or running, or
+if it added any messages.
+
+- On the command line, `mailbox import` names the earlier job and adds nothing.
+  To import another copy, pass a new `--job-id`. If you pass the earlier job's
+  IDs and settings instead, Docbank returns that job and adds nothing.
+- In the web app, Docbank asks after you select **Import messages**. Select
+  **Import again** to add another copy, or **Cancel** to add nothing.
 
 You can have two unfinished uploads at a time. Docbank refuses a third and names
 the two in the error. To make room, finish one by importing its file with that

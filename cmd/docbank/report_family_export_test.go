@@ -11,6 +11,7 @@ import (
 	"github.com/cenkalti/backoff/v7"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func TestReportFamilyExplicitOriginalExports(t *testing.T) {
@@ -51,7 +52,7 @@ func (c *familyMCP) exportOriginals(
 	t *testing.T, originals []reportOriginal,
 ) (string, bundle.Receipt) {
 	t.Helper()
-	request := exportPreviewRequest{
+	request := daemonconn.ExportPreviewRequest{
 		SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(),
 	}
 	for _, original := range originals {

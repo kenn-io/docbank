@@ -45,6 +45,12 @@ var schemaNightlyV51SQL string
 //go:embed testdata/schema-v0.22.0.sql
 var schemaV0220SQL string
 
+//go:embed testdata/schema-nightly-v53.sql
+var schemaNightlyV53SQL string
+
+//go:embed testdata/schema-nightly-v54.sql
+var schemaNightlyV54SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -55,6 +61,8 @@ var releasedSchemaFixtures = map[int]string{
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
 	52: schemaV0220SQL,
+	53: schemaNightlyV53SQL,
+	54: schemaNightlyV54SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in

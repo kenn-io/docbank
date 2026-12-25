@@ -1295,6 +1295,7 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		{"cafe", 0, []string{"café-receipt.pdf"}, []string{"cafe"}},
 		{"the invoice absent", 0, nil, []string{"invoice", "absent"}},
 		{`"tax 2026"`, 0, []string{"tax 2026.pdf"}, []string{`"tax 2026"`}},
+		{`«who» when`, stops.ID, []string{"who when.pdf"}, []string{"when", `"who"`}},
 		{`"tax 2026" absent`, 0, nil, []string{"absent", `"tax 2026"`}},
 		{`"the invoices`, 0, nil, []string{`"the`, "invoices"}},
 		{"the refunds", 0, []string{"memo.txt"}, []string{"refunds"}},
@@ -3156,7 +3157,7 @@ func TestFTSPrefixPreparationPreservesBytes(t *testing.T) {
 	t.Parallel()
 	for input, expected := range map[string]string{
 		"": "", " \t\n": "", "alpha beta": `"alpha"* "beta"*`,
-		`a"b OR c*`:          `"a""b"* "OR"* "c*"*`,
+		`a"b OR c*`:          `"a""b"* "or"* "c*"*`,
 		"alpha\u00a0日本語":     `"alpha"* "日本語"*`,
 		`name:thing (value)`: `"name:thing"* "(value)"*`,
 	} {

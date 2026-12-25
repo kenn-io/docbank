@@ -68,7 +68,8 @@ type fixture struct {
 	// with that answer's status, and before the connection is closed.
 	afterDroppedCommit atomic.Pointer[func(status int)]
 	// unavailable is the status for the next refused upload.
-	unavailable atomic.Int64
+	unavailable    atomic.Int64
+	failUploadName atomic.Pointer[string]
 	// impostor makes the endpoint behave like a listener that captured the
 	// port: it cannot prove the key and records what it receives.
 	impostor     atomic.Bool
@@ -169,6 +170,9 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 		}
 		if r.URL.Path == "/api/v1/push/uploads" {
 			f.uploads.Add(1)
+			if name := f.failUploadName.Load(); name != nil && r.URL.Query().Get("name") == *name {
+				f.unavailable.Store(http.StatusInternalServerError)
+			}
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
 			}
@@ -440,6 +444,8 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		f.truncateReceipt.Store(true)
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -452,6 +458,7 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		}
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, context.Canceled, "watch must recover by refreshing the committed cursor")
+		assert.Empty(t, status.String(), "a failed upload is not an outage")
 		assert.Equal(t, []string{"skipped"}, outcomes)
 		assert.Equal(t, pushReport{Skipped: 1}, report)
 		assert.EqualValues(t, 1, f.uploads.Load(), "the committed upload must not be repeated")
@@ -763,6 +770,8 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
 				opts := options(dir)
 				opts.Watch = true
+				var status bytes.Buffer
+				opts.Status = &status
 				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
 				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
 				events := make(chan string, 4)
@@ -776,6 +785,7 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				assert.Empty(t, done, "a failed upload does not end watch mode")
 				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
+				assert.Empty(t, status.String(), "a failed upload is not an outage")
 			})
 		})
 	}
@@ -1094,6 +1104,144 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 	require.False(t, read, "the trash refusal must precede hashing")
 }
 
+func TestPushWatchCountsWaitingAfterPathChanges(t *testing.T) {
+	for _, replacement := range []string{"missing", "directory", "parent replaced by file", "parent replaced by symlink", "source link changed"} {
+		t.Run(replacement, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				parent := filepath.Join(dir, "sub")
+				require.NoError(t, os.Mkdir(parent, 0700))
+				file := filepath.Join(parent, "gone.txt")
+				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+				if replacement == "source link changed" {
+					link := filepath.Join(t.TempDir(), "source")
+					if err := os.Symlink(dir, link); err != nil {
+						t.Skipf("cannot link the source directory: %v", err)
+					}
+					dir = link
+				}
+				opts := options(dir)
+				opts.Watch = true
+				f.unavailable.Store(http.StatusServiceUnavailable)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var report pushReport
+				done := make(chan error, 1)
+				go func() {
+					var err error
+					report, err = executePush(ctx, f.connection, opts)
+					done <- err
+				}()
+				time.Sleep(40 * time.Second)
+				require.EqualValues(t, 1, f.uploads.Load())
+				switch replacement {
+				case "source link changed":
+					require.NoError(t, os.Remove(dir))
+					require.NoError(t, os.Symlink(t.TempDir(), dir))
+				case "parent replaced by symlink":
+					moved := filepath.Join(t.TempDir(), "moved")
+					require.NoError(t, os.Rename(parent, moved))
+					if err := os.Symlink(moved, parent); err != nil {
+						t.Skipf("cannot create symlink: %v", err)
+					}
+				case "missing":
+					require.NoError(t, os.Remove(file))
+				case "directory":
+					require.NoError(t, os.Remove(file))
+					require.NoError(t, os.Mkdir(file, 0700))
+				case "parent replaced by file":
+					require.NoError(t, os.Remove(file))
+					require.NoError(t, os.Remove(parent))
+					require.NoError(t, os.WriteFile(parent, []byte("replacement"), 0600))
+				}
+				cancel()
+				err := <-done
+				if replacement == "source link changed" {
+					assert.Equal(t, 1, report.Waiting)
+					return
+				}
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, report.Waiting)
+				if replacement != "parent replaced by file" {
+					require.NotErrorIs(t, err, errPushFilesFailed)
+				}
+			})
+		})
+	}
+}
+
+func TestPushWatchCountsInterruptedFile(t *testing.T) {
+	for _, stage := range []string{"upload", "cursors"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stage == "upload" {
+					stop := func() { cancel() }
+					f.onUpload.Store(&stop)
+				} else {
+					// The first listing is the startup read; the second belongs to a scan.
+					stall := func(listings int64) {
+						if listings == 2 {
+							f.stallListings.Store(1)
+							cancel()
+						}
+					}
+					f.onListing.Store(&stall)
+				}
+				report, err := executePush(ctx, f.connection, opts)
+				require.ErrorIs(t, err, errPushFilesFailed)
+				assert.Equal(t, pushReport{Waiting: 1}, report)
+				if stage == "cursors" {
+					assert.Zero(t, f.uploads.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestPushWatchCountsUnansweredRetryAfterRestoreAsWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		_, err := executePush(t.Context(), f.connection, opts)
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/file.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		opts.Watch = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opts.Failure = func(string, error) error {
+			trashed, err := f.store.NodeByID(t.Context(), node.ID)
+			require.NoError(t, err)
+			_, _, err = f.store.Restore(t.Context(), node.ID, trashed.Revision)
+			require.NoError(t, err)
+			stall := func(int64) {
+				f.stallListings.Store(1)
+				cancel()
+			}
+			f.onListing.Store(&stall)
+			return nil
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, errPushFilesFailed)
+		assert.Equal(t, pushReport{Waiting: 1}, report)
+	})
+}
+
 func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 	t.Parallel()
 	for _, timing := range []struct{ settle, scan time.Duration }{{100 * time.Millisecond, 20 * time.Millisecond}, {1500 * time.Millisecond, 100 * time.Millisecond}} {
@@ -1153,7 +1301,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				assert.Equal(t, before+1, f.uploads.Load())
 				assert.Empty(t, failures)
 				cancel()
-				assert.Equal(t, 1, (<-done).Failed)
+				assert.Equal(t, pushReport{Failed: 1, Updated: 1}, <-done)
 			})
 		})
 	}
@@ -1424,6 +1572,8 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		events := make(chan string, 4)
@@ -1437,6 +1587,44 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		assert.Empty(t, done)
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
+	})
+}
+
+// A successful history read ends the outage, even when nothing needed
+// uploading, so the next outage is reported too.
+func TestPushWatchReportsTheNextOutageAfterRecoveringWithoutAnUpload(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		_, err := executePush(t.Context(), f.connection, opts)
+		require.NoError(t, err)
+		connection := f.connect(t) // A new connection has yet to prove the key.
+		f.challengeOutages.Store(1)
+		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
+		events := make(chan string, 8)
+		opts.Progress = func(ref, outcome string) error { events <- ref + " " + outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, connection, opts); done <- err }()
+		require.Equal(t, "a.txt skipped", next(t, events, "the daemon's answer"))
+		require.EqualValues(t, 1, f.challengeFails.Load(), "the startup read met the outage")
+		f.truncateListing.Store(http.StatusServiceUnavailable)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("second"), 0600))
+		require.Equal(t, "b.txt added", next(t, events, "the upload after the second outage"))
+		cancel()
+		require.Error(t, <-done)
+		assert.Equal(t, 2, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 2, strings.Count(status.String(), "daemon is responding again, resuming push"))
 	})
 }
 
@@ -1576,4 +1764,35 @@ func TestPushSourceRefWithSeveralSpellings(t *testing.T) {
 	ref, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
 	require.NoError(t, err)
 	assert.Equal(t, composed, ref)
+}
+
+func TestPushWatchOneFailingFileDoesNotRepeatConnectionMessages(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("retry"), 0600))
+		f.failUploadName.Store(new("a.txt"))
+		opts := options(dir)
+		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(chan string, 4)
+		opts.Progress = func(ref, _ string) error { events <- ref; return nil }
+		done := make(chan error, 1)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("first"), 0600))
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		require.Equal(t, "b.txt", next(t, events, "first upload"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "c.txt"), []byte("second"), 0600))
+		require.Equal(t, "c.txt", next(t, events, "second upload"))
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.GreaterOrEqual(t, f.uploads.Load(), int64(4))
+		assert.LessOrEqual(t, strings.Count(status.String(), "cannot push to the daemon"), 1)
+		assert.NotContains(t, status.String(), "daemon is responding again")
+	})
 }

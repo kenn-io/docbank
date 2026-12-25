@@ -89,6 +89,10 @@
   let retryLookup: (() => void) | undefined;
   let sessionOnly = $state(false);
   let storageNotice = $state("");
+  // A tab holds this lock while it plans, imports, or dismisses, so other tabs leave the saved progress alone.
+  // A plain HTTP server has no Web Locks.
+  const importLock = $derived(`docbank-photo-import:${vaultID}`);
+  let elsewhere = $state(false);
   $effect(() => {
     const id = checkpointVaultID;
     const currentStorage = photoImportStorage(id, checkpointSession);
@@ -107,10 +111,12 @@
     interruptedPlan = undefined;
     plannedDestination = "";
     error = "";
+    elsewhere = false;
     if (id) {
-      void currentStorage
-        .load()
-        .then((saved) => {
+      void runsElsewhere()
+        .then(async (held) => {
+          if (held || obsolete || destroyed) return;
+          const saved = await currentStorage.load();
           if (obsolete || destroyed) return;
           checkpoint = saved;
           void findRecovery(saved, () => obsolete);
@@ -127,7 +133,7 @@
     };
   });
 
-  let picker: LocalFilePicker;
+  let picker = $state<LocalFilePicker>();
   let destination = $state("/");
   let items = $state<Item[]>([]);
   let selectedFiles: File[] = [];
@@ -260,6 +266,8 @@
       }
     }
     if (obsolete() || destroyed) return;
+    // Another tab may have started an import while the lookup was out.
+    if ((await runsElsewhere()) || obsolete() || destroyed) return;
     checkpointReady = true;
     if (items.length || planning || running) return;
     if (!saved && (!found || settled.get() === found.source_id)) return;
@@ -275,10 +283,35 @@
     destination = saved?.destination ?? "";
   }
 
+  async function runsElsewhere(): Promise<boolean> {
+    const name = importLock;
+    if (typeof navigator.locks === "undefined") return false;
+    const { held } = await navigator.locks.query().catch(() => ({ held: [] }));
+    if (!held?.some((lock) => lock.name === name)) return false;
+    elsewhere = true;
+    return true;
+  }
+
+  // Settles once the browser has released this tab's last lock.
+  let lockRequest: Promise<unknown> = Promise.resolve();
+
+  // Resolves with the lock's release, or undefined when another tab holds it.
+  async function takeImportLock(): Promise<(() => void) | undefined> {
+    if (typeof navigator.locks === "undefined") return () => {};
+    // A release takes effect later; without this wait the tab could find its own lock held.
+    await lockRequest.catch(() => {});
+    return new Promise((resolve) => {
+      lockRequest = navigator.locks.request(importLock, { ifAvailable: true }, (lock) =>
+        lock ? new Promise<void>((release) => resolve(release)) : resolve(undefined),
+      );
+      lockRequest.catch(() => resolve(() => {}));
+    });
+  }
+
   function recover(): void {
     if (!recovery || needsDestination) return;
     recoveryRequested = true;
-    picker.choose(recovery.pickerKind);
+    picker?.choose(recovery.pickerKind);
   }
 
   // Forgets the planned groups, so the destination they were planned for is planned again.
@@ -308,16 +341,27 @@
     recovery = undefined;
   }
 
+  // No new selection is offered meanwhile: it would find this tab's own lock and report another tab.
+  let dismissing = $state(false);
   async function dismiss(): Promise<void> {
-    if (!recovery || running || planning) return;
-    const recovered = recovering;
+    if (!recovery || running || planning || dismissing) return;
+    dismissing = true;
+    let release: (() => void) | undefined;
     try {
+      release = await takeImportLock();
+      if (!release) {
+        elsewhere = true;
+        return;
+      }
+      const recovered = recovering;
       await settle();
+      if (recovered) clearSelection();
     } catch (cause) {
       showError(cause);
-      return;
+    } finally {
+      release?.();
+      dismissing = false;
     }
-    if (recovered) clearSelection();
   }
 
   async function choose(files: File[], kind: PickerKind): Promise<void> {
@@ -333,11 +377,13 @@
     const expected = checkpoint;
     if (expected && !resume) {
       planning = true;
-      const confirmed = await confirmation?.confirm(
-        "Replace the unfinished import?",
-        "Replace import",
-        "The current selection and its progress will be discarded.",
-      );
+      const confirmed =
+        !(await runsElsewhere()) &&
+        (await confirmation?.confirm(
+          "Replace the unfinished import?",
+          "Replace import",
+          "The current selection and its progress will be discarded.",
+        ));
       planning = false;
       if (!confirmed || destroyed || checkpoint !== expected) return;
     }
@@ -370,7 +416,15 @@
     planning = true;
     if (!reconnect) clearPlan();
     error = "";
+    let release: (() => void) | undefined;
     try {
+      release = await takeImportLock();
+      if (!release) {
+        elsewhere = true;
+        return;
+      }
+      if (active.signal.aborted) return;
+      active.signal.addEventListener("abort", release);
       const { digest } = photoImportManifest(files);
       const resumed = resumes ? recovery?.sourceID : undefined;
       if (
@@ -423,12 +477,8 @@
       hashProgress = undefined;
       nextSourceID = plan.source_id ?? nextSourceID;
       if (next && next.sourceID !== nextSourceID) next = { ...next, sourceID: nextSourceID };
-      if (
-        reconnect &&
-        (active.signal.aborted || destroyed || channel !== planChannel || destination !== target)
-      )
-        return;
-      if (!reconnect && !sessionOnly) {
+      if (reconnect && channel !== planChannel) return;
+      if (!reconnect && !sessionOnly && !(active.signal.aborted && plan.groups.length)) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
         } catch (cause) {
@@ -484,6 +534,7 @@
       if (!active.signal.aborted && !destroyed) showError(cause);
     } finally {
       hashProgress = undefined;
+      release?.();
       planning = false;
       controller = null;
     }
@@ -528,7 +579,13 @@
     let refreshNeeded = false;
     let added = false;
     let failedCause: unknown;
+    let release: (() => void) | undefined;
     try {
+      release = await takeImportLock();
+      if (!release) {
+        elsewhere = true;
+        return;
+      }
       for (const item of items) {
         if (stopping || disabledReason || controller.signal.aborted) break;
         if (item.state !== "ready" && item.state !== "failed") continue;
@@ -612,6 +669,7 @@
       remaining = 0;
       // A question about stopping has nothing left to stop.
       confirmation?.dismiss();
+      release?.();
       if (refreshNeeded) {
         try {
           await oncomplete();
@@ -692,109 +750,121 @@
     class:photo-import-planned={items.length > 0 && !recovery}
     class:photo-import-recovery={recovery}
   >
-    <label for="photo-destination"
-      >Destination<TextInput
-        id="photo-destination"
-        ariaLabel="Destination"
-        bind:value={destination}
-        onchange={() => {
-          if (destination !== plannedDestination) void plan();
-        }}
-        disabled={!checkpointReady || running || planning || started}
-        block
-      /></label
-    >
-    {#if recovery}
-      <section
-        class="tool-section photo-import-recovery-section"
-        aria-labelledby="photo-recovery-heading"
+    {#if elsewhere}
+      <p role="status">An import is running in another tab.</p>
+      <p>After the import finishes or stops, reopen Add photos.</p>
+    {:else}
+      <label for="photo-destination"
+        >Destination<TextInput
+          id="photo-destination"
+          ariaLabel="Destination"
+          bind:value={destination}
+          onchange={() => {
+            if (destination !== plannedDestination) void plan();
+          }}
+          disabled={!checkpointReady || running || planning || started}
+          block
+        /></label
       >
-        <h3 id="photo-recovery-heading">Interrupted import found</h3>
-        {#if error}<p role="alert">{error}</p>{/if}
-        {#if recovering}
-          <div class="photo-import-recovery-plan">
-            <p>{recoverySummary}</p>
-            {@render selection()}
-          </div>
-        {:else}
-          <p>{recoverySummary}</p>
-          {#if needsDestination}<p>Choose the original destination for this import.</p>{/if}
-        {/if}
-        <div class="tool-actions tool-actions--start">
+      {#if recovery}
+        <section
+          class="tool-section photo-import-recovery-section"
+          aria-labelledby="photo-recovery-heading"
+        >
+          <h3 id="photo-recovery-heading">Interrupted import found</h3>
+          {#if error}<p role="alert">{error}</p>{/if}
           {#if recovering}
-            {@render addActions()}
+            <div class="photo-import-recovery-plan">
+              <p>{recoverySummary}</p>
+              {@render selection()}
+            </div>
           {:else}
-            <Button
-              size="sm"
-              tone="info"
-              surface="solid"
-              disabled={!checkpointReady ||
-                running ||
-                planning ||
-                needsDestination ||
-                !!disabledReason}
-              onclick={recover}
-              >Choose the same {recovery.pickerKind === "folder" ? "folder" : "files"}…</Button
-            >
+            <p>{recoverySummary}</p>
+            {#if needsDestination}<p>Choose the original destination for this import.</p>{/if}
           {/if}
-          {#if !running}<Button
-              size="sm"
-              surface="soft"
-              disabled={planning}
-              onclick={() => void dismiss()}>Dismiss</Button
-            >{/if}
+          <div class="tool-actions tool-actions--start">
+            {#if recovering}
+              {@render addActions()}
+            {:else}
+              <Button
+                size="sm"
+                tone="info"
+                surface="solid"
+                disabled={!checkpointReady ||
+                  running ||
+                  planning ||
+                  dismissing ||
+                  needsDestination ||
+                  !!disabledReason}
+                onclick={recover}
+                >Choose the same {recovery.pickerKind === "folder" ? "folder" : "files"}…</Button
+              >
+            {/if}
+            {#if !running}<Button
+                size="sm"
+                surface="soft"
+                disabled={planning}
+                onclick={() => void dismiss()}>Dismiss</Button
+              >{/if}
+          </div>
+          {#if recovering && running}<p class="tool-muted">
+              Keep this tab open until the import finishes.
+            </p>{/if}
+        </section>
+      {/if}
+      <section
+        class="tool-section"
+        class:photo-import-source-separated={recovery}
+        aria-label="Photo source"
+      >
+        {#if recovery}<h3>Start a new import</h3>{/if}
+        {#if lookupError}
+          <p role="alert">{lookupError}</p>
+          <div class="tool-actions">
+            <Button onclick={() => retryLookup?.()}>Check again</Button>
+          </div>
+        {:else if !recovery && !disabledReason && error}
+          <p role="alert">{error}</p>
+        {:else if !disabledReason && !checkpointReady}
+          <p role="status">{vaultID ? "Loading saved import…" : "Waiting for vault identity…"}</p>
+        {/if}
+        {#if storageNotice}<p role="status">{storageNotice}</p>{/if}
+        {#if planning}
+          <p role="status">{hashProgress ? "Hashing" : "Planning"}</p>
+          {#if hashProgress}<progress
+              max={hashProgress.total || 1}
+              value={hashProgress.processed}
+              aria-label="Hashing"
+            ></progress>{/if}
+        {/if}
+        <div class="controls">
+          <LocalFilePicker
+            bind:this={picker}
+            disabled={!checkpointReady ||
+              running ||
+              planning ||
+              dismissing ||
+              needsDestination ||
+              !!disabledReason}
+            filesLabel="Choose photo files"
+            folderLabel="Choose photo folder"
+            onchoose={choose}
+            onopen={() => (recoveryRequested = false)}
+          />
         </div>
-        {#if recovering && running}<p class="tool-muted">
+        <p class="tool-muted">Google Takeout JSON files are read for dates, not stored.</p>
+        {#if !recovery && !disabledReason && !error && running}<p class="tool-muted">
             Keep this tab open until the import finishes.
           </p>{/if}
       </section>
-    {/if}
-    <section
-      class="tool-section"
-      class:photo-import-source-separated={recovery}
-      aria-label="Photo source"
-    >
-      {#if recovery}<h3>Start a new import</h3>{/if}
-      {#if lookupError}
-        <p role="alert">{lookupError}</p>
-        <div class="tool-actions">
-          <Button onclick={() => retryLookup?.()}>Check again</Button>
-        </div>
-      {:else if !recovery && !disabledReason && error}
-        <p role="alert">{error}</p>
-      {:else if !disabledReason && !checkpointReady}
-        <p role="status">{vaultID ? "Loading saved import…" : "Waiting for vault identity…"}</p>
+      {#if !recovering && (items.length || unsupported.length)}
+        <section class="tool-section" aria-label="Selected photos">
+          {@render selection()}
+          {#if pending || running}<div class="tool-actions">
+              {@render addActions()}
+            </div>{/if}
+        </section>
       {/if}
-      {#if storageNotice}<p role="status">{storageNotice}</p>{/if}
-      {#if planning}
-        <p role="status">{hashProgress ? "Hashing" : "Planning"}</p>
-        {#if hashProgress}<progress
-            max={hashProgress.total || 1}
-            value={hashProgress.processed}
-            aria-label="Hashing"
-          ></progress>{/if}
-      {/if}
-      <div class="controls">
-        <LocalFilePicker
-          bind:this={picker}
-          disabled={!checkpointReady || running || planning || needsDestination || !!disabledReason}
-          filesLabel="Choose photo files"
-          folderLabel="Choose photo folder"
-          onchoose={choose}
-          onopen={() => (recoveryRequested = false)}
-        />
-      </div>
-      {#if !recovery && !disabledReason && !error && running}<p class="tool-muted">
-          Keep this tab open until the import finishes.
-        </p>{/if}
-    </section>
-    {#if !recovering && (items.length || unsupported.length)}
-      <section class="tool-section" aria-label="Selected photos">
-        {@render selection()}
-        {#if pending || running}<div class="tool-actions">
-            {@render addActions()}
-          </div>{/if}
-      </section>
     {/if}
   </div>
 </DrawerShell>

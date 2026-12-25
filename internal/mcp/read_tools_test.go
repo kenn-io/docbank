@@ -473,17 +473,26 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 		code    string
 		message string
 	}{
-		{"opaque", errors.New("private /synthetic/path key=secret raw-provider-response"), "daemon_unavailable", ""},
+		{"opaque", errors.New("private /synthetic/path key=secret raw-provider-response"), "daemon_unavailable",
+			"The local Docbank daemon is unavailable. Run docbank daemon status, then retry."},
+		{"damaged database", fmt.Errorf("open /synthetic/path: %w", daemonconn.ErrDaemonDatabaseDamaged), "daemon_unavailable",
+			"Docbank can't start because its database is damaged. Run docbank daemon status to find the log."},
+		{"development schema", fmt.Errorf("open /synthetic/path: %w", store.ErrUnsupportedDevelopmentSchema), "daemon_unavailable",
+			"Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."},
+		{"port in use", fmt.Errorf("serve /synthetic/path: %w", daemonconn.ErrDaemonPortInUse), "daemon_unavailable",
+			"Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."},
 		{"version order", fmt.Errorf("acquire: %w", versionErr), "daemon_version_order", versionErr.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return nil, tc.err
-			}, func(*daemonconn.Connection) error { return nil })
+			newLease := func() *daemonLease {
+				return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+					return nil, tc.err
+				}, func(*daemonconn.Connection) error { return nil })
+			}
 			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{
 				Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-			}, lease)
+			}, newLease())
 			wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 				"name": "list_documents", "arguments": map[string]any{},
 			}))
@@ -491,18 +500,21 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 			assert.Equal(t, true, result["isError"])
 			structured := objectField(t, result, "structuredContent")
 			assert.Equal(t, tc.code, structured["code"])
-			if tc.message != "" {
-				assert.Equal(t, tc.message, structured["message"])
-				resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-					"uri": canonicalTestRenditionURI(),
-				})))
-				assert.Equal(t, tc.message, resourceErr.Message)
-				assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
-			}
+			assert.Equal(t, tc.message, structured["message"])
+			resourceWire := exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+				"uri": canonicalTestRenditionURI(),
+			}))
+			assert.Equal(t, tc.message, decodeWireError(t, resourceWire).Message)
+			assert.NotContains(t, string(resourceWire), "/synthetic/path")
+			assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
 			assert.Contains(t, logs.String(), "operation=list_documents")
 			assert.Contains(t, logs.String(), "error_code="+tc.code)
+			assert.NotContains(t, string(wire), "/synthetic/path")
+			if tc.name == "damaged database" {
+				startup := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+				require.EqualError(t, startup.prepareHTTP(t.Context(), testMCPBearer), tc.message)
+			}
 			if tc.name == "opaque" {
-				assert.NotContains(t, string(wire), "/synthetic/path")
 				assert.NotContains(t, string(wire), "raw-provider-response")
 				assert.NotContains(t, logs.String(), "/synthetic/path")
 				assert.NotContains(t, logs.String(), "secret")

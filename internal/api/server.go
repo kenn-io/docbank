@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
@@ -36,14 +37,14 @@ const kitPingPath = kitdaemon.DefaultPingPath
 // VerifyPageFunc performs one bounded content-verification page. The optional
 // dependency lets embedders test legacy route error reporting at this boundary.
 type VerifyPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.VerifyOptions,
-) (processing.VerifyReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.VerifyOptions,
+) (maintenance.VerifyReport, error)
 
 // RepackPageFunc performs one bounded packed-maintenance page. The optional
 // dependency lets embedders exercise legacy route continuation behavior.
 type RepackPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.RepackOptions,
-) (processing.RepackReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.RepackOptions,
+) (maintenance.RepackReport, error)
 
 // EnsureEmailFunc builds and publishes one version's verified email metadata.
 // Keeping the processor behind this dependency preserves the API package as a

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -138,6 +139,19 @@ func (service *Service) enqueuePreparedRendition(
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
 	if err != nil {
 		return store.RenditionJob{}, store.RenditionJobWaiter{}, err
+	}
+	if explicitStart && profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
+		builds, err := service.catalog.PDFTextCandidates(ctx, []string{version.ID}, profile.record.Fingerprint)
+		var pages []int
+		if id := builds[version.ID]; err == nil && id != "" {
+			pages, err = service.pdfOmittedPages(ctx, id, "page_unreadable")
+		}
+		if err != nil {
+			return store.RenditionJob{}, store.RenditionJobWaiter{}, err
+		}
+		if len(pages) > 0 {
+			prepared.identity.Upload.Rereads = builds[version.ID]
+		}
 	}
 	var job store.RenditionJob
 	var waiter store.RenditionJobWaiter

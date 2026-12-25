@@ -105,8 +105,7 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks a photo description requested by an explicit start,
-	// which may replace another profile's dismissed suggestion.
+	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
 }
 
@@ -273,10 +272,9 @@ func (s *Store) EnqueueRenditionJob(
  FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_jobs j ON j.job_id=a.build_id
  WHERE h.content_version_id=$1 AND j.source_sha256=$2 AND j.rendition_request_fingerprint=$3
- AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6) ORDER BY j.job_id`,
+ AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5 ORDER BY j.job_id`,
 					request.ContentVersionID, sourceSHA256, profile.RenditionRequestFingerprint,
-					profile.EvidenceLexicalFingerprint, policyFingerprint, jobID)
+					profile.EvidenceLexicalFingerprint, policyFingerprint)
 				if err != nil {
 					return err
 				}
@@ -292,6 +290,7 @@ func (s *Store) EnqueueRenditionJob(
 					}
 					stored.Upload.CapabilityRecordChecksum, stored.Upload.ProviderMetadataChecksum = request.ExecutionIdentity.Upload.CapabilityRecordChecksum, request.ExecutionIdentity.Upload.ProviderMetadataChecksum
 					stored.Authorization.CapabilityRecordChecksum, stored.Authorization.ProviderMetadataChecksum = request.ExecutionIdentity.Authorization.CapabilityRecordChecksum, request.ExecutionIdentity.Authorization.ProviderMetadataChecksum
+					stored.Upload.Rereads = "" // a reread of the head's build must not match it
 					_, matchingFingerprint, err := document.CanonicalRenditionExecutionIdentityV1(stored)
 					if err != nil {
 						return err
@@ -387,6 +386,12 @@ func (s *Store) EnqueueRenditionJob(
 			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing retained worker task: %w", err)
 		}
+		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase='provider' AND failure_code='terminal'`, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
+			}
+		}
 		var state RenditionJobState
 		if err := tx.QueryRowContext(ctx,
 			`SELECT state FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state); err != nil {
@@ -425,7 +430,7 @@ func (s *Store) EnqueueRenditionJob(
 		if err != nil {
 			return fmt.Errorf("joining rendition job: %w", err)
 		}
-		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
+		if derived && request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO photo_description_explicit_waiters(waiter_id) VALUES($1) ON CONFLICT DO NOTHING`, waiterID); err != nil {
 				return fmt.Errorf("recording explicit start: %w", err)
 			}
@@ -594,7 +599,7 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 
 const requeueRenditionSQL = `
 	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
-	lease_expires_at=NULL,provider_started=0,execution_snapshot_json=NULL,
+	lease_expires_at=NULL,provider_started=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
 	selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
 	authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$1`
 
@@ -603,7 +608,7 @@ const requeueRenditionSQL = `
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		now := at.UTC().Format(timestampLayout)
-		// Leave Docling's audio and video transcription claims held.
+		// Never submit Docling's audio and video transcriptions again here.
 		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
 			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
@@ -612,7 +617,7 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
 		return err
 	})
 }
@@ -1155,13 +1160,25 @@ func (s *Store) CheckpointRenditionProvider(
 	})
 }
 
-// MarkRenditionJobRetry releases a claim after a definitive transient result.
+// RequeueRenditionJob drops a forgotten task and requires fresh authorization for the next upload.
+func (s *Store) RequeueRenditionJob(ctx context.Context, claim RenditionJobClaim, at time.Time) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, err := requireRenditionClaimTx(ctx, tx, claim, at); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, requeueRenditionSQL+" WHERE job_id=$2", at.UTC().Format(timestampLayout), claim.JobID)
+		return err
+	})
+}
+
+// MarkRenditionJobRetry releases a claim to be tried again, after a transient
+// failure or while a saved provider task's outcome is still unknown (ambiguous).
 func (s *Store) MarkRenditionJobRetry(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
-	if code != RenditionFailureTransient {
-		return errors.New("rendition retry requires the transient failure class")
+	if code != RenditionFailureTransient && code != RenditionFailureAmbiguous {
+		return errors.New("rendition retry requires the transient or ambiguous failure class")
 	}
 	if availableAt.Before(at) {
 		return errors.New("rendition retry availability precedes failure")

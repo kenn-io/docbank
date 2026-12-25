@@ -353,6 +353,27 @@ func checkFolderSource(expected watchFingerprint, open localFileOpener) error {
 	return nil
 }
 
+// FolderHolds reports whether ref is still a regular file a scan of source
+// would reach, following no link below source. A path that cannot be checked
+// counts as held.
+func FolderHolds(source, ref string) bool {
+	parts := strings.Split(ref, "/")
+	for i, part := range parts {
+		source = filepath.Join(source, part)
+		info, err := os.Lstat(source)
+		if err != nil {
+			return !errors.Is(err, fs.ErrNotExist)
+		}
+		if i == len(parts)-1 {
+			return info.Mode().IsRegular()
+		}
+		if !info.IsDir() {
+			break
+		}
+	}
+	return false
+}
+
 // Run scans immediately and polls until cancellation or a terminal error.
 func (s *FolderScanner) Run(ctx context.Context) error {
 	root, err := s.openRoot()

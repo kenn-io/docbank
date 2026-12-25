@@ -748,7 +748,7 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 				profile := setup.Service.profiles[setup.Selected]
 				version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 				require.NoError(t, err)
-				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil)
+				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil, processingRunOptions{})
 				require.NoError(t, err)
 				binding := profile.portable.Embeddings[0]
 				generation, err := setup.Service.chunkEmbeddingGeneration(t.Context(), version, profile, binding)
@@ -1476,4 +1476,58 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, active)
 	})
+}
+
+// TwoFileLocalText returns a consented indexer over two new PDFs rendered by
+// provider, and counts the files it has queued for embedding.
+func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*LocalTextSetup, func() int) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	var portable, embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, provider.Descriptor()).CanonicalProfile, &portable))
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.Descriptor()).CanonicalProfile, &embeddings))
+	portable.Embeddings = embeddings.Embeddings[:1]
+	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
+	newService := func() (*Service, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+				RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+				EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+				Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+			}}})
+		if err == nil {
+			t.Cleanup(service.Stop)
+		}
+		return service, err
+	}
+	service, err := newService()
+	require.NoError(t, err)
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
+	extension, mediaType := ".pdf", "application/pdf"
+	first, second := mediatest.PDF(), append(mediatest.PDF(), "\n%second file\n"...)
+	if provider.Descriptor().SupportedFormats[0].MediaFamily == "audio" {
+		extension, mediaType = ".wav", "audio/wav"
+		first, second = mediatest.WAV(), mediatest.WAV()
+		second[len(second)-1] ^= 1
+	}
+	nodes := []store.Node{
+		importWatched(t, fixture, "inbox", "/", "first"+extension, first, mediaType),
+		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
+	}
+	setup := &LocalTextSetup{Service: service, Selected: "pdf",
+		Candidate: func(string, string) (*Service, error) { return newService() },
+		Startup:   func(context.Context, bool, string) error { return nil },
+		Save:      func(string, string) error { return nil },
+	}
+	return setup, func() (count int) {
+		for _, node := range nodes {
+			queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
+				service.profiles["pdf"].record.Fingerprint)
+			require.NoError(t, err)
+			count += len(queued)
+		}
+		return count
+	}
 }
