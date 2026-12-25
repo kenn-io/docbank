@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
@@ -13,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const maxTagLimit = 1000
@@ -69,13 +71,11 @@ var tagListCmd = &cobra.Command{
 			}
 			return nil
 		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "ID\tNAME\tREVISION\tASSIGNMENTS")
+		rows := [][]string{{"ID", "NAME", "REVISION", "ASSIGNMENTS"}}
 		for _, tag := range page.Items {
-			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%d\n",
-				tag.ID, tag.Name, tag.Revision, tag.AssignmentCount)
+			rows = append(rows, []string{tag.ID, tag.Name, strconv.FormatInt(tag.Revision, 10), strconv.Itoa(tag.AssignmentCount)})
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing tags: %w", err)
 		}
 		writeTagContinuation(cmd.OutOrStdout(), tagListOffset, len(page.Items), page.Total)
