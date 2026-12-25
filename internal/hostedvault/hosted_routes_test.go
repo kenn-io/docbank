@@ -600,7 +600,11 @@ func TestHostedBrowserReadsRedactSensitiveMetadataAndIsolateUpstream(t *testing.
 	token := f.issueLauncherSession()
 	prefix := "/docs/hosted/work/" + f.vaultID.String() + "/api/v1"
 
-	browserGet := func(path string, extra map[string]string) (*http.Response, []byte) {
+	type reply struct {
+		StatusCode int
+		Header     http.Header
+	}
+	browserGet := func(path string, extra map[string]string) (reply, []byte) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, f.webTS.URL+path, nil)
 		require.NoError(t, err)
@@ -614,7 +618,7 @@ func TestHostedBrowserReadsRedactSensitiveMetadataAndIsolateUpstream(t *testing.
 		raw, err := io.ReadAll(resp.Body)
 		require.NoError(t, err)
 		require.NoError(t, resp.Body.Close())
-		return resp, raw
+		return reply{resp.StatusCode, resp.Header}, raw
 	}
 
 	// Sensitive field is redacted on path, node, and version endpoints; public field remains.
