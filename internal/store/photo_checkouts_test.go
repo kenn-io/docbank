@@ -634,6 +634,7 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 					}
 				}
 				if tc.trashRole == PhotoRoleRAW {
+					result.Asset = mustAsset(t, s, result.Asset.ID)
 					jpeg := fileByRole(result.Asset.Files, PhotoRoleImage).ID
 					mustSetDisplay(t, s, result.Asset.ID, result.Asset.Revision, &jpeg)
 				}

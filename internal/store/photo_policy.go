@@ -296,14 +296,14 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
-	best := firstPhotoDisplay(files, roles, false, false)
+	hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
+		return !f.trashed && (f.Role == PhotoRoleRAW || f.Role == PhotoRoleImage)
+	})
+	best := firstPhotoDisplay(files, roles, false, hasLive)
 	if best == nil {
 		return photoDisplayChoice{Source: PhotoDisplayNone}
 	}
 	if best.Role != PhotoRoleVideo && !best.previewable {
-		hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
-			return !f.trashed && (f.Role == PhotoRoleRAW || f.Role == PhotoRoleImage)
-		})
 		if preview := firstPhotoDisplay(files, roles[:2], true, hasLive); preview != nil {
 			best = preview
 		}
