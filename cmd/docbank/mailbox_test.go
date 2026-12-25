@@ -2,17 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
-	"fmt"
 	"io"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,65 +15,6 @@ import (
 )
 
 const syntheticMbox = "From sender@example.test Sat Sep 12 10:00:00 2026\nSubject: Synthetic\n\nSynthetic message.\n"
-
-type mailboxCancelReader struct {
-	cancel context.CancelFunc
-	reads  int
-}
-
-func (r *mailboxCancelReader) Read(p []byte) (int, error) {
-	r.reads++
-	r.cancel()
-	return copy(p, "synthetic"), nil
-}
-
-func TestMailboxHashStopsOnCancellation(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	reader := &mailboxCancelReader{cancel: cancel}
-	_, err := hashMailboxSource(ctx, reader, 1<<30)
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, 1, reader.reads)
-	_, err = hashMailboxSource(t.Context(), strings.NewReader("changed"), 3)
-	require.Error(t, err)
-}
-
-func TestMailboxUploadReusesMatchingChunks(t *testing.T) {
-	const hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-	for _, tc := range []struct {
-		name         string
-		chunks       []store.MailboxChunk
-		wantUploads  int
-		wantConflict bool
-	}{
-		{name: "missing", wantUploads: 1},
-		{name: "saved", chunks: []store.MailboxChunk{{Index: 0, SHA256: hash, Size: 3}}},
-		{name: "different hash", chunks: []store.MailboxChunk{{Index: 0, SHA256: strings.Repeat("a", 64), Size: 3}}, wantConflict: true},
-		{name: "different size", chunks: []store.MailboxChunk{{Index: 0, SHA256: hash, Size: 2}}, wantConflict: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			var uploads atomic.Int32
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				uploads.Add(1)
-				body, err := io.ReadAll(r.Body)
-				if err != nil || string(body) != "abc" || r.URL.Path != "/api/v1/mailbox/containers/source/chunks/0" {
-					t.Errorf("unexpected upload %s: %q, %v", r.URL.Path, body, err)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.MarshalWrite(w, store.MailboxChunk{Index: 0, SHA256: hash, Size: 3})
-			}))
-			defer server.Close()
-			container := store.MailboxContainer{ID: "source", SHA256: hash, Size: 3, Format: "mbox", State: "uploading", Chunks: tc.chunks}
-			err := uploadMailboxChunks(t.Context(), daemonconn.New(server.URL, "test-key"), strings.NewReader("abc"), container, io.Discard)
-			if tc.wantConflict {
-				require.ErrorIs(t, err, store.ErrMailboxConflict)
-			} else {
-				require.NoError(t, err)
-			}
-			require.Equal(t, tc.wantUploads, int(uploads.Load()))
-		})
-	}
-}
 
 func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 	setupVaultHome(t)
@@ -184,28 +119,6 @@ func TestMailboxUploadCallsAcceptReservedCharactersInID(t *testing.T) {
 	require.Len(t, preview.Samples, 1)
 }
 
-func TestMailboxDestinationsShareNewParent(t *testing.T) {
-	setupVaultHome(t)
-	c, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-
-	const imports = 8
-	errs := make([]error, imports)
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	for i := range imports {
-		wg.Go(func() {
-			<-start
-			_, errs[i] = c.MailboxDestination(t.Context(), fmt.Sprintf("/shared/%d", i/2), "")
-		})
-	}
-	close(start)
-	wg.Wait()
-	for _, err := range errs {
-		require.NoError(t, err)
-	}
-}
-
 func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	setupVaultHome(t)
 	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
@@ -241,50 +154,6 @@ func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	// Another dialect and a new job ID import again.
 	succeed("import", source, "--dialect", "mboxo")
 	succeed("import", source, "--job-id", "second")
-}
-
-func TestMailboxRepeatRefusesByEarlierJobState(t *testing.T) {
-	const (
-		hash    = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-		added   = "job earlier already added messages from this mailbox to this folder; pass a new --job-id to import another copy"
-		pending = "job earlier, which imports this mailbox into this folder, is still %s; pass a new --job-id to import another copy"
-	)
-	for _, tc := range []struct {
-		state    string
-		imported int64
-		refusal  string
-	}{
-		{state: "queued", refusal: fmt.Sprintf(pending, "queued")},
-		{state: "running", imported: 1, refusal: fmt.Sprintf(pending, "running")},
-		{state: "complete", imported: 1, refusal: added},
-		{state: "partial", imported: 1, refusal: added},
-		{state: "failed", imported: 1, refusal: added},
-		{state: "canceled", imported: 1, refusal: added},
-		{state: "partial"},
-		{state: "failed"},
-		{state: "canceled"},
-	} {
-		t.Run(fmt.Sprintf("%s imported=%d", tc.state, tc.imported), func(t *testing.T) {
-			job := store.MailboxJob{ID: "earlier", ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: "mboxrd", DestinationID: 1}, State: tc.state, Imported: tc.imported}
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if strings.HasSuffix(r.URL.Path, "/earlier") {
-					_ = json.MarshalWrite(w, job)
-					return
-				}
-				_ = json.MarshalWrite(w, []store.MailboxJob{job})
-			}))
-			defer server.Close()
-			c := daemonconn.New(server.URL, "test-key")
-			require.NoError(t, checkMailboxRepeat(t.Context(), c, "earlier", hash, "mboxrd", 1), "same job ID")
-			err := checkMailboxRepeat(t.Context(), c, "", hash, "mboxrd", 1)
-			if tc.refusal == "" {
-				require.NoError(t, err)
-				return
-			}
-			require.EqualError(t, err, tc.refusal)
-		})
-	}
 }
 
 type onUpload func()

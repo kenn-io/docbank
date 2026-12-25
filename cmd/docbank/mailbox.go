@@ -2,14 +2,9 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -57,7 +52,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > store.MailboxContainerBytes {
 				return store.ErrMailboxLimit
 			}
-			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
+			hash, err := daemonconn.HashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
 				return err
 			}
@@ -71,7 +66,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				if jobID == "" {
 					// The server stores an empty dialect as mboxrd.
 					dialect = cmp.Or(dialect, "mboxrd")
-					if err := checkMailboxRepeat(cmd.Context(), c, id, hash, dialect, destinationID); err != nil {
+					if err := c.CheckMailboxRepeat(cmd.Context(), id, hash, dialect, destinationID); err != nil {
 						return err
 					}
 				}
@@ -90,7 +85,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if err != nil {
 				return err
 			}
-			if err = uploadMailboxChunks(cmd.Context(), c, file, container, cmd.ErrOrStderr()); err != nil {
+			if err = c.UploadMailboxChunks(cmd.Context(), file, container, cmd.ErrOrStderr()); err != nil {
 				return fmt.Errorf("upload interrupted; retry with %s: %w", mailboxRetryFlags(id, jobID), err)
 			}
 			if _, err = c.SealMailboxContainer(cmd.Context(), id); err != nil {
@@ -107,7 +102,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := startMailboxImport(cmd.Context(), c, jobID, store.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
+			job, err := c.StartMailboxImport(cmd.Context(), jobID, store.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
@@ -197,97 +192,10 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 	return root
 }
 
-func hashMailboxSource(ctx context.Context, source io.Reader, size int64) (string, error) {
-	if size < 1 || size > store.MailboxContainerBytes {
-		return "", store.ErrMailboxLimit
-	}
-	h := sha256.New()
-	reader := newPutProgressReader(ctx, io.LimitReader(source, size+1), size, "hashing", nil, true)
-	n, err := io.CopyBuffer(h, reader, make([]byte, 64<<10))
-	if err != nil {
-		return "", err
-	}
-	if n != size {
-		return "", store.ErrMailboxConflict
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source io.ReaderAt, container store.MailboxContainer, progress io.Writer) error {
-	saved := make(map[int]store.MailboxChunk, len(container.Chunks))
-	for _, chunk := range container.Chunks {
-		saved[chunk.Index] = chunk
-	}
-	for index, offset := 0, int64(0); offset < container.Size && container.State != "sealed"; index, offset = index+1, offset+store.MailboxChunkBytes {
-		size := min(store.MailboxChunkBytes, container.Size-offset)
-		chunkHash, err := hashMailboxSource(ctx, io.NewSectionReader(source, offset, size), size)
-		if err != nil {
-			return err
-		}
-		if chunk, ok := saved[index]; ok {
-			if chunk.SHA256 != chunkHash || chunk.Size != size {
-				return fmt.Errorf("saved chunk %d differs from source: %w", index, store.ErrMailboxConflict)
-			}
-			_, _ = fmt.Fprintf(progress, "Verified %d of %d saved bytes\n", offset+size, container.Size)
-			continue
-		}
-		if err = c.UploadMailboxChunk(ctx, container.ID, index, chunkHash, size, io.NewSectionReader(source, offset, size)); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(progress, "Uploaded %d of %d bytes\n", offset+size, container.Size)
-	}
-	return nil
-}
-
 // mailboxRetryFlags omits a --job-id the user did not pass, since it skips the repeat check.
 func mailboxRetryFlags(id, jobID string) string {
 	if jobID == "" {
 		return "--id " + id
 	}
 	return "--id " + id + " --job-id " + jobID
-}
-
-// startMailboxImport looks for a repeat again, since one can start during a long upload.
-func startMailboxImport(ctx context.Context, c *daemonconn.Connection, newJobID string, r store.MailboxJobRequest) (store.MailboxJob, error) {
-	if newJobID == "" {
-		if err := checkMailboxRepeat(ctx, c, r.ID, r.ContainerSHA256, r.Settings.Dialect, r.Settings.DestinationID); err != nil {
-			return store.MailboxJob{}, err
-		}
-	}
-	return c.BeginMailboxJob(ctx, r)
-}
-
-func checkMailboxRepeat(ctx context.Context, c *daemonconn.Connection, id, hash, dialect string, destinationID int64) error {
-	if id != "" {
-		// Reusing an existing job ID is an idempotent retry.
-		if _, err := c.MailboxJob(ctx, id); !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
-	}
-	const limit = 20
-	for after := ""; ; {
-		jobs, err := c.MailboxJobs(ctx, after, limit)
-		if err != nil {
-			return err
-		}
-		for _, job := range jobs {
-			// A queued or running job has yet to add its messages.
-			live := job.State == "queued" || job.State == "running"
-			if (live || job.Imported > 0) && job.ContainerSHA256 == hash && job.Settings.Dialect == dialect && job.Settings.DestinationID == destinationID {
-				return mailboxRepeatError(job)
-			}
-		}
-		if len(jobs) < limit {
-			return nil
-		}
-		after = jobs[len(jobs)-1].ID
-	}
-}
-
-func mailboxRepeatError(job store.MailboxJob) error {
-	found := "job " + job.ID + " already added messages from this mailbox to this folder"
-	if job.State == "queued" || job.State == "running" {
-		found = "job " + job.ID + ", which imports this mailbox into this folder, is still " + job.State
-	}
-	return errors.New(found + "; pass a new --job-id to import another copy")
 }
