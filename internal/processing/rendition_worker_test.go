@@ -658,7 +658,7 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 			grantWorkerConsent(t, fixture.catalog, request)
 			job, waiter := mustEnqueueRendition(t, fixture.catalog, request)
 			now := time.Now().UTC()
-			claim, err := fixture.catalog.ClaimRenditionJob(t.Context(), job.ID, "worker", now, time.Minute)
+			claim, err := fixture.catalog.ClaimRenditionJob(t.Context(), job.ID, "worker", now, time.Minute, nil)
 			require.NoError(t, err)
 			worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}, Owner: "worker", Clock: func() time.Time { return now }})
 			work, err := fixture.catalog.RenditionJobWorkByClaim(t.Context(), claim, now)
@@ -707,7 +707,7 @@ func TestRenditionWorkerRetriesUnclassifiedResumeFailure(t *testing.T) {
 	job := fixture.queueRendition(t, provider.Descriptor())
 	now := time.Now().UTC()
 	claim, err := fixture.catalog.ClaimRenditionJob(
-		t.Context(), job.ID, "rendition-worker-resume-failure", now, time.Minute)
+		t.Context(), job.ID, "rendition-worker-resume-failure", now, time.Minute, nil)
 	require.NoError(t, err)
 	worker := fixture.worker(t, RenditionWorkerConfig{
 		Runtime: workerRuntime{provider: provider}, Owner: "rendition-worker-resume-failure", Clock: func() time.Time { return now },
@@ -1121,7 +1121,7 @@ func checkRenditionWorkerReclaimsStagedBuildWithoutCallingProviderAgain(t *testi
 	job, waiter := mustEnqueueRendition(t, fixture.catalog, request)
 	started := time.Now().UTC()
 	claim, err := fixture.catalog.ClaimRenditionJob(
-		t.Context(), job.ID, "crashed-worker", started, time.Second)
+		t.Context(), job.ID, "crashed-worker", started, time.Second, nil)
 	require.NoError(t, err)
 	work, err := fixture.catalog.RenditionJobWorkByClaim(t.Context(), claim, started)
 	require.NoError(t, err)
@@ -1478,12 +1478,12 @@ func (catalog *transientRenditionCatalog) BeginRenditionProviderEgress(
 }
 
 func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers store.RenditionServers,
 ) (store.RenditionJobClaim, bool, error) {
 	catalog.claimAttempts.Add(1)
 	if catalog.failClaimsForever || catalog.claimFailures.Add(-1) >= 0 {
 		if catalog.commitFailedClaim {
-			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease)
+			_, _, err := catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
 			if err != nil {
 				return store.RenditionJobClaim{}, false, err
 			}
@@ -1493,7 +1493,7 @@ func (catalog *transientRenditionCatalog) ClaimNextRenditionJob(
 		}
 		return store.RenditionJobClaim{}, false, errSyntheticTransientCatalog
 	}
-	return catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease)
+	return catalog.Store.ClaimNextRenditionJob(ctx, owner, at, lease, servers)
 }
 
 func (catalog *transientRenditionCatalog) RecordRenditionBlob(

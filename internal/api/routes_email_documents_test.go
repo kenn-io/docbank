@@ -250,7 +250,7 @@ func TestEmailDocumentProcessingReportsUnfinishedConversionAsRetryable(t *testin
 	held, err := s.RequestEmailDocumentProcessing(t.Context(), earlier)
 	require.NoError(t, err)
 	now := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), held.JobID, "worker:earlier", now, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), held.JobID, "worker:earlier", now, time.Minute, nil)
 	require.NoError(t, err)
 	authorization := provider.authorization
 	authorization.CapabilityRecordChecksum = testHash("earlier file check")

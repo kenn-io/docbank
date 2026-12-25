@@ -1252,6 +1252,12 @@ the client buffers uploads in memory. A transcription that outlasts
 accuracy depends on the deployment. Qualify it with synthetic speech before
 authorizing real recordings.
 
+Docbank sends Docling one recording at a time.
+Two Docling servers in one vault also take turns.
+Docling can fail a recording when another arrives while it's transcribing, so if
+other programs send recordings to the same Docling, set
+`DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1` on it.
+
 For Go configuration builders, use `docling.ASRM4APolicyFingerprint` for v2 and
 include `audio/mp4` in the descriptor alongside `audio/wav` and `audio/mpeg`,
 each with `original_file` input. Use `docling.ASRM4ADisclosureFingerprint` with
