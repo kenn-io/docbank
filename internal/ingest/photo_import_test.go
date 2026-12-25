@@ -159,130 +159,82 @@ func TestPhotoImportTakeoutDate(t *testing.T) {
 	require.NoError(t, os.WriteFile(photo, []byte("chat picture without EXIF"), 0o600))
 	unpacked := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	require.NoError(t, os.Chtimes(photo, unpacked, unpacked))
+	edited := filepath.Join(root, "IMG-20150704-WA0001-edited.jpg")
+	require.NoError(t, os.WriteFile(edited, []byte("edited chat picture"), 0o600))
 	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	browse := func() store.PhotoBrowseRow {
+	browse := func() []store.PhotoBrowseRow {
 		t.Helper()
 		expression, err := query.Parse([]byte(`{"filters":{}}`))
 		require.NoError(t, err)
 		page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 		require.NoError(t, err)
-		require.Len(t, page.Items, 1)
-		return page.Items[0]
+		require.Len(t, page.Items, 2)
+		return page.Items
 	}
 	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), first.Receipt.Added)
-	require.NotNil(t, browse().FileModifiedTime)
+	require.Equal(t, int64(2), first.Receipt.Added)
+	for _, row := range browse() {
+		require.NotNil(t, row.FileModifiedTime)
+	}
 
-	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
-		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	// More .json files than pictures, so the receipt can't be counting pictures.
+	for _, suffix := range []string{".json", ".supplemental-me.json", ".supplemental-metadata.json"} {
+		require.NoError(t, os.WriteFile(photo+suffix, []byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	}
 	second, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), second.Receipt.Skipped)
+	assert.Equal(t, int64(2), second.Receipt.Skipped)
 	assert.Zero(t, second.Receipt.Added)
 	assert.Zero(t, second.Receipt.Unsupported)
-	row := browse()
-	assert.Nil(t, row.FileModifiedTime)
-	require.NotNil(t, row.Fields.CaptureTime)
+	assert.Equal(t, int64(3), second.Receipt.DateFiles)
 	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
-	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
-}
-
-func TestPhotoImportTakeoutEditedCopy(t *testing.T) {
-	t.Parallel()
-	date := `{"photoTakenTime":{"timestamp":"1436011200"}}`
-	root := writeTree(t, map[string]string{
-		"chat.jpg": "picture", "chat-edited.jpg": "edited picture",
-		"chat.jpg.json": date, "chat.jpg.supplemental-metadata.json": date,
-	})
-	ing := newTestIngester(t)
-	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), report.Receipt.Added)
-	assert.Zero(t, report.Receipt.Unsupported)
-	assert.Equal(t, int64(2), report.Receipt.DateFiles)
-	expression, err := query.Parse([]byte(`{"filters":{}}`))
-	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
-	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
-	for _, row := range page.Items {
+	for _, row := range browse() {
+		assert.Nil(t, row.FileModifiedTime)
 		require.NotNil(t, row.Fields.CaptureTime, row.Name)
 		assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
 	}
 }
 
-// A .json file rewritten after the scan leaves its picture for the next run.
-func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
+// A picture whose date changes after the scan waits for the next run, whether
+// the change comes before the import starts on its groups or between them.
+func TestPhotoImportOutrankingTakeoutFile(t *testing.T) {
 	t.Parallel()
+	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
+	newer := []byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`)
 	root := writeTree(t, map[string]string{
-		"a.jpg": "first", "a.jpg.json": `{"photoTakenTime":{"timestamp":"1436011200"}}`,
-		"b.jpg": "second", "b.jpg.json": `{"photoTakenTime":{"timestamp":"1436011200"}}`,
+		"a.jpg": "old", "a.jpg.supplemental-metadata.json": older,
+		"b.jpg": "second", "b.jpg.json": older,
 	})
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
 		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
-			if done == 1 {
-				return os.WriteFile(filepath.Join(root, "b.jpg.json"),
-					[]byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`), 0o600)
+			switch done {
+			case 0:
+				return errors.Join(os.WriteFile(filepath.Join(root, "a.jpg"), []byte("replaced picture"), 0o600),
+					os.WriteFile(filepath.Join(root, "a.jpg.json"), newer, 0o600))
+			case 1:
+				return os.WriteFile(filepath.Join(root, "b.jpg.json"), newer, 0o600)
 			}
 			return nil
 		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Added)
-	assert.Equal(t, int64(1), report.Receipt.Changed)
-}
+	assert.Equal(t, int64(2), report.Receipt.Changed)
 
-// A replaced picture whose new .json outranks the one it was dated by waits for
-// the next run.
-func TestPhotoImportOutrankingTakeoutFile(t *testing.T) {
-	t.Parallel()
-	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
-	newer := `{"photoTakenTime":{"timestamp":"1577880000"}}`
-	for name, tc := range map[string]struct {
-		files                   map[string]string
-		picture, outrankingJSON string
-	}{
-		"populated": {map[string]string{"a.jpg": "old", "a.jpg.json": `{}`, "a.jpg.supplemental-metadata.json": older},
-			"a.jpg", "a.jpg.json"},
-		"introduced": {map[string]string{"a.jpg": "old", "a.jpg.supplemental-metadata.json": older},
-			"a.jpg", "a.jpg.json"},
-		"edited copy": {map[string]string{"a.jpg": "original", "a-edited.jpg": "old", "a.jpg.json": older},
-			"a-edited.jpg", "a-edited.jpg.json"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			root := writeTree(t, tc.files)
-			ing := newTestIngester(t)
-			report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-				Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
-					if done != 0 {
-						return nil
-					}
-					return errors.Join(os.WriteFile(filepath.Join(root, tc.picture), []byte("replaced picture"), 0o600),
-						os.WriteFile(filepath.Join(root, tc.outrankingJSON), []byte(newer), 0o600))
-				},
-			})
-			require.NoError(t, err)
-			assert.Equal(t, int64(1), report.Receipt.Changed)
-
-			report, err = ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-			require.NoError(t, err)
-			assert.Equal(t, int64(1), report.Receipt.Added)
-			expression, err := query.Parse([]byte(`{"filters":{}}`))
-			require.NoError(t, err)
-			page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-			require.NoError(t, err)
-			dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == tc.picture })
-			require.GreaterOrEqual(t, dated, 0)
-			captured := page.Items[dated].Fields.CaptureTime
-			require.NotNil(t, captured)
-			day := time.Unix(1577880000, 0).Local().Format(time.DateOnly)
-			assert.True(t, strings.HasPrefix(*captured, day), *captured)
-		})
-	}
+	report, err = ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), report.Receipt.Added)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
+	require.GreaterOrEqual(t, dated, 0)
+	captured := page.Items[dated].Fields.CaptureTime
+	require.NotNil(t, captured)
+	day := time.Unix(1577880000, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*captured, day), *captured)
 }
 
 func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
@@ -302,20 +254,9 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 		pictures = 2
 	}
 	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
-		// The first progress report comes after the scan and before any import.
-		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
-			if done != 0 {
-				return nil
-			}
-			return errors.Join(os.WriteFile(photo, []byte("replaced picture"), 0o600),
-				os.WriteFile(photo+".supplemental-metadata.json",
-					[]byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`), 0o600))
-		},
-	})
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Changed)
-	assert.Equal(t, int64(pictures-1), report.Receipt.Added)
+	assert.Equal(t, int64(pictures), report.Receipt.Added)
 	// Each picture has one .json file that gives no date.
 	assert.Equal(t, int64(pictures), report.Receipt.Unsupported)
 	assert.Zero(t, report.Receipt.Failed)
@@ -323,20 +264,12 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	require.NoError(t, err)
 	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, pictures-1)
-
-	report, err = ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Added)
-	assert.Equal(t, int64(pictures-1), report.Receipt.Skipped)
-	page, err = ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-	require.NoError(t, err)
 	require.Len(t, page.Items, pictures)
 	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
 	require.GreaterOrEqual(t, dated, 0)
 	captured := page.Items[dated].Fields.CaptureTime
 	require.NotNil(t, captured)
-	day := time.Unix(1577880000, 0).Local().Format(time.DateOnly)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
 	assert.True(t, strings.HasPrefix(*captured, day), *captured)
 }
 

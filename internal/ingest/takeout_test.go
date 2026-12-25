@@ -43,8 +43,6 @@ func TestTakeoutDateFiles(t *testing.T) {
 			[]string{"d/" + full + ".json"}, map[string][]string{}},
 		{"folders differing only in Unicode form", []string{"caf\u00e9/a.jpg", "cafe\u0301/a.jpg"},
 			[]string{"cafe\u0301/a.jpg.json"}, map[string][]string{"cafe\u0301/a.jpg": {"cafe\u0301/a.jpg.json"}}},
-		{"an edited copy takes its original's file", []string{"d/a.jpg", "d/a-edited.jpg"}, []string{"d/a.jpg.json"},
-			map[string][]string{"d/a.jpg": {"d/a.jpg.json"}, "d/a-edited.jpg": {"d/a.jpg.json"}}},
 		{"an edited copy's own file comes first", []string{"d/a-edited.jpg", "d/a.jpg"},
 			[]string{"d/a-edited.jpg.json", "d/a.jpg.json"}, map[string][]string{
 				"d/a.jpg":        {"d/a.jpg.json"},

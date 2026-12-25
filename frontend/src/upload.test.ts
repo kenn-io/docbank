@@ -535,38 +535,21 @@ it("plans on the server and streams each photo member between ready and end", as
   channel.close();
 });
 
-it("rejects a photo plan that doesn't account for every selected file", async () => {
-  const socket = new DaemonSocket();
-  const channel = await connected(socket);
-  const file = new File(["raw"], "capture.ARW");
-  await expect(
-    channel.planPhotoImport(
-      [file],
-      "/",
-      "20000000-0000-4000-8000-000000000001",
-      new AbortController().signal,
-      vi.fn(),
-    ),
-  ).rejects.toThrow(/invalid response/);
-  expect(socket.closed).toBe(true);
-});
-
 it("lets only a Takeout .json file be listed in two groups", async () => {
   const files = ["a.jpg", "a-edited.jpg", "a.jpg.json"].map((name) => new File(["x"], name));
-  const plan = async (groups: number[][], unsupported: number[] = []) => {
-    const { socket, channel } = await photoChannel();
+  const plan = async (socket: DaemonSocket, groups: number[][], unsupported: number[] = []) => {
+    const channel = await connected(socket);
     socket.plan = { groups, unsupported };
-    const planned = channel.planPhotoImport(
+    return channel.planPhotoImport(
       files,
       "/photos",
       "20000000-0000-4000-8000-000000000001",
       new AbortController().signal,
       vi.fn(),
     );
-    return planned.finally(() => channel.close());
   };
   await expect(
-    plan([
+    plan(new DaemonSocket(), [
       [0, 2],
       [1, 2],
     ]),
@@ -589,8 +572,11 @@ it("lets only a Takeout .json file be listed in two groups", async () => {
     [[[0, 2], [1]], [2]],
     [[[0, 2]], []],
   ];
-  for (const [groups, unsupported] of rejected)
-    await expect(plan(groups, unsupported)).rejects.toThrow(/invalid response/);
+  for (const [groups, unsupported] of rejected) {
+    const socket = new DaemonSocket();
+    await expect(plan(socket, groups, unsupported)).rejects.toThrow(/invalid response/);
+    expect(socket.closed).toBe(true);
+  }
 });
 
 it("hashes only the files the daemon asks for before it plans", async () => {

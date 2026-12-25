@@ -34,8 +34,8 @@ export class DaemonSocket extends EventTarget {
   packageContainerID = "";
   requestID = "";
   photoMembers = 0;
-  // Indexes the daemon asks to have hashed before it plans, once per socket.
   plan?: { groups: number[][]; unsupported: number[] };
+  // Indexes the daemon asks to have hashed before it plans, once per socket.
   needHashes: number[] = [];
   // Further requests the daemon makes after those hashes arrive, one per declaration.
   followUps: number[][] = [];
