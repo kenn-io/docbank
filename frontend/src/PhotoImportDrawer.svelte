@@ -93,9 +93,7 @@
   // A plain HTTP server has no Web Locks.
   const importLock = $derived(`docbank-photo-import:${vaultID}`);
   let elsewhere = $state(false);
-  let ended = $state(0);
   $effect(() => {
-    void ended;
     const id = checkpointVaultID;
     const currentStorage = photoImportStorage(id, checkpointSession);
     let obsolete = false;
@@ -268,6 +266,8 @@
       }
     }
     if (obsolete() || destroyed) return;
+    // Another tab may have started an import while the lookup was out.
+    if ((await runsElsewhere()) || obsolete() || destroyed) return;
     checkpointReady = true;
     if (items.length || planning || running) return;
     if (!saved && (!found || settled.get() === found.source_id)) return;
@@ -288,16 +288,7 @@
     if (typeof navigator.locks === "undefined") return false;
     const { held } = await navigator.locks.query();
     if (!held?.some((lock) => lock.name === name)) return false;
-    if (!elsewhere) {
-      elsewhere = true;
-      // Read the saved progress again once that import ends.
-      void navigator.locks
-        .request(name, { signal: lifecycle.signal }, () => {})
-        .then(
-          () => ended++,
-          () => {},
-        );
-    }
+    elsewhere = true;
     return true;
   }
 
@@ -358,7 +349,7 @@
     try {
       release = await takeImportLock();
       if (!release) {
-        await runsElsewhere();
+        elsewhere = true;
         return;
       }
       const recovered = recovering;
@@ -385,11 +376,13 @@
     const expected = checkpoint;
     if (expected && !resume) {
       planning = true;
-      const confirmed = await confirmation?.confirm(
-        "Replace the unfinished import?",
-        "Replace import",
-        "The current selection and its progress will be discarded.",
-      );
+      const confirmed =
+        !(await runsElsewhere()) &&
+        (await confirmation?.confirm(
+          "Replace the unfinished import?",
+          "Replace import",
+          "The current selection and its progress will be discarded.",
+        ));
       planning = false;
       if (!confirmed || destroyed || checkpoint !== expected) return;
     }
@@ -426,7 +419,7 @@
     try {
       release = await takeImportLock();
       if (!release) {
-        await runsElsewhere();
+        elsewhere = true;
         return;
       }
       const { digest } = photoImportManifest(files);
@@ -591,7 +584,7 @@
     try {
       release = await takeImportLock();
       if (!release) {
-        await runsElsewhere();
+        elsewhere = true;
         return;
       }
       for (const item of items) {

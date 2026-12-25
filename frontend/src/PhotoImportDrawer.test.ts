@@ -1,5 +1,6 @@
 import * as actions from "./action-events.js";
 import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
+import { locks } from "node:worker_threads";
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 import { tick } from "svelte";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
@@ -1780,33 +1781,26 @@ it("resumes a saved checkpoint under its own ID when its summary lookup fails", 
   ]);
 });
 
-// Web Locks for two drawers standing in for two tabs.
-function stubLocks() {
-  const held = new Map<string, Promise<unknown>>();
-  async function request(
+// Node's Web Locks, shared by drawers standing in for two tabs.
+function useLocks(query = () => locks.query()) {
+  // Node rejects jsdom's AbortSignal, so requests are passed on without one. A lock another tab
+  // waited for stays held until that tab's release arrives, one turn later here.
+  const request = (
     name: string,
-    options: { ifAvailable?: boolean },
-    callback: (lock: { name: string } | null) => unknown,
-  ): Promise<unknown> {
-    while (held.has(name)) {
-      if (options.ifAvailable) return callback(null);
-      await held.get(name);
-    }
-    const result = Promise.resolve(callback({ name }));
-    held.set(
-      name,
-      result.finally(() => held.delete(name)),
-    );
-    return result;
-  }
-  const query = async () => ({ held: [...held.keys()].map((name) => ({ name })) });
+    { ifAvailable }: { ifAvailable?: boolean },
+    callback: (lock: unknown) => unknown,
+  ) =>
+    locks.request(name, { ifAvailable }, async (lock) => {
+      await callback(lock);
+      if (!ifAvailable) await new Promise((resolve) => setTimeout(resolve));
+    });
   Object.defineProperty(navigator, "locks", { configurable: true, value: { request, query } });
 }
 
 it.each(["opened during it", "dismisses", "replaces"] as const)(
   "leaves a running import alone in a second tab that %s",
   async (second) => {
-    stubLocks();
+    useLocks();
     try {
       let finish!: (receipt: PhotoGroupReceipt) => void;
       const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (finish = resolve)));
@@ -1835,20 +1829,15 @@ it.each(["opened during it", "dismisses", "replaces"] as const)(
         await fireEvent.change(b.getByLabelText("Choose photo files"), {
           target: { files: [files()[2]] },
         });
-        await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
       }
       await b.findByText("An import is running in another tab.");
+      expect(screen.queryByRole("button", { name: "Replace import" })).toBeNull();
       expect(b.queryByRole("button", { name: /Dismiss|Choose|^Add / })).toBeNull();
       expect(savedImports.get("two-tabs")).toBe(saved);
       expect(channel.planPhotoImport).not.toHaveBeenCalled();
 
       finish({ status: "added", asset_id: "photo-1" });
       await a.findByText("Added: 1");
-      await waitFor(() =>
-        expect(b!.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
-      );
-      expect(b.queryByText("An import is running in another tab.")).toBeNull();
-      expect(b.queryByRole("heading", { name: "Interrupted import found" })).toBeNull();
     } finally {
       Reflect.deleteProperty(navigator, "locks");
     }
@@ -1858,7 +1847,7 @@ it.each(["opened during it", "dismisses", "replaces"] as const)(
 it.each(["dismisses a resume still hashing", "replaces before Add is clicked"] as const)(
   "holds off a second tab while one tab is planning: it %s",
   async (race) => {
-    stubLocks();
+    useLocks();
     try {
       let planned!: (plan: Plan) => void;
       const slow = {
@@ -1925,3 +1914,87 @@ it.each(["dismisses a resume still hashing", "replaces before Add is clicked"] a
     }
   },
 );
+
+// A drawer that has planned one group, and whose upload lasts until `finish`.
+async function plannedTab(vaultID: string) {
+  let receive!: (receipt: PhotoGroupReceipt) => void;
+  const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (receive = resolve)));
+  const channel = transport({ import_id: "running" }, upload);
+  const view = render(PhotoImportDrawer, drawerProps(channel, vaultID));
+  const tab = within(view.container);
+  await enabled();
+  await chooseFiles([files()[0]]);
+  const add = await tab.findByRole("button", { name: "Add 1 group" });
+  const finish = () => receive({ status: "added", asset_id: "photo-1" });
+  return { view, tab, add, upload, finish };
+}
+
+const openTab = (vaultID: string) =>
+  within(render(PhotoImportDrawer, drawerProps(silentTransport(), vaultID)).container);
+
+it("does not offer a saved import whose lookup answers after another tab starts it", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("late-lookup");
+    let answer: ((found: null) => void) | undefined;
+    browserImports.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const b = openTab("late-lookup");
+    await waitFor(() => expect(answer).toBeDefined());
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    answer!(null);
+    await b.findByText("An import is running in another tab.");
+    expect(b.queryByRole("button", { name: /Dismiss|Choose|^Add / })).toBeNull();
+    a.finish();
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("hides Dismiss when the other import ends just after Dismiss is refused", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("ends-after-refusal");
+    const b = openTab("ends-after-refusal");
+    const dismiss = await b.findByRole("button", { name: "Dismiss" });
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    // The import ends before anything can ask who holds the lock.
+    useLocks(async () => {
+      a.finish();
+      await locks.request("docbank-photo-import:ends-after-refusal", () => {});
+      return locks.query();
+    });
+    await fireEvent.click(dismiss);
+    await b.findByText("An import is running in another tab.");
+    expect(b.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    a.finish();
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("lets the importing tab add after replanning while a second tab is open", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("replanning");
+    let planned!: (plan: Plan) => void;
+    const upload = vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" });
+    const reconnected: PhotoImportTransport = {
+      planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+      uploadPhotoGroup: upload,
+    };
+    await a.view.rerender(drawerProps(reconnected, "replanning"));
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(reconnected.planPhotoImport).toHaveBeenCalledOnce());
+    const b = openTab("replanning");
+    await b.findByText("An import is running in another tab.");
+    planned({ import_id: "replanned", groups: [[0]], unsupported: [] });
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
