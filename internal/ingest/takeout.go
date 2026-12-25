@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -97,7 +98,8 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		}
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
 	}
-	for _, photo := range photos {
+	// Shortest first, so an original is dated before an edited copy reads it.
+	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int { return cmp.Compare(len(a), len(b)) }) {
 		if files := slices.Concat(dates[photo], dates[originals[photo]]); len(files) > 0 {
 			dates[photo] = files
 		}

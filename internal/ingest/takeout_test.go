@@ -56,6 +56,12 @@ func TestTakeoutDateFiles(t *testing.T) {
 				"d/" + full: {"d/" + full + ".json"},
 				"d/" + strings.Repeat("b", 42) + "-edited.jpg": {"d/" + full + ".json"},
 			}},
+		{"an edit of an edited copy, listed before it", []string{"d/a-edited-edited.jpg", "d/a-edited.jpg", "d/a.jpg"},
+			[]string{"d/a.jpg.json"}, map[string][]string{
+				"d/a.jpg":               {"d/a.jpg.json"},
+				"d/a-edited.jpg":        {"d/a.jpg.json"},
+				"d/a-edited-edited.jpg": {"d/a.jpg.json"},
+			}},
 		{"an edited copy without its original", []string{"d/a-edited.jpg"}, []string{"d/a.jpg.json"}, map[string][]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
