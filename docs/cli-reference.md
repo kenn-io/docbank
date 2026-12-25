@@ -2488,18 +2488,15 @@ restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
 provider, `running` from when Docbank starts sending it, and then `succeeded`
-or `failed`. It returns to `queued` if a send fails before the provider takes
-the recording and Docbank will try again. A job that Docbank has given up on
-reads `failed`. When the result has a `job_id`, `docbank processing status
-JOB_ID` shows what that job recorded, such as `operator_required` and a failure
-code. It does not explain every failed attempt, and some have no `job_id`. To
-wait for a retry, match its operation ID and wait until its operation state
-becomes `succeeded` or `failed`. The separate `coverage_state` keeps the last
-successful transcript's coverage while a retry is pending or fails, and
-revoking that transcript's occurrence makes its coverage `stale`. Before any
-successful processing, coverage describes the current attempt. Media processing
-requires a profile with a rendition provider; profiles that only produce
-embeddings are rejected.
+or `failed`. A job that Docbank has given up on reads `failed`. When the result
+has a `job_id`, `docbank processing status JOB_ID` shows what that job
+recorded, which may not explain the failure. To wait for a retry, match its
+operation ID and wait until its operation state becomes `succeeded` or
+`failed`. The separate `coverage_state` keeps the last successful transcript's
+coverage while a retry is pending or fails, and revoking that transcript's
+occurrence makes its coverage `stale`. Before any successful processing,
+coverage describes the current attempt. Media processing requires a profile
+with a rendition provider; profiles that only produce embeddings are rejected.
 
 `media transcript` reads one retained transcript through the daemon. Both
 version flags are required so a newer recording cannot be accepted by accident.

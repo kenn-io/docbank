@@ -208,8 +208,7 @@ func (service *Service) completeMediaAdmission(
 // rendition waiter it binds: queued until the provider phase starts, running
 // until the outcome, and failed once the job is given up. Terminal outcomes are
 // recorded once by the backfill, and a receipt without a job reports what
-// admission stored. The stored receipt is never running, because the backfill
-// selects queued receipts.
+// admission stored.
 func (service *Service) mediaOperationState(
 	ctx context.Context, stored store.MediaPublicationReceipt,
 ) (store.MediaPublicationReceipt, error) {
