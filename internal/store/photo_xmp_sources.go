@@ -88,7 +88,7 @@ func (s *Store) photoXMPHeadsTx(ctx context.Context, q metadataQuerier, w PhotoX
 	return append(heads, current...), nil
 }
 
-func (s *Store) photoXMPSourceUnchangedTx(ctx context.Context, tx *sql.Tx, node Node, member PhotoImportMember) (bool, string, error) {
+func (s *Store) photoSourceUnchangedTx(ctx context.Context, tx *sql.Tx, node Node, member PhotoImportMember) (bool, string, error) {
 	sources, err := s.photoXMPSourceVersionsTx(ctx, tx, node.ID)
 	if err != nil {
 		return false, "", err

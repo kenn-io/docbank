@@ -650,7 +650,7 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 						alias = "C" + tc.source[1:]
 					}
 					require.NoError(t, restored.withStorageTx(t.Context(), func(tx *sql.Tx) error {
-						unchanged, _, err := s.photoXMPSourceUnchangedTx(t.Context(), tx, sc, PhotoImportMember{OriginalPath: alias, BlobHash: sc.BlobHash})
+						unchanged, _, err := s.photoSourceUnchangedTx(t.Context(), tx, sc, PhotoImportMember{OriginalPath: alias, BlobHash: sc.BlobHash})
 						require.True(t, unchanged, "drive-letter casing must reach the same persisted cursor")
 						return err
 					}))

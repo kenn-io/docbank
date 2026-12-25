@@ -605,28 +605,30 @@ func (s *Store) photoImportChangedSourceTx(
 	if err != nil || len(candidateIDs) == 0 {
 		return Node{}, false, err
 	}
+	// An unchanged file keeps the node that last read it, even after another
+	// card used the same path, so an edit made in Docbank stays current.
+	var unchangedNode Node
+	var unchangedVersion string
+	unchangedCount := 0
+	for _, id := range candidateIDs {
+		prior, err := nodeByIDTx(ctx, tx, id)
+		if err != nil {
+			return Node{}, false, err
+		}
+		unchanged, version, err := s.photoSourceUnchangedTx(ctx, tx, prior, member)
+		if err != nil {
+			return Node{}, false, err
+		}
+		if unchanged {
+			unchangedNode, unchangedVersion = prior, version
+			unchangedCount++
+		}
+	}
+	if unchangedCount == 1 {
+		observed, err := s.observePhotoImportSourceTx(ctx, tx, run, unchangedNode, member, unchangedVersion)
+		return observed, err == nil, err
+	}
 	if role == PhotoRoleSidecar {
-		var unchangedNode Node
-		var unchangedVersion string
-		unchangedCount := 0
-		for _, id := range candidateIDs {
-			prior, err := nodeByIDTx(ctx, tx, id)
-			if err != nil {
-				return Node{}, false, err
-			}
-			unchanged, version, err := s.photoXMPSourceUnchangedTx(ctx, tx, prior, member)
-			if err != nil {
-				return Node{}, false, err
-			}
-			if unchanged {
-				unchangedNode, unchangedVersion = prior, version
-				unchangedCount++
-			}
-		}
-		if unchangedCount == 1 {
-			observed, err := s.observePhotoImportSourceTx(ctx, tx, run, unchangedNode, member, unchangedVersion)
-			return observed, err == nil, err
-		}
 		if len(candidateIDs) != 1 {
 			return Node{}, false, nil
 		}
@@ -846,7 +848,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 				if err != nil {
 					return err
 				}
-				added = added || duplicate
+				added = added || duplicate && node.BlobHash == member.BlobHash // An edit that stays current adds nothing.
 			}
 			if duplicate {
 				if err := settle(i, node, true); err != nil {
@@ -896,7 +898,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 				if err != nil {
 					return err
 				}
-				added = added || duplicate
+				added = added || duplicate && node.BlobHash == member.BlobHash // An edit that stays current adds nothing.
 			}
 			if duplicate {
 				if err := settle(i, node, true); err != nil {
