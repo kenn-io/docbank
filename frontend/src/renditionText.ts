@@ -119,13 +119,15 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
-// The daemon may answer a saved result that recorded no rendition with supplied recording text.
+// The daemon may answer a saved result that recorded no rendition with supplied recording text,
+// or with PDF text when the request named no profile.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
-  profileName: string,
+  answeredProfile: string,
+  unnamedPDF: boolean,
 ): RenditionObservation | undefined {
   const recorded = observed?.attachmentID || observed?.buildID;
-  return !recorded && suppliedProfiles.has(profileName) ? undefined : observed;
+  return !recorded && (unnamedPDF || suppliedProfiles.has(answeredProfile)) ? undefined : observed;
 }
 
 function changedProfile(
@@ -214,7 +216,8 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  const pinned = pinnedObservation(observed, name);
+  const unnamedPDF = !profileName && source.mimeType === "application/pdf";
+  const pinned = pinnedObservation(observed, name, unnamedPDF);
   if (
     !configurations.has(configuration) ||
     (profileName && name !== profileName && !suppliedProfiles.has(name)) ||

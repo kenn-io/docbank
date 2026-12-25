@@ -100,6 +100,28 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
+it("accepts PDF text for a saved result that recorded no rendition", async () => {
+  const pdf = { ...source, mimeType: "application/pdf" };
+  const reply = receipt({
+    source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    profile: { name: "docbank-pdf-text", configuration: "configured", fingerprint: "9".repeat(64) },
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  const unrecorded: RenditionObservation = {
+    configuration: "configured",
+    profileFingerprint: observation.profileFingerprint,
+    coverageState: "unprocessed",
+  };
+  const signal = new AbortController().signal;
+
+  await expect(
+    resolveRenditionText("session", pdf, 9, "", unrecorded, signal),
+  ).resolves.toMatchObject({ profile: { name: "docbank-pdf-text" } });
+  await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+});
+
 it("accepts the worker's bounded digest-form artifact identity", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     Response.json(

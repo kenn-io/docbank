@@ -6,19 +6,24 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
@@ -550,6 +555,114 @@ func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications
 	contentResp, content := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
 	require.Equal(t, http.StatusOK, contentResp.StatusCode, content)
 	require.Equal(t, first.markdown, []byte(content))
+}
+
+//nolint:paralleltest // PDFium uses process-wide resources.
+func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		reply := `{"text":"LEASE AGREEMENT scanned words"}`
+		if mediatest.IsVisionProbe(body) {
+			reply = "red,blue"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mediatest.VisionCompletion(reply))
+	}))
+	t.Cleanup(endpoint.Close)
+	pagesName := config.ImageReaderProfile + "-pdf-pages"
+	var (
+		cfg     config.Config
+		service *processing.Service
+	)
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		var err error
+		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
+		require.NoError(t, err)
+		d.Cfg = cfg
+		textName, textProfile, err := processing.NewPDFTextProfile()
+		require.NoError(t, err)
+		profiles := map[string]processing.ProfileConfig{textName: textProfile}
+		for name, task := range map[string]string{config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
+			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
+			require.NoError(t, err)
+			profile := processingTestProfile(provider.Descriptor())
+			profile.Rendition.Name = name
+			profile.Rendition.AdapterContract = vision.AdapterContract
+			profile.Rendition.DiscloseFilename = false
+			if task == document.PDFPagesProviderID {
+				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+			} else {
+				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
+			}
+			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
+		}
+		d.Gate = api.NewOperationGate()
+		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: profiles})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		d.Processing = service
+		d.PDFReader = &processing.ImageReaderSetup{Service: service, Profile: pagesName}
+	})
+	process := func(node store.Node, profile string) {
+		selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profile}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+	}
+	add := func(name string) store.Node {
+		data, err := os.ReadFile("../../document/testdata/scanassessment/" + name)
+		require.NoError(t, err)
+		hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(data))
+		require.NoError(t, err)
+		node, err := s.CreateFile(t.Context(), s.RootID(), name, hash, size, "application/pdf")
+		require.NoError(t, err)
+		process(node, processing.PDFTextProfileName)
+		return node
+	}
+	text := func(node store.Node, observed map[string]any) (string, string) {
+		request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+		if observed != nil {
+			request["observed"] = observed
+		}
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+		receipt := decodeReply[struct {
+			State   string `json:"state"`
+			Profile struct {
+				Name string `json:"name"`
+			} `json:"profile"`
+		}](t, http.StatusOK, resp, body)
+		return receipt.Profile.Name, receipt.State
+	}
+	digital, scanned, mixed := add("born-digital.pdf"), add("image-only.pdf"), add("mixed-below-ratio.pdf")
+
+	name, state := text(scanned, nil)
+	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
+
+	for _, node := range []store.Node{digital, scanned, mixed} {
+		process(node, pagesName)
+	}
+	for _, want := range []struct {
+		node    store.Node
+		profile string
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}} {
+		name, state = text(want.node, nil)
+		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
+	}
+
+	// A search result's saved coverage names the photo reader, which recorded no rendition.
+	resolved, err := cfg.ProcessingProfile(config.ImageReaderProfile)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(resolved.Document)
+	require.NoError(t, err)
+	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
+	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {
