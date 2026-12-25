@@ -309,7 +309,8 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
 	require.Empty(t, earlier())
 
-	// Lin, marked on the RAW, is added on the JPEG from the offer and cleared there.
+	// Lin, marked on the RAW, is added on the JPEG from the offer and cleared there, so
+	// the RAW mark is offered again once the JPEG is replaced.
 	lin := mustPerson(t, s, "Lin", "operator")
 	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated"}
 	mustMarkPerson(t, s, current, lin.PersonID, "")
@@ -321,15 +322,26 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	superseded := shown
 	jpeg.BlobHash = fakeHash("jpg-v2")
 	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
-	require.Equal(t, []PhotoFacePerson{offeredGrace}, earlier())
-
-	// A mark made after the clear is offered when its file is replaced.
-	mustMarkPerson(t, s, edited.Nodes[0].CurrentVersionID, lin.PersonID, "")
-	raw.BlobHash = fakeHash("raw-v4")
-	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin}, earlier())
+
+	// A person cleared on both files and marked again on one is offered after both are replaced.
+	maria := mustPerson(t, s, "Maria", "operator")
+	noa := mustPerson(t, s, "Noa", "operator")
+	offeredMaria := PhotoFacePerson{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated"}
+	offeredNoa := PhotoFacePerson{PersonID: noa.PersonID, DisplayName: "Noa", State: "curated"}
+	current = edited.Nodes[0].CurrentVersionID
+	for _, order := range []struct{ personID, first, second string }{{maria.PersonID, current, shown}, {noa.PersonID, shown, current}} {
+		for _, versionID := range []string{order.first, order.second} {
+			marked = mustMarkPerson(t, s, versionID, order.personID, "")
+			mustDecideFace(t, s, versionID, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+		}
+		mustMarkPerson(t, s, order.first, order.personID, "")
+	}
+	raw.BlobHash, jpeg.BlobHash = fakeHash("raw-v4"), fakeHash("jpg-v3")
+	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin, offeredMaria, offeredNoa}, earlier())
 	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
-	require.Equal(t, []PhotoFacePerson{offeredLin}, earlier())
+	require.Equal(t, []PhotoFacePerson{offeredLin, offeredMaria, offeredNoa}, earlier())
 
 	// A superseded version cannot take a mark, so it offers nobody.
 	mia := mustPerson(t, s, "Mia", "operator")
