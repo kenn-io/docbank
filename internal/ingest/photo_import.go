@@ -123,14 +123,11 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 	for _, member := range members {
 		index, ok := byDate[member.CaptureTime]
 		if !ok {
-			index = fallback
-			if member.Kind == store.PhotoSourceSidecar {
-				name := filepath.Base(member.Path)
-				named := norm.NFC.String(strings.TrimSuffix(name, filepath.Ext(name)))
-				if i, found := byName[named]; found {
-					index = i
-				} else if i, found := byFolded[strings.ToLower(named)]; found {
-					index = i
+			name := norm.NFC.String(filepath.Base(member.Path))
+			name = strings.TrimSuffix(name, filepath.Ext(name))
+			if index, ok = byName[name]; !ok {
+				if index, ok = byFolded[strings.ToLower(name)]; !ok {
+					index = fallback
 				}
 			}
 		}
@@ -695,11 +692,10 @@ func (ing *Ingester) CommitPhotoGroup(
 			retErr = mutationCleanupResult(retErr, member.Discard(ctx))
 		}
 	}()
-	members := make([]store.PhotoImportMember, len(prepared))
 	candidates := make([]PhotoImportCandidate, len(prepared))
 	byPath := make(map[string]store.PhotoImportMember, len(prepared))
 	for i, upload := range prepared {
-		members[i] = store.PhotoImportMember{
+		member := store.PhotoImportMember{
 			Name:          upload.name,
 			BlobHash:      upload.result.ComputedHash,
 			Size:          upload.result.ComputedSize,
@@ -708,13 +704,10 @@ func (ing *Ingester) CommitPhotoGroup(
 			OriginalMtime: commit.Mtimes[i],
 		}
 		if i < len(commit.CaptureTimes) {
-			members[i].CaptureTime = commit.CaptureTimes[i]
+			member.CaptureTime = commit.CaptureTimes[i]
 		}
-		candidates[i] = PhotoImportCandidate{
-			Path: commit.Paths[i], Kind: store.ClassifyPhotoSource(commit.Paths[i]).Kind,
-			CaptureTime: members[i].CaptureTime,
-		}
-		byPath[commit.Paths[i]] = members[i]
+		candidates[i] = PhotoImportCandidate{Path: member.OriginalPath, CaptureTime: member.CaptureTime}
+		byPath[member.OriginalPath] = member
 	}
 	// The browser planned this group before it had the dates.
 	for _, group := range splitByCaptureTime(candidates) {
