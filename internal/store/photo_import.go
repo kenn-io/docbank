@@ -219,13 +219,14 @@ func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
 	return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p INDEXED BY provenance_source_path` + photoImportSidecarTail
 }
 
-// browserPhotoSourceSQL selects the eligible earlier browser photos: live,
-// visible, included, non-sidecar, and claimed by a canonical browser folder.
-// A photo edited in Docbank has no claim, so its import history names the folder.
+// browserPhotoPathSQL is the browser path a photo's matched bytes came from.
 const browserPhotoPathSQL = `COALESCE(c.original_path, (SELECT p.original_path
  FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
  WHERE b.content_version_id=cv.version_id ORDER BY b.observed_at, p.identity LIMIT 1))`
 
+// browserPhotoSourceSQL selects the eligible earlier browser photos: live,
+// visible, included, non-sidecar, and claimed by a canonical browser folder.
+// A photo edited in Docbank has no claim, so its import history names the folder.
 func browserPhotoSourceSQL() string {
 	return `
  FROM nodes n JOIN content_versions cv ON cv.node_id=n.id

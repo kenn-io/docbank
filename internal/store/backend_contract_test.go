@@ -1921,24 +1921,9 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportUnchangedSourceKeepsEdit(t, newPostgresQueryStore)
 		}},
-		{"PhotoImportTrashedDuplicateLeavesEdit", func(t *testing.T) { t.Helper(); checkPhotoImportTrashedDuplicateLeavesEdit(t, newTestStore) }, func(t *testing.T) {
-			t.Helper()
-			checkPhotoImportTrashedDuplicateLeavesEdit(t, newPostgresQueryStore)
-		}},
 		{"PhotoImportSourceChangedBackInstalls", func(t *testing.T) { t.Helper(); checkPhotoImportSourceChangedBackInstalls(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportSourceChangedBackInstalls(t, newPostgresQueryStore)
-		}},
-		{"PhotoImportUnchangedSourceKeepsSidecarEdit", func(t *testing.T) { t.Helper(); checkPhotoImportUnchangedSourceKeepsSidecarEdit(t, newTestStore) }, func(t *testing.T) {
-			t.Helper()
-			checkPhotoImportUnchangedSourceKeepsSidecarEdit(t, newPostgresQueryStore)
-		}},
-		{"PhotoImportUnchangedSourceKeepsUnattachedSidecarEdit", func(t *testing.T) {
-			t.Helper()
-			checkPhotoImportUnchangedSourceKeepsUnattachedSidecarEdit(t, newTestStore)
-		}, func(t *testing.T) {
-			t.Helper()
-			checkPhotoImportUnchangedSourceKeepsUnattachedSidecarEdit(t, newPostgresQueryStore)
 		}},
 		{"PhotoImportDuplicateRawNextToSeparateJPEGIsReported", func(t *testing.T) {
 			t.Helper()
