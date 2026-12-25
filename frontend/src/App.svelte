@@ -2855,6 +2855,13 @@
     return items.map((item) => ({ node: item.node, path: item.path! }));
   }
 
+  // A row the user picked while a reload was pending, if the reload still lists it.
+  function newerSelection(selectedAtStart: number | undefined, nextRows: Row[]) {
+    return selectedID !== selectedAtStart && nextRows.some((row) => row.node.id === selectedID)
+      ? selectedID
+      : undefined;
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
@@ -2863,6 +2870,7 @@
   ): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     const refreshing = !remember && directory?.id === nodeID && !activeQuery && !activeTagID;
@@ -2933,11 +2941,12 @@
       replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
       applyKeptSort(false);
       selectNode(
-        rows.some((row) => row.node.id === preferredSelectedID)
-          ? preferredSelectedID
-          : preferredSelectedID === undefined
-            ? sortedRows[0]?.node.id
-            : undefined,
+        (refreshing ? newerSelection(selectedAtStart, rows) : undefined) ??
+          (rows.some((row) => row.node.id === preferredSelectedID)
+            ? preferredSelectedID
+            : preferredSelectedID === undefined
+              ? sortedRows[0]?.node.id
+              : undefined),
       );
       activeQuery = "";
       activeSearchProfileName = "";
@@ -2978,9 +2987,11 @@
     preferredSelectedID = selectedID,
     submitted = false,
     requestedSort?: Query["sort"],
+    showSpinner = submitted,
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
@@ -3005,7 +3016,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
-    reloading = refreshing && !submitted;
+    reloading = refreshing && !showSpinner;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3013,7 +3024,8 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
+      const again = runSearch(query, preferredSelectedID, submitted, requestedSort, showSpinner);
+      void again.then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -3026,6 +3038,7 @@
           requestedTagID,
           request,
           preferredSelectedID,
+          selectedAtStart,
           refreshing,
           session,
           controller.signal,
@@ -3095,6 +3108,7 @@
         requestedTagID,
         baseReport.truncated || nameReport.truncated,
         preferredSelectedID,
+        selectedAtStart,
         refreshing,
         false,
         profile.name,
@@ -3175,6 +3189,7 @@
           requestedTagID,
           reranked.truncated || nameReport.truncated,
           preferredSelectedID,
+          selectedAtStart,
           true,
           true,
           profile.name,
@@ -3231,6 +3246,7 @@
             requestedTagID,
             request,
             preferredSelectedID,
+            selectedAtStart,
             refreshing,
             session,
             controller.signal,
@@ -3280,6 +3296,7 @@
     requestedTagID: string,
     request: number,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     session: string,
     signal: AbortSignal,
@@ -3304,6 +3321,7 @@
       requestedTagID,
       report.truncated,
       preferredSelectedID,
+      selectedAtStart,
       refreshing,
     );
     naturalSearchNote = note;
@@ -3326,11 +3344,15 @@
     requestedTagID: string,
     isTruncated: boolean,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     preserveCurrentSelection = false,
     profileName = "",
   ): void {
-    const selectedBefore = preserveCurrentSelection ? selectedID : preferredSelectedID;
+    const selectedBefore = preserveCurrentSelection
+      ? selectedID
+      : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
+        preferredSelectedID);
     replaceRows(nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
@@ -3424,6 +3446,7 @@
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     if (!directory) return;
@@ -3456,9 +3479,10 @@
       truncated = page.total > liveRows.length;
       applyKeptSort(true);
       selectNode(
-        liveRows.some((row) => row.node.id === selectedToPreserve)
-          ? selectedToPreserve
-          : sortedRows[0]?.node.id,
+        (refreshing ? newerSelection(selectedAtStart, liveRows) : undefined) ??
+          (liveRows.some((row) => row.node.id === selectedToPreserve)
+            ? selectedToPreserve
+            : sortedRows[0]?.node.id),
       );
     } catch (cause) {
       if (request === generation) {
@@ -3633,7 +3657,7 @@
     naturalRerank = checked;
     if (!submittedQuery) return;
     leavePage();
-    void runSearch(submittedQuery);
+    void runSearch(submittedQuery, selectedID, false, undefined, true);
   }
 
   function changeTagFilter(tagID: string): void {
@@ -4388,6 +4412,10 @@
         handleTrashed({ ...target.node, path: target.path });
       } else {
         selectNode(undefined);
+        replaceRows(
+          rows.filter((row) => row.node.id !== target.node.id),
+          true,
+        );
         reloadAfterChange();
       }
       showToast(message, { action: { label: "Undo", run: () => undoMove(session, receipt) } });

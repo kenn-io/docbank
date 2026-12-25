@@ -4131,15 +4131,9 @@ async function openList(open: string) {
   await screen.findByRole("cell", { name: "alpha.txt" });
   if (open === "tag") await openTaxTag();
   if (open === "search") {
-    await submitSearch("txt");
+    await searchFor("txt");
     await screen.findByRole("cell", { name: "/alpha.txt" });
   }
-}
-
-async function submitSearch(text: string) {
-  const search = screen.getByRole("searchbox", { name: "Search documents" });
-  await fireEvent.input(search, { target: { value: text } });
-  await fireEvent.submit(search.closest("form")!);
 }
 
 function listRequest(open: string) {
@@ -4216,9 +4210,11 @@ it("keeps the other rows while Trash and Undo reload the list", async () => {
   const trashLoad = holdFirstResponse(listRequest("folder"));
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
   await waitFor(() => expect(trashLoad.requested()).toBe(true));
+  expect(alpha()).toBeNull();
   expectKept();
   trashLoad.release();
-  await waitFor(() => expect(alpha()).toBeNull());
+  await waitFor(() => expect(trashLoad.consumed()).toBe(true));
+  expect(alpha()).toBeNull();
   expectKept();
 
   const undoLoad = holdFirstResponse(listRequest("folder"));
@@ -4228,6 +4224,58 @@ it("keeps the other rows while Trash and Undo reload the list", async () => {
   undoLoad.release();
   await waitFor(() => expect(alpha()).toBeTruthy());
   expectKept();
+});
+
+const isSelected = (name: string) =>
+  screen.getByRole("cell", { name }).closest("tr")!.getAttribute("aria-selected");
+
+it.each([
+  ["folder", "alpha.txt", "march.txt"],
+  ["tag", "/alpha.txt", "/march.txt"],
+  ["search", "/alpha.txt", "/zeta.txt"],
+])("keeps a %s row clicked while Refresh is pending", async (open, before, clicked) => {
+  prepareKeyboardApp();
+  installOutsideAddBackend().added = true;
+  await openList(open);
+  await fireEvent.click(screen.getByRole("cell", { name: before }));
+  const load = holdFirstResponse(listRequest(open));
+
+  await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+  await waitFor(() => expect(load.requested()).toBe(true));
+  await fireEvent.click(screen.getByRole("cell", { name: clicked }));
+  load.release();
+  await waitFor(() => expect(load.consumed()).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(isSelected(clicked)).toBe("true");
+});
+
+it("keeps a row clicked while Trash reloads the list", async () => {
+  prepareKeyboardApp();
+  const backend = installOutsideAddBackend();
+  backend.added = true;
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    if (String(input) !== "/api/v1/nodes/30/trash") return original(input, init);
+    backend.removeAlpha = true;
+    const node = await (await original("/api/v1/nodes/30")).json();
+    const trashed = { ...node, path: "/alpha.txt", trashed_at: "2026-09-09T00:01:00Z" };
+    return Response.json({ ...trashed, revision: 6 });
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "alpha.txt" }));
+  await screen.findByLabelText("Document details for alpha.txt");
+  const load = holdFirstResponse(listRequest("folder"));
+
+  await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+  await waitFor(() => expect(load.requested()).toBe(true));
+  await fireEvent.click(screen.getByRole("cell", { name: "zeta.txt" }));
+  load.release();
+  await waitFor(() => expect(load.consumed()).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(isSelected("zeta.txt")).toBe("true");
 });
 
 it("shows the spinner when opening another folder", async () => {
@@ -4249,7 +4297,7 @@ it("shows the spinner when the search already shown is submitted again", async (
   await openList("search");
   const load = holdFirstResponse(listRequest("search"));
 
-  await submitSearch("txt");
+  await searchFor("txt");
 
   await waitFor(() => expect(loadingVault()).toBeTruthy());
   load.release();

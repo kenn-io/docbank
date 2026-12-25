@@ -473,6 +473,33 @@ it("opens verified text context for a selected result from a plain top-bar searc
   expect(harness.searchHighlightQueries).toEqual(["needle", '"tax return"']);
 });
 
+it("shows the spinner while toggling Rerank searches again", async () => {
+  const file = node(2, "report.txt", baseVersion);
+  installHarness({
+    profiles: [rerankingProfile],
+    files: [file],
+    baseReport: report("hybrid", [result(file, 1, "needle excerpt")]),
+  });
+  render(App);
+  await screen.findByRole("checkbox", { name: "Rerank results" });
+  await submitSearch("needle");
+  await screen.findByText("needle excerpt");
+
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  fetchMock.mockImplementation(async (input, init) => {
+    await held;
+    return original(input, init);
+  });
+  await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
+
+  await waitFor(() => expect(screen.getByRole("status", { name: "Loading vault" })).toBeTruthy());
+  release();
+  expect(await screen.findByText("needle excerpt")).toBeTruthy();
+});
+
 it.each([
   ["returns the selected result from Text to Preview after a different query", "needle evidence"],
   ["keeps the selected result on Text when the same query runs again", "needle"],
