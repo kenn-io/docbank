@@ -533,8 +533,10 @@ func collectExactUnreachableBlobs(
 		if err := validateUnreachableLooseLocations(blobs, primary.ID, resolution); err != nil {
 			return report, err
 		}
-		if err := validateUnreachablePackLocations(primary.ID, resolution); err != nil {
-			return report, err
+		if erasePacks {
+			if err := validateUnreachablePackLocations(primary.ID, resolution); err != nil {
+				return report, err
+			}
 		}
 		for _, location := range resolution.Candidates {
 			if location.Loose != nil {
