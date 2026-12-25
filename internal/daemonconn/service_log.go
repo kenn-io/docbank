@@ -1,10 +1,13 @@
 package daemonconn
 
 import (
+	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"go.kenn.io/docbank/internal/home"
 	kitlogging "go.kenn.io/kit/logging"
@@ -60,4 +63,84 @@ func NewestServiceLog(layout home.Layout) string {
 		}
 	}
 	return ""
+}
+
+// NonBlockingWriter buffers writes up to maxBytes and drains them to dst on an
+// on-demand goroutine so a stalled stderr pipe (such as a full anonymous pipe
+// under a paused log reader) cannot stall daemon HTTP handlers, workers, or
+// shutdown. Whole writes past the budget are dropped so line-delimited JSON
+// output stays well-formed.
+type NonBlockingWriter struct {
+	dst      io.Writer
+	maxBytes int
+
+	mu     sync.Mutex
+	queue  [][]byte
+	queued int
+	active bool
+	closed bool
+	done   chan struct{}
+}
+
+// NewNonBlockingWriter returns a NonBlockingWriter over dst.
+func NewNonBlockingWriter(dst io.Writer, maxBytes int) *NonBlockingWriter {
+	return &NonBlockingWriter{dst: dst, maxBytes: maxBytes}
+}
+
+func (w *NonBlockingWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	w.mu.Lock()
+	if w.closed || w.queued+len(p) > w.maxBytes {
+		w.mu.Unlock()
+		return len(p), nil
+	}
+	chunk := bytes.Clone(p)
+	w.queue = append(w.queue, chunk)
+	w.queued += len(chunk)
+	if !w.active {
+		w.active = true
+		w.done = make(chan struct{})
+		go w.drain()
+	}
+	w.mu.Unlock()
+	return len(p), nil
+}
+
+func (w *NonBlockingWriter) drain() {
+	for {
+		w.mu.Lock()
+		if len(w.queue) == 0 {
+			w.active = false
+			close(w.done)
+			w.mu.Unlock()
+			return
+		}
+		chunk := w.queue[0]
+		w.queue[0] = nil
+		w.queue = w.queue[1:]
+		if len(w.queue) == 0 {
+			w.queue = nil
+		}
+		w.queued -= len(chunk)
+		w.mu.Unlock()
+		_, _ = w.dst.Write(chunk)
+	}
+}
+
+// Close stops new writes and waits for queued ones until ctx ends.
+func (w *NonBlockingWriter) Close(ctx context.Context) {
+	w.mu.Lock()
+	w.closed = true
+	if !w.active {
+		w.mu.Unlock()
+		return
+	}
+	done := w.done
+	w.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
