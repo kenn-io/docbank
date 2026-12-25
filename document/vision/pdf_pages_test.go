@@ -385,7 +385,7 @@ func TestPDFPagesReaderFailure(t *testing.T) {
 		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, time.Minute, 0},
 		{"rate limit after a reply", 2, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorTransient, time.Minute, 0},
 		{"rate limit past the authorization", 1, status(http.StatusTooManyRequests, 1, "3600"), document.RenditionErrorRateLimited, 0, time.Hour},
-		{"unavailable then cut off", 2, unavailableThenCutOff, document.RenditionErrorTransient, time.Minute + 100*time.Millisecond, 0},
+		{"unavailable then cut off", 2, unavailableThenCutOff, document.RenditionErrorTransient, time.Minute + 100*time.Millisecond, time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
