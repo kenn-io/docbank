@@ -956,21 +956,25 @@ PDFs, or an image reader is reading a document or image, the daemon retries
 the job at startup if it has made fewer than three attempts. A retry may send
 the file or its pages again, so a hosted service may bill you again. After
 three attempts, you must resolve the interrupted job. A Docling job with a
-saved task handle resumes instead, without sending the file again. Docbank waits
-for that task until `total_timeout` or 10 minutes, whichever is shorter, after
-Docling accepted it.
+saved task handle resumes instead, without sending the file again.
 
-A Docling conversion can take longer than that wait. The job then shows
-`retry_wait`, with or without a restart. Docbank checks about every 30 seconds
-until Docling finishes, fails, or no longer has the task. It does not send the
-file again while Docling has the task. Revoking processing consent stops the
-checks. If Docling no longer has the task, Docbank sends the file again only if
-it has made fewer than three attempts.
+Docbank waits for a Docling conversion until `total_timeout` or 10 minutes,
+whichever is shorter, after Docling accepted it. If the conversion takes longer,
+the job shows `retry_wait`, whether or not the daemon restarted. Docbank then
+checks about every 30 seconds until Docling finishes, fails, or no longer has
+the task. `processing build` stays open until the job ends, which can take
+hours. You can interrupt it; the daemon keeps the job, and
+`processing status <job-id>` shows its progress.
 
-A check can fail for good, for example when the Docling credential is missing or
-rejected. That ends the job, and building again does not reopen it. A finished
-result must download within `request_timeout`, or Docbank keeps fetching it
-again.
+Docbank does not send the file again while Docling has the task. If Docling no
+longer has it, Docbank sends the file again only if it has made fewer than three
+attempts. Revoking processing consent stops the checks. A missing or rejected
+Docling credential, or another permanent error, ends the job, and building again
+does not reopen it.
+
+A finished result must download within `request_timeout`, `total_timeout`, or 10
+minutes, whichever is shortest. If it takes longer, Docbank keeps trying the
+download again.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
