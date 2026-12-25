@@ -145,6 +145,7 @@ func assertQualifiedCreationTime(t *testing.T, metadata document.SourceMetadataV
 	created, found := sourceMetadataTimestamp(metadata, "created")
 	require.True(t, found)
 	assert.Equal(t, "2024-06-15T14:30:22Z", created.Normalized)
+	assert.Equal(t, document.SourceMetadataTimezoneUTC, created.Timezone)
 }
 
 func qualifiedMP4MetadataFixture(t *testing.T) []byte {

@@ -135,19 +135,11 @@ func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			payload := testCase.payload
-			mvhd := bytes.Index(payload, []byte("mvhd"))
-			require.GreaterOrEqual(t, mvhd, 4)
-			want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)
-			const mp4EpochToUnix = int64(2_082_844_800)
-			binary.BigEndian.PutUint32(payload[mvhd+8:mvhd+12], uint32(want.Unix()+mp4EpochToUnix))
+			payload := withQualifiedCreationTime(t, testCase.payload)
 
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
 			require.NoError(t, err)
-			created, found := sourceMetadataTimestamp(metadata, "created")
-			require.True(t, found)
-			assert.Equal(t, want.Format(time.RFC3339), created.Normalized)
-			assert.Equal(t, document.SourceMetadataTimezoneUTC, created.Timezone)
+			assertQualifiedCreationTime(t, metadata)
 			assert.Empty(t, metadata.Warnings)
 		})
 	}
