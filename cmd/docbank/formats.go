@@ -6,6 +6,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -29,6 +30,9 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 	Short:   "Report per-format capability coverage",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := cliflag.RejectBlank(cmd, "family", "format", "extension"); err != nil {
+			return usageError(err)
+		}
 		if formatsFormat != "" && formatsExtension != "" {
 			return usageError(errors.New("exactly one of --format or --extension may be set"))
 		}

@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -261,6 +262,9 @@ var packageListCmd = &cobra.Command{
 	Short:   "List received and produced load-file packages",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if err := cliflag.RejectBlank(cmd, "direction"); err != nil {
+			return usageError(err)
+		}
 		if err := validatePackageReadLimit(packageReadLimit); err != nil {
 			return usageError(err)
 		}

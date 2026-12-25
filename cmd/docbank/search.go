@@ -9,6 +9,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
@@ -70,16 +71,8 @@ var searchCmd = &cobra.Command{
 	Use:     "search [<query>...]",
 	Short:   "Find files and folders by name, text, tag, type, folder, or date",
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		if cmd.Flags().Changed("under") && searchUnder == "" {
-			return usageError(errors.New("--under must not be empty"))
-		}
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))
-		}
-		if searchAsOf != "" {
-			if err := document.ValidateDate(searchAsOf); err != nil {
-				return usageError(fmt.Errorf("invalid --as-of date: %w", err))
-			}
 		}
 		if searchFuzzy {
 			for _, flag := range []string{
@@ -91,6 +84,15 @@ var searchCmd = &cobra.Command{
 			}
 			if strings.TrimSpace(strings.Join(args, " ")) == "" {
 				return usageError(errors.New("--fuzzy requires query text"))
+			}
+		}
+		if err := cliflag.RejectBlank(cmd, "tag", "mime-type", "under", "modified-since",
+			"modified-before", "pdf-filter", "as-of", "source-version"); err != nil {
+			return usageError(err)
+		}
+		if searchAsOf != "" {
+			if err := document.ValidateDate(searchAsOf); err != nil {
+				return usageError(fmt.Errorf("invalid --as-of date: %w", err))
 			}
 		}
 		if cmd.Flags().Changed("similar-to") {

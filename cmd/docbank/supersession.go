@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/cliflag"
 )
 
 var supersessionReplaces, supersessionNote string
@@ -152,6 +153,9 @@ var validityCmd = &cobra.Command{
 	Example: `  docbank document validity /leases/old.pdf --as-of 2024-06-01 --json`,
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := cliflag.RejectBlank(cmd, "as-of"); err != nil {
+			return usageError(err)
+		}
 		selector, err := parseNodeSelector(args[0])
 		if err != nil {
 			return err

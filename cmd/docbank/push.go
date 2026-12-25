@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/cliflag"
 )
 
 func newPushCmd() *cobra.Command {
@@ -38,6 +39,9 @@ are reported and skipped, and then the exit code is nonzero.`,
 		GroupID: groupSources,
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := cliflag.RejectBlank(cmd, "exclude"); err != nil {
+				return usageError(err)
+			}
 			if captureOnChange && !watch {
 				return usageError(errors.New("--capture-on-change requires --watch"))
 			}
