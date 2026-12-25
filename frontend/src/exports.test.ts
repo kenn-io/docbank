@@ -199,6 +199,22 @@ it("accepts two text files for one document but rejects an available document wi
       { ...parsed, role_entries: 0, role_bytes: 0 },
     ),
   ).toThrow();
+  const named = [{ role: "text", profile_fingerprint: hash }];
+  const namedPlan = parseExportPlan({ ...textPlan, roles: named }, source, named, planID);
+  expect(() => parseExportPreview(preview, namedPlan)).toThrow();
+  const optional = [{ role: "text", allow_unavailable: true }];
+  const nothing = {
+    ...summary,
+    available_members: 0,
+    unavailable_members: 1,
+    unavailable_reason: "none",
+  };
+  expect(() =>
+    parseExportPreview(
+      { ...preview, roles: [{ ...nothing, files: 2 }] },
+      parseExportPlan({ ...textPlan, roles: optional }, source, optional, planID),
+    ),
+  ).toThrow();
 });
 
 it("accepts qualified PDF policies, mixed attachment availability and explicit collapsed volume counts", () => {

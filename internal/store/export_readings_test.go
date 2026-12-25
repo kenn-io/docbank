@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -49,29 +50,35 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 	for _, tc := range []struct {
 		name                string
 		lowEmpty, highEmpty bool
-		named, plainText    bool
+		named               bool
+		mediaType           string // of the version; a PDF when empty
+		fingerprint         string // a profile_fingerprint to ask for
+		allowUnavailable    bool
+		extra               int // further readings with text
 		// Large settings are about 40 KiB each, too big for two to share a
 		// 64 KiB export document record.
 		large   bool
 		want    []string
 		wantErr error
+		message string
 	}{
 		{name: "both", want: []string{"text.md low", "text-2.md high"}},
 		{name: "lower fingerprint empty", lowEmpty: true, want: []string{"text.md high"}},
 		{name: "higher fingerprint empty", highEmpty: true, want: []string{"text.md low"}},
-		{name: "both empty", lowEmpty: true, highEmpty: true, wantErr: bundle.ErrUnavailable},
+		{name: "both empty", lowEmpty: true, highEmpty: true, wantErr: bundle.ErrUnavailable, message: "saved readings found no text"},
+		{name: "both empty and unavailable allowed", lowEmpty: true, highEmpty: true, allowUnavailable: true, message: "saved readings found no text"},
+		{name: "unknown profile", fingerprint: readingHash("unknown"), wantErr: bundle.ErrUnavailable, message: "no saved reading"},
+		{name: "malformed profile", fingerprint: "ABC", wantErr: bundle.ErrConflict, message: "64 lowercase hex"},
 		{name: "named profile", named: true, want: []string{"text.md high"}},
-		{name: "not a PDF", plainText: true, want: []string{"text.md low"}},
+		{name: "not a PDF", mediaType: "text/plain", want: []string{"text.md low"}},
+		{name: "PDF with a broken type parameter", mediaType: "application/pdf; a=1; a=2", want: []string{"text.md low", "text-2.md high"}},
 		{name: "large settings", large: true, want: []string{"text.md low", "text-2.md high"}},
+		{name: "record too large", extra: 100, wantErr: bundle.ErrLimit, message: "profile_fingerprint"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
 			sourceHash := readingHash("source")
-			name, mediaType := "lease.pdf", "application/pdf"
-			if tc.plainText {
-				name, mediaType = "notes.txt", "text/plain"
-			}
-			node, err := s.CreateFile(t.Context(), s.RootID(), name, sourceHash, 20, mediaType)
+			node, err := s.CreateFile(t.Context(), s.RootID(), "lease.pdf", sourceHash, 20, cmp.Or(tc.mediaType, "application/pdf"))
 			require.NoError(t, err)
 
 			low, high := readingProfile(t, "first", tc.large), readingProfile(t, "second", tc.large)
@@ -88,16 +95,21 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			}
 			publish("low", low, tc.lowEmpty)
 			publish("high", high, tc.highEmpty)
+			for i := range tc.extra {
+				kind := fmt.Sprintf("extra %d", i)
+				publish(kind, readingProfile(t, kind, false), false)
+			}
 
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 			require.NoError(t, err)
-			policy := bundle.RolePolicy{Role: "text"}
+			policy := bundle.RolePolicy{Role: "text", AllowUnavailable: tc.allowUnavailable, ProfileFingerprint: tc.fingerprint}
 			if tc.named {
 				policy.ProfileFingerprint = high.Fingerprint
 			}
 			plan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{policy}})
 			if tc.wantErr != nil {
 				require.ErrorIs(t, err, tc.wantErr)
+				require.ErrorContains(t, err, tc.message)
 				return
 			}
 			require.NoError(t, err)
@@ -112,6 +124,12 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			assert.Equal(t, 1, preview.Total)
 			require.Len(t, preview.Roles, 1)
 			assert.Equal(t, len(tc.want), preview.Roles[0].Files)
+			if tc.allowUnavailable {
+				require.Len(t, documents[0].Roles, 1)
+				assert.Contains(t, documents[0].Roles[0].Reason, tc.message)
+				assert.Equal(t, 1, preview.Roles[0].UnavailableMembers)
+				return
+			}
 			assert.Equal(t, 1, preview.Roles[0].AvailableMembers)
 			require.Len(t, documents[0].Roles, len(tc.want))
 			base := fmt.Sprintf("documents/%d/%s/", node.ID, node.CurrentVersionID)

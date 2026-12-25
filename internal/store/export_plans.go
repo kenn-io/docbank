@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"mime"
 	"runtime"
 	"slices"
 	"strings"
@@ -36,7 +35,7 @@ func validateExportPolicies(roles []bundle.RolePolicy) error {
 			}
 		case "text":
 			if p.RecipeSHA256 != "" || p.ProfileFingerprint != "" && !canonical.IsSHA256Hex(p.ProfileFingerprint) {
-				return bundle.ErrConflict
+				return fmt.Errorf("%w: text takes no recipe_sha256, and profile_fingerprint must be 64 lowercase hex characters", bundle.ErrConflict)
 			}
 		case "pages":
 			if p.ProfileFingerprint != "" || p.RecipeSHA256 != "" && !canonical.IsSHA256Hex(p.RecipeSHA256) {
@@ -202,7 +201,7 @@ func (s *Store) createExportPlan(ctx context.Context, owner string, r bundle.Pla
 				return err
 			}
 			if len(raw) > bundle.MaxMemberBytes {
-				return bundle.ErrLimit
+				return fmt.Errorf("%w: %d/%s has %d files in one record; a text profile_fingerprint keeps one text file", bundle.ErrLimit, d.NodeID, d.VersionID, len(d.Roles))
 			}
 			plan.MetadataBytes += int64(len(raw))
 			if plan.MetadataBytes > bundle.MaxMetadataBytes/2-(1<<20) {
@@ -457,11 +456,12 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 			continue
 		}
 		roles := []bundle.Role{}
+		why := "" // why a role has nothing to export
 		switch policy.Role {
 		case "original":
 			roles = append(roles, bundle.Role{Role: "original", Status: "available", Path: base + "original", SHA256: m.SHA256, Size: m.Size, MediaType: d.MediaType})
 		case "text":
-			roles, err = resolveExportText(ctx, q, m, policy, base, d.MediaType)
+			roles, why, err = resolveExportText(ctx, q, m, policy, base, d.MediaType)
 		case "pages":
 			roles, d.Frames, err = resolveExportPages(ctx, q, m, policy, base)
 		case "email_pdf":
@@ -476,9 +476,13 @@ func resolveExportDocument(ctx context.Context, q metadataQuerier, m bundle.Memb
 		}
 		if len(roles) == 0 || err != nil {
 			if !policy.AllowUnavailable {
-				return d, fmt.Errorf("%w: %s for %d/%s", bundle.ErrUnavailable, policy.Role, m.NodeID, m.VersionID)
+				err = fmt.Errorf("%w: %s for %d/%s", bundle.ErrUnavailable, policy.Role, m.NodeID, m.VersionID)
+				if why != "" {
+					err = fmt.Errorf("%w: %s", err, why)
+				}
+				return d, err
 			}
-			roles = []bundle.Role{{Role: policy.Role, Status: mediaCoverageUnavailable}}
+			roles = []bundle.Role{{Role: policy.Role, Status: mediaCoverageUnavailable, Reason: why}}
 			if policy.Role == "pages" {
 				d.Frames = nil
 			}
@@ -518,22 +522,27 @@ func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Doc
 // resolveExportText returns the version's first reading with saved text. A PDF
 // can have readings that cover different pages, so without a named profile it
 // also returns every other reading that has text.
-func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, p bundle.RolePolicy, base, mediaType string) (roles []bundle.Role, err error) {
-	kind, _, _ := mime.ParseMediaType(mediaType)
-	everyReading := p.ProfileFingerprint == "" && kind == "application/pdf"
-	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,x.blob_hash,x.size,x.checksum FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id JOIN rendition_artifacts x ON x.build_id=b.build_id WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum AND b.unit_count>0 ORDER BY h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
+func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, p bundle.RolePolicy, base, mediaType string) (roles []bundle.Role, why string, err error) {
+	everyReading := p.ProfileFingerprint == "" && isPDFType(mediaType)
+	why = "no saved reading"
+	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,b.unit_count,x.blob_hash,x.size,x.checksum FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id JOIN rendition_artifacts x ON x.build_id=b.build_id WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum ORDER BY h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	for rows.Next() {
 		r := bundle.Role{Role: "text", Status: "available", Path: base + "text.md", MediaType: "text/markdown; charset=utf-8"}
 		var attachment, build, profile, request, evidence, checksum, source string
-		if err := rows.Scan(&attachment, &build, &profile, &request, &evidence, &source, &r.SHA256, &r.Size, &checksum); err != nil {
-			return nil, err
+		var units int
+		if err := rows.Scan(&attachment, &build, &profile, &request, &evidence, &source, &units, &r.SHA256, &r.Size, &checksum); err != nil {
+			return nil, "", err
+		}
+		if units == 0 {
+			why = "its saved readings found no text"
+			continue
 		}
 		if checksum != r.SHA256 || source != m.SHA256 {
-			return nil, bundle.ErrConflict
+			return nil, "", bundle.ErrConflict
 		}
 		r.Recipe, err = canonical.Marshal(struct {
 			Attachment string `json:"attachment_id"`
@@ -543,7 +552,7 @@ func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, 
 			Evidence   string `json:"evidence_lexical_fingerprint"`
 		}{attachment, build, profile, request, evidence})
 		if err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		if len(roles) > 0 {
 			r.Path = fmt.Sprintf("%stext-%d.md", base, len(roles)+1)
@@ -554,12 +563,12 @@ func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, 
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(roles) == 0 {
-		return nil, sql.ErrNoRows
+		return nil, why, sql.ErrNoRows
 	}
-	return roles, nil
+	return roles, "", nil
 }
 
 func resolveExportPages(ctx context.Context, q metadataQuerier, m bundle.Member, p bundle.RolePolicy, base string) ([]bundle.Role, []document.PageFrameV1, error) {
