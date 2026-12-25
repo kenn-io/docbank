@@ -1443,7 +1443,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
+		// Background setup always sets run options; a person's start sets none.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -2823,9 +2824,9 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	if err != nil {
 		return RenditionExecution{}, err
 	}
-	if work.ExecutionIdentity.Upload.InputBinding != "" {
+	if identity := work.ExecutionIdentity.Upload; identity.InputBinding != "" || identity.Rereads != "" {
 		metadata := prepared.Upload.Metadata()
-		metadata.InputBinding = work.ExecutionIdentity.Upload.InputBinding
+		metadata.InputBinding, metadata.Rereads = identity.InputBinding, identity.Rereads
 		prepared.Upload = &boundAuthorizedUpload{AuthorizedUpload: prepared.Upload, metadata: metadata}
 	}
 	execution := RenditionExecution{Provider: runtime.provider, Upload: prepared.Upload,

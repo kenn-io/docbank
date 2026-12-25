@@ -746,12 +746,36 @@ func (s *Store) mutatePhotoAsset(ctx context.Context, assetID string, revision i
 	return result, nil
 }
 
+// inheritPhotoDecisionsOnJoinTx copies the decisions of the file shown before
+// to each RAW or image that just joined.
+func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, before PhotoAsset, after []PhotoFile) error {
+	if before.DisplayFileID == nil {
+		return nil
+	}
+	shown, ok := photoFileByID(after, *before.DisplayFileID)
+	if !ok {
+		return nil
+	}
+	for _, file := range after {
+		if _, ok := photoFileByID(before.Files, file.ID); ok || !photoSidecarTargetRole(file.Role) {
+			continue
+		}
+		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commitPhotoAssetTx persists an edited asset: it reloads members, drops an
 // override that no longer names a member, recomputes the display choice,
 // advances the revision once, and records the before and after states.
 func (s *Store) commitPhotoAssetTx(ctx context.Context, tx *sql.Tx, before, asset PhotoAsset, operation string) (PhotoAsset, error) {
 	files, err := loadPhotoFiles(ctx, tx, asset.ID)
 	if err != nil {
+		return PhotoAsset{}, err
+	}
+	if err := s.inheritPhotoDecisionsOnJoinTx(ctx, tx, before, files); err != nil {
 		return PhotoAsset{}, err
 	}
 	asset.Files = files

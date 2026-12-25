@@ -314,7 +314,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		target := targets[0]
 		derived, err := service.mediaOperationState(t.Context(), target)
 		require.NoError(t, err)
-		require.Equal(t, "queued", derived.OperationState, "a published rendition still awaits its embeddings")
+		require.Equal(t, "running", derived.OperationState, "a published rendition still awaits its embeddings")
 		cancelled, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.ErrorIs(t, service.ContinueMediaProcessing(cancelled, target), context.Canceled)
@@ -385,7 +385,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		require.True(t, claimed)
 		require.NoError(t, catalog.AbandonEmbeddingWork(t.Context(), claim, at))
 		abandoned := mustMediaStatus(t, service, receipt.SourceID)
-		require.Equal(t, "queued", abandoned.OperationState, "an abandoned embedding job can still finish")
+		require.Equal(t, "running", abandoned.OperationState, "an abandoned embedding job can still finish")
 		resumeContext, stopResume := context.WithTimeout(t.Context(), 10*time.Second)
 		defer stopResume()
 		require.NoError(t, service.ContinueMediaProcessing(resumeContext, target))
@@ -676,6 +676,15 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	failingRaw[len(failingRaw)-1]++
 	_, failingSelector := f.addWAV(t, "failing.wav", failingRaw)
 	failingJob := f.enqueue(t, failingSelector)
+	wav := func(delta byte) []byte {
+		raw := mediatest.WAV()
+		raw[len(raw)-1] += delta
+		return raw
+	}
+	_, savedTaskSelector := f.addWAV(t, "saved-task.wav", wav(2))
+	savedTaskJob := f.enqueue(t, savedTaskSelector)
+	_, unreachableSelector := f.addWAV(t, "unreachable.wav", wav(3))
+	unreachableJob := f.enqueue(t, unreachableSelector)
 	coverage := map[string]string{"queued": "pending", "succeeded": "transcribed", "failed": "unavailable"}
 	receipt := func(jobID, state string) store.MediaPublicationReceipt {
 		return store.MediaPublicationReceipt{OperationID: "00000000-0000-4000-8000-000000000901", JobID: jobID,
@@ -721,6 +730,47 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	f.provider.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
 	_ = f.run(t, failingJob.ID)
 	require.Equal(t, "failed/unavailable", derive(f.service, receipt(failingJob.ID, "queued")), "rendition failed")
+
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	waiter, err := f.catalog.RenditionJobWaiterByID(ctx, savedTaskJob.ID)
+	require.NoError(t, err)
+	resumable := f.worker(t)
+	resumable.runtime = resumableWorkerRuntime{provider: &resumableWorkerProvider{workerProvider: f.provider.workerProvider}}
+	started, release := make(chan struct{}), make(chan struct{})
+	f.provider.renderStarted, f.provider.renderRelease = started, release
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := resumable.RunJob(ctx, waiter.JobID)
+		done <- runErr
+	}()
+	select {
+	case <-started:
+	case runErr := <-done:
+		t.Fatalf("worker did not reach provider: %v", runErr)
+	}
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider is working")
+	close(release)
+	require.NoError(t, <-done)
+	f.provider.renderStarted, f.provider.renderRelease = nil, nil
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "waiting to check the provider again")
+
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorTransient)
+	_ = f.run(t, unreachableJob.ID)
+	require.Equal(t, "queued/pending", derive(f.service, receipt(unreachableJob.ID, "queued")), "provider never took the recording")
+
+	f.version, _ = f.addWAV(t, "given-up.wav", wav(4))
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000902", &MediaProcessingRequest{Profile: "speech"})
+	request.Filename = "given-up.wav"
+	submitted := mustSubmitSuppliedMedia(t, f.service, request)
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	_ = f.run(t, submitted.JobID)
+	status := mustMediaStatus(t, f.service, submitted.SourceID)
+	require.Equal(t, "failed/unavailable", status.OperationState+"/"+status.CoverageState, "given up")
+	targets := mustMediaTargets(t, f.service)
+	require.Len(t, targets, 1)
+	require.NoError(t, f.service.ContinueMediaProcessing(ctx, targets[0]))
+	require.Empty(t, mustMediaTargets(t, f.service), "a given-up job ends its receipt")
+	require.Equal(t, "failed", mustSubmitSuppliedMedia(t, f.service, request).OperationState)
 }
 
 // Cancel after the actual store commit, before request-owned planning/enqueue.
@@ -746,6 +796,7 @@ func TestMediaProcessingRetryableErrorKeepsReceiptQueued(t *testing.T) {
 	}{
 		{name: "transient storage", err: fmt.Errorf("reading processing status: %w", sql.ErrConnDone)},
 		{name: "embedding credential hold", err: ErrEmbeddingAuthorizationHeld},
+		{name: "unfinished conversion", err: stillConverting(store.ErrRenditionJobUnfinished)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

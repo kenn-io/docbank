@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1479,6 +1478,17 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 	})
 }
 
+// RunNextRendition runs the next ready conversion, as the daemon's worker does.
+func RunNextRendition(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: setup.Service.catalog, Blobs: setup.Service.blobs,
+		Runtime: setup.Service.renditions, Gate: newWorkerTestGate(), Owner: "daemon-rendition-worker",
+		LeaseDuration: 5 * time.Minute, IdleDelay: time.Second})
+	require.NoError(t, err)
+	_, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+}
+
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
 // provider. indexed counts the files it has queued for embedding, and
 // transcribeLast processes, outside setup, the file setup reaches last. As in
@@ -1496,12 +1506,14 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
-	profiles := map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
-		RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
-		EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
-		Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-	}}
-	running := maps.Clone(profiles)
+	profileConfig := func(portable document.ProcessingProfileV1) map[string]ProfileConfig {
+		return map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+		}}
+	}
+	running := profileConfig(portable)
 	transcribing := "pdf"
 	if len(other) != 0 {
 		transcribing = "second"
@@ -1516,6 +1528,13 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 		return service, err
 	}
 	service, err := newService(running, nil)
+	require.NoError(t, err)
+	// Setup saves its own embedding settings, so its profile differs.
+	moved := portable
+	moved.Embeddings = append(moved.Embeddings[:0:0], moved.Embeddings...)
+	moved.Embeddings[0].AuthorizationFingerprint = workerHash("moved-text-transport")
+	candidateProfiles := profileConfig(moved)
+	candidate, err := newService(candidateProfiles, service)
 	require.NoError(t, err)
 	for name := range running {
 		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
@@ -1532,16 +1551,21 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
 	}
 	setup := &LocalTextSetup{Service: service, Selected: "pdf",
-		Candidate: func(string, string) (*Service, error) { return newService(profiles, service) },
+		Candidate: func(string, string) (*Service, error) { return newService(candidateProfiles, service) },
 		Startup:   func(context.Context, bool, string) error { return nil },
 		Save:      func(string, string) error { return nil },
 	}
 	indexed = func() (count int) {
 		for _, node := range nodes {
-			queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
-				service.profiles["pdf"].record.Fingerprint)
-			require.NoError(t, err)
-			count += len(queued)
+			for _, profile := range []configuredProfile{service.profiles["pdf"], candidate.profiles["pdf"]} {
+				queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
+					profile.record.Fingerprint)
+				if errors.Is(err, store.ErrNotFound) {
+					continue // no work stored under this profile yet
+				}
+				require.NoError(t, err)
+				count += len(queued)
+			}
 		}
 		return count
 	}
