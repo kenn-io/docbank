@@ -36,7 +36,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		Short: "Stream an archive to the daemon and start a resumable import",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if dialect != "mboxrd" && dialect != "mboxo" {
+			if dialect != "" && dialect != "mboxrd" && dialect != "mboxo" {
 				return usageError(fmt.Errorf("unknown --dialect %q: use mboxrd or mboxo", dialect))
 			}
 			c, err := daemonconn.Ensure(cmd.Context())

@@ -108,7 +108,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 		return err
 	}
 	ordinal := j.Checkpoint
-	for _, entry := range entries {
+	for _, entry := range mailboxes(entries) {
 		var offset, sequence int64
 		if checkpoint.Sequence > 0 {
 			if entry.Index < checkpoint.EntryIndex {

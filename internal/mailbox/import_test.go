@@ -205,6 +205,9 @@ func checkMailboxMalformedEntryReportsPartialCommittedWork(t *testing.T, f *Serv
 	require.Equal(t, "partial", got.State)
 	require.Equal(t, int64(1), got.Imported)
 	require.False(t, got.ScannedTail)
+	// Jobs from before macOS metadata was skipped hold a hash for every listed
+	// entry. They resume only while a job still stores all of them.
+	require.Len(t, got.EntryHashes, 4)
 }
 
 func TestMailboxContinuesAfterCompressedAttachment(t *testing.T) {
