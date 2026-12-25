@@ -15,6 +15,12 @@ import (
 	"go.kenn.io/docbank/internal/recordtime"
 )
 
+// The longest audio each path accepts.
+const (
+	maxNativeAudio = 24 * time.Hour
+	maxWorkerAudio = time.Hour
+)
+
 // WorkerDocumentDescriptor declares the durable operator-network document pilot.
 func WorkerDocumentDescriptor() (document.RenditionDescriptor, error) {
 	return workerDocumentDescriptor()
@@ -136,7 +142,7 @@ func (client *WorkerASRClient) RenderResumable(ctx context.Context, upload docum
 		if err != nil {
 			return document.RenditionResult{}, err
 		}
-		if duration > time.Hour.Milliseconds() {
+		if duration > maxWorkerAudio.Milliseconds() {
 			return document.RenditionResult{}, provider.Classified(document.RenditionErrorUnsupportedInput, "worker audio exceeds one hour", nil)
 		}
 	}
@@ -192,10 +198,9 @@ func parseTaskResume(value string, worker bool) (workerResume, error) {
 		}
 		numbers[i] = n
 	}
-	// The worker gateway takes an hour of audio; native Docling takes a day.
-	longest := 24 * time.Hour
+	longest := maxNativeAudio
 	if worker {
-		longest = time.Hour
+		longest = maxWorkerAudio
 	}
 	if numbers[0] <= 0 || numbers[1] < numbers[0] || numbers[2] > longest.Milliseconds() {
 		return workerResume{}, errors.New("worker handle acceptance facts are invalid")

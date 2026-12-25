@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -55,7 +54,7 @@ type ASRClient struct {
 	allowMOV       bool
 }
 
-var _ document.ResumableRenditionProvider = (*ASRClient)(nil)
+var _ document.RenditionProvider = (*ASRClient)(nil)
 
 // ASRPolicyFingerprint binds the qualified versions and every transcript evidence
 // bound. Use it as the ASR descriptor's PolicyFingerprint before sealing requests.
@@ -238,7 +237,7 @@ func (client *ASRClient) inputDuration(upload document.AuthorizedUpload, authori
 		facts.SourceBytes != metadata.ByteLength || facts.DescriptorFingerprint != client.client.descriptor.Fingerprint ||
 		facts.MediaFamily != metadata.MediaFamily || facts.MediaType != metadata.MediaType ||
 		!supportedType ||
-		facts.DurationMS <= 0 || facts.DurationMS > (24*time.Hour).Milliseconds() {
+		facts.DurationMS <= 0 || facts.DurationMS > maxNativeAudio.Milliseconds() {
 		capability := "audio"
 		if metadata.MediaFamily == mediaFamilyVideo {
 			capability = "video sound-track"
