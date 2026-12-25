@@ -251,7 +251,8 @@ reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, an operator must act before
 another upload. At startup, the daemon expires
-leftover leases except for audio and video so these checks run at once. A late or stale worker cannot publish
+all leftover leases so these checks run at once. It never queues an audio or
+video job for another upload there. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 

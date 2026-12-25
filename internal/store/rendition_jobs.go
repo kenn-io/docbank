@@ -603,7 +603,7 @@ const requeueRenditionSQL = `
 func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Time) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		now := at.UTC().Format(timestampLayout)
-		// Leave Docling's audio and video transcription claims held.
+		// Never submit Docling's audio and video transcriptions again here.
 		ocrJobs := `state='running' AND ` + metadataJSONDialect{}.text("execution_identity_json", "authorization.media_family") + ` NOT IN ('audio','video')`
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`
 			WHERE `+ocrJobs+` AND provider_started=1 AND provider_resume_handle IS NULL
@@ -612,7 +612,7 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 			now, RenditionProviderAttemptLimit, document.MistralOCRProviderID, document.DoclingProviderID, document.PDFPagesProviderID, document.ImageUnderstandingProviderID); err != nil {
 			return fmt.Errorf("requeueing interrupted provider calls: %w", err)
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE `+ocrJobs, now)
+		_, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET lease_expires_at=$1 WHERE state='running'`, now)
 		return err
 	})
 }

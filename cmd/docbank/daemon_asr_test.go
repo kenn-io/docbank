@@ -467,30 +467,20 @@ func TestDaemonDoclingASRRestoredWork(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("restored-work provider request did not start")
 	}
-	beforeRestart := provider.requests.Load()
 	stop()
 	waitForDaemonStop(t, root)
-	close(provider.resultGate)
+	closeProviderResultGate(provider)
 
 	_, restarted, _ := startDaemonASRTest(t, provider, "synthetic-provider-secret", false, root)
 	status, err := restarted.MediaStatus(t.Context(), receipt.SourceID)
 	require.NoError(t, err)
-	assert.NotEqual(t, "succeeded", status.OperationState)
-	assert.Equal(t, beforeRestart, provider.requests.Load(), "an interrupted provider submission is not replayed on restart")
-
-	newPlan, err := restarted.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
-	require.NoError(t, err)
-	_, err = restarted.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{
-		Selector: selector, PlanFingerprint: newPlan.Fingerprint,
-	}})
-	require.NoError(t, err)
-	retried, err := restarted.RetryMedia(t.Context(), receipt.SourceID, api.MediaRetryBody{
-		OperationID: "00000000-0000-4000-8000-000000000663", Processing: &api.MediaProcessingBody{Profile: "asr"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "queued", retried.OperationState)
-	closeProviderResultGate(provider)
-	assert.Equal(t, beforeRestart, provider.requests.Load(), "a restart must not replay a held claim")
+	// A held claim would last minutes, far past this deadline.
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		current, err := restarted.ProcessingStatus(t.Context(), status.JobID)
+		require.NoError(c, err)
+		assert.Equal(c, "completed", current.State, "a saved task is checked at startup")
+	}, 10*time.Second, 50*time.Millisecond)
+	assert.Equal(t, int64(1), provider.submissions.Load(), "a restart must not replay the upload")
 }
 
 func TestDaemonDoclingASRQueuedWorkAfterProfileChange(t *testing.T) {
