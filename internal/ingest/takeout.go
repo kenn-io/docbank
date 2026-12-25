@@ -99,7 +99,10 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
 	}
 	// Shortest first, so an original is dated before an edited copy reads it.
-	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int { return cmp.Compare(len(a), len(b)) }) {
+	// Lengths are compared in NFC, as originals are matched.
+	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int {
+		return cmp.Compare(len(norm.NFC.String(a)), len(norm.NFC.String(b)))
+	}) {
 		if files := slices.Concat(dates[photo], dates[originals[photo]]); len(files) > 0 {
 			dates[photo] = files
 		}

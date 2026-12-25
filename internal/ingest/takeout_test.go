@@ -11,6 +11,7 @@ func TestTakeoutDateFiles(t *testing.T) {
 	t.Parallel()
 	long := "a-very-long-picture-name-from-a-chat-application.jpg"
 	full := strings.Repeat("b", 42) + ".jpg" // as long as Takeout keeps
+	composed, decomposed := strings.Repeat("\u00e9", 10), strings.Repeat("e\u0301", 10)
 	for _, tc := range []struct {
 		name          string
 		photos, jsons []string
@@ -61,6 +62,13 @@ func TestTakeoutDateFiles(t *testing.T) {
 				"d/a.jpg":               {"d/a.jpg.json"},
 				"d/a-edited.jpg":        {"d/a.jpg.json"},
 				"d/a-edited-edited.jpg": {"d/a.jpg.json"},
+			}},
+		{"an edit of an edit whose parent's name has more bytes",
+			[]string{"d/" + composed + "-edited-edited.jpg", "d/" + decomposed + "-edited.jpg", "d/" + composed + ".jpg"},
+			[]string{"d/" + composed + ".jpg.json"}, map[string][]string{
+				"d/" + composed + ".jpg":               {"d/" + composed + ".jpg.json"},
+				"d/" + decomposed + "-edited.jpg":      {"d/" + composed + ".jpg.json"},
+				"d/" + composed + "-edited-edited.jpg": {"d/" + composed + ".jpg.json"},
 			}},
 		{"an edited copy without its original", []string{"d/a-edited.jpg"}, []string{"d/a.jpg.json"}, map[string][]string{}},
 	} {
