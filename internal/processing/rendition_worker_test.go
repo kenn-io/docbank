@@ -774,6 +774,8 @@ func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
 	}{
 		{"rate limit never ends the job", document.RenditionErrorRateLimited,
 			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0, 0},
+		{"unreachable reader never ends the job", document.RenditionErrorCapacity,
+			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0, 0},
 		{"transient failures wait longer each time", document.RenditionErrorTransient,
 			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed, 0, 3},
 		{"a scan outlasting its authorization fails", "", nil, store.RenditionJobFailed, time.Hour, 1},

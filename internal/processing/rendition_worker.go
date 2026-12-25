@@ -954,14 +954,16 @@ func (worker *RenditionWorker) classifyProviderError(
 		}
 		if work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
 			// Each retry rereads the PDF, so wait long enough for the reader to recover.
+			// The page reader reports a rate limit or capacity only if nothing was charged.
+			uncharged := providerError.Code() == document.RenditionErrorRateLimited ||
+				providerError.Code() == document.RenditionErrorCapacity
 			switch {
 			case providerError.Code() == document.RenditionErrorTransient:
 				delay = max(delay, time.Duration(providerAttempt)*time.Minute)
-			case providerError.Code() == document.RenditionErrorRateLimited && providerError.RetryAfter() <= 0:
+			case uncharged && providerError.RetryAfter() <= 0:
 				delay = max(delay, time.Minute)
 			}
-			// The page reader reports a rate limit only if nothing was charged.
-			if providerError.Code() == document.RenditionErrorRateLimited {
+			if uncharged {
 				return worker.mutate(ctx, func() error {
 					return worker.retryCatalog(ctx, func() error {
 						return worker.catalog.MarkRenditionJobRetryUncharged(ctx, claim, now, now.Add(delay))

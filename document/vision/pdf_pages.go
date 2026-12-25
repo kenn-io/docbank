@@ -111,7 +111,8 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 	}
 	code := document.RenditionErrorUnsupportedInput
 	if _, ok := errors.AsType[*pdfproduction.RSSLimitError](err); ok || errors.Is(err, context.DeadlineExceeded) {
-		code = document.RenditionErrorCapacity
+		// Retryable, but counted: earlier pages may already be charged.
+		code = document.RenditionErrorTransient
 	}
 	return provider.Classified(code, message, err)
 }

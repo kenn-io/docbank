@@ -566,12 +566,22 @@ func TestPDFReaderOutlastsAnUnavailableReader(t *testing.T) {
 		return
 	}
 	// Four job attempts of three requests each, spread over twelve minutes.
-	provider, _, _, stop := startRetryingPDFReader(t, http.StatusServiceUnavailable, 12)
-	defer stop()
-	for range 4 {
+	provider, root, _, stop := startRetryingPDFReader(t, http.StatusServiceUnavailable, 12)
+	for range 3 {
 		advancePDFRetry(t, 3*time.Minute)
 	}
-	require.EqualValues(t, 14, provider.photos.Load())
+	require.EqualValues(t, 12, provider.photos.Load())
+	stop()
+	stop = startServe(t)
+	defer stop()
+	waitForDaemon(t, root)
+	// The outage used none of the three attempts, so one lost reply doesn't end the job.
+	provider.failStatus.Store(http.StatusInternalServerError)
+	provider.failPages.Store(3)
+	for range 2 {
+		advancePDFRetry(t, 3*time.Minute)
+	}
+	require.EqualValues(t, 17, provider.photos.Load())
 	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
 }
 
