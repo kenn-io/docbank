@@ -364,7 +364,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		accepted := `CASE WHEN n.id IN (SELECT node_id FROM ` + s.photoSourceLastReadSQL("$1", !createOnly) + ` read) THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
 		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + accepted + `
  FROM ` + nodeFrom + ` JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id=$4 AND pf.role='sidecar'
- WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + s.photoImportAcceptedSQL() + `<>'' OR pf.sidecar_of_file_id=$6)`
+ WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + accepted + `<>'' OR pf.sidecar_of_file_id=$6)`
 		args = append(args, target, bound, original)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)

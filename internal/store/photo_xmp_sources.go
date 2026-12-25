@@ -15,15 +15,16 @@ type photoXMPSourceVersion struct {
 }
 
 // photoXMPSourceVersionsTx returns the latest bound version for each live
-// outside path, ordered by its latest observation, newest first. Docbank's own
-// sidecar writes are not outside sources.
+// outside path on a photo file, ordered by its latest observation, newest
+// first. Docbank's own writes and photo checkouts are not outside sources, and
+// pruning retains these versions so unchanged imports keep edits.
 func (s *Store) photoXMPSourceVersionsTx(ctx context.Context, q metadataQuerier, nodeID int64) ([]photoXMPSourceVersion, error) {
 	result := []photoXMPSourceVersion{}
 	seen := map[string]bool{}
 	err := queryRows(ctx, q, `SELECT p.original_path,COALESCE(v.blob_hash,''),COALESCE(v.version_id,''),COALESCE(v.size,0) FROM provenance p
  JOIN ingests i ON i.id=p.ingest_id LEFT JOIN provenance_version_bindings b ON b.provenance_identity=p.identity
  LEFT JOIN content_versions v ON v.version_id=b.content_version_id AND v.node_id=p.node_id
- WHERE p.node_id=$1 AND EXISTS(SELECT 1 FROM photo_files pf WHERE pf.node_id=p.node_id AND pf.role='sidecar')
+ WHERE p.node_id=$1 AND EXISTS(SELECT 1 FROM photo_files pf WHERE pf.node_id=p.node_id)
  AND NOT (`+(provenanceSQLDialect{postgres: s.postgresSchema != ""}).embedded("i.source_kind")+`) AND i.source_kind<>'photo-checkout'
  AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
  ORDER BY b.observed_at DESC NULLS LAST,v.node_revision DESC NULLS LAST,p.identity DESC`, []any{nodeID}, func(rows *sql.Rows) error {

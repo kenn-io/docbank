@@ -667,6 +667,49 @@ func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T
 			}
 		})
 	}
+	t.Run("edited JPEG sidecar after RAW joins", func(t *testing.T) {
+		s := open(t)
+		root := t.TempDir()
+		jpg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg")
+		xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml")
+		raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw")
+		first := importPhotoJob(t, s, photoImportTestGroup(jpg, xmp))
+		joined := importPhotoJob(t, s, photoImportTestGroup(jpg, raw))
+		require.Equal(t, first.Asset.ID, joined.Asset.ID)
+		jpegFile := fileByRole(joined.Asset.Files, PhotoRoleImage)
+		editImportedNode(t, s, first.Nodes[1].ID, "sidecar-xmp-edit")
+
+		browser := photoImportTestGroup(
+			photoImportTestMember("browser:card/IMG.ARW", PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw"),
+			photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg"),
+			photoImportTestMember("browser:card/IMG.XMP", PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml"),
+		)
+		browser.CreateOnly = true
+		assertImportKeeps(t, s, browser, []Node{joined.Nodes[1], first.Nodes[0], first.Nodes[1]}, "sidecar-raw", "sidecar-jpg", "sidecar-xmp-edit")
+		asset := mustPhotoAsset(t, s, first.Nodes[0].ID)
+		sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
+		require.NotNil(t, sidecar.SidecarOfID)
+		assert.Equal(t, jpegFile.ID, *sidecar.SidecarOfID)
+	})
+	t.Run("pruned imported version retained", func(t *testing.T) {
+		s := open(t)
+		root := t.TempDir()
+		cliMember := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("prune-img"), "image/jpeg")
+		first := importPhotoJob(t, s, photoImportTestGroup(cliMember))
+		editImportedNode(t, s, first.Nodes[0].ID, "prune-img-edit")
+		current, err := s.NodeByID(t.Context(), first.Nodes[0].ID)
+		require.NoError(t, err)
+		pruned, err := s.PruneContentVersions(t.Context(), current.ID, current.Revision, VersionPruneSelector{KeepNewest: 1}, true)
+		require.NoError(t, err)
+		require.Empty(t, pruned.Candidates)
+		require.Len(t, pruned.DependencyRetained, 1)
+		require.Equal(t, first.Nodes[0].CurrentVersionID, pruned.DependencyRetained[0].ID)
+
+		assertImportKeeps(t, s, photoImportTestGroup(cliMember), first.Nodes, "prune-img-edit")
+		browser := photoImportTestGroup(photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("prune-img"), "image/jpeg"))
+		browser.CreateOnly = true
+		assertImportKeeps(t, s, browser, first.Nodes, "prune-img-edit")
+	})
 }
 
 func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.T) *Store) {
@@ -693,7 +736,8 @@ func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.
 	}
 	assertImportKeeps(t, s, source("two", "a"), first.Nodes, "crop")
 
-	// Pruning the intermediate source version must not promote an older read back to latest.
+	// Pruning keeps the latest version read from an outside path, so an older
+	// read cannot be promoted back to latest when the file changes back.
 	pruned := importPhotoJob(t, s, source("three", "pruned-a"))
 	updated := importPhotoJob(t, s, source("three", "pruned-b"))
 	require.Equal(t, pruned.Nodes[0].ID, updated.Nodes[0].ID)
@@ -703,7 +747,9 @@ func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.
 	receipt, err := s.PruneContentVersions(t.Context(), current.ID, current.Revision,
 		VersionPruneSelector{VersionIDs: []string{updated.Nodes[0].CurrentVersionID}}, true)
 	require.NoError(t, err)
-	require.True(t, receipt.Changed)
+	require.False(t, receipt.Changed)
+	require.Len(t, receipt.DependencyRetained, 1)
+	require.Equal(t, updated.Nodes[0].CurrentVersionID, receipt.DependencyRetained[0].ID)
 	reverted := importPhotoJob(t, s, source("three", "pruned-a"))
 	assert.True(t, reverted.Added)
 	assert.False(t, reverted.Skipped)
