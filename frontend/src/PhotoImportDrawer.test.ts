@@ -1998,3 +1998,44 @@ it("lets the importing tab add after replanning while a second tab is open", asy
     Reflect.deleteProperty(navigator, "locks");
   }
 });
+
+it("does not offer a new selection while this tab is still dismissing", async () => {
+  useLocks();
+  try {
+    savedImports.set("slow-dismiss", {
+      sourceID: "saved-source",
+      revision: "saved",
+      destination: "/",
+      manifestVersion: 2,
+      manifestHash: "saved-hash",
+      pickerKind: "files",
+    });
+    const module = await import("./photoImportStorage.js");
+    const createStorage = module.photoImportStorage;
+    let remove: (() => void) | undefined;
+    vi.spyOn(module, "photoImportStorage").mockImplementation((id, session) => {
+      const storage = createStorage(id, session);
+      return {
+        ...storage,
+        async replace(next, expected) {
+          await new Promise<void>((resolve) => (remove = resolve));
+          return storage.replace(next, expected);
+        },
+      };
+    });
+    render(PhotoImportDrawer, drawerProps(silentTransport(), "slow-dismiss"));
+    await enabled();
+    await fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(remove).toBeDefined());
+    for (const name of ["Choose files", "Choose folder", "Choose the same files…"])
+      expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
+    await chooseFiles([files()[0]]);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(screen.queryByText("An import is running in another tab.")).toBeNull();
+    remove!();
+    await enabled();
+    expect(savedImports.has("slow-dismiss")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});

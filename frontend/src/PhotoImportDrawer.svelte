@@ -341,7 +341,8 @@
     recovery = undefined;
   }
 
-  let dismissing = false;
+  // No new selection is offered meanwhile: it would find this tab's own lock and report another tab.
+  let dismissing = $state(false);
   async function dismiss(): Promise<void> {
     if (!recovery || running || planning || dismissing) return;
     dismissing = true;
@@ -793,6 +794,7 @@
                 disabled={!checkpointReady ||
                   running ||
                   planning ||
+                  dismissing ||
                   needsDestination ||
                   !!disabledReason}
                 onclick={recover}
@@ -842,6 +844,7 @@
             disabled={!checkpointReady ||
               running ||
               planning ||
+              dismissing ||
               needsDestination ||
               !!disabledReason}
             filesLabel="Choose photo files"
