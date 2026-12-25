@@ -1273,7 +1273,7 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		names  []string
 	}{
 		{words.ID, []string{"invoice.pdf", "tax 2026.pdf", "tax draft 2026.pdf", "2026 tax.pdf", "case.pdf", "cased.pdf", "casing.pdf", "cases.pdf", "casework.pdf", "cash.pdf", "李·明.pdf", "café-receipt.pdf"}},
-		{stops.ID, []string{"the report.pdf", "the and.pdf", "tax.pdf", "of to and.pdf", "of to.pdf", "tax value.pdf", "the of.pdf"}},
+		{stops.ID, []string{"who.pdf", "who when.pdf", "what's.pdf", "what's when.pdf", "the report.pdf", "the and.pdf", "tax.pdf", "of to and.pdf", "of to.pdf", "tax value.pdf", "the of.pdf"}},
 	} {
 		for _, name := range group.names {
 			_, err := s.CreateFile(t.Context(), group.parent, name, fakeHash(name), 1, "application/pdf")
@@ -1295,10 +1295,16 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		{"cafe", 0, []string{"café-receipt.pdf"}, []string{"cafe"}},
 		{"the invoice absent", 0, nil, []string{"invoice", "absent"}},
 		{`"tax 2026"`, 0, []string{"tax 2026.pdf"}, []string{`"tax 2026"`}},
+		{`«who» when`, stops.ID, []string{"who when.pdf"}, []string{"when", `"who"`}},
 		{`"tax 2026" absent`, 0, nil, []string{"absent", `"tax 2026"`}},
 		{`"the invoices`, 0, nil, []string{`"the`, "invoices"}},
 		{"the refunds", 0, []string{"memo.txt"}, []string{"refunds"}},
+		{"When are the refunds?", 0, []string{"memo.txt"}, []string{"refunds"}},
 		{`"refunds take"`, 0, []string{"memo.txt"}, []string{`"refunds take"`}},
+		{`"who" when`, stops.ID, []string{"who when.pdf"}, []string{"when", `"who"`}},
+		{`"what's" when`, stops.ID, []string{"what's when.pdf"}, []string{"when", `"what's"`}},
+		{`"what’s" when`, stops.ID, []string{"what's when.pdf"}, []string{"when", `"what’s"`}},
+		{`"who" the`, stops.ID, []string{"who.pdf", "who when.pdf"}, []string{`"who"`}},
 		{`"the" and`, stops.ID, []string{"the and.pdf"}, []string{"and", `"the"`}},
 		{`"the +" and`, stops.ID, []string{"the and.pdf"}, []string{"and", `"the +"`}},
 		{`"the report" and`, stops.ID, []string{"the report.pdf"}, []string{`"the report"`}},
@@ -3151,7 +3157,7 @@ func TestFTSPrefixPreparationPreservesBytes(t *testing.T) {
 	t.Parallel()
 	for input, expected := range map[string]string{
 		"": "", " \t\n": "", "alpha beta": `"alpha"* "beta"*`,
-		`a"b OR c*`:          `"a""b"* "OR"* "c*"*`,
+		`a"b OR c*`:          `"a""b"* "or"* "c*"*`,
 		"alpha\u00a0日本語":     `"alpha"* "日本語"*`,
 		`name:thing (value)`: `"name:thing"* "(value)"*`,
 	} {

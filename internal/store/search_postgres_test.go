@@ -149,3 +149,18 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	require.Len(t, after, 2)
 	require.Contains(t, after[0].Excerpt, "replacement evidence")
 }
+
+// A headline reads the original text, which the folded query alone can't mark.
+func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	s := newPostgresQueryStore(t)
+	node := mustFile(t, s, s.RootID(), "address.txt", testSHA256([]byte("address")), 1, "text/plain")
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
+		Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: "Straße and Strasse"}))
+	var rowID int64
+	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id FROM extracted_text`).Scan(&rowID))
+	excerpts, err := postgresContentExcerpts(t.Context(), s.db, "Straße", "", []int64{rowID})
+	require.NoError(t, err)
+	require.Equal(t, []string{"\x01Straße\x02 and \x01Strasse\x02"}, excerpts)
+}

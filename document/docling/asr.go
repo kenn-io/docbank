@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -171,6 +170,12 @@ func (client *ASRClient) Descriptor() document.RenditionDescriptor {
 func (client *ASRClient) Render(
 	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
 ) (document.RenditionResult, error) {
+	return client.RenderResumable(ctx, upload, authorization, nil, nil)
+}
+
+// RenderResumable saves the accepted task and the upload's duration before
+// polling, or resumes a saved task without an upload.
+func (client *ASRClient) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
 	if client == nil {
 		return document.RenditionResult{}, errors.New("docling: ASR client is required")
 	}
@@ -179,6 +184,13 @@ func (client *ASRClient) Render(
 		!providerutil.AllowsArtifact(authorization, document.EvidenceArtifactTranscript) {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected,
 			"authorization does not match the Docling transcript policy", nil)
+	}
+	if resume != nil {
+		run, saved, task, result, err := client.client.resume(ctx, upload, authorization, resume)
+		if err != nil {
+			return document.RenditionResult{}, err
+		}
+		return client.buildResult(run, task, result, saved.durationMS)
 	}
 	durationMS, err := client.inputDuration(upload, authorization)
 	if err != nil {
@@ -201,7 +213,7 @@ func (client *ASRClient) Render(
 	}
 	task, result, err := client.client.convert(run, [][2]string{
 		{"from_formats", fromFormat}, {"to_formats", "json"}, {"target_type", "inbody"},
-	})
+	}, durationMS, checkpoint)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -225,7 +237,7 @@ func (client *ASRClient) inputDuration(upload document.AuthorizedUpload, authori
 		facts.SourceBytes != metadata.ByteLength || facts.DescriptorFingerprint != client.client.descriptor.Fingerprint ||
 		facts.MediaFamily != metadata.MediaFamily || facts.MediaType != metadata.MediaType ||
 		!supportedType ||
-		facts.DurationMS <= 0 || facts.DurationMS > (24*time.Hour).Milliseconds() {
+		facts.DurationMS <= 0 || facts.DurationMS > maxNativeAudio.Milliseconds() {
 		capability := "audio"
 		if metadata.MediaFamily == mediaFamilyVideo {
 			capability = "video sound-track"

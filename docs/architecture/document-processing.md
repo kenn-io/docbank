@@ -236,14 +236,23 @@ for a given content-version and processing-profile pair.
 Workers store attempts, leases, and provider-operation state separately from
 completed builds. A resumable provider can keep polling a recorded operation
 without reopening source bytes. If a submission outcome is ambiguous, the
-worker resumes a known operation, such as a saved Docling task. Without one,
+worker resumes a known operation, such as a saved Docling task. Waiting for a
+saved Docling task ends `total_timeout` or 10 minutes, whichever is shorter,
+after Docling accepted the task; an older task is checked once. If the worker
+has no result by then, it releases the job and checks again about every 30
+seconds until Docling finishes, fails, or no longer has the task. A permanent
+error, such as a rejected or missing Docling credential, ends the job, and
+building again does not reopen it. If Docling no longer has
+that task, the worker requests fresh authorization and uploads the file again
+only if it has made fewer than three provider attempts. Without a saved task,
 photo descriptions, PDF text extraction, and conversion-worker jobs run again
 when their claim expires. Docling, Mistral OCR, and scanned-page or image
 reading retry at startup only if the daemon stopped during the call and the
 job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, an operator must act before
 another upload. At startup, the daemon expires
-leftover leases except for audio and video so these checks run at once. A late or stale worker cannot publish
+all leftover leases so these checks run at once. It never queues an audio or
+video job for another upload there. A late or stale worker cannot publish
 over newer authority, and rendition attachment changes publish together with
 lexical serving generation changes.
 
@@ -258,7 +267,15 @@ ambiguous, and so does any failed Reducto parse request, even when its
 connection was refused. Scanned PDF pages are the exception: Docbank retries a
 lost reply or a 503. If such an error ends the job's third or a later attempt,
 the job ends as `failed` with no operator step. Earlier attempts that never
-connected count toward that limit.
+connected count toward that limit. A scan that outlasts its authorization also
+ends as `failed`. A build that a person asks for, unlike a restart or the
+background scan, reopens a failed scanned PDF job with its attempt count cleared.
+
+A scanned page whose reply was filtered, unusable, or cut off on all three tries
+is recorded as a `page_unreadable` omission, and the other pages are kept. The
+job fails only if no scanned page gets a usable reply. Any other error ends the
+attempt. A build that a person asks for replaces a result with such an omission
+with a new build, whose execution identity names the one it rereads.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 

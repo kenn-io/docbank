@@ -14,6 +14,7 @@ export interface ArchiveEntry {
   directory: boolean;
   encrypted: boolean;
   modified: string;
+  modified_is_local?: boolean;
   path: string;
   size: number;
   unsupported: boolean;
@@ -525,6 +526,7 @@ export interface AuthorizedUploadMetadata {
   media_family: string;
   media_type: string;
   provider_metadata_checksum: string;
+  rereads?: string;
   sha256: string;
 }
 
@@ -7367,6 +7369,7 @@ export interface PhotoFaceDecisionResult {
 }
 
 export interface PhotoFacePerson {
+  created_at?: string;
   display_name: string;
   person_id: string;
   state: string;
@@ -7377,6 +7380,8 @@ export interface PhotoFacePage {
   readonly $schema?: string;
   /** @maxItems 1000 */
   assertions: PhotoPersonAssertion[];
+  /** @maxItems 1000 */
+  earlier_people?: PhotoFacePerson[];
   /** @maxItems 1000 */
   faces: PhotoFace[];
   /** @maxItems 1000 */
@@ -15054,6 +15059,30 @@ return sessionJSON<MailboxArchive>(getRegisterMailboxArchiveUrl(),
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
     body: JSON.stringify(mailboxArchiveInput)
+  }
+);}
+
+
+
+export const getListUnfinishedMailboxContainersUrl = () => {
+
+
+
+
+  return `/api/v1/mailbox/containers`
+}
+
+/**
+ * @summary List owned uploads that can still be finished
+ */
+export const listUnfinishedMailboxContainers = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer[]> => {
+
+  return sessionJSON<MailboxContainer[]>(getListUnfinishedMailboxContainersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
   }
 );}
 

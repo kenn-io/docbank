@@ -80,11 +80,11 @@ func buildPackageImportFixture(t *testing.T, openCatalog openPackageImportCatalo
 	if withPages {
 		pages = 2
 	}
-	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nativeName, nativeContent, families...)
+	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nativeName, nativeContent, nil, families...)
 }
 
 func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog, count int, acceptPartial bool, firstPages int, indexText bool,
-	nativeName string, nativeContent []byte, families ...loadfile.Family) *packageImportTestEnv {
+	nativeName string, nativeContent []byte, configure func([]loadfile.Record, *loadfile.Mapping), families ...loadfile.Family) *packageImportTestEnv {
 	t.Helper()
 	ctx := t.Context()
 	catalog, blobs := packageImportStorage(t, openCatalog)
@@ -173,6 +173,9 @@ func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog,
 	profileSHA := packageImportTestHash(profileJSON)
 	mapping := loadfile.Mapping{Contract: loadfile.MappingContractV1, Columns: []loadfile.MappingColumn{},
 		DefaultCustodian: "Doe, Jane"}
+	if configure != nil {
+		configure(records, &mapping)
+	}
 	mappingJSON, err := canonical.Marshal(mapping)
 	require.NoError(t, err)
 	mappingSHA := packageImportTestHash(mappingJSON)
@@ -964,7 +967,7 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) { //nolint:paral
 
 func TestPackageImportPagesAcrossGroups(t *testing.T) {
 	t.Parallel()
-	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, "", nil)
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, "", nil, nil)
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(t.Context())

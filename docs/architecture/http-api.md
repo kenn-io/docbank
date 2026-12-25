@@ -74,6 +74,7 @@ authenticated vault principal, never from a supplied owner field.
 
 | Route | Contract |
 | --- | --- |
+| `GET /containers` | List unfinished uploads that haven't expired, newest first, with their saved chunks. |
 | `POST /containers` | Declare stable `id`, `sha256`, `size`, and `format` (`mbox` or `zip`). JSON is limited to 1 MiB. |
 | `PUT /containers/{id}/chunks/{index}` | Stream one ordered 64 MiB chunk (short final chunk allowed), declaring `X-Docbank-Blob-Hash` and `X-Docbank-Blob-Size`. The response repeats the verified identity. |
 | `GET /containers/{id}` · `POST /containers/{id}/seal` · `DELETE /containers/{id}` | Inspect, verify the complete source and seal it, or abort an incomplete upload. Sealed sources cannot be aborted. |
@@ -1158,8 +1159,8 @@ authenticated API clients and browser sessions can call this endpoint, though
 browser requests must use POST without query parameters.
 
 The compiler preserves expression scope and separate structured filters.
-Missing references, including negative tag and collection operands, fail with
-`422 invalid_query`, and expression errors include a `position` object with
+Missing references, including excluded paths, tags, and collections, return
+`422 unknown_query_reference`. Expression errors include a `position` object with
 half-open UTF-8 byte `offset` and `end`. Backend failures stay server errors.
 
 Document date terms report their own errors. A malformed date or a date range
@@ -1594,7 +1595,7 @@ group must reference it and match the planned paths and sizes. The selection
 shares one ingest run. An optional `source_id` UUID in the plan is kept
 separately from the connection's plan ID and appears in browser provenance
 paths; omitting it creates a new source, and browser source IDs preserve
-provenance and grouping. The `GET /api/v1/photos/browser-imports` route returns an `import` summary by optional `source_id`, or the newest recorded browser import. The vault records no completion marker, so a finished import may also be offered. Recovery keeps a checkpoint's source ID. Without a checkpoint, it reuses the sole earlier import with at least one selected file at the same relative path and hash, provided no selected path has different recorded bytes; no match or multiple matches starts a fresh import. Recovery requests every file's hash and marks a group present only when every member matches the chosen import's exact path and bytes. For a checkpointed import, a selected path with different recorded bytes returns `photo_import_changed`. Recovery keeps paths under its chosen source and ignores folder-continuation records, so renamed or previously continued folders can be uploaded again; new selections retain their usual continuation behavior.
+provenance and grouping. The `GET /api/v1/photos/browser-imports` route returns an `import` summary. With a `source_id`, it returns that import whether or not it finished. Without one, it returns the newest recorded browser import only if it can confirm that import's unfinished mark exists, and otherwise omits `import`. The daemon marks an import run unfinished before saving its first group and clears that run's mark once every planned group is added, skipped, or ambiguous; a failed group leaves it unfinished. A recovery plan that finds every selected group already present starts no run and clears no mark, so the route may still return that import. If the daemon can't write the mark, it logs a warning and the import continues, but the route without a `source_id` won't return that import if it's interrupted. Finishing after a reconnect clears only the new run's mark. If a recovery without a checkpoint selects only some of the original files and its run finishes, the route stops returning the import, because the vault doesn't record which files were left out. If the remaining photos were already in the vault from an earlier import, the new run may record nothing, so the route may still return the finished import from its first run. The mark survives daemon restarts, but backups leave it out. After a restore, or for an import interrupted before upgrading to a release with these marks, only a browser that still has its checkpoint can offer the import. Recovery keeps a checkpoint's source ID. Without a checkpoint, it reuses the sole earlier import with at least one selected file at the same relative path and hash, provided no selected path has different recorded bytes; no match or multiple matches starts a fresh import. Recovery requests every file's hash and marks a group present only when every member matches the chosen import's exact path and bytes. For a checkpointed import, a selected path with different recorded bytes returns `photo_import_changed`. Recovery keeps paths under its chosen source and ignores folder-continuation records, so renamed or previously continued folders can be uploaded again; new selections retain their usual continuation behavior.
 
 Before uploading, the browser saves the source ID, destination, picker kind,
 and a versioned SHA-256 digest over the sorted complete manifest of paths,
@@ -2011,7 +2012,12 @@ person IDs and include saved `depicted` links with action `assert` as well as
 suppressed links still referenced by a face; check `action` before treating a
 person as depicted. Each assertion includes its ID, canonical `person_id`,
 version, revision, and recording time. Whole-photo marks appear in `assertions`
-even when there are no face boxes. MCP `get_photo_faces` returns canonical
+even when there are no face boxes. `earlier_people`, omitted when empty, lists
+up to 1,000 non-retired people marked on another version of any image or RAW
+file in the photo, including a paired file's current version, with no later depicted decision on that file or on the
+requested version. Each carries `created_at`, which tells apart people who
+share a name. A superseded version returns none. They are not depicted on the requested version
+until you mark them. MCP `get_photo_faces` returns canonical
 `people` only for its current face/assertion page and recalculates them when
 the response byte limit trims that page.
 
@@ -2113,10 +2119,13 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/assets/{asset_id}` and
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
-and the asset ETag. The default display order is RAW, image, then video; the
-vault `image` preference puts image before RAW, and an asset override wins over
-both. A sidecar must point to a same-asset RAW or image member and is never
-displayable.
+and the asset ETag. The default display order is RAW, image, then video. The
+vault `image` preference puts image before RAW. If Docbank can't
+preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
+TIFF, the asset displays its first previewable RAW or image in the same order,
+when it has one. That fallback skips trashed members while the asset has a live
+RAW or image. An asset override wins over all of these. A sidecar must point
+to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,
 display, and settings mutations require `If-Match`. The store verifies the
@@ -2603,8 +2612,11 @@ the requested bytes, a window's cost grows in proportion to its offset.
 `GET /versions/{version_id}/zip-entries` returns `items`, `total`, `limit`
 (default 100, maximum 1000), and `offset` (default 0) in directory order.
 Each item has a sanitized `path`, uncompressed `size` in bytes, `modified` date,
-and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags. Use the
-returned path exactly. Docbank normalizes separators and traversal segments,
+and `directory`, `encrypted`, `unsupported`, and `ambiguous` flags.
+When `modified_is_local` is `true`, `modified` is the time as written in the
+ZIP, with no time zone. Its trailing `Z` isn't a real zone, so show the clock
+value without converting it: `09:00:00Z` means 09:00. The field is omitted
+otherwise. Use the returned path exactly. Docbank normalizes separators and traversal segments,
 escapes invalid UTF-8 bytes and percent signs, and replaces controls and
 bidirectional formatting characters.
 Paths that become identical are ambiguous across the entire archive.
@@ -3419,7 +3431,8 @@ include a `position` span:
 | `photo_snapshot_export_unsupported` | 422 | a Photos snapshot cannot use the generic export API because it would omit related RAW and sidecar files; export it from Photos |
 | `photo_node_not_eligible` | 422 | the selected node is not a live eligible file |
 | `photo_node_owned` | 409 | the selected node already belongs to another photo asset |
-| `invalid_query` | 422 | invalid or unsupported expression, missing reference, or query compilation bound exceeded |
+| `invalid_query` | 422 | invalid or unsupported expression, or query compilation bound exceeded |
+| `unknown_query_reference` | 422 | an expression or filter refers to a missing item |
 | `invalid_cursor` | 400 | malformed, tampered, wrong-direction, or otherwise invalid snapshot cursor |
 | `snapshot_gone` | 410 | snapshot is missing, expired, revoked, owned by another session, or lost with its daemon |
 | `snapshot_member_hash` | 400 | `store.ErrSnapshotMemberHash`: supplied member hash doesn't match the snapshot |

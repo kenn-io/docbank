@@ -39,6 +39,51 @@ reachable permanently, so garbage collection cannot remove that content.
     creating a new top-level folder. To keep changing another existing folder,
     enable audit for it too, which protects it permanently.
 
+!!! warning "Photos can no longer take new pictures"
+    After you enable the first scope, Photos can't take new pictures anywhere in
+    the vault, including inside audited folders, and this cannot be undone.
+    `docbank photos import` and **Add photos** fail for every destination. You
+    can still add a picture to an audited folder with `docbank document add`,
+    but it never appears in Photos.
+
+!!! warning "Other actions that stop working everywhere"
+    After you enable the first scope, these actions fail anywhere in the vault,
+    including inside audited folders, and this cannot be undone:
+
+    - **Documents:** set replacement links or effective dates, empty trash with
+      `trash empty --run`, or prune versions with `versions prune --run`.
+    - **Bates numbering:** create a numbering namespace, reserve numbers and the
+      collection snapshot they apply to, or produce numbered PDFs, including
+      from a redaction review.
+    - **Packages and collections:** import a package, assign or resolve a
+      package's custodians, add a label during an import, or change a
+      collection's label.
+    - **Recordings and media:** add a recording with `docbank media submit`,
+      retry its processing, import a transcript, caption, or media file for it,
+      declare or revoke where it was used, or grant or revoke permission to
+      download one.
+    - **Albums:** create, rename, star, duplicate, or delete an album, choose
+      its cover, or add and remove photos.
+    - **Hidden photos:** hide or unhide a photo, or set, change, or remove the
+      Hidden passcode. Photos that are already hidden stay hidden, and your
+      current passcode still opens **Hidden**. If you forget the passcode, you
+      can't reset it or open **Hidden** again.
+    - **People:** create, rename, merge, split, or retire a person, draw, name,
+      or remove a face, or mark a person in a photo. Automatic face detection and
+      face suggestions also stop.
+    - **Photo files:** add an existing file to Photos, exclude a photo or add an
+      excluded one back, choose which of its files to show, change whether the
+      vault shows RAW or image files first, attach or detach a file, or create
+      writable copies.
+    - **Saved searches:** save, change, or delete a search, including a Smart
+      set, or freeze a Smart set's results. Existing ones still open in the web
+      app, but API and agent requests to run or export them fail.
+
+    You can still browse albums and people. Inside audited folders, you can
+    still tag, rate, flag, label, caption, and rotate photos, pick frames from a
+    burst, and move photos to trash. Finish any work listed above before you
+    enable audit.
+
 For the evidence format, see
 [Audited history](../architecture/audited-history.md). For verification limits,
 see [Integrity and trust](../architecture/integrity.md).
@@ -284,6 +329,9 @@ a stale rename or deletion cannot overwrite a newer assignment set.
 
 Scopes cannot overlap or nest, and there is no command to disable a scope or
 erase its protected history. Documents outside every scope can't be added,
-changed, moved or removed. The vault-wide execution restrictions on
+changed, moved or removed. Photos can't take new pictures anywhere in the
+vault, and Bates numbering, package imports, recordings, albums, hidden photos,
+people, saved searches, and the other actions listed near the top of this page
+stop working, including inside a scope. The vault-wide execution restrictions on
 `trash empty` and `versions prune` apply once audit records exist, including
 outside a selected scope.

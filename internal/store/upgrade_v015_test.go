@@ -45,6 +45,12 @@ var schemaNightlyV51SQL string
 //go:embed testdata/schema-v0.22.0.sql
 var schemaV0220SQL string
 
+//go:embed testdata/schema-nightly-v53.sql
+var schemaNightlyV53SQL string
+
+//go:embed testdata/schema-nightly-v54.sql
+var schemaNightlyV54SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -55,6 +61,8 @@ var releasedSchemaFixtures = map[int]string{
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
 	52: schemaV0220SQL,
+	53: schemaNightlyV53SQL,
+	54: schemaNightlyV54SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -1099,5 +1107,30 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 	} {
 		_, err := db.ExecContext(t.Context(), statement.query, statement.args...)
 		require.NoError(t, err)
+	}
+}
+
+func TestUpgradePhotoPreviewDisplay(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0220SQL, 52)
+			raw := createReleasedFixtureFile(t, legacy, "capture.CR3", fakeHash("a1"), 4, "image/x-canon-cr3")
+			jpeg := createReleasedFixtureFile(t, legacy, "capture.jpg", fakeHash("b2"), 4, "image/jpeg")
+			seedReleasedPhotoAsset(t, db, jpeg.ID)
+			rawID := uuid.New().String()
+			_, err := db.ExecContext(ctx, `INSERT INTO photo_files(file_id,asset_id,node_id,role,created_at) SELECT ?,asset_id,?,'raw',? FROM photo_files WHERE node_id=?`, rawID, raw.ID, raw.CreatedAt, jpeg.ID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=?`, rawID)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			s, err := Open(ctx, path, driver.driver)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := mustAssetOf(t, s, raw.ID)
+			require.Equal(t, jpeg.ID, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
+		})
 	}
 }

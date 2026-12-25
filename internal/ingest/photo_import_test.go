@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -57,6 +60,41 @@ func TestBrowserPhotoResumeKeepsOriginal(t *testing.T) {
 	assert.NotEqual(t, first.Asset.Files[0].NodeID, changed.Nodes[0].ID)
 }
 
+func TestBrowserPhotoSplitAmbiguity(t *testing.T) {
+	t.Parallel()
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	destination, err := ing.Store.PrepareIngestDirectory(ctx, "/photos")
+	require.NoError(t, err)
+	run, err := ing.Store.BeginIngest(ctx, "photo-import", "synthetic split selection")
+	require.NoError(t, err)
+	names := []string{"a.ARW", "a.CR2", "a.DNG", "a.JPG", "a.NEF"}
+	const march, june, november = "2023-03-02T10:00:00Z", "2023-06-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	var result store.PhotoImportResult
+	require.NoError(t, ing.Blobs.WithMutation(ctx, func() error {
+		commit := PhotoGroupCommit{Run: run, Destination: &destination,
+			CaptureTimes: []string{march, november, march, june, november}}
+		var prepared []*PreparedUpload
+		for _, name := range names {
+			digest := sha256.Sum256([]byte(name))
+			upload, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, store.ClassifyPhotoSource(name).MediaType,
+				strings.NewReader(name), hex.EncodeToString(digest[:]), int64(len(name)))
+			if err != nil {
+				return err
+			}
+			prepared = append(prepared, upload)
+			commit.Paths = append(commit.Paths, "browser:synthetic/"+name)
+			commit.Mtimes = append(commit.Mtimes, "")
+		}
+		result, err = ing.CommitPhotoGroup(ctx, commit, prepared)
+		return err
+	}))
+	assert.True(t, result.Added)
+	assert.Empty(t, result.Asset.ID)
+	require.NotNil(t, result.Ambiguity)
+	assert.Len(t, result.Ambiguity.Files, 4)
+}
+
 func TestPhotoImportGrouping(t *testing.T) {
 	t.Parallel()
 	t.Run("a basename groups its RAW, JPEG, sidecar, and video", func(t *testing.T) {
@@ -80,6 +118,74 @@ func TestPhotoImportGrouping(t *testing.T) {
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 2)
 	})
+	const march, november = "2023-03-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string // name to Takeout date
+		want  [][]string
+	}{
+		{"one date or none stays together",
+			map[string]string{"a.ARW": march, "a.JPG": march, "a.PNG": ""},
+			[][]string{{"a.ARW", "a.JPG", "a.PNG"}}},
+		{"an unqualified XMP stays with the RAW",
+			map[string]string{"a.GIF": march, "a.JPG": november, "a.NEF": november, "a.xmp": ""},
+			[][]string{{"a.GIF"}, {"a.JPG", "a.NEF", "a.xmp"}}},
+		{"a qualified XMP goes with its picture",
+			map[string]string{"a.JPG": march, "a.PNG": november, "a.PNG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.PNG", "a.PNG.xmp"}}},
+		{"a qualified XMP prefers the exact case of its picture",
+			map[string]string{"a.JPG": march, "a.jpg": november, "a.JPG.xmp": ""},
+			[][]string{{"a.JPG", "a.JPG.xmp"}, {"a.jpg"}}},
+		{"an XMP naming two dates by case stays by itself",
+			map[string]string{"a.JPG": march, "a.jpg": november, "a.JpG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.jpg"}, {"a.JpG.xmp"}}},
+		{"an XMP naming two dates by Unicode form stays by itself",
+			map[string]string{"\u00e9.JPG": march, "e\u0301.JPG": november, "\u00e9.JPG.xmp": ""},
+			[][]string{{"e\u0301.JPG"}, {"\u00e9.JPG"}, {"\u00e9.JPG.xmp"}}},
+		{"RAWs with different dates split",
+			map[string]string{"a.ARW": march, "a.DNG": november},
+			[][]string{{"a.ARW"}, {"a.DNG"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var candidates []PhotoImportCandidate
+			for name, date := range tc.files {
+				candidates = append(candidates, PhotoImportCandidate{
+					Path: name, Kind: store.ClassifyPhotoSource(name).Kind, CaptureTime: date,
+				})
+			}
+			var got [][]string
+			for _, group := range GroupPhotoCandidates(candidates) {
+				var names []string
+				for _, member := range group.Members {
+					names = append(names, member.Path)
+				}
+				got = append(got, names)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPhotoImportTakeoutDatesSplitSameName(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"IMG_1234.JPG": "march", "IMG_1234.PNG": "november",
+		"IMG_1234.JPG.json": `{"photoTakenTime":{"timestamp":"1677751200"}}`,
+		"IMG_1234.PNG.json": `{"photoTakenTime":{"timestamp":"1700505000"}}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
+	}
+	ing := newTestIngester(t)
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), first.Receipt.Added)
+	assert.Zero(t, first.Receipt.Ambiguous)
+	march, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.JPG").ID)
+	require.NoError(t, err)
+	november, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.PNG").ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, march.ID, november.ID)
 }
 
 func TestPhotoImportAmbiguity(t *testing.T) {
@@ -150,11 +256,138 @@ func checkPhotoImportLateJPEGJoinsEarlierRAW(t *testing.T, open ingesterFixtureF
 	assert.Zero(t, third.Receipt.Added)
 }
 
+func TestPhotoImportTakeoutDate(t *testing.T) {
+	root := t.TempDir()
+	photo := filepath.Join(root, "IMG-20150704-WA0001.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("chat picture without EXIF"), 0o600))
+	unpacked := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(photo, unpacked, unpacked))
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	browse := func() store.PhotoBrowseRow {
+		t.Helper()
+		expression, err := query.Parse([]byte(`{"filters":{}}`))
+		require.NoError(t, err)
+		page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		return page.Items[0]
+	}
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), first.Receipt.Added)
+	require.NotNil(t, browse().FileModifiedTime)
+
+	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
+		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	second, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), second.Receipt.Skipped)
+	assert.Zero(t, second.Receipt.Added)
+	assert.Zero(t, second.Receipt.Unsupported)
+	row := browse()
+	assert.Nil(t, row.FileModifiedTime)
+	require.NotNil(t, row.Fields.CaptureTime)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+}
+
+func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	photo := filepath.Join(root, "a.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
+	require.NoError(t, os.WriteFile(photo+".json", []byte(`{}`), 0o600))
+	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
+		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	pictures := 1
+	// A file its owner can't read needs Unix permissions and a non-root user.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		other := filepath.Join(root, "b.jpg")
+		require.NoError(t, os.WriteFile(other, []byte("other picture"), 0o600))
+		require.NoError(t, os.WriteFile(other+".json", []byte(`{}`), 0o000))
+		pictures = 2
+	}
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+		// The first progress report comes after the scan and before any import.
+		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+			if done == 0 {
+				return os.Remove(photo + ".supplemental-metadata.json")
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(pictures), report.Receipt.Added)
+	// Each picture has one .json file that gives no date.
+	assert.Equal(t, int64(pictures), report.Receipt.Unsupported)
+	assert.Zero(t, report.Receipt.Failed)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Items, pictures)
+	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
+	require.GreaterOrEqual(t, dated, 0)
+	captured := page.Items[dated].Fields.CaptureTime
+	require.NotNil(t, captured)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*captured, day), *captured)
+}
+
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
 	t.Helper()
 	node, err := ing.Store.NodeByPath(t.Context(), path)
 	require.NoError(t, err)
 	return node
+}
+
+func unreadablePhotoDirectory(t *testing.T, root string) string {
+	t.Helper()
+	blocked := filepath.Join(root, "lost+found")
+	require.NoError(t, os.Mkdir(blocked, 0o000))
+	t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o700)) })
+	if _, err := os.ReadDir(blocked); err == nil {
+		t.Skip("can read directories without permission")
+	}
+	return blocked
+}
+
+func TestPhotoImportUnreadableDirectory(t *testing.T) {
+	root := writeTree(t, map[string]string{"DCIM/a.jpg": "first", "other/b.jpg": "second"})
+	blocked := unreadablePhotoDirectory(t, root)
+
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), report.Receipt.Added)
+	assert.Equal(t, int64(1), report.Receipt.Failed)
+	require.Len(t, report.Errors, 1)
+	assert.Equal(t, blocked, report.Errors[0].Path)
+	require.ErrorIs(t, report.Errors[0].Err, os.ErrPermission)
+
+	_, err = ing.ImportPhotoDirectory(t.Context(), blocked, "/photos", PhotoImportOptions{})
+	require.ErrorIs(t, err, os.ErrPermission)
+}
+
+func TestPhotoImportRunnerReportsBothFailures(t *testing.T) {
+	root := t.TempDir()
+	blocked := unreadablePhotoDirectory(t, root)
+	photo := filepath.Join(root, "broken.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("jpeg"), 0o000))
+
+	ing := newTestIngester(t)
+	operation, err := ing.Store.CreateLocalOperation(t.Context(), store.StorageOperationKindPhotoImport,
+		fmt.Sprintf(`{"source_root":%q,"destination":"/photos"}`, root))
+	require.NoError(t, err)
+	runner := PhotoImportRunner{Ingester: ing}
+	require.NoError(t, runner.Run(t.Context(), operation.ID))
+	finished, err := ing.Store.StorageOperation(t.Context(), operation.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.StorageOperationFailed, finished.State)
+	assert.Contains(t, finished.Error, blocked+": ")
+	assert.Equal(t, 1, strings.Count(finished.Error, blocked), finished.Error)
+	assert.Contains(t, finished.Error, photo+": ")
 }
 
 func TestPhotoImportDiscovery(t *testing.T) {
@@ -173,7 +406,8 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(linkTarget, link); err != nil {
 		t.Skipf("symbolic links unavailable: %v", err)
 	}
-	candidates, unsupported, err := discoverPhotoCandidatesChecked(root, t.Context().Err)
+	var report PhotoImportReport
+	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
 	require.Len(t, candidates, 3)
 	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
@@ -183,7 +417,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	if err := os.Symlink(root, rootLink); err != nil {
 		t.Skipf("root symbolic links unavailable: %v", err)
 	}
-	candidates, _, err = discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
+	candidates, _, err = report.discoverPhotoCandidatesChecked(rootLink, t.Context().Err)
 	require.NoError(t, err)
 	assert.NotEmpty(t, candidates)
 }

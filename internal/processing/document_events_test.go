@@ -18,6 +18,7 @@ func TestF10CaptureUsesSourceFieldNotAnInventedKey(t *testing.T) {
 	for _, value := range []struct{ namespace, source string }{
 		{"image.exif", "DateTimeOriginal"},
 		{"media.id3", "TDRC"},
+		{"media.id3", "TYER"},
 		{"media.container", "mvhd.CreationTime"},
 	} {
 		kind, ok := metadataDateKind(document.SourceMetadataFieldV1{

@@ -605,7 +605,7 @@ func TestWatcherRetriesFileThatDisappearsBeforeIngest(t *testing.T) {
 	assert.Equal(t, "document.txt", node.Name)
 }
 
-func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
+func TestWatcherRejectsVaultOverlapAndSkipsDestinationConflicts(t *testing.T) {
 	ing := newTestIngester(t)
 	ctx := t.Context()
 
@@ -635,10 +635,11 @@ func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
 	_, err = ing.Store.PhysicalContent(ctx, hash)
 	require.ErrorIs(t, err, store.ErrPhysicalAuthorityMissing)
 
+	var logs bytes.Buffer
 	watcher, err := NewWatcher(ing, vaultRoot, config.WatchConfig{
 		Name: "conflict", Source: source, Destination: "/inbox",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
-	}, runTestMutation, slog.New(slog.DiscardHandler))
+	}, runTestMutation, slog.New(slog.NewTextHandler(&logs, nil)))
 	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	var queued []string
@@ -648,7 +649,13 @@ func TestWatcherRejectsVaultOverlapAndDestinationConflicts(t *testing.T) {
 	}
 	now := time.Now()
 	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
-	require.ErrorIs(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Second)), store.ErrExists)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Second)))
+	require.Contains(t, logs.String(), "source=conflict.txt")
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(2*time.Second)))
+	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"))
+	require.Equal(t, hash, mustNodeAt(t, ing.Store, "/inbox/conflict.txt").BlobHash)
+	_, err = ing.Store.NodeByPath(ctx, "/inbox/conflict (2).txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, err = ing.Store.PhysicalContent(ctx, hash)
 	require.NoError(t, err)
 	require.Equal(t, []string{"copy.txt"}, queued)
@@ -871,7 +878,7 @@ func checkWatchedSourceChanged(t *testing.T, ing *Ingester, source string, expec
 		source: watchSource{root: openWatcherRoot(t, watcher), ref: "document.txt"},
 		state:  watchFileState{fingerprint: expected},
 	}}
-	require.ErrorIs(t, watcher.flushWatch(t.Context(), batch, make(map[string]struct{})), ErrSourceChanged)
+	require.ErrorIs(t, watcher.flushWatch(t.Context(), batch, make(map[string]struct{}), nil), ErrSourceChanged)
 	_, err = ing.Store.NodeByPath(t.Context(), "/inbox/document.txt")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
@@ -1625,15 +1632,84 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	require.Zero(t, total)
 }
 
-func TestOnlyUnavailableTagsKeepsJoinedFailures(t *testing.T) {
-	missing := &store.TagResolutionError{Name: "receipts", Err: store.ErrNotFound}
-	cleanup := errors.New("cleaning loose blob abc: permission denied")
-	assert.True(t, onlyUnavailableTags(fmt.Errorf("importing a.txt: %w", errors.Join(missing))))
-	assert.False(t, onlyUnavailableTags(fmt.Errorf("importing a.txt: %w", errors.Join(missing, cleanup))))
-	assert.False(t, onlyUnavailableTags(cleanup))
+func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts", "tax"},
+			SettleTime: config.Duration(1500 * time.Millisecond),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		next, logs := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		require.Empty(t, next().Error)
+		require.Empty(t, next().Error)
+		const unavailable = `tag "receipts" is unavailable`
+		const summary = `New files are held: tag "receipts" is unavailable.`
+		held := next()
+		require.Equal(t, unavailable, held.Error)
+		require.Equal(t, summary, held.ErrorSummary)
+		// Renaming the held file restarts its settling, not the hold.
+		renamed := filepath.Join(source, "renamed.txt")
+		require.NoError(t, os.Rename(filepath.Join(source, "scan.txt"), renamed))
+		require.Equal(t, unavailable, next().Error)
+		// Windows and root ignore the mode, so the file stays readable there.
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			require.NoError(t, os.Chmod(renamed, 0))
+			t.Cleanup(func() { _ = os.Chmod(renamed, 0o600) })
+			// The unreadable file's summary doesn't hide the tag.
+			unreadable := next()
+			require.Contains(t, unreadable.Error, unavailable)
+			require.Equal(t, summary+" "+watchBlockedFilesSummary, unreadable.ErrorSummary)
+			require.NoError(t, os.Chmod(renamed, 0o600))
+		}
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err := ing.Store.CreateTag(t.Context(), "receipts")
+		require.NoError(t, err)
+		// A file that is settling again isn't retried, yet the error moves on
+		// to the tag that is still missing.
+		require.NoError(t, os.Rename(renamed, filepath.Join(source, "settling.txt")))
+		stillHeld := next()
+		require.Equal(t, `tag "tax" is unavailable`, stillHeld.Error)
+		require.Equal(t, `New files are held: tag "tax" is unavailable.`, stillHeld.ErrorSummary)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err = ing.Store.CreateTag(t.Context(), "tax")
+		require.NoError(t, err)
+		require.Empty(t, next().Error)
+		next()
+		mustNodeAt(t, ing.Store, "/archive/settling.txt")
+	})
 }
 
-func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
+func TestWatcherTagHoldKeepsOtherFailuresInSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			CaptureOnChange: true,
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		step, _ := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		const held = `New files are held: tag "receipts" is unavailable.`
+		require.Equal(t, held, step().ErrorSummary)
+		watcher.notificationErr = errors.New("synthetic notification failure")
+		require.Equal(t, held+" Another watch error occurred; inspect with the Docbank CLI for details.",
+			step().ErrorSummary)
+	})
+}
+
+func TestOnlyHeldWatchErrorsKeepsJoinedFailures(t *testing.T) {
+	missing := &store.TagResolutionError{Name: "receipts", Err: store.ErrNotFound}
+	cleanup := errors.New("cleaning loose blob abc: permission denied")
+	assert.True(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing))))
+	assert.False(t, onlyHeldWatchErrors(fmt.Errorf("importing a.txt: %w", errors.Join(missing, cleanup))))
+	assert.False(t, onlyHeldWatchErrors(errors.Join(store.ErrWatchSourceTrashed, cleanup)))
+	assert.False(t, onlyHeldWatchErrors(errors.Join(store.ErrExists, cleanup)))
+	assert.False(t, onlyHeldWatchErrors(cleanup))
+}
+
+func TestWatcherMissingTagAndTrashedTarget(t *testing.T) {
 	watcher, root, ing, source, _ := watcherFinalPair(t)
 	ctx := t.Context()
 	tag, err := ing.Store.CreateTag(ctx, "receipts")
@@ -1648,10 +1724,42 @@ func TestWatcherMissingTagKeepsTrashedTargetFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(source, "a.txt"), []byte("second version"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "new.txt"), []byte("new receipt"), 0o600))
-	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	err = watcher.run(runCtx, root, nil)
-	require.ErrorContains(t, err, "maps to trashed node")
+	require.NoError(t, watcher.scan(ctx, root))
+	_, err = ing.Store.NodeByPath(ctx, "/archive/new.txt")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestWatcherRetriesTrashedTarget(t *testing.T) {
+	watcher, root, ing, source, sibling := watcherFinalPair(t)
+	ctx := t.Context()
+	node := mustNodeAt(t, ing.Store, "/archive/a.md")
+	trashed, _, err := ing.Store.Trash(ctx, node.ID, node.Revision)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "a.md"), []byte("second version"), 0o600))
+	var log bytes.Buffer
+	watcher.logger = slog.New(slog.NewTextHandler(&log, nil))
+	require.NoError(t, watcher.scan(ctx, root))
+	require.Contains(t, log.String(), "level=WARN")
+	require.Contains(t, log.String(), "a.md")
+	require.NoError(t, os.WriteFile(filepath.Join(source, "b.md"), []byte("edited sibling"), 0o600))
+	require.NoError(t, watcher.scan(ctx, root))
+	requireSiblingVersions(t, ing, sibling, 2)
+
+	watcher = mustWatcher(t, ing, t.TempDir(), watcher.config, runTestMutation, watcher.logger)
+	root = openWatcherRoot(t, watcher)
+	require.NoError(t, os.WriteFile(filepath.Join(source, "new.md"), []byte("new"), 0o600))
+	now := time.Now()
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now))
+	mustNodeAt(t, ing.Store, "/archive/new.md")
+	_, err = ing.Store.NodeByPath(ctx, "/archive/a.md")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	restored, _, err := ing.Store.Restore(ctx, node.ID, trashed.Revision)
+	require.NoError(t, err)
+	require.Equal(t, node.CurrentVersionID, restored.CurrentVersionID)
+	require.NoError(t, scanWatcherAt(ctx, watcher, root, now.Add(time.Minute)))
+	updated := mustNodeAt(t, ing.Store, "/archive/a.md")
+	require.Equal(t, node.ID, updated.ID)
+	require.NotEqual(t, node.CurrentVersionID, updated.CurrentVersionID)
 }
 
 // After a restart, unchanged watched files write no staging copy, and a file

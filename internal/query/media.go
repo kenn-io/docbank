@@ -2,6 +2,7 @@ package query
 
 import (
 	"maps"
+	"mime"
 	"strings"
 
 	"go.kenn.io/docbank/document"
@@ -223,4 +224,26 @@ func lowerASCII(value string) (string, bool) {
 		}
 	}
 	return string(result), true
+}
+
+// VisualPreviewFormat returns the decoder for a source media type, or "" if unsupported.
+func VisualPreviewFormat(mediaType string) string {
+	essence, _, err := mime.ParseMediaType(mediaType)
+	if err != nil {
+		return ""
+	}
+	switch essence {
+	case "image/jpeg":
+		return "jpeg"
+	case "image/png":
+		return "png"
+	case "image/gif":
+		return "gif"
+	case "image/webp":
+		return "webp"
+	case "image/x-sony-arw", "image/x-adobe-dng", "image/x-canon-cr2", "image/x-nikon-nef", "image/x-fuji-raf":
+		return "raw"
+	default:
+		return ""
+	}
 }

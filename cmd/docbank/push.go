@@ -97,6 +97,7 @@ func readPushKey(keyFile string) (string, error) {
 func runPush(cmd *cobra.Command, connection *daemonconn.Connection, opts pushOptions) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	opts.Status = cmd.ErrOrStderr()
 	opts.Progress = func(ref, outcome string) error {
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s %s\n", outcome, strconv.QuoteToASCII(ref)); err != nil {
 			return fmt.Errorf("writing push progress: %w", err)
@@ -112,14 +113,13 @@ func runPush(cmd *cobra.Command, connection *daemonconn.Connection, opts pushOpt
 	report, runErr := executePush(ctx, connection, opts)
 	interrupted := ctx.Err() != nil && cmd.Context().Err() == nil
 	if interrupted && opts.Watch && errors.Is(runErr, context.Canceled) {
-		runErr = nil
-		if report.Failed > 0 {
-			runErr = fmt.Errorf("%w: %d failed", errPushFilesFailed, report.Failed)
-		}
+		runErr = report.failure()
 	}
-	_, outputErr := fmt.Fprintf(cmd.OutOrStdout(),
-		"added %d, updated %d, unchanged %d, failed %d\n",
-		report.Added, report.Updated, report.Skipped, report.Failed)
+	summary := fmt.Sprintf("added %d, updated %d, unchanged %d, failed %d", report.Added, report.Updated, report.Skipped, report.Failed)
+	if opts.Watch {
+		summary += fmt.Sprintf(", waiting %d", report.Waiting)
+	}
+	_, outputErr := fmt.Fprintln(cmd.OutOrStdout(), summary)
 	if outputErr != nil {
 		outputErr = fmt.Errorf("writing push summary: %w", outputErr)
 	}
