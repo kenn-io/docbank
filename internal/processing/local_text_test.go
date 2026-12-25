@@ -1505,8 +1505,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 	transcribing := "pdf"
 	if len(other) != 0 {
 		transcribing = "second"
-		running[transcribing] = twoServerProfiles(t, [2]document.RenditionProvider{other[0], other[0]},
-			[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5001"})[transcribing]
+		running[transcribing] = twoProfiles(t, [2]document.RenditionProvider{other[0], other[0]})[transcribing]
 	}
 	newService := func(profiles map[string]ProfileConfig, live *Service) (*Service, error) {
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
@@ -1559,16 +1558,16 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other .
 	return setup, indexed, transcribeLast
 }
 
-// TwoServerRecordings returns, for two profiles with their own providers and
-// endpoints, a call each that transcribes that profile's own recording.
+// TwoProfileRecordings returns, for two profiles with their own providers, a
+// call each that transcribes that profile's own recording.
 // removeFirst restarts the service without the first profile.
-func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, endpoints [2]string) (
+func TwoProfileRecordings(t *testing.T, providers [2]document.RenditionProvider) (
 	transcribe [2]func(context.Context) error, removeFirst func(),
 ) {
 	t.Helper()
 	fixture := newPublicationFixture(t)
 	names := [2]string{"first", "second"}
-	profiles := twoServerProfiles(t, providers, endpoints)
+	profiles := twoProfiles(t, providers)
 	var service *Service
 	start := func() {
 		var err error
@@ -1600,7 +1599,7 @@ func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, 
 	}
 }
 
-func twoServerProfiles(t *testing.T, providers [2]document.RenditionProvider, endpoints [2]string) map[string]ProfileConfig {
+func twoProfiles(t *testing.T, providers [2]document.RenditionProvider) map[string]ProfileConfig {
 	t.Helper()
 	profiles := make(map[string]ProfileConfig, len(providers))
 	for i, name := range [2]string{"first", "second"} {
@@ -1609,21 +1608,7 @@ func twoServerProfiles(t *testing.T, providers [2]document.RenditionProvider, en
 		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
 		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
 		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
-			RenditionDisclosure: RuntimeDisclosure{Endpoint: endpoints[i]}}
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"}}
 	}
 	return profiles
-}
-
-// SharedProviderService starts a service whose two profiles use one provider
-// and disclose it at endpoints.
-func SharedProviderService(t *testing.T, provider document.RenditionProvider, endpoints [2]string) error {
-	t.Helper()
-	fixture := newPublicationFixture(t)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
-		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
-		Profiles: twoServerProfiles(t, [2]document.RenditionProvider{provider, provider}, endpoints)})
-	if err == nil {
-		service.Stop()
-	}
-	return err
 }

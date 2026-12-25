@@ -2,7 +2,6 @@ package processing
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -15,13 +14,11 @@ import (
 	"maps"
 	"math"
 	"mime"
-	"net"
 	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,7 +109,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits and Docling servers with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling turns with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -538,7 +535,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	if service.mediaMaxBytes < 1 || service.mediaMaxBytes > media.MaxMediaSourceBytes {
 		return nil, fmt.Errorf("processing service media byte limit must be between 1 and %d", media.MaxMediaSourceBytes)
 	}
-	registeredRenditions := make(map[string]*providerRenditionRuntime)
+	registeredRenditions := make(map[string]document.RenditionProvider)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
 	for name, supplied := range config.Profiles {
@@ -600,16 +597,15 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			runtime := &providerRenditionRuntime{provider: supplied.RenditionProvider,
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
-				visionProviderFailed: service.invalidateVisionReadiness, service: service,
-				server: serverIdentity(configured.renderDisclosure.Endpoint)}
+				visionProviderFailed: service.invalidateVisionReadiness, service: service}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
 				}
-				registeredRenditions[descriptor.Fingerprint] = runtime
-			} else if !sameProvider(existing.provider, supplied.RenditionProvider) || existing.server != runtime.server {
+				registeredRenditions[descriptor.Fingerprint] = supplied.RenditionProvider
+			} else if !sameProvider(existing, supplied.RenditionProvider) {
 				return nil, fmt.Errorf("processing profile %q rendition provider %q conflicts with "+
-					"another profile's provider or endpoint for the same descriptor", name, descriptor.ID)
+					"another profile's provider for the same descriptor", name, descriptor.ID)
 			}
 		}
 		for _, binding := range profile.Embeddings {
@@ -727,8 +723,8 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		}
 	}
 	descriptors := make([]document.RenditionDescriptor, 0, len(registeredRenditions))
-	for _, registered := range registeredRenditions {
-		descriptors = append(descriptors, registered.provider.Descriptor())
+	for _, provider := range registeredRenditions {
+		descriptors = append(descriptors, provider.Descriptor())
 	}
 	slices.SortFunc(descriptors, func(left, right document.RenditionDescriptor) int {
 		return strings.Compare(left.Fingerprint, right.Fingerprint)
@@ -1501,21 +1497,13 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		}
 		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
 			current.FailureCode == store.RenditionFailureAmbiguous) {
-			return renditionRun{}, runtimeUnavailable(stillConverting(overdue))
+			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
 			return renditionRun{}, err
 		}
 	}
-}
-
-// stillConverting says whether another recording is what setup waits for.
-func stillConverting(another bool) error {
-	if another {
-		return errors.New("another recording is still converting on that Docling server; run setup again later")
-	}
-	return errors.New("a file is still converting; run setup again later")
 }
 
 func (service *Service) renditionResult(ctx context.Context, waiterID string) (renditionRun, error) {
@@ -2776,7 +2764,6 @@ type providerRenditionRuntime struct {
 	catalog              *store.Store
 	mediaMaxBytes        int64
 	provider             document.RenditionProvider
-	server               string // where provider sends files
 	blobs                *blob.Store
 	spoolDirectory       string
 	clock                func() time.Time
@@ -3364,27 +3351,6 @@ func canonicalDisclosureEndpoint(raw, trustBoundary string) (string, error) {
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
 	parsed.Host = strings.ToLower(parsed.Host)
 	return strings.TrimSuffix(parsed.String(), "/"), nil
-}
-
-// Asking the system for these can crash a service started in a test clock.
-var defaultPorts = map[string]string{"http": "80", "https": "443"}
-
-// serverIdentity spells canonical disclosure endpoints that reach one server
-// the same way.
-func serverIdentity(endpoint string) string {
-	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Host == "" {
-		return endpoint
-	}
-	host := strings.TrimSuffix(parsed.Hostname(), ".")
-	if address := net.ParseIP(host); address != nil {
-		host = address.String()
-	}
-	port, err := strconv.ParseUint(cmp.Or(parsed.Port(), defaultPorts[parsed.Scheme]), 10, 16)
-	if err != nil {
-		return endpoint
-	}
-	return parsed.Scheme + "://" + net.JoinHostPort(host, strconv.FormatUint(port, 10)) + parsed.EscapedPath()
 }
 
 func canonicalDisclosureClasses(values []string) ([]string, error) {

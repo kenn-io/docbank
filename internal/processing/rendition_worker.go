@@ -62,7 +62,7 @@ type RenditionRuntimeRegistry struct {
 	runtimes map[string]RenditionRuntime
 	ready    chan struct{}
 	sealed   bool
-	others   store.RenditionServers // servers known only to the service this one runs beside
+	others   store.RenditionServers // descriptors of the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
@@ -148,7 +148,7 @@ func (registry *RenditionRuntimeRegistry) lookup(fingerprint string) (RenditionR
 }
 
 // renditionRegistryBeside returns an empty registry that also knows live's
-// servers, so a service with its own profiles waits for live's recordings.
+// descriptors, so a service with its own profiles waits for live's recordings.
 func renditionRegistryBeside(live *Service) *RenditionRuntimeRegistry {
 	registry := NewRenditionRuntimeRegistry()
 	if live != nil {
@@ -157,15 +157,13 @@ func renditionRegistryBeside(live *Service) *RenditionRuntimeRegistry {
 	return registry
 }
 
-// servers names the server each known provider sends files to.
+// servers lists the descriptors configured profiles use.
 func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
 	servers := maps.Clone(registry.others)
-	for fingerprint, runtime := range registry.runtimes {
-		if bound, ok := runtime.(*providerRenditionRuntime); ok {
-			servers[fingerprint] = bound.server
-		}
+	for fingerprint := range registry.runtimes {
+		servers[fingerprint] = true
 	}
 	return servers
 }
@@ -456,8 +454,8 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 	return processed, err
 }
 
-// servers is empty for a runtime that doesn't say where it sends files, and
-// then no recording waits for another.
+// servers is empty for a runtime other than the registry, and then no
+// recording waits for another.
 func (worker *RenditionWorker) servers() store.RenditionServers {
 	if registry, ok := worker.runtime.(*RenditionRuntimeRegistry); ok {
 		return registry.servers()

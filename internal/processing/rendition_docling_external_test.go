@@ -246,7 +246,7 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 	for name, test := range map[string]struct{ overdue, otherProfile bool }{
 		"waits for a short one":       {},
 		"waits for another profile's": {otherProfile: true},
-		"names an overdue one":        {overdue: true},
+		"stops at an overdue one":     {overdue: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -276,7 +276,7 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 				if test.overdue {
 					time.Sleep(15 * time.Minute)
 					apply()
-					require.ErrorContains(t, <-applied, "another recording is still converting")
+					require.ErrorContains(t, <-applied, "a file is still converting")
 					cancel()
 					require.ErrorIs(t, <-transcribed, context.Canceled)
 					return
@@ -296,88 +296,15 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 	}
 }
 
-func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
-	t.Parallel()
-	for name, test := range map[string]struct {
-		endpoints [2]string
-		shared    bool
-	}{
-		"default port":     {[2]string{"http://docling.test", "http://docling.test:80"}, true},
-		"root DNS dot":     {[2]string{"http://docling.test:5001", "http://DOCLING.test.:5001"}, true},
-		"zero-padded port": {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:05001"}, true},
-		"IPv6 spelling":    {[2]string{"http://[::1]:5001", "http://[0:0:0:0:0:0:0:1]:5001"}, true},
-		"separate servers": {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"}, false},
-	} {
-		shared, endpoints := test.shared, test.endpoints
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			synctest.Test(t, func(t *testing.T) {
-				// The first server never finishes its first task.
-				stalled, other := &doclingServer{}, &doclingServer{finished: true}
-				transcribe, _ := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
-					doclingASRClientAt(t, stalled, 100_000),
-					doclingASRClientAt(t, other, 50_000),
-				}, endpoints)
-				ctx, cancel := context.WithCancel(t.Context())
-				first, second := make(chan error, 1), make(chan error, 1)
-				go func() { first <- transcribe[0](ctx) }()
-				synctest.Wait()
-				go func() { second <- transcribe[1](ctx) }()
-
-				time.Sleep(time.Minute)
-				synctest.Wait()
-				require.Equal(t, 1, stalled.uploads)
-				if shared {
-					require.Zero(t, other.uploads)
-					require.Empty(t, second)
-				} else {
-					require.Equal(t, 1, other.uploads)
-					require.NoError(t, <-second)
-				}
-
-				cancel()
-				require.ErrorIs(t, <-first, context.Canceled)
-				if shared {
-					require.ErrorIs(t, <-second, context.Canceled)
-				}
-			})
-		})
-	}
-}
-
-func TestSharedDoclingProviderNamesOneServer(t *testing.T) {
-	t.Parallel()
-	client := doclingASRClient(t, &doclingServer{})
-	err := processing.SharedProviderService(t, client, [2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"})
-	require.ErrorContains(t, err, "another profile")
-	require.NoError(t, processing.SharedProviderService(t, client,
-		[2]string{"http://docling.test", "http://docling.test:80"}))
-}
-
-// Asking the system for a scheme's port crashes a service started outside the
-// test clock that asked first.
-//
-//nolint:paralleltest // runs before the parallel tests, so it can be the first to ask
-func TestServiceStartsInsideAndOutsideATestClock(t *testing.T) {
-	start := func(t *testing.T) {
-		t.Helper()
-		require.NoError(t, processing.SharedProviderService(t, doclingASRClient(t, &doclingServer{}),
-			[2]string{"https://docling.test", "https://docling.test:0443"}))
-	}
-	synctest.Test(t, start)
-	start(t)
-}
-
 // A task saved by a profile that's gone is never collected, so it holds nothing.
 func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		removed, kept := &doclingServer{}, &doclingServer{finished: true}
-		const endpoint = "http://127.0.0.1:5001"
-		transcribe, removeFirst := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
+		transcribe, removeFirst := processing.TwoProfileRecordings(t, [2]document.RenditionProvider{
 			doclingASRClientAt(t, removed, 100_000),
 			doclingASRClientAt(t, kept, 50_000),
-		}, [2]string{endpoint, endpoint})
+		})
 		ctx, cancel := context.WithCancel(t.Context())
 		first, second := make(chan error, 1), make(chan error, 1)
 		go func() { first <- transcribe[0](ctx) }()

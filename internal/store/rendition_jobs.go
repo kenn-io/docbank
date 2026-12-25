@@ -82,17 +82,10 @@ func (s *Store) doclingRecordingSQL() string {
 		d.text("execution_identity_json", "authorization.media_family") + ` IN ('audio','video')`
 }
 
-// RenditionServers names the server each rendition descriptor sends files to.
-type RenditionServers map[string]string
-
-// separate reports that a recording for first needn't wait for one that second
-// sent: they use different servers, or second is no longer configured and its
-// task may never be collected.
-func (servers RenditionServers) separate(first, second string) bool {
-	a, knownA := servers[first]
-	b, knownB := servers[second]
-	return !knownB || knownA && a != b
-}
+// RenditionServers holds the rendition descriptors configured profiles use.
+// Their recordings take turns at Docling. A task saved under any other
+// descriptor may never be collected, so it holds nothing.
+type RenditionServers map[string]bool
 
 func (s *Store) descriptorFingerprintSQL() string {
 	return metadataJSONDialect{s.postgresSchema != ""}.text("execution_identity_json", "authorization.descriptor_fingerprint")
@@ -123,12 +116,12 @@ func (s *Store) doclingBusy(ctx context.Context, q metadataQuerier, now string) 
 	return busy, rows.Err()
 }
 
-// requireDoclingFreeTx refuses to upload a recording while its Docling server
-// still has another.
+// requireDoclingFreeTx refuses to upload a recording while Docling still has
+// another.
 func (s *Store) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID, now string, servers RenditionServers) error {
-	var descriptor string
-	err := tx.QueryRowContext(ctx, `SELECT `+s.descriptorFingerprintSQL()+`
-		FROM rendition_jobs WHERE job_id=$1 AND `+s.doclingRecordingSQL(), jobID).Scan(&descriptor)
+	var recording int
+	err := tx.QueryRowContext(ctx, `SELECT 1 FROM rendition_jobs WHERE job_id=$1 AND `+s.doclingRecordingSQL(),
+		jobID).Scan(&recording)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -142,7 +135,7 @@ func (s *Store) requireDoclingFreeTx(ctx context.Context, tx *sql.Tx, jobID, now
 	var held error
 	for _, other := range busy {
 		switch {
-		case servers.separate(descriptor, other.descriptor):
+		case !servers[other.descriptor]:
 		case other.overdue:
 			return ErrRenditionJobTranscriptionOverdue
 		default:
@@ -842,30 +835,15 @@ func (s *Store) ClaimNextRenditionJob(
 	}
 	// Waiting recordings are left out here so they can't fill the limit and hide
 	// other jobs, including the transcription they wait for.
-	waiting, args := "", []any{now, now}
-	if len(busy) != 0 {
-		free := []string{}
-		for descriptor := range servers {
-			if !slices.ContainsFunc(busy, func(other doclingTranscription) bool {
-				return !servers.separate(descriptor, other.descriptor)
-			}) {
-				free = append(free, descriptor)
-			}
-		}
-		encoded, err := json.Marshal(free)
-		if err != nil {
-			return RenditionJobClaim{}, false, fmt.Errorf("encoding free transcription servers: %w", err)
-		}
-		waiting = ` AND NOT (phase='queued' AND ` + s.doclingRecordingSQL() + `
-		   AND ` + s.descriptorFingerprintSQL() + ` NOT IN (SELECT value FROM ` +
-			metadataJSONDialect{s.postgresSchema != ""}.arrayValues("$3") + `))`
-		args = append(args, string(encoded))
+	waiting := ""
+	if slices.ContainsFunc(busy, func(other doclingTranscription) bool { return servers[other.descriptor] }) {
+		waiting = ` AND NOT (phase='queued' AND ` + s.doclingRecordingSQL() + `)`
 	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT job_id FROM rendition_jobs
 		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
 		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
-		ORDER BY available_at,job_id LIMIT 64`, args...)
+		ORDER BY available_at,job_id LIMIT 64`, now, now)
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}

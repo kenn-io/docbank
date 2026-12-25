@@ -988,21 +988,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		profile.Rendition.Descriptor.ID = document.DoclingProviderID
 	})
 	// Each seed is its own build of the same synthetic source.
-	otherServerProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
-		profile.Rendition.Descriptor.ID = document.DoclingProviderID
-		profile.Rendition.Descriptor.Fingerprint = fakeHash("a9")
-	})
-	servers := RenditionServers{fakeHash("a3"): "http://docling-a:5001", fakeHash("a9"): "http://docling-b:5001"}
-	otherServerRequest := func(versionID, seed string) RenditionJobRequest {
-		request := renditionJobTestRequest(versionID, otherServerProfile)
-		identity := &request.ExecutionIdentity
-		identity.Upload.MediaFamily, identity.Upload.MediaType = "audio", "audio/wav"
-		identity.Authorization.MediaFamily, identity.Authorization.MediaType = "audio", "audio/wav"
-		identity.Authorization.ProviderID = document.DoclingProviderID
-		identity.Authorization.DescriptorFingerprint = fakeHash("a9")
-		identity.Authorization.PolicyFingerprint = testSHA256([]byte(seed))
-		return request
-	}
+	servers := RenditionServers{fakeHash("a3"): true}
 	doclingRequest := func(versionID, family, mediaType, seed string) RenditionJobRequest {
 		request := renditionJobTestRequest(versionID, doclingProfile)
 		identity := &request.ExecutionIdentity
@@ -1078,12 +1064,6 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 				assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
 					errors.Is(err, ErrRenditionJobTranscriptionOverdue))
 			}
-			// Another server's recording doesn't wait, even behind an overdue one.
-			if errors.Is(test.want, ErrRenditionJobTranscriptionOverdue) {
-				elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
-				_, err = s.ClaimRenditionJob(t.Context(), elsewhere.ID, "worker:elsewhere", h.now.Add(test.after), lease, servers)
-				require.NoError(t, err)
-			}
 		})
 	}
 	t.Run("waiting recordings hide nothing", func(t *testing.T) {
@@ -1100,7 +1080,6 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", strconv.Itoa(i)))
 		}
 		pdf, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "pdf", "application/pdf", "pdf"))
-		elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
 		require.NoError(t, s.MarkRenditionJobRetry(t.Context(), claim, RenditionFailureAmbiguous,
 			now.Add(3*time.Second), now.Add(time.Minute)))
 
@@ -1113,7 +1092,7 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			}
 		}
 
-		assert.ElementsMatch(t, []string{pdf.ID, parked.ID, elsewhere.ID}, claimed)
+		assert.ElementsMatch(t, []string{pdf.ID, parked.ID}, claimed)
 	})
 }
 

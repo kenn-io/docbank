@@ -966,7 +966,7 @@ Docling finishes, fails, or no longer has the task. `processing build` stays
 open until the job ends, which can take hours. Background indexing moves on to
 other files and comes back to this one.
 
-Docbank sends each Docling server one audio or video recording at a time. A
+Docbank sends Docling one audio or video recording at a time. A
 waiting recording shows `queued`. Documents wait while Docbank waits on a
 transcription, up to the limit above, then keep converting.
 
