@@ -286,8 +286,9 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	mustMarkPerson(t, s, alone.CurrentVersionID, eve.PersonID, "")
 	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
-	_, _, _, joined, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
+	faces, _, _, joined, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
 	require.NoError(t, err)
+	require.Empty(t, faces)
 	require.Equal(t, []PhotoFacePerson{{PersonID: eve.PersonID, DisplayName: "Eve", State: "curated", CreatedAt: eve.CreatedAt}}, joined)
 	mustRetirePerson(t, s, eve.PersonID, eve.Revision)
 	ada := mustPerson(t, s, "Ada", "operator")
