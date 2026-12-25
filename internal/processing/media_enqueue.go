@@ -157,7 +157,7 @@ func (service *Service) enqueuePreparedRendition(
 // provider not being ready, which callers retry.
 func stillConverting(err error) error {
 	if errors.Is(err, store.ErrRenditionJobUnfinished) {
-		return runtimeUnavailable(err)
+		return runtimeUnavailable(store.ErrRenditionJobUnfinished)
 	}
 	return err
 }
