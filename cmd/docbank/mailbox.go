@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"crypto/rand"
-	"encoding/json/v2"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -106,7 +105,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				return err
 			}
 			if preview {
-				return json.MarshalWrite(cmd.OutOrStdout(), struct {
+				return writeCLIJSON(cmd.OutOrStdout(), struct {
 					ContainerID string `json:"container_id"`
 					SHA256      string `json:"sha256"`
 					Preview     any    `json:"preview"`
@@ -116,7 +115,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if err != nil {
 				return err
 			}
-			return json.MarshalWrite(cmd.OutOrStdout(), job)
+			return writeCLIJSON(cmd.OutOrStdout(), job)
 		}}
 	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory, created if missing")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
@@ -151,14 +150,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				}
 				if action == "watch" {
 					return c.WatchMailboxJob(cmd.Context(), args[0], func(j store.MailboxJob) error {
-						if err := json.MarshalWrite(cmd.OutOrStdout(), j); err != nil {
-							return err
-						}
-						_, err := fmt.Fprintln(cmd.OutOrStdout())
-						if err != nil {
-							return fmt.Errorf("write mailbox event: %w", err)
-						}
-						return nil
+						return writeCLIJSON(cmd.OutOrStdout(), j)
 					})
 				}
 				if action == "receipts" {
@@ -166,7 +158,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 					if err != nil {
 						return err
 					}
-					return json.MarshalWrite(cmd.OutOrStdout(), out)
+					return writeCLIJSON(cmd.OutOrStdout(), out)
 				}
 				job, err := c.MailboxJob(cmd.Context(), args[0])
 				if err != nil {
@@ -178,7 +170,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 						return err
 					}
 				}
-				return json.MarshalWrite(cmd.OutOrStdout(), job)
+				return writeCLIJSON(cmd.OutOrStdout(), job)
 			}}
 		if action == "receipts" {
 			command.Flags().Int64Var(&after, "after", 0, "return occurrences after this ordinal")

@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
@@ -30,6 +31,7 @@ const (
 var (
 	takeoutNumberedName = regexp.MustCompile(`^(.*)(\(\d+\))(\.[^.]*)$`)
 	takeoutNumber       = regexp.MustCompile(`\(\d+\)$`)
+	takeoutEditedName   = regexp.MustCompile(`^(.*)-edited((?:\(\d+\))?\.[^./]*)$`)
 )
 
 type takeoutKey struct{ folder, name, number string }
@@ -43,7 +45,8 @@ func takeoutSplit(file string) (string, string) {
 
 // TakeoutDateFiles maps each picture to the Google Takeout .json files in its
 // folder that name it, the best first. A whole name wins over a shortened one,
-// and a .json that fits two pictures is used for neither.
+// and a .json that fits two pictures is used for neither. An edited copy also
+// gets its original's files, after its own.
 func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 	whole, cut := map[takeoutKey][]string{}, map[takeoutKey][]string{}
 	add := func(folder, name, number, photo string) {
@@ -54,12 +57,20 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 			cut[key] = append(cut[key], photo)
 		}
 	}
+	named, originals := map[takeoutKey]string{}, map[string]string{}
 	for _, photo := range photos {
 		folder, name := takeoutSplit(photo)
+		named[takeoutKey{folder: folder, name: name}] = photo
 		add(folder, name, "", photo)
 		// Takeout names the file for "name(n).ext" as "name.ext(n).json".
 		if parts := takeoutNumberedName.FindStringSubmatch(name); parts != nil {
 			add(folder, parts[1]+parts[3], parts[2], photo)
+		}
+	}
+	for _, photo := range photos {
+		folder, name := takeoutSplit(photo)
+		if parts := takeoutEditedName.FindStringSubmatch(name); parts != nil {
+			originals[photo] = named[takeoutKey{folder: folder, name: parts[1] + parts[2]}]
 		}
 	}
 	dates, wholeNames := map[string][]string{}, map[string]int{}
@@ -75,10 +86,21 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		exact := len(fits) > 0
 		// Another picture's shortened name can be this whole name too.
 		fits = append(fits, cut[takeoutKey{folder, stem, number}]...)
+		// An edited copy takes its original's files below, so it doesn't compete.
+		all := slices.Clone(fits)
+		fits = slices.DeleteFunc(fits, func(photo string) bool { return slices.Contains(all, originals[photo]) })
 		if len(fits) != 1 {
 			continue
 		}
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
+	}
+	// Shortest first in NFC, so an original is dated before an edited copy reads it.
+	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int {
+		return cmp.Compare(len(norm.NFC.String(a)), len(norm.NFC.String(b)))
+	}) {
+		if files := slices.Concat(dates[photo], dates[originals[photo]]); len(files) > 0 {
+			dates[photo] = files
+		}
 	}
 	return dates
 }
@@ -131,15 +153,12 @@ func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, er
 	return takeoutCaptureTime(data), nil
 }
 
-// keepTakeoutDate records the date of a .json file by its path. One with no
-// date to give is left out, so it stays counted as skipped.
+// keepTakeoutDate records the date of a .json file by its path.
 func keepTakeoutDate(dates map[string]string, file string) {
 	if !strings.EqualFold(filepath.Ext(file), ".json") {
 		return
 	}
-	if date := readTakeoutDate(file); date != "" {
-		dates[file] = date
-	}
+	dates[file] = readTakeoutDate(file)
 }
 
 // readTakeoutDate reads the date of a .json file. One that can't be read, or is
@@ -155,4 +174,14 @@ func readTakeoutDate(file string) string {
 		return ""
 	}
 	return takeoutCaptureTime(data)
+}
+
+// currentTakeoutDate returns the current Takeout date from the discovered .json files.
+func currentTakeoutDate(discovered []string) string {
+	for _, file := range discovered {
+		if date := readTakeoutDate(file); date != "" {
+			return date
+		}
+	}
+	return ""
 }

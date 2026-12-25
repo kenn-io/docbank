@@ -100,6 +100,15 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), next.SegmentStart)
 	require.Equal(t, job.CollectionID, next.CollectionID)
+
+	lastClaim, err := s.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.FinishMailboxJob(ctx, lastClaim.ID, lastClaim.Claim, "partial", "rejected messages", true))
+	_, resumeErr := s.ResumeMailboxJob(ctx, "one", request, false)
+	for _, err := range []error{resumeErr, s.CancelMailboxJob(ctx, "one", job.ID)} {
+		require.ErrorIs(t, err, ErrMailboxConflict)
+		require.ErrorContains(t, err, "already finished")
+	}
 }
 
 func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
@@ -197,10 +206,16 @@ func TestMailboxJobResumesAfterDecoderChange(t *testing.T) {
 	job, err := s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
 	require.NoError(t, err)
 	require.NoError(t, s.CancelMailboxJob(ctx, c.Owner, job.ID))
-	mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,'older-decoder')`, job.Settings.Recipe)
-
 	older := job.MailboxJobRequest
-	older.Settings.Recipe = "older-decoder"
+	recipe := func(value string) {
+		mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,?)`, older.Settings.Recipe, value)
+		older.Settings.Recipe = value
+	}
+	recipe("docbank-mailbox/v0:older-decoder")
+	_, err = s.ResumeMailboxJob(ctx, c.Owner, older, false)
+	require.ErrorIs(t, err, ErrMailboxConflict, "another mailbox format counts positions differently")
+
+	recipe("docbank-mailbox/v1:older-decoder")
 	resumed, err := s.ResumeMailboxJob(ctx, c.Owner, older, false)
 	require.NoError(t, err)
 	require.Equal(t, mailboxJobQueued, resumed.State)
