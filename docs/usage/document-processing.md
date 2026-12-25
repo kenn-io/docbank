@@ -972,9 +972,8 @@ attempts. Revoking processing consent stops the checks. A missing or rejected
 Docling credential, or another permanent error, ends the job, and building again
 does not reopen it.
 
-A finished result must download within `request_timeout`, `total_timeout`, or 10
-minutes, whichever is shortest. If it takes longer, Docbank keeps trying the
-download again.
+A finished result must download within `request_timeout`. If it takes longer,
+Docbank keeps trying the download again.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.

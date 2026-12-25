@@ -46,6 +46,11 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		case server.forgotten:
 			status = http.StatusNotFound
 		case server.finished && request.URL.Path == "/v1/result/task-1":
+			select { // a large result takes a while to download
+			case <-request.Context().Done():
+				return nil, request.Context().Err()
+			case <-time.After(15 * time.Second):
+			}
 			body = `{"document":{"filename":"scan.pdf","md_content":"needle","json_content":{"schema_name":"DoclingDocument","version":"1.7.0","pages":{"1":{}},"texts":[{"text":"needle","prov":[{"page_no":1}]}]}},"status":"success","errors":[]}`
 		case server.finished:
 			body = `{"task_id":"task-1","task_type":"convert","task_status":"success"}`
@@ -125,7 +130,7 @@ func TestRenditionWorkerCollectsSlowDoclingTask(t *testing.T) {
 	t.Parallel()
 	for name, profile := range map[string]docling.Profile{
 		"poll limit":    {MaxPollAttempts: 2},
-		"total timeout": {TotalTimeout: time.Minute, MaxPollAttempts: 10_000},
+		"total timeout": {TotalTimeout: 10 * time.Second, RequestTimeout: time.Minute, MaxPollAttempts: 10_000},
 		"upload window": {TotalTimeout: 24 * time.Hour, MaxPollAttempts: 10_000},
 	} {
 		t.Run(name, func(t *testing.T) {
