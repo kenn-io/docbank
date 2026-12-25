@@ -1225,6 +1225,18 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	resolved, err = s.ResolveBrowserPhotoPaths(ctx, members)
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:new/Card/renamed.JPG", "browser:new/Card/sibling.JPG", "browser:new/Other/independent.JPG", "browser:new/Card/unhashed.JPG", "browser:new/Card/another.JPG", "browser:first/preview.JPG"}, resolved)
+	// A photo edited in Docbank still lends its folder to new pictures.
+	run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	edited, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:third/preview.JPG", PhotoRoleImage, fakeHash("third"), "image/jpeg")))
+	require.NoError(t, err)
+	editImportedNode(t, s, edited.Nodes[0].ID, "third-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/Edited/preview.JPG", BlobHash: fakeHash("third")},
+		{OriginalPath: "browser:new/Edited/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:third/preview.JPG", "browser:third/sibling.JPG"}, resolved)
 	// Hidden and excluded photos never lend their source to a continuation.
 	for _, state := range []string{"hidden", "excluded"} {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: "+state)
@@ -1262,7 +1274,8 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 		require.NoError(t, err)
 		return result
 	}
-	ingest("browser:prior", "eligible.JPG", 11)
+	eligible := ingest("browser:prior", "eligible.JPG", 11)
+	editImportedNode(t, s, eligible.Nodes[0].ID, "eligible-edit")
 	hidden := ingest("browser:prior", "hidden.JPG", 12)
 	_, err := s.SetPhotoAssetHidden(ctx, hidden.Asset.ID, hidden.Asset.Revision, true)
 	require.NoError(t, err)

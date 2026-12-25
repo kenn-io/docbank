@@ -221,13 +221,18 @@ func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
 
 // browserPhotoSourceSQL selects the eligible earlier browser photos: live,
 // visible, included, non-sidecar, and claimed by a canonical browser folder.
+// A photo edited in Docbank has no claim, so its import history names the folder.
+const browserPhotoPathSQL = `COALESCE(c.original_path, (SELECT p.original_path
+ FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
+ WHERE b.content_version_id=cv.version_id ORDER BY b.observed_at, p.identity LIMIT 1))`
+
 func browserPhotoSourceSQL() string {
 	return `
- FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id
+ FROM nodes n JOIN content_versions cv ON cv.node_id=n.id
  JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL AND pf.role<>'sidecar'
- JOIN photo_source_claims c ON c.file_id=pf.file_id
- WHERE n.trashed_at IS NULL AND c.folder_key IS NOT NULL
- AND ` + photoBrowseEligibleMemberPredicate(false)
+ LEFT JOIN photo_source_claims c ON c.file_id=pf.file_id AND c.folder_key IS NOT NULL
+ WHERE n.trashed_at IS NULL AND (c.file_id IS NULL OR cv.version_id=n.current_version_id)
+ AND substr(` + browserPhotoPathSQL + `, 1, 8)='browser:' AND ` + photoBrowseEligibleMemberPredicate(false)
 }
 
 // BrowserPhotoSizeCandidates returns which of sizes belong to an eligible
@@ -258,11 +263,9 @@ func (s *Store) BrowserPhotoSizeCandidates(ctx context.Context, sizes []int64) (
 func (s *Store) browserPhotoSizeCandidatesSQL() string {
 	if s.postgresSchema != "" {
 		return `SELECT DISTINCT cv.size` + browserPhotoSourceSQL() + `
- AND substr(c.original_path, 1, 8)='browser:'
  AND cv.size IN (SELECT value::bigint FROM json_array_elements_text($1::json))`
 	}
 	return `SELECT DISTINCT cv.size` + browserPhotoSourceSQL() + `
- AND substr(c.original_path, 1, 8)='browser:'
  AND printf('%020d',cv.size) IN (SELECT printf('%020d',value) FROM json_each($1))`
 }
 
@@ -281,7 +284,7 @@ func (s *Store) ResolveBrowserPhotoPaths(ctx context.Context, members []PhotoImp
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
- SELECT cv.blob_hash, c.original_path`+browserPhotoSourceSQL()+`
+ SELECT cv.blob_hash, `+browserPhotoPathSQL+browserPhotoSourceSQL()+`
  AND cv.blob_hash IN (SELECT value FROM (`+s.jsonArrayRowsSQL()+`) hashes)`, string(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("finding browser photo provenance: %w", err)
@@ -292,9 +295,6 @@ func (s *Store) ResolveBrowserPhotoPaths(ctx context.Context, members []PhotoImp
 		var hash, original string
 		if err := rows.Scan(&hash, &original); err != nil {
 			return nil, err
-		}
-		if !strings.HasPrefix(original, "browser:") {
-			continue
 		}
 		if folders[hash] == nil {
 			folders[hash] = map[string]bool{}
