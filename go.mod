@@ -16,7 +16,6 @@ require (
 	github.com/cenkalti/backoff/v7 v7.0.3
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/coder/websocket v1.8.15
-	github.com/creachadair/tomledit v0.0.29
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/doordash-oss/oapi-codegen-dd/v3 v3.76.5
 	github.com/ebitengine/purego v0.12.0-alpha.1.0.20261015130536-d456b1bb95e8
