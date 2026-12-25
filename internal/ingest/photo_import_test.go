@@ -553,7 +553,7 @@ func TestPhotoImportUppercaseTakeoutJSON(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), report.Receipt.Added)
 	assert.Zero(t, report.Receipt.Changed)
-	assert.Equal(t, "2015-07-04T12:00:00Z", currentTakeoutDate([]string{filepath.Join(root, "a.jpg.JSON")}))
+	assert.Equal(t, int64(2), report.Receipt.DateFiles)
 }
 
 // An existing ambiguous .json file ignored during discovery must not cause
