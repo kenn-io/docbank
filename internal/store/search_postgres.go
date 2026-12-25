@@ -43,6 +43,12 @@ const anonymousSearchParameters = -1
 
 // PostgreSQL shares the natural-query policy; native constructors own tokenization.
 func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
+	return postgresTermsExpression(query, offset, "lexical_text")
+}
+
+// postgresTermsExpression applies normalize, a SQL function, to each term.
+// An empty name keeps the terms as typed.
+func postgresTermsExpression(query string, offset int, normalize string) sqlquery.Predicate {
 	args := []any{}
 	bind := func(value string) string {
 		args = append(args, value)
@@ -53,7 +59,7 @@ func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
 	}
 	natural, quotes, err := analyzeSearch(query)
 	if err != nil {
-		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple',lexical_text(" + bind(query) + "))", Args: args}
+		return sqlquery.Predicate{SQL: "plainto_tsquery('pg_catalog.simple'," + normalize + "(" + bind(query) + "))", Args: args}
 	}
 	typed := strings.Fields(strings.ReplaceAll(strings.ToLower(quotes), `"`, " "))
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
@@ -62,15 +68,15 @@ func postgresSearchExpression(query string, offset int) sqlquery.Predicate {
 		forms := []string{}
 		for _, form := range word.Forms {
 			if slices.ContainsFunc(typed, func(text string) bool { return strings.TrimFunc(text, wordless) == form }) {
-				forms = append(forms, "to_tsquery('pg_catalog.simple',phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(form)+"))::text||':*')")
+				forms = append(forms, "to_tsquery('pg_catalog.simple',phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(form)+"))::text||':*')")
 			} else {
-				forms = append(forms, "phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(form)+"))")
+				forms = append(forms, "phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(form)+"))")
 			}
 		}
 		groups = append(groups, "("+strings.Join(forms, " || ")+")")
 	}
 	for _, phrase := range natural.Phrases {
-		groups = append(groups, "phraseto_tsquery('pg_catalog.simple',lexical_text("+bind(phrase)+"))")
+		groups = append(groups, "phraseto_tsquery('pg_catalog.simple',"+normalize+"("+bind(phrase)+"))")
 	}
 	return sqlquery.Predicate{SQL: strings.Join(groups, " && "), Args: args}
 }
@@ -170,7 +176,13 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 	if err != nil {
 		return nil, err
 	}
-	expression := postgresSearchExpression(query, 0)
+	// Headlines read the original text, so mark words as stored: folded or as typed.
+	folded := postgresSearchExpression(query, 0)
+	typed := postgresTermsExpression(query, len(folded.Args), "")
+	expression := sqlquery.Predicate{
+		SQL:  "(" + folded.SQL + ") || (" + typed.SQL + ")",
+		Args: slices.Concat(folded.Args, typed.Args),
+	}
 	table, key := "extracted_text", "id"
 	if generation != "" {
 		table, key = "rendition_lexical_index", "row_id"
