@@ -7,6 +7,16 @@ import (
 	"go.kenn.io/docbank/internal/api"
 )
 
+func TestSearchCLILinesUpWidePaths(t *testing.T) {
+	cmd, out := processingTestCommand()
+	report := api.DocumentSearchReport{AsOf: "2025-01-01", Results: []api.DocumentSearchResult{
+		{NodeID: 1, Rank: 1, Path: "/請求書の控え.txt", Excerpt: "alpha"},
+		{NodeID: 2, Rank: 2, Path: "/a.txt", Excerpt: "bravo"},
+	}}
+	require.NoError(t, writeDocumentSearchReport(cmd, report, false, true, nil))
+	require.Equal(t, displayColumn(t, out.String(), "alpha"), displayColumn(t, out.String(), "bravo"))
+}
+
 func TestSearchValidityCLIReasons(t *testing.T) {
 	cmd, out := processingTestCommand()
 	report := api.DocumentSearchReport{AsOf: "2025-01-01", Results: []api.DocumentSearchResult{

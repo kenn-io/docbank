@@ -1,10 +1,11 @@
-package main
+package tui
 
 import (
 	"bytes"
 	"strings"
 	"testing"
 
+	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -13,7 +14,7 @@ import (
 
 func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
 	var out bytes.Buffer
-	err := writeWatchedInboxes(&out, []api.WatchedInbox{{
+	err := WriteWatchedInboxes(&out, []api.WatchedInbox{{
 		Name: "sessions", Source: "/local/agent\nsessions",
 		Destination: "/archives/\x1b[31msessions", SettleTime: "1h0m0s",
 		MinimumAge: "168h0m0s", ScanInterval: "1m0s", Exclude: []string{"cache/"}, ExcludePatterns: []string{"*.swp", "*.tmp"}, CaptureOnChange: true,
@@ -31,9 +32,27 @@ func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
 	assert.Contains(t, out.String(), "prompt")
 }
 
+func TestWriteWatchedInboxesLinesUpWideNames(t *testing.T) {
+	var out bytes.Buffer
+	require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{
+		{Name: "請求書の控え", CaptureOnChange: true},
+		{Name: "inbox"},
+	}))
+	column := func(table, value string) int {
+		for line := range strings.SplitSeq(table, "\n") {
+			if before, _, found := strings.Cut(line, value); found {
+				return lipgloss.Width(before)
+			}
+		}
+		require.Fail(t, "missing column value", value)
+		return 0
+	}
+	assert.Equal(t, column(out.String(), "STATUS"), column(out.String(), "unavailable"))
+}
+
 func TestWriteWatchedInboxesExplainsEmptyConfig(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, writeWatchedInboxes(&out, nil))
+	require.NoError(t, WriteWatchedInboxes(&out, nil))
 	assert.Equal(t, "no watched inboxes configured\n", out.String())
 }
 
@@ -55,7 +74,7 @@ func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{
+			require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{
 				{Name: "waiting", Processing: tc.processing, ProcessingRoutes: tc.routes, Job: &api.Job{Status: "running"}},
 			}))
 			assert.Regexp(t, `waiting\s+idle\s`, out.String())
@@ -76,7 +95,7 @@ func TestWriteWatchedInboxesAccessStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{{Name: "inbox", Job: &tc.job}}))
+			require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{{Name: "inbox", Job: &tc.job}}))
 			assert.Regexp(t, tc.want, out.String())
 		})
 	}

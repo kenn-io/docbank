@@ -6,7 +6,6 @@ import (
 	"io"
 	"slices"
 	"strconv"
-	"text/tabwriter"
 	"uuid"
 
 	"github.com/spf13/cobra"
@@ -76,23 +75,27 @@ func writeVersionDatesTable(out io.Writer, result *apiclient.VersionDates) error
 			return fmt.Errorf("writing dates diagnostic: %w", err)
 		}
 	}
-	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-	seen := make(map[string]bool)
+	var rows [][]string
+	seen := make(map[[5]string]bool)
 	for _, claim := range result.Claims {
 		mark := " "
 		if claim.Primary {
 			mark = "*"
 		}
-		row := fmt.Sprintf("%s %s\t%s\t%q (state=%s, zone=%q)\t%s\t%s\n",
-			mark, documentFactLabel(string(claim.DateKind)), claim.DateValue, claim.ZoneText,
-			claim.When.State, claim.When.ZoneState, claim.Precision, documentFactLabel(claim.ClaimBasis))
+		row := [5]string{
+			mark + " " + documentFactLabel(string(claim.DateKind)),
+			claim.DateValue,
+			fmt.Sprintf("%q (state=%s, zone=%q)", claim.ZoneText, claim.When.State, claim.When.ZoneState),
+			string(claim.Precision),
+			documentFactLabel(claim.ClaimBasis),
+		}
 		if seen[row] {
 			continue
 		}
 		seen[row] = true
-		_, _ = io.WriteString(w, row)
+		rows = append(rows, row[:])
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(out, rows); err != nil {
 		return fmt.Errorf("writing dates table: %w", err)
 	}
 	return nil
