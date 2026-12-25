@@ -790,7 +790,7 @@ func planWebPhotos(
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)
 			skipReasons[index] = "Unsupported type"
-			if _, seen := jsonIndexes[name]; !seen && strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
+			if strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
 				jsonIndexes[name] = index
 				jsons = append(jsons, name)
 			}

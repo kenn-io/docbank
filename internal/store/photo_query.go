@@ -1262,7 +1262,7 @@ func scanPhotoBrowseRows(rows *sql.Rows, position PhotoBrowsePosition, extra ...
 		if sidecarCapture != nil {
 			precision := string(document.SourceMetadataPrecisionSecond)
 			timezone, offset := sidecarCaptureZone(*sidecarCapture)
-			row.Fields.CaptureTime, row.Fields.CaptureTimeRaw = sidecarCapture, nil
+			row.Fields.CaptureTime = sidecarCapture
 			row.Fields.CaptureTimePrecision, row.Fields.CaptureTimeTimezone, row.Fields.CaptureTimeOffset = &precision, &timezone, &offset
 		}
 		row.position.AssetID = row.AssetID

@@ -281,7 +281,7 @@ func sidecarCaptureZone(stamp string) (timezone, offset string) {
 	if strings.HasSuffix(stamp, "Z") {
 		return string(document.SourceMetadataTimezoneUTC), ""
 	}
-	return string(document.SourceMetadataTimezoneOffset), stamp[max(len(stamp)-6, 0):]
+	return string(document.SourceMetadataTimezoneOffset), stamp[len(stamp)-6:]
 }
 
 func sourceMetadataGPS(metadata document.SourceMetadataV1) (float64, float64, bool) {
