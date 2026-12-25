@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -21,6 +22,16 @@ type collectionProfileSelection struct {
 }
 
 func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfileSelection, error) {
+	return selectProfile(d, name, builtin, false)
+}
+
+// selectCoverageProfile is selectCollectionProfile for coverage counts, which never
+// default to a photo reader: it cannot read the documents being counted.
+func selectCoverageProfile(d Deps, name string) (collectionProfileSelection, error) {
+	return selectProfile(d, name, false, true)
+}
+
+func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfileSelection, error) {
 	cfg := d.Cfg
 	selected := collectionProfileSelection{Names: []string{}, Coverage: store.CoverageSelection{Configuration: "unconfigured"}}
 	if len(cfg.ProcessingProfiles) > 64 {
@@ -43,11 +54,17 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 		}
 	}
 	if name == "" {
-		switch names := defaultCollectionProfiles(cfg, selected.Names); len(names) {
+		defaults := defaultCollectionProfiles(cfg, selected.Names)
+		if coverage {
+			defaults = slices.DeleteFunc(defaults, func(key string) bool {
+				return cfg.RenditionProfiles[cfg.ProcessingProfiles[key].Rendition].AdapterContract == document.VisionAdapterContract
+			})
+		}
+		switch len(defaults) {
 		case 0:
 			return selected, nil
 		case 1:
-			name = names[0]
+			name = defaults[0]
 		default:
 			selected.Coverage.Configuration = "profile_required"
 			return selected, nil
@@ -108,7 +125,7 @@ func registerCollectionQualityRoutes(api huma.API, d Deps) {
 		Profile string `query:"profile" maxLength:"128"`
 		Fields  string `query:"fields" maxLength:"256"`
 	}) (*struct{ Body CollectionQuality }, error) {
-		selection, err := selectCollectionProfile(d, in.Profile, false)
+		selection, err := selectCoverageProfile(d, in.Profile)
 		if err != nil {
 			return nil, err
 		}

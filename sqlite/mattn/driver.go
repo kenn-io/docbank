@@ -16,6 +16,7 @@ import (
 
 	vecext "github.com/asg017/sqlite-vec-go-bindings/cgo"
 	sqlite3 "github.com/mattn/go-sqlite3"
+	"go.kenn.io/kit/search/textmatch"
 
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/sqlitetest"
@@ -39,6 +40,15 @@ func init() {
 			return nil
 		}, true); err != nil {
 			return fmt.Errorf("register photo folder function: %w", err)
+		}
+		if err := conn.RegisterFunc("docbank_match_text_v1", func(value any) any {
+			// SQL NULL stays NULL: a suggestion without tags has none to fold.
+			if text, ok := value.(string); ok {
+				return textmatch.Fold(text)
+			}
+			return nil
+		}, true); err != nil {
+			return fmt.Errorf("register text matching function: %w", err)
 		}
 		if err := conn.RegisterFunc("docbank_source_metadata_json_v1", docsqlite.SourceMetadataJSON, true); err != nil {
 			return fmt.Errorf("register source metadata function: %w", err)

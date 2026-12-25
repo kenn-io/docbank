@@ -197,7 +197,7 @@ func TestSupersessionDegreeLimit(t *testing.T) {
 
 func seedSupersessionTree(ctx context.Context, t *testing.T, tx *sql.Tx, stmt *sql.Stmt, nodes []Node) {
 	t.Helper()
-	for i := 1; i < 4095; i++ {
+	for i := 1; i < 4095; i++ { //nolint:kennlint // benchtest: the tree has to reach the node limit
 		now := nowRFC3339()
 		_, err := stmt.ExecContext(ctx, nodes[i].ID, nodes[(i-1)/2].ID, "", now)
 		require.NoError(t, err)

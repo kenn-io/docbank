@@ -153,6 +153,7 @@
     <ul class="entries" aria-label="Archive entries">
       {#each page.items as entry}
         {@const reason = unavailableReason(entry)}
+        {@const modified = formatDate(entry.modified, entry.modified_is_local ? "UTC" : undefined)}
         <li class:muted={reason !== ""}>
           {#if reason}
             <div class="entry" title={entry.path}>
@@ -160,13 +161,13 @@
               <span class="reason"
                 >{entry.directory ? reason : `${reason} · ${formatBytes(entry.size)}`}</span
               >
-              <span class="date">{formatDate(entry.modified)}</span>
+              <span class="date">{modified}</span>
             </div>
           {:else}
             <button type="button" class="entry" title={entry.path} onclick={() => open(entry)}>
               <span class="path">{entry.path}</span>
               <span class="size">{formatBytes(entry.size)}</span>
-              <span class="date">{formatDate(entry.modified)}</span>
+              <span class="date">{modified}</span>
             </button>
           {/if}
         </li>

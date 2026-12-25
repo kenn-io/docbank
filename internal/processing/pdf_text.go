@@ -115,6 +115,10 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 
 // PDFPagesWithoutText reads omissions from one retained build.
 func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string) ([]int, error) {
+	return service.pdfOmittedPages(ctx, buildID, "no_text_layer")
+}
+
+func (service *Service) pdfOmittedPages(ctx context.Context, buildID, reason string) ([]int, error) {
 	build, err := service.catalog.RenditionBuild(ctx, buildID)
 	if err != nil {
 		return nil, err
@@ -126,7 +130,7 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 	var pages []int
 	if evidence.Family == "pdf" {
 		for _, omission := range evidence.Omissions {
-			if omission.Reason == "no_text_layer" && omission.Locator != nil {
+			if omission.Reason == reason && omission.Locator != nil {
 				pages = append(pages, int(omission.Locator.Start))
 			}
 		}

@@ -19,6 +19,12 @@ func mustPhotoFace(tb testing.TB, s *Store, versionID, faceID string, box docume
 	return face
 }
 
+// PhotoFacePersonNames is PhotoFacePeople without the earlier people.
+func (s *Store) PhotoFacePersonNames(ctx context.Context, versionID string) ([]PhotoFace, []PersonDocumentAssertion, []PhotoFacePerson, error) {
+	faces, assertions, people, _, err := s.PhotoFacePeople(ctx, versionID)
+	return faces, assertions, people, err
+}
+
 // mustFacesOf returns a version's faces and person assertions.
 func mustFacesOf(tb testing.TB, s *Store, versionID string) ([]PhotoFace, []PersonDocumentAssertion) {
 	tb.Helper()

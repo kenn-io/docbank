@@ -153,6 +153,8 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	path := canonicalCommandPath(cmd)
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
+	case "bates_source_unstampable":
+		return ""
 	case "unknown_query_reference":
 		return "hint: check names with docbank tag list and paths in the document tree"
 	case "backup_repository":

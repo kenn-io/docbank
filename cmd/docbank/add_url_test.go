@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,6 +58,19 @@ func TestAddURLImportsEvidence(t *testing.T) {
 	require.NotNil(t, page.Items[0].URLFetch)
 }
 
+func checkURLSpoolCleanup(t *testing.T) {
+	t.Helper()
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	t.Setenv("TEMP", tmp)
+	t.Cleanup(func() {
+		files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
+		require.NoError(t, err)
+		assert.Empty(t, files)
+	})
+}
+
 func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 	for _, tc := range []struct {
 		name, disposition, target, finalTarget, want, message string
@@ -80,10 +96,7 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.ErrorContains(t, err, tc.message)
 				return
 			}
-			tmp := t.TempDir()
-			t.Setenv("TMPDIR", tmp)
-			t.Setenv("TMP", tmp)
-			t.Setenv("TEMP", tmp)
+			checkURLSpoolCleanup(t)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assert.Equal(t, "identity", r.Header.Get("Accept-Encoding"))
 				if tc.finalTarget != "" && r.URL.Path == "/download" {
@@ -125,9 +138,6 @@ func TestFetchURLBoundsSchemesNamesAndCleanup(t *testing.T) {
 				require.NoError(t, download.file.Close())
 				require.NoError(t, os.Remove(download.file.Name()))
 			}
-			files, err := filepath.Glob(filepath.Join(tmp, "docbank-url-*"))
-			require.NoError(t, err)
-			assert.Empty(t, files)
 		})
 	}
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
@@ -232,4 +242,75 @@ func TestAddURLInterruptRemovesSpool(t *testing.T) {
 
 func TestIsURLSourcePreservesLocalColonFile(t *testing.T) {
 	assert.False(t, isURLSource("https:2026.txt"))
+}
+
+func TestFetchURLContentEncoding(t *testing.T) {
+	plain := bytes.Repeat([]byte("name,count\napple,3\n"), 64)
+	var buf bytes.Buffer
+	writer := gzip.NewWriter(&buf)
+	_, err := writer.Write(plain)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	compressed := buf.Bytes()
+	limit := int64(len(plain))
+	require.Less(t, int64(len(compressed)), limit)
+	var empty bytes.Buffer
+	writer.Reset(&empty)
+	require.NoError(t, writer.Close())
+	emptyMember := empty.Bytes()
+
+	for _, tc := range []struct {
+		name, filename string
+		headers        []string
+		body           []byte
+		maxBytes       int64
+		want           []byte
+		message        string
+	}{
+		{"csv", "data.csv", []string{"gzip"}, compressed, limit, plain, ""},
+		{"alias", "data.csv", []string{"identity, X-GZip"}, compressed, limit, plain, ""},
+		{"gzip file", "data.csv.gz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"archive", "data.TGZ", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed SVG", "logo.svgz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"long gzip extension", "data.gzip", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"taz archive", "data.taz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed EMF", "drawing.emz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed WMF", "drawing.wmz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"compressed VGM", "track.vgz", []string{"gzip"}, compressed, limit, compressed, ""},
+		{"brotli file", "asset.data.br", []string{"br"}, plain, limit, plain, ""},
+		{"zstd file", "asset.zst", []string{"zstd"}, plain, limit, plain, ""},
+		{"empty gzip", "data.csv", []string{"gzip"}, nil, limit, nil, "could not be decompressed"},
+		{"unsupported", "data.csv", []string{"identity", "br"}, plain, limit, nil, "unsupported Content-Encoding \"br\""},
+		{"compressed size", "data.csv", []string{"gzip"}, bytes.Repeat(emptyMember, 2), int64(len(emptyMember)), nil, fmt.Sprintf("download exceeds %d bytes", len(emptyMember))},
+		{"compressed header size", "data.csv", []string{"gzip"}, compressed, 5, nil, "download exceeds 5 bytes"},
+		{"decoded size", "data.csv", []string{"gzip"}, compressed, limit - 1, nil, "download exceeds"},
+		{"truncated", "data.csv", []string{"gzip"}, compressed[:len(compressed)-1], limit, nil, "downloading:"},
+		{"bad header", "data.csv", []string{"gzip"}, plain, limit, nil, "downloading:"},
+		{"stacked", "data.csv", []string{"gzip", "br"}, compressed, limit, nil, "gzip, br"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkURLSpoolCleanup(t)
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				for _, header := range tc.headers {
+					w.Header().Add("Content-Encoding", header)
+				}
+				_, _ = w.Write(tc.body)
+			}))
+			defer server.Close()
+			download, err := fetchURL(t.Context(), *server.Client(), server.URL+"/"+tc.filename, false, tc.maxBytes)
+			if tc.message != "" {
+				require.ErrorContains(t, err, tc.message)
+				assert.Nil(t, download)
+				return
+			}
+			require.NoError(t, err)
+			got, err := io.ReadAll(download.file)
+			require.NoError(t, download.file.Close())
+			require.NoError(t, os.Remove(download.file.Name()))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+			assert.EqualValues(t, len(tc.want), download.size)
+			assert.Equal(t, sha256HexBytes(tc.want), download.digest)
+		})
+	}
 }

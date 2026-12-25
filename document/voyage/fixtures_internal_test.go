@@ -23,7 +23,7 @@ func TestReadFixtureFileRejectsOversizeBeforeReading(t *testing.T) {
 	path := filepath.Join(directory, "oversized.fixture")
 	file, err := os.Create(path)
 	require.NoError(t, err)
-	require.NoError(t, file.Truncate(media.MaxBytes+1))
+	require.NoError(t, file.Truncate(media.MaxBytes+1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(t, file.Close())
 
 	root, err := openPrivateFixtureRoot(directory, "test directory")
