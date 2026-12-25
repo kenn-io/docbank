@@ -1673,7 +1673,7 @@ docbank processing profiles [--json]
 docbank processing probe --profile <name> --seeds <dir> [--overwrite]
 docbank processing coverage <version-uuid> --profile <name> [--json]
 docbank processing plan <path-or-id> --profile <name> [--json]
-docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--allow-office-external-references] [--json | --ndjson]
+docbank processing build <path-or-id> --profile <name> --plan-fingerprint <sha256> --consent [--json | --ndjson]
 docbank processing consent-watch-embeddings <path-or-id> --profile <name> --plan-fingerprint <watch-sha256> --consent
 docbank processing status <job-id> [--json]
 ```
@@ -1759,6 +1759,13 @@ emits the job record, and `--ndjson` emits a job event followed by a terminal
 status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
+
+Not in the latest release yet
+
+When the plan reports `office_external_reference`, add
+`--allow-office-external-references` to `build` to approve linked resources
+for this run only. The converter may contact external sites or read linked
+files. You still need `--consent`.
 
 `consent-watch-embeddings` grants permission to embed text chunks from
 published renditions of files routed to the profile by a watch. Use the watch
