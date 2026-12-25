@@ -57,6 +57,7 @@ func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
 		"UTF-16":          {cleanPlain, "text/html\r\n\r\n\xff\xfe<\x00p\x00>\x00x\x00", "1.1"},
 		"unknown charset": {cleanPlain, "text/html; charset=x-unknown\r\n\r\n<p>x</p>", "1.1"},
 		"both guessed":    {"text/plain\r\n\r\ncaf\xe9", "text/html\r\n\r\n<p>caf\xe9</p>", "1.2"},
+		"damaged base64":  {cleanPlain, "text/html\r\nContent-Transfer-Encoding: base64\r\n\r\naHRt=bWw+", "1.1"},
 		"readable HTML":   {cleanPlain, "text/html\r\n\r\n<p>café</p>", "1.2"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -104,6 +105,7 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "unquoted boundary", raw: mixed("a=1", "--a=1\r\n\r\nwords\r\n--a=1--\r\n"), want: "words", code: invalidHeader},
 		{name: "8bits", raw: encoded("8bits", "words"), want: "words", code: document.EmailDiagnosticTransferUnsupported},
 		{name: "encoding comment", raw: encoded("base64 (mail)", "d29yZHM="), want: "words"},
+		{name: "base64 with a semicolon", raw: encoded("base64;", "d29yZHM="), want: "words"},
 		{name: "base64 trailing space", raw: encoded("base64", "d29y \r\nZHM= \r\n"), want: "words", code: badTransfer},
 		{name: "base64 leading space", raw: encoded("base64", " d29y\r\n ZHM=\r\n"), want: "words", code: badTransfer},
 		{name: "base64 footer", raw: encoded("base64", "d29yZHMu\r\n_____\r\nList footer\r\n"), want: "words.", code: badTransfer},
@@ -113,6 +115,8 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 		{name: "cut off nested parts", raw: mixed("m", "--m\r\nContent-Type: multipart/alternative; boundary=n\r\n\r\n--n\r\n\r\nwords"), want: "words", code: unclosed},
 		{name: "shift_jis in HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=shift_jis><p>\x93\xfa\x96\x7b</p>", want: "<meta charset=shift_jis><p>日本</p>", code: document.EmailDiagnosticCharsetMissing},
 		{name: "windows-1251 in HTML", raw: "Content-Type: text/html\r\n\r\n<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">\xec\xe8\xf0", want: "<meta http-equiv=Content-Type content=\"text/html; charset=windows-1251\">мир", code: document.EmailDiagnosticCharsetMissing},
+		{name: "hz-gb-2312 in HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=hz-gb-2312><p>words</p>", want: "<meta charset=hz-gb-2312><p>words</p>", code: document.EmailDiagnosticCharsetUnsupported},
+		{name: "outdated charset and a bad byte", raw: "Content-Type: text/html\r\n\r\n<meta charset=gb2312><p>café crème\xff</p>", want: "<meta charset=gb2312><p>café crèmeÿ</p>", code: charsetInvalid},
 		{name: "outdated charset in UTF-8 HTML", raw: "Content-Type: text/html\r\n\r\n<meta charset=windows-1251><p>café</p>", want: "<meta charset=windows-1251><p>café</p>", code: document.EmailDiagnosticCharsetMissing},
 		{name: "unquoted file name", raw: attached("filename=minutes of June.txt"), want: "words", file: "minutes of June.txt", code: invalidHeader},
 		{name: "brackets in file name", raw: attached("filename=scan(2).txt"), want: "words", file: "scan(2).txt", code: invalidHeader},
@@ -145,6 +149,14 @@ func TestDecodeRecoversMalformedMail(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDecodeListsAttachmentWithoutItsSemicolon(t *testing.T) {
+	result := decodeFixture(t, "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: application/octet-stream name=data.csv\r\n\r\na,b\r\n--m\r\nContent-Type: text/plain\r\n\r\nwords\r\n--m--\r\n")
+	assert.Equal(t, "1.2", *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
+	attachments := document.EmailAttachmentParts(result.Evidence)
+	require.Len(t, attachments, 1)
+	assert.Equal(t, "data.csv", attachments[0].Filename.SafeName)
 }
 
 func TestDecodeKeepsNoDamagedPartWithoutAType(t *testing.T) {

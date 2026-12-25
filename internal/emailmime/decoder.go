@@ -587,11 +587,14 @@ func (d *decoder) interpretMedia(path string, block parsedHeaderBlock, part *doc
 }
 
 // readContentType reads what it can from a Content-Type the strict parser
-// refuses: the type before the first semicolon, empty when unusable, and each
-// parameter, quoted or not.
+// refuses: the type at the start, empty when unusable, and each parameter,
+// quoted or not. The first semicolon may be missing.
 func readContentType(value string) (string, map[string]string) {
 	head, _, _ := strings.Cut(value, ";")
 	mediaType, _, err := mime.ParseMediaType(head)
+	if words := strings.Fields(head); err != nil && len(words) > 1 {
+		mediaType, _, err = mime.ParseMediaType(words[0])
+	}
 	if err != nil || !strings.Contains(mediaType, "/") {
 		mediaType = ""
 	}

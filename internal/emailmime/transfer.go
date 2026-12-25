@@ -45,7 +45,7 @@ func transferDecodedReader(reader io.Reader, encoding string) (io.Reader, error)
 }
 
 // transferEncodingName drops the bracketed comments RFC 2045 allows around
-// the encoding name.
+// the encoding name, and a stray semicolon with anything after it.
 func transferEncodingName(value string) string {
 	var name strings.Builder
 	depth := 0
@@ -59,7 +59,8 @@ func transferEncodingName(value string) string {
 			name.WriteRune(r)
 		}
 	}
-	return strings.ToLower(strings.TrimSpace(name.String()))
+	encoding, _, _ := strings.Cut(name.String(), ";")
+	return strings.ToLower(strings.TrimSpace(encoding))
 }
 
 // base64Text skips bytes outside the base64 alphabet, as RFC 2045 asks. A later

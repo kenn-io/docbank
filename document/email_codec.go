@@ -730,17 +730,19 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 	return nil
 }
 
-// SelectEmailBody prefers HTML, unless its charset was guessed and the plain
-// text was not: a wrong guess garbles the text and hides it from search.
+// SelectEmailBody prefers HTML, unless its charset was guessed or its encoding
+// was damaged and the plain text is sound: garbled or cut text hides the words
+// from search.
 func SelectEmailBody(parts []EmailPartV1, html, plain *string) *string {
-	guessed := func(path string) bool {
+	doubtful := func(path string) bool {
 		return slices.ContainsFunc(parts, func(part EmailPartV1) bool {
 			return part.Path == path && slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
-				return diagnostic.Code == EmailDiagnosticCharsetInvalid || diagnostic.Code == EmailDiagnosticCharsetUnsupported
+				return slices.Contains([]EmailDiagnosticCode{EmailDiagnosticCharsetInvalid, EmailDiagnosticCharsetUnsupported,
+					EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported}, diagnostic.Code)
 			})
 		})
 	}
-	if html == nil || plain != nil && guessed(*html) && !guessed(*plain) {
+	if html == nil || plain != nil && doubtful(*html) && !doubtful(*plain) {
 		return plain
 	}
 	return html

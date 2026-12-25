@@ -149,11 +149,16 @@ type rawMIMEParameter struct {
 }
 
 func parseRawMIMEParameters(value string) []rawMIMEParameter {
-	semicolon := strings.IndexByte(value, ';')
-	if semicolon < 0 {
+	value = strings.TrimSpace(value)
+	head, rest, found := strings.Cut(value, ";")
+	// Some programs leave out the first semicolon.
+	if space := strings.IndexAny(head, " \t"); space >= 0 && strings.Contains(head[space:], "=") {
+		rest, found = value[space+1:], true
+	}
+	if !found {
 		return nil
 	}
-	value = value[semicolon+1:]
+	value = rest
 	var result []rawMIMEParameter
 	for len(value) > 0 {
 		end, quoted, escaped := len(value), false, false
