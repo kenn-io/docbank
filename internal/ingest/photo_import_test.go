@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -153,17 +154,12 @@ func checkPhotoImportLateJPEGJoinsEarlierRAW(t *testing.T, open ingesterFixtureF
 }
 
 func TestPhotoImportTakeoutDate(t *testing.T) {
-	checkPhotoImportTakeoutDate(t, newTestIngesterWithOptions)
-}
-
-func checkPhotoImportTakeoutDate(t *testing.T, open ingesterFixtureFactory) {
-	t.Helper()
 	root := t.TempDir()
 	photo := filepath.Join(root, "IMG-20150704-WA0001.jpg")
 	require.NoError(t, os.WriteFile(photo, []byte("chat picture without EXIF"), 0o600))
 	unpacked := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	require.NoError(t, os.Chtimes(photo, unpacked, unpacked))
-	ing := open(t, blob.ManagedOptions())
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
 	browse := func() store.PhotoBrowseRow {
 		t.Helper()
 		expression, err := query.Parse([]byte(`{"filters":{}}`))
@@ -192,23 +188,6 @@ func checkPhotoImportTakeoutDate(t *testing.T, open ingesterFixtureFactory) {
 	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
 }
 
-func TestPhotoImportUnreadableTakeoutFile(t *testing.T) {
-	t.Parallel()
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
-		t.Skip("needs a file its owner can't read")
-	}
-	root := t.TempDir()
-	photo := filepath.Join(root, "a.jpg")
-	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
-	require.NoError(t, os.WriteFile(photo+".json", []byte(`{}`), 0o000))
-	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Added)
-	assert.Equal(t, int64(1), report.Receipt.Unsupported)
-	assert.Zero(t, report.Receipt.Failed)
-}
-
 func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -217,47 +196,40 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(photo+".json", []byte(`{}`), 0o600))
 	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
 		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
-	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
-	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Unsupported)
-	expression, err := query.Parse([]byte(`{"filters":{}}`))
-	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.NotNil(t, page.Items[0].Fields.CaptureTime)
-	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
-	assert.True(t, strings.HasPrefix(*page.Items[0].Fields.CaptureTime, day), *page.Items[0].Fields.CaptureTime)
-}
-
-func TestPhotoImportTakeoutFileRemovedAfterScan(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	photo := filepath.Join(root, "a.jpg")
-	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
-	require.NoError(t, os.WriteFile(photo+".json",
-		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	pictures := 1
+	// A file its owner can't read needs Unix permissions and a non-root user.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		other := filepath.Join(root, "b.jpg")
+		require.NoError(t, os.WriteFile(other, []byte("other picture"), 0o600))
+		require.NoError(t, os.WriteFile(other+".json", []byte(`{}`), 0o000))
+		pictures = 2
+	}
 	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
 		// The first progress report comes after the scan and before any import.
 		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
 			if done == 0 {
-				return os.Remove(photo + ".json")
+				return os.Remove(photo + ".supplemental-metadata.json")
 			}
 			return nil
 		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), report.Receipt.Added)
+	assert.Equal(t, int64(pictures), report.Receipt.Added)
+	// Each picture has one .json file that gives no date.
+	assert.Equal(t, int64(pictures), report.Receipt.Unsupported)
+	assert.Zero(t, report.Receipt.Failed)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
 	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.NotNil(t, page.Items[0].Fields.CaptureTime)
+	require.Len(t, page.Items, pictures)
+	dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == "a.jpg" })
+	require.GreaterOrEqual(t, dated, 0)
+	captured := page.Items[dated].Fields.CaptureTime
+	require.NotNil(t, captured)
 	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
-	assert.True(t, strings.HasPrefix(*page.Items[0].Fields.CaptureTime, day), *page.Items[0].Fields.CaptureTime)
+	assert.True(t, strings.HasPrefix(*captured, day), *captured)
 }
 
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {

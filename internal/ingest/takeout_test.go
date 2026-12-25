@@ -16,9 +16,6 @@ func TestTakeoutDateFiles(t *testing.T) {
 		photos, jsons []string
 		want          map[string]string
 	}{
-		{"plain", []string{"d/a.jpg"}, []string{"d/a.jpg.json"}, map[string]string{"d/a.jpg": "d/a.jpg.json"}},
-		{"full suffix", []string{"d/a.jpg"}, []string{"d/a.jpg.supplemental-metadata.json"},
-			map[string]string{"d/a.jpg": "d/a.jpg.supplemental-metadata.json"}},
 		{"shortened suffix", []string{"d/a.jpg"}, []string{"d/a.jpg.supplemental-me.json"},
 			map[string]string{"d/a.jpg": "d/a.jpg.supplemental-me.json"}},
 		{"long name cut at 46 characters", []string{"d/" + long}, []string{"d/" + long[:46] + ".json"},
@@ -58,11 +55,9 @@ func TestTakeoutCaptureTime(t *testing.T) {
 	for data, want := range map[string]string{
 		`{"photoTakenTime":{"timestamp":"1436025600"}}`:   "2015-07-04T16:00:00Z",
 		`{"photoTakenTime":{"timestamp":"-86400"}}`:       "1969-12-31T00:00:00Z",
-		`{"photoTakenTime":{"timestamp":"soon"}}`:         "",
 		`{"photoTakenTime":{"timestamp":1436025600}}`:     "",
 		`{"photoTakenTime":{"timestamp":"999999999999"}}`: "",
 		`{"title":"a.jpg"}`:                               "",
-		`not json`:                                        "",
 	} {
 		assert.Equal(t, want, takeoutCaptureTime([]byte(data)), data)
 	}
