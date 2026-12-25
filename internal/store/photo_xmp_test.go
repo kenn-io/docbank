@@ -335,6 +335,16 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 	}
 }
 
+func TestPhotoXMPPreservesKeywordSpaces(t *testing.T) {
+	t.Parallel()
+	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
+	importXMP(t, s, raw.ID, PhotoAuthored{}, " TAX ")
+	tags, _, err := s.NodeTags(t.Context(), raw.NodeID, 10, 0)
+	require.NoError(t, err)
+	require.Len(t, tags, 1)
+	require.Equal(t, " TAX ", tags[0].Name)
+}
+
 // A newer build may leave a receipt this reader cannot interpret.
 func TestPhotoXMPNewerReceiptStatusAndPruneRefusal(t *testing.T) {
 	t.Parallel()

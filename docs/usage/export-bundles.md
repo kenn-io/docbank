@@ -195,6 +195,10 @@ need to upgrade Docbank to read them.
   JPEG or PNG. RAW exports keep the chosen embedded JPEG's profile; if that
   JPEG has none, an unassociated TIFF profile stops preparation. PNG cICP color
   declarations are not supported, even when image metadata is off.
+- Without an ICC profile, a photo exports when its EXIF color space is missing,
+  sRGB, or Uncalibrated without the Adobe RGB marker (interoperability index
+  `R03`). Photos with that marker or any other EXIF color space stop preparation
+  with `unsupported color profile or animation` unless they embed an ICC profile.
 
 ### Preparation limits and recovery
 
@@ -302,7 +306,18 @@ retained job slot is available, starting a new export returns
 not free a slot. For a job ID you already know, check
 `docbank export status <job-id>`. Release only an unneeded finished job you
 own, or wait for an expired job to be cleaned up. Without explicit release,
-completed jobs stay retained for 24 hours.
+completed CLI and API jobs stay retained for 24 hours.
+
+The vault holds eight jobs across all callers. When all eight slots are taken, a
+new export from any caller deletes one finished browser job and its ZIP to make
+room, usually a failed or canceled job, then the oldest ZIP. Docbank skips jobs
+with an active download or unused ticket and never deletes CLI or API jobs this
+way.
+
+Docbank also deletes a browser session's finished jobs and ZIPs when that
+session is locked, signed out, revoked, or expires, and when Docbank restarts.
+A ZIP that is still downloading when its session ends stays until the slots fill,
+Docbank restarts, or it expires. Closing or reloading a tab does not end its session.
 
 After you save an archive or decide you no longer need it, run
 `docbank export release <job-id>`, or call `DELETE /api/v1/exports/jobs/{id}`
@@ -419,13 +434,19 @@ as workspace queries.
 Role-specific behavior:
 
 - **Text and pages.** Text roles export retained, verified sanitized Markdown
-  and record the actual processing profile, attachment, and build. Set
+  and record the actual processing profile fingerprint, attachment, and build. Set
   `profile_fingerprint` to pick a specific profile. Page roles select one
   complete retained page-image recipe, and the export includes its physical
   frames and the recipe itself. Set `recipe_sha256` to pin the selected recipe.
   Export never starts rendering. If you omit a selector, Docbank selects and
-  freezes the lowest available profile or complete recipe fingerprint.
-  Unavailable roles have no file and no placeholder.
+  freezes the lowest complete recipe fingerprint, or the lowest profile
+  fingerprint that has text (except for PDFs, below). Unavailable roles have no
+  file and no placeholder.
+- **PDF text.** Without `profile_fingerprint`, a PDF exports every reading that
+  has text, as `text.md`, `text-2.md`, and so on. File order carries no meaning,
+  and a page that two readers read appears in both. Naming a profile exports only
+  its text. If any reading found text without saved Markdown, the text role is
+  unavailable unless you name a profile whose text was saved.
 - **Email PDFs.** Email PDF roles require either `profile_fingerprint` or
   `recipe_sha256`, not both. A profile is specific to one source, while a
   recipe can cover multiple messages. After sealing the source, call
@@ -468,9 +489,11 @@ members, or a count or hash mismatch prevent sealing.
 
 Sealed sources and plans each have a ten-minute admission window, and an
 accepted job can run for up to two hours. A completed archive stays in
-owner-private storage for 24 hours. New download tickets can retrieve it during
-that window, and using a ticket does not delete the retained archive. Cleanup
-removes expired records and files after any active download leases finish.
+owner-private storage for 24 hours, unless it is released or
+[a browser ZIP is deleted sooner](#free-a-finished-job-slot). New download
+tickets can retrieve it during that window, and using a ticket does not delete
+the retained archive. Cleanup removes expired records and files after any active
+download leases finish.
 
 An active or completed job also keeps its plan readable at
 `GET /api/v1/exports/plans/{id}`, returning the plan's original admission

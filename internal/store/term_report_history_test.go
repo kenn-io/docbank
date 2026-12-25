@@ -32,8 +32,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 	require.Equal(t, item, page.Items[0])
 
 	for index, name := range []string{"removed-alpha.txt", "live-alpha.txt"} {
-		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 10, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 10, "text/plain")
 		receipt := item
 		receipt.Request.AllDocuments = false
 		receipt.Request.CoverageMode = "available_only"
@@ -43,8 +42,7 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 		receipt.Summary.ExpiresAt = receipt.Summary.ObservedAt.Add(30 * time.Minute)
 		require.NoError(t, s.SaveTermReportHistory(ctx, receipt))
 		if index == 0 {
-			_, _, err = s.Trash(ctx, node.ID, node.Revision)
-			require.NoError(t, err)
+			mustTrash(t, s, node.ID, node.Revision)
 			deleted, err := s.TrashEmpty(ctx, 0, true)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), deleted.Deleted)
@@ -54,10 +52,9 @@ func checkTermReportHistoryRetainsReusableRequestAcrossMetadataRoundTrip(t *test
 	require.NoError(t, err)
 	require.Equal(t, 3, page.Total)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	require.Contains(t, exported.String(), `"type":"term_report_history"`)
-	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported.Bytes())
+	exported := exportMetadata(t, s)
+	require.Contains(t, string(exported), `"type":"term_report_history"`)
+	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported)
 	restoredPage, err := restored.ListTermReportHistory(ctx, 0, 50)
 	require.NoError(t, err)
 	require.Equal(t, page, restoredPage)
@@ -104,9 +101,8 @@ func checkTermReportHistoryBoundsRetentionAcrossRestore(t *testing.T, open func(
 	require.Len(t, last.Items, 50)
 	require.Equal(t, fmt.Sprintf("%048x", 2), last.Items[49].Summary.ID)
 	// The bounded request and receipt list is portable metadata.
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported.Bytes())
+	exported := exportMetadata(t, s)
+	restored := restoreTermReportHistory(t, s.postgresSchema != "", exported)
 	restoredPage, err := restored.ListTermReportHistory(ctx, 0, 50)
 	require.NoError(t, err)
 	require.Equal(t, page, restoredPage)
@@ -158,7 +154,6 @@ func restoreTermReportHistory(t *testing.T, postgres bool, exported []byte) *Sto
 		require.NoError(t, err)
 		return newPostgresSchemaStore(t, setup, cfg)
 	}
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported)))
+	restored := restoreMetadata(t, exported)
 	return restored
 }

@@ -254,8 +254,10 @@
     if (dimension === "collections")
       return collectionNames[value.key] ?? `Import ${value.key.slice(0, 8)}`;
     if (dimension === "person_role") return value.label || `Person ${value.key.slice(0, 8)}`;
-    if (["camera", "lens", "location", "set"].includes(dimension)) return value.label;
-    return value.label.replaceAll("_", " ");
+    // These are docbank's own values. Every other name is shown as the user wrote it.
+    if (dimension === "media_family" || dimension === "text_coverage")
+      return value.label.replaceAll("_", " ");
+    return value.label;
   }
 
   function yearBefore(year: string) {

@@ -29,8 +29,7 @@ func TestReportPDFWorkflow(t *testing.T) {
 	archive, receipt := exportReportOriginals(t, f.originals[:3])
 	assertOriginalArchive(t, archive, receipt, f.originals[:3])
 
-	before, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
+	before := mustCLI(t, "search-export", "history", "--json")
 	strict := f.request
 	strict.CoverageMode = "strict"
 	strict.SelectedDocuments = &report.SelectedDocuments{
@@ -43,11 +42,9 @@ func TestReportPDFWorkflow(t *testing.T) {
 		writeSourceFile(t, "strict.json", string(encoded)), "--output", destination)
 	requireReportProblem(t, err, "incomplete_coverage")
 	require.NoFileExists(t, destination)
-	after, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
+	after := mustCLI(t, "search-export", "history", "--json")
 	require.JSONEq(t, before, after, "a refused strict capture must not create history")
-	out, err := runCLI(t, "search-export", "verify", packet)
-	require.NoError(t, err)
+	out := mustCLI(t, "search-export", "verify", packet)
 	require.Contains(t, out, "internally consistent: true; source verified: false")
 }
 
@@ -56,9 +53,8 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	packet := filepath.Join(t.TempDir(), "report.zip")
-	out, err := runCLI(t, "search-export", "create", "--input",
+	out := mustCLI(t, "search-export", "create", "--input",
 		writeSourceFile(t, "request.json", string(encoded)), "--output", packet)
-	require.NoError(t, err)
 	idPattern := regexp.MustCompile(`\b[0-9a-f]{48}\b`)
 	parentID := idPattern.FindString(out)
 	require.NotEmpty(t, parentID, out)
@@ -70,10 +66,7 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 	_, err = runCLI(t, "search-export", "download", parentID, "--output", packet)
 	require.ErrorIs(t, err, daemonconn.ErrReportReviewRequired)
 	require.NoFileExists(t, packet)
-	out, err = runCLI(t, "search-export", "dates", parentID)
-	require.NoError(t, err)
-	var dates report.DatePage
-	require.NoError(t, json.Unmarshal([]byte(out), &dates))
+	dates := cliJSON[report.DatePage](t, "search-export", "dates", parentID)
 	require.Len(t, dates.Members, 3)
 	require.Empty(t, dates.NextCursor)
 	var choice report.DateChoice
@@ -99,9 +92,8 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 	require.NotEmpty(t, choice.CandidateID)
 	encoded, err = json.Marshal([]report.DateChoice{choice})
 	require.NoError(t, err)
-	out, err = runCLI(t, "search-export", "revise", parentID, "--choices",
+	out = mustCLI(t, "search-export", "revise", parentID, "--choices",
 		writeSourceFile(t, "choices.json", string(encoded)), "--output", packet)
-	require.NoError(t, err)
 	child := showReport(t, idPattern.FindString(out))
 	require.Equal(t, parentID, child.ParentID)
 	require.Equal(t, parent.ExpiresAt, child.ExpiresAt)
@@ -112,10 +104,7 @@ func (f *pdfReportFixture) capture(t *testing.T, request report.Request) (report
 
 func showReport(t *testing.T, id string) report.Summary {
 	t.Helper()
-	out, err := runCLI(t, "search-export", "show", id, "--json")
-	require.NoError(t, err)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(out), &summary))
+	summary := cliJSON[report.Summary](t, "search-export", "show", id, "--json")
 	return summary
 }
 
@@ -141,8 +130,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 		require.Zero(t, coverage.IncompleteFamilies)
 		require.EqualValues(t, 1, coverage.FallbackDates)
 	}
-	out, err := runCLI(t, "search-export", "verify", packet)
-	require.NoError(t, err)
+	out := mustCLI(t, "search-export", "verify", packet)
 	require.Contains(t, out, "internally consistent: true; source verified: false")
 	z, err := zip.OpenReader(packet)
 	require.NoError(t, err)
@@ -154,8 +142,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 	require.NoError(t, stream.Close())
 	var identities []report.Identity
 	for line := range strings.SplitSeq(strings.TrimSpace(string(content)), "\n") {
-		var member report.Member
-		require.NoError(t, json.Unmarshal([]byte(line), &member))
+		member := decodeJSON[report.Member](t, line)
 		identities = append(identities, member.Identity)
 		if member.Identity == f.request.SelectedDocuments.Documents[2] {
 			require.Equal(t, "missing", member.Coverage.SearchState)
@@ -164,8 +151,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 	}
 	require.ElementsMatch(t, f.request.SelectedDocuments.Documents, identities)
 	csvPath := filepath.Join(t.TempDir(), "counts.csv")
-	_, err = runCLI(t, "search-export", "csv", packet, "--output", csvPath)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "csv", packet, "--output", csvPath)
 	content, err = os.ReadFile(csvPath)
 	require.NoError(t, err)
 	rows, err := csv.NewReader(bytes.NewReader(content)).ReadAll()
@@ -180,7 +166,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 
 func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bundle.Receipt) {
 	t.Helper()
-	request := exportPreviewRequest{
+	request := daemonconn.ExportPreviewRequest{
 		SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(),
 	}
 	for _, original := range originals {
@@ -188,28 +174,19 @@ func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bu
 	}
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
-	out, err := runCLI(t, "export", "preview", "--request",
+	out := mustCLI(t, "export", "preview", "--request",
 		writeSourceFile(t, "selection.json", string(encoded)), "--json")
-	require.NoError(t, err)
-	var plan bundle.Plan
-	require.NoError(t, json.Unmarshal([]byte(out), &plan))
+	plan := decodeJSON[bundle.Plan](t, out)
 	require.Equal(t, len(originals), plan.Total)
 	require.Equal(t, []bundle.RolePolicy{{Role: "original"}}, plan.Roles)
 	jobID := uuid.New().String()
-	_, err = runCLI(t, "export", "start", plan.ID, "--fingerprint", plan.Fingerprint,
+	mustCLI(t, "export", "start", plan.ID, "--fingerprint", plan.Fingerprint,
 		"--operation-id", jobID, "--json")
-	require.NoError(t, err)
 	settleDaemon(t)
-	out, err = runCLI(t, "export", "status", jobID, "--json")
-	require.NoError(t, err)
-	var job bundle.Job
-	require.NoError(t, json.Unmarshal([]byte(out), &job))
+	job := cliJSON[bundle.Job](t, "export", "status", jobID, "--json")
 	require.Equal(t, "completed", job.State, job.Failure)
 	path := filepath.Join(t.TempDir(), "originals.zip")
-	out, err = runCLI(t, "export", "download", jobID, path, "--json")
-	require.NoError(t, err)
-	var receipt bundle.Receipt
-	require.NoError(t, json.Unmarshal([]byte(out), &receipt))
+	receipt := cliJSON[bundle.Receipt](t, "export", "download", jobID, path, "--json")
 	require.Equal(t, plan.Fingerprint, receipt.PlanFingerprint)
 	require.NotNil(t, job.Receipt)
 	require.Equal(t, *job.Receipt, receipt)
@@ -265,9 +242,6 @@ func assertOriginalArchive(
 
 func reportHistory(t *testing.T) store.TermReportHistoryPage {
 	t.Helper()
-	out, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
-	var history store.TermReportHistoryPage
-	require.NoError(t, json.Unmarshal([]byte(out), &history))
+	history := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
 	return history
 }

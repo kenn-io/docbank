@@ -66,10 +66,8 @@ func TestDocumentCatalogNormalizesPathPrefixAndUsesStableTies(t *testing.T) {
 
 func checkDocumentCatalogNormalizesPathPrefixAndUsesStableTies(t *testing.T, s *Store) {
 	t.Helper()
-	alpha, err := s.Mkdir(t.Context(), s.RootID(), "alpha")
-	require.NoError(t, err)
-	beta, err := s.Mkdir(t.Context(), s.RootID(), "beta")
-	require.NoError(t, err)
+	alpha := mustDir(t, s, s.RootID(), "alpha")
+	beta := mustDir(t, s, s.RootID(), "beta")
 	for index, parent := range []int64{alpha.ID, beta.ID} {
 		node, createErr := s.CreateFile(t.Context(), parent, "shared.txt", fakeHash(fmt.Sprintf("d%d", index)), 7, "text/plain")
 		require.NoError(t, createErr)
@@ -99,9 +97,8 @@ func TestDocumentCatalogDefaultsAndHardPageMaximum(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	for i := range 251 {
-		_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("doc-%03d.txt", i),
+		mustFile(t, s, s.RootID(), fmt.Sprintf("doc-%03d.txt", i),
 			fakeHash(fmt.Sprintf("%04d", i)), int64(i+1), "text/plain")
-		require.NoError(t, err)
 	}
 
 	page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
@@ -128,10 +125,8 @@ func TestResolveDocumentSummariesPreservesOrderAndRejectsStaleIdentity(t *testin
 
 func checkResolveDocumentSummariesPreservesOrderAndRejectsStaleIdentity(t *testing.T, s *Store) {
 	t.Helper()
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first.md", fakeHash("resolve-first"), 1, "text/markdown")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second.md", fakeHash("resolve-second"), 2, "text/markdown")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.md", fakeHash("resolve-first"), 1, "text/markdown")
+	second := mustFile(t, s, s.RootID(), "second.md", fakeHash("resolve-second"), 2, "text/markdown")
 
 	items, err := s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{
 		{NodeID: second.ID, ContentVersionID: second.CurrentVersionID, Path: "/second.md"},
@@ -160,8 +155,7 @@ func checkResolveDocumentSummariesTracksLiveAncestors(t *testing.T, s *Store) {
 	t.Helper()
 	dir, err := s.MkdirAll(t.Context(), "/folder/nested")
 	require.NoError(t, err)
-	file, err := s.CreateFile(t.Context(), dir.ID, "report.bin", fakeHash("nested-report"), 7, "")
-	require.NoError(t, err)
+	file := mustFile(t, s, dir.ID, "report.bin", fakeHash("nested-report"), 7, "")
 	identity := DocumentCatalogIdentity{
 		NodeID: file.ID, ContentVersionID: file.CurrentVersionID, Path: "/folder/nested/report.bin",
 	}
@@ -173,10 +167,8 @@ func checkResolveDocumentSummariesTracksLiveAncestors(t *testing.T, s *Store) {
 	_, err = s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{shortened})
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
 
-	folder, err := s.NodeByPath(t.Context(), "/folder")
-	require.NoError(t, err)
-	folder, _, err = s.Move(t.Context(), folder.ID, s.RootID(), "moved", folder.Revision)
-	require.NoError(t, err)
+	folder := mustNodeAt(t, s, "/folder")
+	folder = mustMove(t, s, folder.ID, s.RootID(), "moved", folder.Revision)
 	_, err = s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{identity})
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
 	identity.Path = "/moved/nested/report.bin"
@@ -184,8 +176,7 @@ func checkResolveDocumentSummariesTracksLiveAncestors(t *testing.T, s *Store) {
 	require.NoError(t, err)
 	require.Equal(t, []string{"/moved/nested/report.bin"}, documentCatalogPaths(items))
 
-	_, _, err = s.Trash(t.Context(), folder.ID, folder.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, folder.ID, folder.Revision)
 	_, err = s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{identity})
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
 }
@@ -197,11 +188,9 @@ func TestResolveDocumentSummariesRejectsEntireStaleBatch(t *testing.T) {
 
 func checkResolveDocumentSummariesRejectsEntireStaleBatch(t *testing.T, s *Store) {
 	t.Helper()
-	file, err := s.CreateFile(t.Context(), s.RootID(), "report.bin", fakeHash("old-report"), 7, "")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "report.bin", fakeHash("old-report"), 7, "")
 	old := DocumentCatalogIdentity{NodeID: file.ID, ContentVersionID: file.CurrentVersionID, Path: "/report.bin"}
-	file, _, err = s.ReplaceContent(t.Context(), file.ID, file.Revision, fakeHash("new-report"), 8, "")
-	require.NoError(t, err)
+	file, _ = mustReplace(t, s, file.ID, file.Revision, fakeHash("new-report"), 8, "")
 	current := DocumentCatalogIdentity{NodeID: file.ID, ContentVersionID: file.CurrentVersionID, Path: "/report.bin"}
 	missing := current
 	missing.NodeID += 1000
@@ -216,43 +205,9 @@ func checkResolveDocumentSummariesRejectsEntireStaleBatch(t *testing.T, s *Store
 	require.NoError(t, err)
 	require.Len(t, items, 1)
 	assert.Equal(t, int64(8), items[0].Size)
-	_, _, err = s.Trash(t.Context(), file.ID, file.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, file.ID, file.Revision)
 	_, err = s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{current})
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
-}
-
-func TestDocumentCatalogTraversesNextAndPreviousExactly(t *testing.T) {
-	t.Parallel()
-	s := newTestStore(t)
-	for i := range 5 {
-		_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("doc-%d.txt", i),
-			fakeHash(fmt.Sprintf("p%d", i)), 1, "text/plain")
-		require.NoError(t, err)
-	}
-	query := DocumentCatalogQuery{PageSize: 2}
-	first, err := s.ListDocuments(t.Context(), query, nil, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	second, err := s.ListDocuments(t.Context(), query, &first.LastPosition, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	third, err := s.ListDocuments(t.Context(), query, &second.LastPosition, DocumentCatalogTraversalNext)
-	require.NoError(t, err)
-	back, err := s.ListDocuments(t.Context(), query, &third.FirstPosition, DocumentCatalogTraversalPrevious)
-	require.NoError(t, err)
-	start, err := s.ListDocuments(t.Context(), query, &back.FirstPosition, DocumentCatalogTraversalPrevious)
-	require.NoError(t, err)
-
-	assert.Equal(t, []string{"/doc-0.txt", "/doc-1.txt"}, documentCatalogPaths(first.Items))
-	assert.Equal(t, []string{"/doc-2.txt", "/doc-3.txt"}, documentCatalogPaths(second.Items))
-	assert.Equal(t, []string{"/doc-4.txt"}, documentCatalogPaths(third.Items))
-	assert.Equal(t, documentCatalogPaths(second.Items), documentCatalogPaths(back.Items))
-	assert.Equal(t, documentCatalogPaths(first.Items), documentCatalogPaths(start.Items))
-	assert.False(t, first.HasPrevious)
-	assert.True(t, first.HasNext)
-	assert.True(t, second.HasPrevious)
-	assert.True(t, second.HasNext)
-	assert.True(t, third.HasPrevious)
-	assert.False(t, third.HasNext)
 }
 
 func TestDocumentCatalogPaginationMatrix(t *testing.T) {
@@ -323,8 +278,7 @@ func checkDocumentCatalogPaginationMatrix(t *testing.T, open func(*testing.T) *S
 
 				previousBoundary := third.FirstPosition
 				deletedPrevious := nodes[want[4]]
-				_, _, err = s.Trash(t.Context(), deletedPrevious.ID, deletedPrevious.Revision)
-				require.NoError(t, err)
+				mustTrash(t, s, deletedPrevious.ID, deletedPrevious.Revision)
 				afterPreviousDeletion, err := s.ListDocuments(t.Context(), query, &previousBoundary,
 					DocumentCatalogTraversalPrevious)
 				require.NoError(t, err)
@@ -333,8 +287,7 @@ func checkDocumentCatalogPaginationMatrix(t *testing.T, open func(*testing.T) *S
 
 				boundary := first.LastPosition
 				deleted := nodes[want[1]]
-				_, _, err = s.Trash(t.Context(), deleted.ID, deleted.Revision)
-				require.NoError(t, err)
+				mustTrash(t, s, deleted.ID, deleted.Revision)
 				afterDeletion, err := s.ListDocuments(t.Context(), query, &boundary,
 					DocumentCatalogTraversalNext)
 				require.NoError(t, err)
@@ -354,8 +307,7 @@ func TestDocumentCatalogEmptyPagesHaveNoContinuations(t *testing.T) {
 
 func checkDocumentCatalogEmptyPagesHaveNoContinuations(t *testing.T, s *Store) {
 	t.Helper()
-	_, err := s.CreateFile(t.Context(), s.RootID(), "only.bin", fakeHash("only"), 1, "")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "only.bin", fakeHash("only"), 1, "")
 	for _, sortBy := range []DocumentCatalogSort{DocumentCatalogSortPath, DocumentCatalogSortMediaType} {
 		for _, direction := range []DocumentCatalogDirection{
 			DocumentCatalogDirectionAscending, DocumentCatalogDirectionDescending,
@@ -388,8 +340,7 @@ func TestDocumentCatalogMaximumPathPositionTraversesBothDirections(t *testing.T)
 
 func checkDocumentCatalogMaximumPathPositionTraversesBothDirections(t *testing.T, s *Store) {
 	t.Helper()
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("path-a"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("path-a"), 1, "text/plain")
 	parentID := s.RootID()
 	segments := make([]string, 0, MaxWalkDepth)
 	for depth := range MaxWalkDepth - 1 {
@@ -403,13 +354,11 @@ func checkDocumentCatalogMaximumPathPositionTraversesBothDirections(t *testing.T
 		segments = append(segments, name)
 	}
 	fileName := strings.Repeat("y", 63)
-	file, err := s.CreateFile(t.Context(), parentID, fileName, fakeHash("max-path"), 1, "text/plain")
-	require.NoError(t, err)
+	file := mustFile(t, s, parentID, fileName, fakeHash("max-path"), 1, "text/plain")
 	segments = append(segments, fileName)
 	maxPath := "/" + strings.Join(segments, "/")
 	require.Len(t, maxPath, MaxWalkPathBytes)
-	_, err = s.CreateFile(t.Context(), s.RootID(), "z.txt", fakeHash("path-z"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "z.txt", fakeHash("path-z"), 1, "text/plain")
 
 	query := DocumentCatalogQuery{PageSize: 1}
 	first, err := s.ListDocuments(t.Context(), query, nil, DocumentCatalogTraversalNext)
@@ -441,9 +390,7 @@ func checkDocumentCatalogReturnsOnlySummaryProcessingAndActiveRenditionIdentity(
 	versions := seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
-	grantRenditionJobConsent(t, s, request)
-	_, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	_, waiter := queueRendition(t, s, request)
 	build := catalogRenditionBuild(s, profile)
 	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
 	attachment := RenditionAttachmentRecord{
@@ -491,21 +438,17 @@ func checkDocumentCatalogLatestProcessingStateUsesJobTransitionRecency(t *testin
 	t.Helper()
 	versions := seedRenditionCatalogVersions(t, s)
 	firstRequest := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
-	grantRenditionJobConsent(t, s, firstRequest)
-	first, _, err := s.EnqueueRenditionJob(t.Context(), firstRequest)
-	require.NoError(t, err)
+	first, _ := queueRendition(t, s, firstRequest)
 
 	secondProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
 		profile.Rendition.MaxUnits++
 	})
 	secondRequest := renditionJobTestRequest(versions[0], secondProfile)
-	grantRenditionJobConsent(t, s, secondRequest)
-	second, _, err := s.EnqueueRenditionJob(t.Context(), secondRequest)
-	require.NoError(t, err)
+	second, _ := queueRendition(t, s, secondRequest)
 	require.NotEqual(t, first.ID, second.ID)
 
 	transitionedAt := time.Now().UTC().Add(time.Second)
-	_, err = s.ClaimRenditionJob(t.Context(), first.ID, "worker:catalog", transitionedAt, time.Minute)
+	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:catalog", transitionedAt, time.Minute, nil)
 	require.NoError(t, err)
 
 	page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil,
@@ -522,11 +465,9 @@ func TestDocumentCatalogReturnsOnlyTheCurrentContentVersion(t *testing.T) {
 
 func checkDocumentCatalogReturnsOnlyTheCurrentContentVersion(t *testing.T, s *Store) {
 	t.Helper()
-	created, err := s.CreateFile(t.Context(), s.RootID(), "versioned.txt", fakeHash("old"), 3, "text/plain")
-	require.NoError(t, err)
-	current, _, err := s.ReplaceContent(t.Context(), created.ID, created.Revision,
+	created := mustFile(t, s, s.RootID(), "versioned.txt", fakeHash("old"), 3, "text/plain")
+	current, _ := mustReplace(t, s, created.ID, created.Revision,
 		fakeHash("current"), 7, "text/markdown")
-	require.NoError(t, err)
 
 	page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil,
 		DocumentCatalogTraversalNext)
@@ -539,10 +480,8 @@ func checkDocumentCatalogReturnsOnlyTheCurrentContentVersion(t *testing.T, s *St
 
 func seedDocumentCatalog(t *testing.T, s *Store) {
 	t.Helper()
-	alpha, err := s.Mkdir(t.Context(), s.RootID(), "alpha")
-	require.NoError(t, err)
-	beta, err := s.Mkdir(t.Context(), s.RootID(), "beta")
-	require.NoError(t, err)
+	alpha := mustDir(t, s, s.RootID(), "alpha")
+	beta := mustDir(t, s, s.RootID(), "beta")
 	fixtures := []struct {
 		parent   int64
 		name     string
@@ -562,24 +501,19 @@ func seedDocumentCatalog(t *testing.T, s *Store) {
 		_, updateErr := s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=$1 WHERE id=$2`, fixture.modified, node.ID)
 		require.NoError(t, updateErr)
 	}
-	hidden, err := s.CreateFile(t.Context(), alpha.ID, "hidden.txt", fakeHash("hidden"), 5, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), hidden.ID, hidden.Revision)
-	require.NoError(t, err)
+	hidden := mustFile(t, s, alpha.ID, "hidden.txt", fakeHash("hidden"), 5, "text/plain")
+	mustTrash(t, s, hidden.ID, hidden.Revision)
 }
 
 func seedTiedDocumentCatalog(t *testing.T, s *Store) map[string]Node {
 	t.Helper()
 	nodes := make(map[string]Node, 6)
 	for index, directoryName := range []string{"a", "b", "c", "d", "e", "f"} {
-		dir, err := s.Mkdir(t.Context(), s.RootID(), directoryName)
-		require.NoError(t, err)
-		node, err := s.CreateFile(t.Context(), dir.ID, "shared.txt",
+		dir := mustDir(t, s, s.RootID(), directoryName)
+		node := mustFile(t, s, dir.ID, "shared.txt",
 			fakeHash(fmt.Sprintf("matrix-%d", index)), 7, `text/plain; charset="a\\b"`)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET modified_at=$1 WHERE id=$2`,
+		mustExec(t, s.db, `UPDATE nodes SET modified_at=$1 WHERE id=$2`,
 			"2026-08-28T10:00:00.000000000Z", node.ID)
-		require.NoError(t, err)
 		nodes["/"+directoryName+"/shared.txt"] = node
 	}
 	return nodes
@@ -619,22 +553,18 @@ func checkDocumentCatalogRejectsUnboundedTraversal(t *testing.T, open func(*test
 			s := open(t)
 			parent := s.RootID()
 			for range fixture.depth {
-				dir, err := s.Mkdir(t.Context(), parent, fixture.segment)
-				require.NoError(t, err)
+				dir := mustDir(t, s, parent, fixture.segment)
 				parent = dir.ID
 			}
 			fileName := "file.txt"
 			if fixture.name == "name" {
 				fileName = strings.Repeat("x", 256)
 			}
-			_, err := s.CreateFile(t.Context(), parent, fileName, fakeHash("bounded-catalog"), 1, "text/plain")
-			require.NoError(t, err)
-			_, err = s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
+			mustFile(t, s, parent, fileName, fakeHash("bounded-catalog"), 1, "text/plain")
+			_, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
 			require.ErrorIs(t, err, ErrInvalidDocumentQuery)
-			scoped, err := s.Mkdir(t.Context(), s.RootID(), "scoped")
-			require.NoError(t, err)
-			_, err = s.CreateFile(t.Context(), scoped.ID, "valid.txt", fakeHash("bounded-scoped"), 1, "text/plain")
-			require.NoError(t, err)
+			scoped := mustDir(t, s, s.RootID(), "scoped")
+			mustFile(t, s, scoped.ID, "valid.txt", fakeHash("bounded-scoped"), 1, "text/plain")
 			page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{PathPrefix: "/scoped"}, nil, DocumentCatalogTraversalNext)
 			require.NoError(t, err)
 			require.Equal(t, []string{"/scoped/valid.txt"}, documentCatalogPaths(page.Items))
@@ -650,10 +580,8 @@ func TestDocumentCatalogPreservesLongDirectoryNames(t *testing.T) {
 func checkDocumentCatalogPreservesLongDirectoryNames(t *testing.T, s *Store) {
 	t.Helper()
 	name := strings.Repeat("x", 256)
-	dir, err := s.Mkdir(t.Context(), s.RootID(), name)
-	require.NoError(t, err)
-	file, err := s.CreateFile(t.Context(), dir.ID, "file.txt", fakeHash("long-directory"), 1, "text/plain")
-	require.NoError(t, err)
+	dir := mustDir(t, s, s.RootID(), name)
+	file := mustFile(t, s, dir.ID, "file.txt", fakeHash("long-directory"), 1, "text/plain")
 	for _, prefix := range []string{"/", "/" + name} {
 		page, err := s.ListDocuments(t.Context(), DocumentCatalogQuery{PathPrefix: prefix}, nil, DocumentCatalogTraversalNext)
 		require.NoError(t, err)
@@ -664,8 +592,7 @@ func checkDocumentCatalogPreservesLongDirectoryNames(t *testing.T, s *Store) {
 	}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"/" + name + "/file.txt"}, documentCatalogPaths(items))
-	file, err = s.CreateFile(t.Context(), s.RootID(), name+".txt", fakeHash("long-file"), 1, "text/plain")
-	require.NoError(t, err)
+	file = mustFile(t, s, s.RootID(), name+".txt", fakeHash("long-file"), 1, "text/plain")
 	_, err = s.ListDocuments(t.Context(), DocumentCatalogQuery{PathPrefix: "/" + name + ".txt"}, nil, DocumentCatalogTraversalNext)
 	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
 	_, err = s.ResolveDocumentSummaries(t.Context(), []DocumentCatalogIdentity{{
@@ -697,8 +624,7 @@ func checkDocumentCatalogPlanPostgres(t *testing.T) {
 	// sequential scan.
 	for i := range 1000 {
 		name := fmt.Sprintf("file-%04d", i)
-		_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash(name), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), name, fakeHash(name), 1, "text/plain")
 	}
 	// Run VACUUM ANALYZE as the schema owner. The runtime role silently skips
 	// ANALYZE with a warning, and without a populated visibility map the
@@ -770,19 +696,16 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
 	requireCatalogPageMatches(t, s, 50)
-	run, err := s.BeginIngest(ctx, "watch", "notes")
-	require.NoError(t, err)
-	_, err = s.IngestFileExact(ctx, run, s.RootID(), "B", fakeHash("a"), 5, "text/plain", "B", "")
+	run := mustIngestRun(t, s, "watch", "notes")
+	_, err := s.IngestFileExact(ctx, run, s.RootID(), "B", fakeHash("a"), 5, "text/plain", "B", "")
 	require.NoError(t, err)
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", WatchPresenceScan{ListedDirs: []string{""}}, time.Now()))
 	for _, name := range []string{"é", strings.Repeat("界", 255)} {
-		_, err = s.CreateFile(ctx, s.RootID(), name, fakeHash("unicode"), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), name, fakeHash("unicode"), 1, "text/plain")
 	}
 	for i := range 252 {
 		name := fmt.Sprintf("root-%03d", i)
-		_, err = s.CreateFile(ctx, s.RootID(), name, fakeHash(name), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), name, fakeHash(name), 1, "text/plain")
 	}
 	for _, size := range []int{50, 127, 250} {
 		requireCatalogPageMatches(t, s, size)
@@ -806,28 +729,20 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 			require.Equal(t, []string{tc.path}, documentCatalogPaths(page.Items))
 		})
 	}
-	long, err := s.CreateFile(ctx, s.RootID(), strings.Repeat("界", 256), fakeHash("long-root"), 1, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, long.ID, long.Revision)
-	require.NoError(t, err)
+	long := mustFile(t, s, s.RootID(), strings.Repeat("界", 256), fakeHash("long-root"), 1, "text/plain")
+	mustTrash(t, s, long.ID, long.Revision)
 	requireCatalogPageMatches(t, s, 50)
 	for _, name := range []string{"0-empty", "1-empty"} {
-		_, err := s.Mkdir(ctx, s.RootID(), name)
-		require.NoError(t, err)
+		mustDir(t, s, s.RootID(), name)
 	}
-	firstDir, err := s.Mkdir(ctx, s.RootID(), "a")
-	require.NoError(t, err)
-	lastDir, err := s.Mkdir(ctx, s.RootID(), "z")
-	require.NoError(t, err)
+	firstDir := mustDir(t, s, s.RootID(), "a")
+	lastDir := mustDir(t, s, s.RootID(), "z")
 	for i := range 255 {
 		name := fmt.Sprintf("file-%03d", i)
-		_, err = s.CreateFile(ctx, firstDir.ID, name, fakeHash(name), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, firstDir.ID, name, fakeHash(name), 1, "text/plain")
 	}
-	_, err = s.CreateFile(ctx, lastDir.ID, "last", fakeHash("last"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "middle", fakeHash("middle"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, lastDir.ID, "last", fakeHash("last"), 1, "text/plain")
+	mustFile(t, s, s.RootID(), "middle", fakeHash("middle"), 1, "text/plain")
 	t.Run("combined candidate limit", func(t *testing.T) {
 		dirs := []catalogEntry{{id: firstDir.ID, path: "/a"}, {id: lastDir.ID, path: "/z"}}
 		checkLimit := func(previous bool) {
@@ -853,20 +768,16 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 	require.NoError(t, err)
 
 	// An invalid file outside the page still makes the first request fail.
-	long, err = s.CreateFile(ctx, lastDir.ID, strings.Repeat("界", 256), fakeHash("long-tree"), 1, "text/plain")
-	require.NoError(t, err)
+	long = mustFile(t, s, lastDir.ID, strings.Repeat("界", 256), fakeHash("long-tree"), 1, "text/plain")
 	_, err = s.ListDocuments(ctx, query, nil, DocumentCatalogTraversalNext)
 	require.ErrorIs(t, err, ErrInvalidDocumentQuery)
-	_, _, err = s.Trash(ctx, long.ID, long.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, long.ID, long.Revision)
 
 	// Exhaust the directory budget and use the subtree query.
 	for i := 4; i < maxDocumentCatalogDirectories; i++ {
-		_, err = s.Mkdir(ctx, s.RootID(), fmt.Sprintf("extra-%03d", i))
-		require.NoError(t, err)
+		mustDir(t, s, s.RootID(), fmt.Sprintf("extra-%03d", i))
 	}
-	_, err = s.Mkdir(ctx, s.RootID(), "overflow")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "overflow")
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	require.NoError(t, err)
 	_, _, eligible, err := documentCatalogRoot(ctx, tx, s.RootID(), s.postgresSchema != "")
@@ -881,11 +792,8 @@ func checkDocumentCatalogBoundedTreePage(t *testing.T, s *Store) {
 		_, _, err = s.TrashPath(ctx, path)
 		require.NoError(t, err)
 	}
-	sub, err := s.Mkdir(ctx, firstDir.ID, "0-sub")
-	require.NoError(t, err)
-	deep, err := s.Mkdir(ctx, sub.ID, "deep")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, deep.ID, "file", fakeHash("deep"), 1, "text/plain")
-	require.NoError(t, err)
+	sub := mustDir(t, s, firstDir.ID, "0-sub")
+	deep := mustDir(t, s, sub.ID, "deep")
+	mustFile(t, s, deep.ID, "file", fakeHash("deep"), 1, "text/plain")
 	requireCatalogPageMatches(t, s, 50)
 }

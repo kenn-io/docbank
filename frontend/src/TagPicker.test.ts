@@ -1,27 +1,12 @@
+import type { ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import TagPicker from "./TagPicker.svelte";
 import type { Tag } from "./generated/docbank.js";
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
-});
-
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 const tags = [
@@ -45,15 +30,21 @@ const tags = [
   },
 ];
 
-it("shows grouped leaf labels with full accessible names and identity colors", async () => {
-  const onchange = vi.fn();
-  const rendered = render(TagPicker, {
+type TagPickerProps = ComponentProps<typeof TagPicker>;
+const mountTagPicker = (
+  props: Omit<TagPickerProps, "value" | "tags" | "title" | "onchange"> & Partial<TagPickerProps>,
+) =>
+  render(TagPicker, {
     value: "",
     tags,
     title: "Tag to assign",
-    placeholder: "Choose a tag…",
-    onchange,
+    onchange: vi.fn(),
+    ...props,
   });
+
+it("shows grouped leaf labels with full accessible names and identity colors", async () => {
+  const onchange = vi.fn();
+  const rendered = mountTagPicker({ placeholder: "Choose a tag…", onchange });
 
   const trigger = screen.getByRole("combobox", {
     name: "Tag to assign: Choose a tag…",
@@ -92,9 +83,7 @@ it("shows grouped leaf labels with full accessible names and identity colors", a
 
 it("selects by arrows, Home, End, and Enter and restores focus on Escape", async () => {
   const onchange = vi.fn();
-  render(TagPicker, {
-    value: "",
-    tags,
+  mountTagPicker({
     title: "Browse or filter by tag",
     placeholder: "All tags",
     includeAll: true,
@@ -131,13 +120,7 @@ it("selects by arrows, Home, End, and Enter and restores focus on Escape", async
 });
 
 it("closes on Tab without preventing the browser focus move", async () => {
-  render(TagPicker, {
-    value: "",
-    tags,
-    title: "Tag to assign",
-    placeholder: "Choose a tag…",
-    onchange: vi.fn(),
-  });
+  mountTagPicker({ placeholder: "Choose a tag…" });
   const trigger = screen.getByRole("combobox", {
     name: "Tag to assign: Choose a tag…",
   });
@@ -150,14 +133,7 @@ it("closes on Tab without preventing the browser focus move", async () => {
 
 it("does not open or select while disabled", async () => {
   const onchange = vi.fn();
-  render(TagPicker, {
-    value: "",
-    tags,
-    title: "Tag to assign",
-    placeholder: "Choose a tag…",
-    disabled: true,
-    onchange,
-  });
+  mountTagPicker({ placeholder: "Choose a tag…", disabled: true, onchange });
   const trigger = screen.getByRole("combobox", {
     name: "Tag to assign: Choose a tag…",
   });
@@ -172,8 +148,7 @@ it("does not open or select while disabled", async () => {
 it("opens tag management from an empty tag filter with the keyboard", async () => {
   const onmanage = vi.fn();
   const onchange = vi.fn();
-  render(TagPicker, {
-    value: "",
+  mountTagPicker({
     tags: [],
     title: "Filter by tag",
     placeholder: "All tags",
@@ -195,15 +170,7 @@ it("opens tag management from an empty tag filter with the keyboard", async () =
 
 it("filters existing tags and selects the highlighted match with Enter", async () => {
   const onpick = vi.fn();
-  render(TagPicker, {
-    value: "",
-    tags,
-    title: "Tag to assign",
-    placeholder: "Tag name",
-    session: "session",
-    onchange: vi.fn(),
-    onpick,
-  });
+  mountTagPicker({ placeholder: "Tag name", session: "session", onpick });
   const input = screen.getByRole("combobox", { name: "Tag to assign" });
   await fireEvent.input(input, { target: { value: "matter" } });
   expect(screen.queryByRole("option", { name: "important (4)" })).toBeNull();
@@ -212,19 +179,38 @@ it("filters existing tags and selects the highlighted match with Enter", async (
   expect(onpick).toHaveBeenCalledWith(tags[0], false);
 });
 
+it.each(["Enter", "Escape"])("leaves %s to an input method that is composing", async (key) => {
+  const onpick = vi.fn();
+  mountTagPicker({ placeholder: "Tag name", session: "session", onpick });
+  const input = screen.getByRole("combobox", { name: "Tag to assign" });
+  await fireEvent.input(input, { target: { value: "matter" } });
+  // Safari's key after composition ends: isComposing false, key code 229.
+  await fireEvent.keyDown(input, { key, keyCode: 229 });
+  expect(onpick).not.toHaveBeenCalled();
+  expect(input.getAttribute("aria-expanded")).toBe("true");
+});
+
+it("offers accented tags to a name typed without its marks", async () => {
+  mountTagPicker({
+    tags: [
+      { ...tags[2]!, name: "Müller" },
+      { ...tags[0]!, name: "Зайка" },
+    ],
+    placeholder: "Tag name",
+    session: "session",
+  });
+  const input = screen.getByRole("combobox", { name: "Tag to assign" });
+  await fireEvent.input(input, { target: { value: "muller" } });
+  expect(screen.getByRole("option", { name: "Müller (4)" })).toBeTruthy();
+  await fireEvent.input(input, { target: { value: "заи" } });
+  expect(screen.queryByRole("option", { name: "Зайка (2)" })).toBeNull();
+});
+
 it("creates from an empty catalog, then hands the new tag to assignment", async () => {
   const tag = { ...tags[2], name: "Review", revision: 1, assignment_count: 0 };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(tag));
   const onpick = vi.fn();
-  render(TagPicker, {
-    value: "",
-    tags: [],
-    title: "Tag to assign",
-    placeholder: "Tag name",
-    session: "session",
-    onchange: vi.fn(),
-    onpick,
-  });
+  mountTagPicker({ tags: [], placeholder: "Tag name", session: "session", onpick });
   const input = screen.getByRole("combobox", { name: "Tag to assign" });
   expect(input.hasAttribute("disabled")).toBe(false);
   await fireEvent.input(input, { target: { value: "Review" } });
@@ -236,14 +222,11 @@ it("creates from an empty catalog, then hands the new tag to assignment", async 
 });
 
 it("doesn't offer creation for a normalized existing assigned tag", async () => {
-  render(TagPicker, {
-    value: "",
+  mountTagPicker({
     tags: [{ ...tags[2]!, name: "café" }],
-    title: "Tag to assign",
     placeholder: "Tag name",
     session: "session",
     excludedTagIDs: [tags[2]!.id],
-    onchange: vi.fn(),
     onpick: vi.fn(),
   });
   await fireEvent.input(screen.getByRole("combobox"), { target: { value: "  cafe\u0301  " } });
@@ -255,15 +238,7 @@ it("keeps creation errors visible and lets the name be corrected", async () => {
     .spyOn(globalThis, "fetch")
     .mockResolvedValue(Response.json({ detail: "Tag name is too long" }, { status: 400 }));
   const onpick = vi.fn();
-  render(TagPicker, {
-    value: "",
-    tags: [],
-    title: "Tag to assign",
-    placeholder: "Tag name",
-    session: "session",
-    onchange: vi.fn(),
-    onpick,
-  });
+  mountTagPicker({ tags: [], placeholder: "Tag name", session: "session", onpick });
   const input = screen.getByRole("combobox");
   await fireEvent.input(input, { target: { value: "Invalid" } });
   await fireEvent.keyDown(input, { key: "Enter" });
@@ -279,14 +254,10 @@ it("keeps creation errors visible and lets the name be corrected", async () => {
 it("can stay closed after a pick instead of reopening the list", async () => {
   for (const reopenAfterPick of [true, false]) {
     const picked: string[] = [];
-    const view = render(TagPicker, {
-      value: "",
-      tags,
-      title: "Tag to assign",
+    const view = mountTagPicker({
       placeholder: "Tag name",
       session: "session",
       reopenAfterPick,
-      onchange: vi.fn(),
       onpick: async (tag: Tag) => {
         // A pointer pick moves focus to the option before the picker restores it.
         (document.activeElement as HTMLElement | null)?.blur();

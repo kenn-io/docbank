@@ -196,14 +196,19 @@ describe("document processing browser API", () => {
     }
   });
 
-  it.each(["byte", "default"])(
-    "validates a large multilingual rendition from a %s stream",
-    async (mode) => {
-      const chunk = "# α\n" + "x".repeat(10480) + "\n";
-      const body = chunk.repeat(500);
-      const entries = Array.from({ length: 500 }, (_, index) => ({
-        key: `page:${index + 1}`,
-        kind: "page",
+  it.each([
+    ["byte", "page"],
+    ["default", "page"],
+    ["byte", "segment"],
+  ])(
+    "validates multilingual rendition navigation from a %s stream with %s units",
+    async (mode, kind) => {
+      const count = kind === "segment" ? 3 : 500;
+      const chunk = kind === "segment" ? "# α\nhello\n" : "# α\n" + "x".repeat(10480) + "\n";
+      const body = chunk.repeat(count);
+      const entries = Array.from({ length: count }, (_, index) => ({
+        key: `${kind}:${index + 1}`,
+        kind,
         line: 1 + index * 2,
         byte: index * utf8ToBytes(chunk).length,
       }));
@@ -222,7 +227,7 @@ describe("document processing browser API", () => {
             completeness: "complete",
             truncated: false,
           },
-          document: { unit_kind: "page", unit_count: entries.length },
+          document: { unit_kind: kind, unit_count: entries.length },
           navigation: { offset_base: "body", complete: true, entries },
         },
       };

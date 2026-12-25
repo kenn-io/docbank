@@ -70,6 +70,20 @@ func (d metadataJSONDialect) arrayValues(parameter string) string {
 	return "json_each(" + parameter + ")"
 }
 
+// recordRows expands a JSON array of objects into rows named alias. Each
+// column is a fixed "name type" pair whose name is also the object's key.
+func (d metadataJSONDialect) recordRows(parameter, alias string, columns ...string) string {
+	if d.postgres {
+		return "jsonb_to_recordset(CAST(" + parameter + " AS jsonb)) AS " + alias + "(" + strings.Join(columns, ",") + ")"
+	}
+	fields := make([]string, len(columns))
+	for i, column := range columns {
+		name, _, _ := strings.Cut(column, " ")
+		fields[i] = d.text("value", name) + " AS " + name
+	}
+	return "(SELECT " + strings.Join(fields, ",") + " FROM json_each(" + parameter + ")) AS " + alias
+}
+
 // originalFileWaiter excludes jobs that disclose a derived photo artifact.
 func (d metadataJSONDialect) originalFileWaiter() string {
 	if d.postgres {

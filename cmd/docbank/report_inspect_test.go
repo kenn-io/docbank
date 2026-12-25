@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -36,18 +35,12 @@ func TestReportInspectionPreflight(t *testing.T) {
 func createCLIReport(t *testing.T) (report.Summary, report.Request) {
 	t.Helper()
 	source := writeSourceFile(t, "synthetic-report.txt", "synthetic alpha")
-	_, err := runCLI(t, "add", source, "--dest", "/")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/")
 	settleDaemon(t)
-	out, err := runCLI(t, "search", "alpha")
-	require.NoError(t, err)
+	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/synthetic-report.txt", "synthetic text was not searchable")
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: "/synthetic-report.txt"},
-	})
-	require.NoError(t, err)
+	connection := daemonClient(t)
+	node := resolveNode(t, connection, "/synthetic-report.txt")
 	request := report.Request{Version: 1, Timezone: "UTC", CoverageMode: "available_only",
 		SelectedDocuments: &report.SelectedDocuments{Documents: []report.Identity{{
 			NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash,
@@ -63,23 +56,16 @@ func createCLIReport(t *testing.T) (report.Summary, report.Request) {
 func TestReportCLIInspection(t *testing.T) {
 	setupVaultHome(t)
 	summary, request := createCLIReport(t)
-	output, err := runCLI(t, "search-export", "show", summary.ID, "--json")
-	require.NoError(t, err)
-	var shown report.Summary
-	require.NoError(t, json.Unmarshal([]byte(output), &shown))
+	output := mustCLI(t, "search-export", "show", summary.ID, "--json")
+	shown := decodeJSON[report.Summary](t, output)
 	require.Equal(t, summary, shown)
-	output, err = runCLI(t, "search-export", "show", summary.ID)
-	require.NoError(t, err)
+	output = mustCLI(t, "search-export", "show", summary.ID)
 	require.Contains(t, output, summary.ID)
 	require.Contains(t, output, "documents in date ranges:")
-	output, err = runCLI(t, "search-export", "history", "--limit", "1", "--json")
-	require.NoError(t, err)
-	var history store.TermReportHistoryPage
-	require.NoError(t, json.Unmarshal([]byte(output), &history))
+	history := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--limit", "1", "--json")
 	require.Equal(t, 1, history.Total)
 	require.Equal(t, []store.TermReportHistory{{Request: request, Summary: summary}}, history.Items)
-	output, err = runCLI(t, "search-export", "history", "--offset", "100", "--json")
-	require.NoError(t, err)
+	output = mustCLI(t, "search-export", "history", "--offset", "100", "--json")
 	require.NoError(t, json.Unmarshal([]byte(output), &history))
 	require.Empty(t, history.Items)
 	require.Equal(t, 1, history.Total)
@@ -94,13 +80,10 @@ func TestReportCLIHistoryAfterRestart(t *testing.T) {
 	stop()
 	startServe(t)
 	waitForDaemon(t, vault)
-	output, err := runCLI(t, "search-export", "history", "--json")
-	require.NoError(t, err)
-	var page store.TermReportHistoryPage
-	require.NoError(t, json.Unmarshal([]byte(output), &page))
+	page := cliJSON[store.TermReportHistoryPage](t, "search-export", "history", "--json")
 	require.Len(t, page.Items, 1)
 	require.Equal(t, summary.ID, page.Items[0].Summary.ID)
-	_, err = runCLI(t, "search-export", "show", summary.ID)
+	_, err := runCLI(t, "search-export", "show", summary.ID)
 	code, ok := daemonconn.ProblemCode(err)
 	require.True(t, ok, "%v", err)
 	require.Equal(t, "report_unavailable", code)

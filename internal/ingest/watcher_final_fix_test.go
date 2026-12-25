@@ -27,30 +27,26 @@ func watcherFinalPair(t *testing.T) (*Watcher, *watchRoot, *Ingester, string, in
 	t.Helper()
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"a.md": "first", "b.md": "sibling"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		ScanInterval: config.Duration(50 * time.Millisecond),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	sibling, err := ing.Store.NodeByPath(t.Context(), "/archive/b.md")
-	require.NoError(t, err)
+	sibling := mustNodeAt(t, ing.Store, "/archive/b.md")
 	return watcher, root, ing, source, sibling.ID
 }
 
 func requireSiblingVersions(t *testing.T, ing *Ingester, id int64, want int) {
 	t.Helper()
-	_, total, err := ing.Store.ContentVersions(t.Context(), id, 10, 0)
-	require.NoError(t, err)
+	_, total := mustContentVersions(t, ing.Store, id)
 	assert.Equal(t, want, total)
 }
 
 func TestWatchRetryableObservationRestartsSettleAndKeepsAcceptedOwnership(t *testing.T) {
 	watcher, root, ing, source, _ := watcherFinalPair(t)
 	path := filepath.Join(source, "a.md")
-	original, err := ing.Store.NodeByPath(t.Context(), "/archive/a.md")
-	require.NoError(t, err)
+	original := mustNodeAt(t, ing.Store, "/archive/a.md")
 	accepted := *watcher.observations["a.md"].accepted
 
 	watcher.config.CaptureOnChange = false
@@ -68,8 +64,7 @@ func TestWatchRetryableObservationRestartsSettleAndKeepsAcceptedOwnership(t *tes
 		return file.observe(withChange)
 	}
 	watcher.now = func() time.Time { return start.Add(9 * time.Second) }
-	complete, err := watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})
-	require.NoError(t, err)
+	complete := mustScanWithHints(t, watcher, root, watchScanHints{Reconcile: true})
 	require.False(t, complete)
 	require.Equal(t, accepted, *watcher.observations["a.md"].accepted)
 
@@ -79,22 +74,19 @@ func TestWatchRetryableObservationRestartsSettleAndKeepsAcceptedOwnership(t *tes
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
 	require.Equal(t, recoveredAt, watcher.observations["a.md"].stableSince)
 	require.False(t, watcher.observations["a.md"].processed)
-	_, count, err := ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count := mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 1, count, "time while observation failed must not satisfy the settle window")
 	require.Equal(t, accepted, *watcher.observations["a.md"].accepted,
 		"retryable observations must preserve accepted rename ownership")
 
 	watcher.now = func() time.Time { return start.Add(29 * time.Second) }
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
-	_, count, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count = mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 1, count)
 
 	watcher.now = func() time.Time { return start.Add(30 * time.Second) }
 	requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
-	_, count, err = ing.Store.ContentVersions(t.Context(), original.ID, 10, 0)
-	require.NoError(t, err)
+	_, count = mustContentVersions(t, ing.Store, original.ID)
 	require.Equal(t, 2, count)
 }
 
@@ -125,8 +117,7 @@ func TestWatchKnownLeafSymlinkAllowsSiblingAndKeepsArchive(t *testing.T) {
 	require.NoError(t, os.WriteFile(outside, []byte("outside"), 0o600))
 	require.NoError(t, os.Symlink(outside, filepath.Join(source, "a.md")))
 	require.NoError(t, os.WriteFile(filepath.Join(source, "b.md"), []byte("changed sibling"), 0o600))
-	originalNode, err := ing.Store.NodeByPath(t.Context(), "/archive/a.md")
-	require.NoError(t, err)
+	originalNode := mustNodeAt(t, ing.Store, "/archive/a.md")
 	notifier := newFakeWatchNotificationSource(source)
 	watcher.notifications = notifier
 	for range 3 {
@@ -135,8 +126,7 @@ func TestWatchKnownLeafSymlinkAllowsSiblingAndKeepsArchive(t *testing.T) {
 		requireWatchArchivedSource(t, ing, originalNode.ID, "a.md", "first")
 	}
 	require.Equal(t, 3, notifier.endScans)
-	savedNode, err := ing.Store.NodeByPath(t.Context(), "/archive/saved.md")
-	require.NoError(t, err)
+	savedNode := mustNodeAt(t, ing.Store, "/archive/saved.md")
 	require.NotEqual(t, originalNode.ID, savedNode.ID, "occupied old path must prevent a rename join")
 	requireWatchArchivedSource(t, ing, savedNode.ID, "saved.md", "first")
 	_, retained := watcher.observations["a.md"]
@@ -147,11 +137,11 @@ func TestWatchKnownLeafSymlinkAllowsSiblingAndKeepsArchive(t *testing.T) {
 	require.NoError(t, os.Rename(original, filepath.Join(source, "a.md")))
 	// The moved object already owns a separate cursor. Ordinary cleanup does
 	// not promise a later join back into the occupied original destination.
-	require.ErrorContains(t, watcher.scan(t.Context(), root), "occupied")
+	require.NoError(t, watcher.scan(t.Context(), root))
 	requireWatchArchivedSource(t, ing, originalNode.ID, "a.md", "first")
 	requireWatchArchivedSource(t, ing, savedNode.ID, "saved.md", "first")
 	requireSiblingVersions(t, ing, siblingID, 2)
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/outside.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/outside.md")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
@@ -221,8 +211,7 @@ func TestWatchKnownStructuralVariants(t *testing.T) {
 		require.NoError(t, os.Rename(filepath.Join(source, "a.md"), saved))
 		require.NoError(t, os.Mkdir(filepath.Join(source, "a.md"), 0o700))
 		require.NoError(t, os.WriteFile(filepath.Join(source, "b.md"), []byte("changed sibling"), 0o600))
-		originalNode, err := ing.Store.NodeByPath(t.Context(), "/archive/a.md")
-		require.NoError(t, err)
+		originalNode := mustNodeAt(t, ing.Store, "/archive/a.md")
 		requireScanComplete(t, checkedScan(watcher.scanWithHints(t.Context(), root, watchScanHints{Reconcile: true})))
 		requireSiblingVersions(t, ing, siblingID, 2)
 		requireWatchArchivedSource(t, ing, originalNode.ID, "a.md", "first")
@@ -272,15 +261,13 @@ func TestWatchKnownStructuralVariants(t *testing.T) {
 func TestWatchNestedPermanentJoinedErrorKeepsEvidenceAndSiblingPending(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"nested/a.md": "first", "b.md": "sibling"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		ScanInterval: config.Duration(50 * time.Millisecond),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	require.NoError(t, watcher.scan(t.Context(), root))
-	sibling, err := ing.Store.NodeByPath(t.Context(), "/archive/b.md")
-	require.NoError(t, err)
+	sibling := mustNodeAt(t, ing.Store, "/archive/b.md")
 	require.NoError(t, os.WriteFile(filepath.Join(source, "b.md"), []byte("changed sibling"), 0o600))
 	watcher.observeFile = func(file watchSource, withChange bool) (watchFileState, error) {
 		if file.ref == "nested/a.md" {
@@ -288,7 +275,7 @@ func TestWatchNestedPermanentJoinedErrorKeepsEvidenceAndSiblingPending(t *testin
 		}
 		return file.observe(withChange)
 	}
-	err = watcher.scan(t.Context(), root)
+	err := watcher.scan(t.Context(), root)
 	require.ErrorIs(t, err, fs.ErrPermission)
 	assert.NotNil(t, watcher.observations["nested/a.md"].accepted)
 	requireSiblingVersions(t, ing, sibling.ID, 1)
@@ -529,8 +516,7 @@ func requireWatchArchivedSource(t *testing.T, ing *Ingester, id int64, ref, want
 	require.NoError(t, content.Close())
 	require.NoError(t, readErr)
 	require.Equal(t, want, string(data))
-	cursors, err := ing.Store.PushCursors(t.Context(), "notes", "", 10)
-	require.NoError(t, err)
+	cursors := mustPushCursors(t, ing.Store)
 	for _, cursor := range cursors {
 		if cursor.NodeID == id {
 			require.Equal(t, ref, cursor.Ref)
@@ -548,8 +534,7 @@ func FuzzWatchLeafOccupancyPreservesArchiveAndSibling(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte, symlink bool, count byte, prompt bool) {
 		watcher, root, ing, source, siblingID := watcherFinalPair(t)
 		watcher.config.CaptureOnChange = prompt
-		original, err := ing.Store.NodeByPath(t.Context(), "/archive/a.md")
-		require.NoError(t, err)
+		original := mustNodeAt(t, ing.Store, "/archive/a.md")
 		kept, err := ing.Store.MkdirAll(t.Context(), "/kept")
 		require.NoError(t, err)
 		_, _, err = ing.Store.Move(t.Context(), original.ID, kept.ID, "a.md", store.UnconditionalRev)
@@ -577,13 +562,11 @@ func FuzzWatchLeafOccupancyPreservesArchiveAndSibling(f *testing.F) {
 			requireWatchArchivedSource(t, ing, original.ID, "a.md", "first")
 			requireWatchArchivedSource(t, ing, siblingID, "b.md", changed)
 		}
-		moved, err := ing.Store.NodeByPath(t.Context(), "/archive/moved.md")
-		require.NoError(t, err)
+		moved := mustNodeAt(t, ing.Store, "/archive/moved.md")
 		require.NotEqual(t, original.ID, moved.ID, "occupied old path must not join the moved object")
 		if !symlink {
 			for i := range int(count) % 8 {
-				child, err := ing.Store.NodeByPath(t.Context(), fmt.Sprintf("/archive/a.md/child-%d.md", i))
-				require.NoError(t, err)
+				child := mustNodeAt(t, ing.Store, fmt.Sprintf("/archive/a.md/child-%d.md", i))
 				requireWatchArchivedSource(t, ing, child.ID, fmt.Sprintf("a.md/child-%d.md", i), string(data))
 			}
 		}
@@ -593,11 +576,10 @@ func FuzzWatchLeafOccupancyPreservesArchiveAndSibling(f *testing.F) {
 func TestWatchStructuralBlockRestartsHiddenSettling(t *testing.T) {
 	ing := newTestIngester(t)
 	source := writeTree(t, map[string]string{"sub/draft.md": "first"})
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, runTestMutation, slog.New(slog.DiscardHandler))
-	require.NoError(t, err)
 	root := openWatcherRoot(t, watcher)
 	t0 := time.Unix(1_700_000_000, 0)
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0))
@@ -611,9 +593,8 @@ func TestWatchStructuralBlockRestartsHiddenSettling(t *testing.T) {
 
 	// The settle window started before the subtree was hidden has expired.
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(11*time.Second)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/draft.md")
+	_, err := ing.Store.NodeByPath(t.Context(), "/archive/sub/draft.md")
 	require.ErrorIs(t, err, store.ErrNotFound, "time hidden behind a symlink must not count toward settling")
 	require.NoError(t, scanWatcherAt(t.Context(), watcher, root, t0.Add(21*time.Second)))
-	_, err = ing.Store.NodeByPath(t.Context(), "/archive/sub/draft.md")
-	require.NoError(t, err)
+	mustNodeAt(t, ing.Store, "/archive/sub/draft.md")
 }

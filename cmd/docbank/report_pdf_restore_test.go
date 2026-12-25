@@ -30,20 +30,16 @@ func TestReportPDFRestore(t *testing.T) {
 	for _, item := range history.Items {
 		require.Equal(t, f.request, item.Request, "history must retain the request without date choices")
 	}
-	_, err := runCLI(t, "backup", "init")
-	require.NoError(t, err)
+	mustCLI(t, "backup", "init")
 	current := backupReportSnapshot(t, "current-selection")
 
 	replacement := reportPDF(t, "Replacement without the selected terms or dated evidence.")
-	_, err = runCLI(t, "put", writeSourceFile(t, "replacement.pdf", string(replacement)),
+	mustCLI(t, "put", writeSourceFile(t, "replacement.pdf", string(replacement)),
 		"/alpha.pdf", "--progress", "plain")
-	require.NoError(t, err)
-	_, err = runCLI(t, "rm", "/missing.pdf")
-	require.NoError(t, err)
+	mustCLI(t, "rm", "/missing.pdf")
 	require.Equal(t, summary, showReport(t, summary.ID))
 	frozen := filepath.Join(t.TempDir(), "frozen.zip")
-	_, err = runCLI(t, "search-export", "download", summary.ID, "--output", frozen)
-	require.NoError(t, err)
+	mustCLI(t, "search-export", "download", summary.ID, "--output", frozen)
 	want, err := os.ReadFile(packet)
 	require.NoError(t, err)
 	actual, err := os.ReadFile(frozen)
@@ -93,8 +89,7 @@ func TestReportPDFRestore(t *testing.T) {
 		})
 	}
 	// These checks use only the previously saved files, after all daemons stop.
-	out, err := runCLI(t, "search-export", "verify", packet)
-	require.NoError(t, err)
+	out := mustCLI(t, "search-export", "verify", packet)
 	require.Contains(t, out, "internally consistent: true; source verified: false")
 	assertOriginalArchive(t, archive, receipt, f.originals[:3])
 }
@@ -112,14 +107,9 @@ func assertPDFSelectionChanged(t *testing.T, request report.Request) {
 
 func backupReportSnapshot(t *testing.T, tag string) string {
 	t.Helper()
-	out, err := runCLI(t, "backup", "create", "--tag", tag, "--jobs", "1", "--json")
-	require.NoError(t, err)
-	var snapshot api.BackupSnapshot
-	require.NoError(t, json.Unmarshal([]byte(out), &snapshot))
-	out, err = runCLI(t, "backup", "verify", snapshot.ID, "--json")
-	require.NoError(t, err)
-	var proof api.BackupVerifyReport
-	require.NoError(t, json.Unmarshal([]byte(out), &proof))
+	out := mustCLI(t, "backup", "create", "--tag", tag, "--jobs", "1", "--json")
+	snapshot := decodeJSON[api.BackupSnapshot](t, out)
+	proof := cliJSON[api.BackupVerifyReport](t, "backup", "verify", snapshot.ID, "--json")
 	require.Empty(t, proof.Problems)
 	require.Equal(t, []string{snapshot.ID}, proof.Snapshots)
 	return snapshot.ID
@@ -128,11 +118,8 @@ func backupReportSnapshot(t *testing.T, tag string) string {
 func restoreReportSnapshot(t *testing.T, snapshot string) string {
 	t.Helper()
 	target := filepath.Join(t.TempDir(), "restored")
-	out, err := runCLI(t, "backup", "restore", snapshot, "--target", target,
+	proof := cliJSON[api.BackupRestoreReport](t, "backup", "restore", snapshot, "--target", target,
 		"--jobs", "1", "--json")
-	require.NoError(t, err)
-	var proof api.BackupRestoreReport
-	require.NoError(t, json.Unmarshal([]byte(out), &proof))
 	require.Equal(t, snapshot, proof.SnapshotID)
 	require.True(t, proof.Proof.ContentVerified)
 	require.True(t, proof.Proof.SQLiteIntegrity)

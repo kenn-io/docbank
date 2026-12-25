@@ -10,6 +10,12 @@ import (
 // Build a real local body receipt from the MIME selection, without a provider.
 func stageEmailBodyForTest(t *testing.T, s *Store, view EmailMetadataView) EmailBodyPublication {
 	t.Helper()
+	publication, _ := stageEmailBodyWithTextForTest(t, s, view)
+	return publication
+}
+
+func stageEmailBodyWithTextForTest(t *testing.T, s *Store, view EmailMetadataView) (EmailBodyPublication, []byte) {
+	t.Helper()
 	profile, err := emailBodyProfileRecord(view.Evidence.Recipe)
 	require.NoError(t, err)
 	p, err := document.EmailBodyProfileV1(view.Evidence.Recipe)
@@ -75,7 +81,7 @@ func stageEmailBodyForTest(t *testing.T, s *Store, view EmailMetadataView) Email
 	require.NoError(t, s.StageEmailBodyBuild(t.Context(), build))
 	a := RenditionAttachmentRecord{ID: RenditionAttachmentID(id, view.Version.ID, profile.Fingerprint), VaultID: s.VaultID(), ContentVersionID: view.Version.ID, BuildID: id, Profile: profile, AttachedAt: nowRFC3339()}
 	return EmailBodyPublication{EmailAttachmentID: view.Attachment.ID, PartPath: *path, BodyRecipeFingerprint: recipe, RenditionAttachment: a,
-		RenditionHead: RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}}
+		RenditionHead: RenditionHeadRecord{ContentVersionID: a.ContentVersionID, ProcessingProfileFingerprint: profile.Fingerprint, AttachmentID: a.ID, PublishedAt: a.AttachedAt}}, rendition.Markdown
 }
 
 func checkEmailBodyPublication(t *testing.T, open func(*testing.T) *Store) {

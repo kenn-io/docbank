@@ -114,6 +114,7 @@
 
 .tool-error {
   color: var(--accent-red);
+  overflow-wrap: anywhere;
 }
 
 .tool-list {

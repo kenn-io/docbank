@@ -29,6 +29,7 @@
     createSavedQuery,
     deleteSavedQuery,
     listSavedQueries,
+    refreshDefinitionViews,
     SavedQueryReceiptError,
     subscribeSavedQueries,
     updateSavedQuery,
@@ -328,7 +329,8 @@
       ariaLabel="Refresh searches"
       title="Refresh"
       disabled={pending || loading}
-      onclick={() => void refresh()}><RefreshCwIcon size="14" aria-hidden="true" /></IconButton
+      onclick={() => void refreshDefinitionViews(session).catch(() => {})}
+      ><RefreshCwIcon size="14" aria-hidden="true" /></IconButton
     >
   {/snippet}
   <div class="tool-body">

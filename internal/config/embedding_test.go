@@ -56,8 +56,7 @@ batch_size = 8
 timeout_seconds = 1
 api_key = { env = "DOCBANK_TEST_KIT_KEY" }
 `), 0o600))
-	loaded, err := Load(root)
-	require.NoError(t, err)
+	loaded := mustLoad(t, root)
 	profile.Embedder = loaded.EmbeddingProfiles["semantic"].Embedder
 	cfg.EmbeddingProfiles["semantic"] = profile
 	loaded = cfg

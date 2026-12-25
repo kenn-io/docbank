@@ -67,8 +67,7 @@ type photoDescriptionFixture struct {
 func newPhotoDescriptionFixture(t *testing.T) *photoDescriptionFixture {
 	t.Helper()
 	databasePath := filepath.Join(t.TempDir(), "vault.db")
-	catalog, err := store.Open(t.Context(), databasePath)
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, databasePath)
 	f := photoDescriptionFixtureWithStore(t, catalog)
 	f.databasePath = databasePath
 	return f
@@ -82,17 +81,14 @@ func photoDescriptionFixtureWithStore(t *testing.T, catalog *store.Store) *photo
 	ctx := t.Context()
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
 	f.blobDir = filepath.Join(t.TempDir(), "blobs")
-	blobs, err := blob.New(store.NewPackCatalog(catalog), f.blobDir)
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), f.blobDir)
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
-	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.JPEG(1024, 768, color.White)))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(mediatest.JPEG(1024, 768, color.White)))
 	run, err := catalog.BeginIngest(ctx, "cli", "Synthetic photo coverage")
 	require.NoError(t, err)
 	node, err := catalog.IngestFileExact(ctx, run, catalog.RootID(), "synthetic-photo.jpg", written.Hash, written.Size, "image/jpeg", "synthetic-photo.jpg", "", processingBlobPhysical(t, written))
 	require.NoError(t, err)
-	asset, err := catalog.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, catalog, node.ID)
 	recipe, _ := VisualPreviewRecipeForSize("grid")
 	_, err = EnsureVisualPreview(ctx, catalog, blobs, node.CurrentVersionID, recipe)
 	require.NoError(t, err)
@@ -198,10 +194,9 @@ func (f *photoDescriptionFixture) newVisionServiceWith(t *testing.T, models map[
 		f.profile = profile
 		profiles[name] = ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: RuntimeDisclosure{Endpoint: f.server.URL}}
 	}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing",
+	service := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: t.Context(), Principal: "synthetic-operator", Scope: "document-processing",
 		Clock:    func() time.Time { return time.Now().UTC().Add(time.Duration(f.skew.Load())) },
 		Profiles: profiles})
-	require.NoError(t, err)
 	t.Cleanup(service.Stop)
 	return service
 }
@@ -219,18 +214,15 @@ func (f *photoDescriptionFixture) counts() (probes, describes int) {
 // grant records consent for the plan of the service's only profile.
 func (f *photoDescriptionFixture) grant(t *testing.T, service *Service, name string) {
 	t.Helper()
-	plan, err := service.Plan(t.Context(), f.selector(name))
-	require.NoError(t, err)
-	_, err = service.GrantConsent(t.Context(), ConsentGrantRequest{Selector: f.selector(name), PlanFingerprint: plan.Fingerprint})
-	require.NoError(t, err)
+	plan := mustPlan(t, service, f.selector(name))
+	mustServiceConsent(t, service, ConsentGrantRequest{Selector: f.selector(name), PlanFingerprint: plan.Fingerprint})
 }
 
 // backfill admits what one automatic pass lists and lets a worker run each job.
 func (f *photoDescriptionFixture) backfill(t *testing.T, service *Service) int {
 	t.Helper()
 	ctx := t.Context()
-	targets, err := service.photoVisionTargets(ctx, nil, "", 50, 4, vision.ProviderID)
-	require.NoError(t, err)
+	targets := mustPhotoVisionTargets(t, service, nil, vision.ProviderID)
 	for _, target := range targets {
 		require.NoError(t, service.admitPhotoDescription(ctx, target))
 	}
@@ -300,8 +292,7 @@ func checkPhotoDescriptionFlow(t *testing.T, makeFixture photoDescriptionFixture
 	ctx := t.Context()
 	selector := f.selector("vision")
 
-	plan, err := f.service.Plan(ctx, selector)
-	require.NoError(t, err)
+	plan := mustPlan(t, f.service, selector)
 	require.Equal(t, []string{"derived_upload"}, plan.Flow[0].InputClasses)
 	require.Contains(t, plan.Estimate.Scope, "queues eligible photos throughout this vault")
 	require.NotContains(t, plan.BackupConsequence, "throughout this vault", "the backup field describes backups only")
@@ -404,19 +395,16 @@ func checkPhotoDescriptionJobFailureIsLogged(t *testing.T, makeFixture photoDesc
 	f.reply = "A harbor at dusk."
 	f.mu.Unlock()
 	var logs bytes.Buffer
-	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: f.service.renditions, Gate: newTestOperationGate(), Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond, Clock: f.service.clock,
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: f.blobs, Runtime: f.service.renditions, Gate: newTestOperationGate(), Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond, Clock: f.service.clock,
 		Logger: slog.New(slog.NewTextHandler(&logs, nil))})
-	require.NoError(t, err)
-	targets, err := f.service.photoVisionTargets(t.Context(), nil, "", 50, 4, vision.ProviderID)
-	require.NoError(t, err)
+	targets := mustPhotoVisionTargets(t, f.service, nil, vision.ProviderID)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.service.admitPhotoDescription(t.Context(), targets[0]))
 	for attempt := range 3 {
 		if attempt > 0 {
 			f.skew.Add(int64(time.Duration(attempt) * time.Second))
 		}
-		processed, err := worker.RunOne(t.Context())
-		require.NoError(t, err)
+		processed := mustRunRendition(t, worker)
 		require.True(t, processed, "attempt %d", attempt+1)
 	}
 	_, describes := f.counts()
@@ -478,8 +466,7 @@ func TestPhotoDescriptionEmptyScanPause(t *testing.T) {
 	})
 	f.service.clock = clock
 	f.grant(t, f.service, "vision")
-	version, err := f.catalog.ContentVersionByID(t.Context(), f.node.CurrentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, f.catalog, f.node.CurrentVersionID)
 	require.NoError(t, f.service.admitPhotoDescription(t.Context(), photoDescriptionTarget{profile: "vision", version: version}))
 	require.Equal(t, 1, f.waitingDescriptions(t))
 	now := clock()
@@ -491,7 +478,7 @@ func TestPhotoDescriptionEmptyScanPause(t *testing.T) {
 		claimed := make(chan error, 1)
 		go func() {
 			time.Sleep(2 * time.Minute)
-			_, ok, err := f.catalog.ClaimNextRenditionJob(ctx, "synthetic-worker", f.service.clock(), time.Hour)
+			_, ok, err := f.catalog.ClaimNextRenditionJob(ctx, "synthetic-worker", f.service.clock(), time.Hour, nil)
 			if err == nil && !ok {
 				err = errors.New("no photo description job was ready to claim")
 			}
@@ -513,20 +500,17 @@ func TestPhotoDescriptionRenewedConsentWithBlockedProbeSendsNothing(t *testing.T
 	f.mu.Lock()
 	f.probeFails = true
 	f.mu.Unlock()
-	plan, err := f.service.Plan(ctx, f.selector("vision"))
-	require.NoError(t, err)
-	_, err = f.service.Start(ctx, StartRequest{Selector: f.selector("vision"), PlanFingerprint: plan.Fingerprint, Consent: true})
+	plan := mustPlan(t, f.service, f.selector("vision"))
+	_, err := f.service.Start(ctx, StartRequest{Selector: f.selector("vision"), PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.ErrorIs(t, err, ErrConsentSaved)
 	require.ErrorIs(t, err, ErrRenditionRuntimeUnavailable)
-	plan, err = f.service.Plan(ctx, f.selector("vision"))
-	require.NoError(t, err)
+	plan = mustPlan(t, f.service, f.selector("vision"))
 	require.False(t, plan.ConsentRequired, "the grant stayed saved")
 
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))
 	for range 3 {
-		targets, err := f.service.photoVisionTargets(ctx, logger, "", 50, 4, vision.ProviderID)
-		require.NoError(t, err)
+		targets := mustPhotoVisionTargets(t, f.service, logger, vision.ProviderID)
 		require.Empty(t, targets)
 	}
 	require.Equal(t, 1, strings.Count(logs.String(), "level=WARN"), "the stalled provider is logged once, not on every pass: %s", logs.String())
@@ -534,8 +518,7 @@ func TestPhotoDescriptionRenewedConsentWithBlockedProbeSendsNothing(t *testing.T
 
 	require.Contains(t, logs.String(), "insufficient capacity", "the warning carries why the probe failed")
 	require.Zero(t, f.backfill(t, f.service), "the renewed grant has no passing probe")
-	plan, err = f.service.Plan(ctx, f.selector("vision"))
-	require.NoError(t, err)
+	plan = mustPlan(t, f.service, f.selector("vision"))
 	probesBefore, _ := f.counts()
 	_, err = f.service.Start(ctx, StartRequest{Selector: f.selector("vision"), PlanFingerprint: plan.Fingerprint})
 	require.ErrorContains(t, err, "insufficient capacity", "a remembered failure keeps its cause")
@@ -561,8 +544,7 @@ func TestPhotoDescriptionRenewedConsentWithBlockedProbeSendsNothing(t *testing.T
 func (f *photoDescriptionFixture) addPhoto(t *testing.T, name string, height int) string {
 	t.Helper()
 	ctx := t.Context()
-	written, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.JPEG(1024, height, color.White)))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, f.blobs, bytes.NewReader(mediatest.JPEG(1024, height, color.White)))
 	run, err := f.catalog.BeginIngest(ctx, "cli", "Second synthetic photo")
 	require.NoError(t, err)
 	node, err := f.catalog.IngestFileExact(ctx, run, f.catalog.RootID(), name, written.Hash, written.Size, "image/jpeg", name, "", processingBlobPhysical(t, written))
@@ -641,8 +623,7 @@ func TestPhotoDescriptionProviderFailureReprobesBeforeFreshPhotoAdmission(t *tes
 		require.Equal(t, 1, f.backfill(t, service))
 		require.Empty(t, f.suggestions(t), "the first provider's authentication failure adds no suggestion")
 		fresh := f.addPhoto(t, "fresh.jpg", 700)
-		targets, err := service.photoVisionTargets(ctx, nil, "", 50, 4, vision.ProviderID)
-		require.NoError(t, err)
+		targets := mustPhotoVisionTargets(t, service, nil, vision.ProviderID)
 		require.NotEmpty(t, targets)
 		var versions []string
 		for _, target := range targets {
@@ -652,10 +633,8 @@ func TestPhotoDescriptionProviderFailureReprobesBeforeFreshPhotoAdmission(t *tes
 		}
 		require.Contains(t, versions, fresh, "the healthy second provider receives the next fresh photo")
 		f.runWorker(t, service)
-		freshVersion, err := f.catalog.ContentVersionByID(ctx, fresh)
-		require.NoError(t, err)
-		asset, err := f.catalog.PhotoAssetForNode(ctx, freshVersion.NodeID)
-		require.NoError(t, err)
+		freshVersion := mustVersion(t, f.catalog, fresh)
+		asset := mustAssetOf(t, f.catalog, freshVersion.NodeID)
 		prepared, err := f.catalog.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		require.NoError(t, err)
 		require.Len(t, prepared.Suggestions, 1)
@@ -724,14 +703,12 @@ func checkPhotoDescriptionStartRefusesHiddenPhotoBeforeSavingConsent(t *testing.
 	require.NoError(t, hidden.catalog.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
 	_, err := hidden.catalog.SetPhotoAssetHidden(t.Context(), hidden.asset.ID, hidden.asset.Revision, true)
 	require.NoError(t, err)
-	plan, err := hidden.service.Plan(t.Context(), hidden.selector("vision"))
-	require.NoError(t, err)
+	plan := mustPlan(t, hidden.service, hidden.selector("vision"))
 	require.NotEmpty(t, plan.RenditionIneligibleReason)
 	_, err = hidden.service.Start(t.Context(), StartRequest{Selector: hidden.selector("vision"), PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.ErrorIs(t, err, ErrSourceIneligible)
 	require.NotErrorIs(t, err, ErrConsentSaved, "an ineligible photo is refused before consent is saved")
-	plan, err = hidden.service.Plan(t.Context(), hidden.selector("vision"))
-	require.NoError(t, err)
+	plan = mustPlan(t, hidden.service, hidden.selector("vision"))
 	require.True(t, plan.ConsentRequired)
 }
 
@@ -745,15 +722,12 @@ func checkPhotoDescriptionAutomaticAndExplicitRequestsShareOneProviderCall(t *te
 	f := makeFixture(t)
 	ctx := t.Context()
 	f.grant(t, f.service, "vision")
-	targets, err := f.service.photoVisionTargets(ctx, nil, "", 50, 4, vision.ProviderID)
-	require.NoError(t, err)
+	targets := mustPhotoVisionTargets(t, f.service, nil, vision.ProviderID)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.service.admitPhotoDescription(ctx, targets[0]), "an automatic request is waiting")
 
-	plan, err := f.service.Plan(ctx, f.selector("vision"))
-	require.NoError(t, err)
-	_, err = f.service.Start(ctx, StartRequest{Selector: f.selector("vision"), PlanFingerprint: plan.Fingerprint})
-	require.NoError(t, err)
+	plan := mustPlan(t, f.service, f.selector("vision"))
+	mustStart(t, f.service, StartRequest{Selector: f.selector("vision"), PlanFingerprint: plan.Fingerprint})
 	f.runWorker(t, f.service)
 	_, describes := f.counts()
 	require.Equal(t, 1, describes, "one provider call serves both requests")
@@ -816,14 +790,11 @@ func checkPhotoDescriptionLimitUsesFinalUpload(t *testing.T, makeFixture photoDe
 				}
 				var source bytes.Buffer
 				require.NoError(t, png.Encode(&source, img))
-				written, err := f.blobs.WriteDetailedContext(ctx, &source)
+				written := mustWriteBlob(t, f.blobs, &source)
+				f.node = mustFile(t, f.catalog, f.catalog.RootID(), "noise.png", written.Hash, written.Size, "image/png", processingBlobPhysical(t, written))
+				_, err := EnsureVisualPreview(ctx, f.catalog, f.blobs, f.node.CurrentVersionID, f.recipe)
 				require.NoError(t, err)
-				f.node, err = f.catalog.CreateFile(ctx, f.catalog.RootID(), "noise.png", written.Hash, written.Size, "image/png", processingBlobPhysical(t, written))
-				require.NoError(t, err)
-				_, err = EnsureVisualPreview(ctx, f.catalog, f.blobs, f.node.CurrentVersionID, f.recipe)
-				require.NoError(t, err)
-				version, err := f.catalog.ContentVersionByID(ctx, f.node.CurrentVersionID)
-				require.NoError(t, err)
+				version := mustVersion(t, f.catalog, f.node.CurrentVersionID)
 				data, _, err := photoDescriptionInput(ctx, f.catalog, f.blobs, version, f.service.profiles["vision"])
 				require.NoError(t, err)
 				preview, _, err := photoDescriptionPreview(ctx, f.catalog, version.ID)
@@ -834,11 +805,9 @@ func checkPhotoDescriptionLimitUsesFinalUpload(t *testing.T, makeFixture photoDe
 				if oversized {
 					profile.portable.Rendition.MaxDocumentBytes--
 				}
-				f.service, err = NewService(t.Context(), ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: ctx, Principal: "synthetic-operator", Scope: "document-processing",
+				f.service = mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newTestOperationGate(), SpoolDirectory: t.TempDir(), Lifecycle: ctx, Principal: "synthetic-operator", Scope: "document-processing",
 					Profiles: map[string]ProfileConfig{"vision": {Profile: profile.portable, RenditionProvider: profile.provider, RenditionDisclosure: RuntimeDisclosure{Endpoint: f.server.URL}}}})
-				require.NoError(t, err)
-				plan, err := f.service.Plan(ctx, f.selector("vision"))
-				require.NoError(t, err)
+				plan := mustPlan(t, f.service, f.selector("vision"))
 				if oversized {
 					require.Equal(t, "source_bytes_exceeded", plan.RenditionIneligibleReason)
 				} else {
@@ -854,8 +823,7 @@ func checkPhotoDescriptionLimitUsesFinalUpload(t *testing.T, makeFixture photoDe
 					require.ErrorIs(t, err, ErrSourceIneligible)
 					if !automatic {
 						require.NotErrorIs(t, err, ErrConsentSaved, "an ineligible photo is refused before consent is saved")
-						plan, err = f.service.Plan(ctx, f.selector("vision"))
-						require.NoError(t, err)
+						plan = mustPlan(t, f.service, f.selector("vision"))
 						require.True(t, plan.ConsentRequired)
 					}
 					_, describes := f.counts()
@@ -899,10 +867,8 @@ func TestPhotoDescriptionUploadsStrippedPreviewBytes(t *testing.T) {
 				raw = mediatest.JPEG(8, 513, color.White)
 			}
 			// A restored preview is whatever the backup held, not what the producer wrote.
-			node, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), scenario+".jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
-			require.NoError(t, err)
-			written, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(raw))
-			require.NoError(t, err)
+			node := mustFile(t, f.catalog, f.catalog.RootID(), scenario+".jpg", f.written.Hash, f.written.Size, "image/jpeg", processingBlobPhysical(t, f.written))
+			written := mustWriteBlob(t, f.blobs, bytes.NewReader(raw))
 			canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
 				ContractVersion: document.VisualPreviewContractV1, SourceSHA256: f.written.Hash,
 				Recipe: f.recipe, State: document.VisualPreviewReady,
@@ -911,8 +877,7 @@ func TestPhotoDescriptionUploadsStrippedPreviewBytes(t *testing.T) {
 			require.NoError(t, err)
 			_, err = f.catalog.PublishVisualPreviewGeneration(ctx, node.CurrentVersionID, canonical, new(processingBlobPhysical(t, written)))
 			require.NoError(t, err)
-			version, err := f.catalog.ContentVersionByID(ctx, node.CurrentVersionID)
-			require.NoError(t, err)
+			version := mustVersion(t, f.catalog, node.CurrentVersionID)
 			outbound, capability, err := photoDescriptionInput(ctx, f.catalog, f.blobs, version, f.service.profiles["vision"])
 			if scenario == "wide" || scenario == "tall" {
 				require.ErrorIs(t, err, ErrSourceIneligible)

@@ -56,9 +56,9 @@ func (s *Store) trashPhotoAssetTx(
 			continue
 		}
 		if audited {
-			_, _, err = s.trashAuditedTx(ctx, tx, n, n.Revision)
+			_, _, err = s.trashAuditedTx(ctx, tx, n, n.Revision, true)
 		} else {
-			err = s.trashNodeTx(ctx, tx, n, now)
+			err = s.trashSubtreeTx(ctx, tx, n, now, true)
 		}
 		if err != nil {
 			err = fmt.Errorf("photo %s, file %q: %w", asset.ID, n.Name, err)

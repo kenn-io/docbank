@@ -215,8 +215,10 @@ removing its archive. It then deletes the job row and recomputes source and plan
 retention from their admission deadlines and other jobs. Filesystem deletion
 and database commit are not atomic: a rollback can leave a retained job whose
 archive is already gone. Retrying release therefore tolerates a missing file.
-Release stays explicit so callers can download again or recover after a local
-save error. See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
+Release stays explicit for CLI and API jobs so callers can download again or
+recover after a local save error. Finished browser jobs are also
+[released automatically](export-bundles.md#admission-retention-and-release).
+See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
 for caller-visible errors and recovery.
 
 ### Frozen report capture

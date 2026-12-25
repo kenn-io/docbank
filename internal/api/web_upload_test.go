@@ -22,6 +22,7 @@ import (
 
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -726,10 +727,7 @@ func TestBrowserPhotoImportRecordsOriginalMtime(t *testing.T) {
 			asset, err := catalog.PhotoAssetByID(t.Context(), reply.Receipt.AssetID)
 			require.NoError(t, err)
 			require.Len(t, asset.Files, 1)
-			resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID), nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var page api.ProvenancePage
-			require.NoError(t, json.Unmarshal([]byte(body), &page))
+			page := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID))
 			require.Len(t, page.Items, 1)
 			if tc.modified == nil {
 				assert.Nil(t, page.Items[0].OriginalMTime)
@@ -739,6 +737,61 @@ func TestBrowserPhotoImportRecordsOriginalMtime(t *testing.T) {
 			assert.Equal(t, tc.modified.Format(time.RFC3339Nano), *page.Items[0].OriginalMTime)
 		})
 	}
+}
+
+func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
+	t.Parallel()
+	ts, catalog := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`)}
+	files := make([]map[string]any, len(names))
+	hashes := make([]string, len(names))
+	for i, name := range names {
+		digest := sha256.Sum256(contents[i])
+		hashes[i] = hex.EncodeToString(digest[:])
+		files[i] = map[string]any{"relative_path": name, "expected_hash": hashes[i], "size": len(contents[i])}
+	}
+	sourceID := "20000000-0000-4000-8000-000000000001"
+	plan := func(recovering bool) photoSocketResponse {
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+			"type": "plan_photo_import", "destination": "/photos", "request_id": "plan", "files": files,
+			"source_id": sourceID, "recovering": recovering, "checkpointed": recovering,
+		}))
+		message := readPhotoResponse(t, conn)
+		require.Equal(t, "photo_import_plan", message.Type)
+		require.Len(t, message.Groups, 1)
+		assert.Equal(t, [][]int{{1, 4, 3, 0, 5}}, message.Groups)
+		assert.Equal(t, []int{2}, message.Unsupported)
+		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
+		return message
+	}
+	planned := plan(false)
+	var declared []string
+	for _, index := range planned.Groups[0] {
+		declared = append(declared, hashes[index])
+	}
+	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
+		"import_id": planned.ImportID, "group": 0, "hashes": declared}))
+	for _, index := range planned.Groups[0] {
+		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
+		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
+	}
+	reply := readPhotoResponse(t, conn)
+	require.Equal(t, "added", reply.Receipt.Status)
+
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 2)
+	for _, item := range page.Items {
+		require.NotNil(t, item.Fields.CaptureTime)
+	}
+	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	assert.Equal(t, []int{0}, plan(true).Present)
 }
 
 func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {
@@ -921,10 +974,7 @@ func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
 	const source = "20000000-0000-4000-8000-000000000001"
-	empty, emptyBody := get(t, ts, "/api/v1/photos/browser-imports", nil)
-	require.Equal(t, http.StatusOK, empty.StatusCode, emptyBody)
-	var emptyFields map[string]any
-	require.NoError(t, json.Unmarshal([]byte(emptyBody), &emptyFields))
+	emptyFields := getJSON[map[string]any](t, ts, "/api/v1/photos/browser-imports")
 	delete(emptyFields, "$schema")
 	require.Empty(t, emptyFields)
 	files := []map[string]any{
@@ -977,6 +1027,9 @@ func TestBrowserPhotoRecoveryPlan(t *testing.T) {
 	require.Equal(t, []int{resumedFirstGroup}, resumed.Present)
 	second := uploadBrowserPhoto(t, reconnected, resumed.ImportID, resumedSecondGroup, map[string]any{"expected_hash": testHash("two")}, []byte("two"))
 	require.Equal(t, "added", second.Receipt.Status)
+	const endpoint = "/api/v1/photos/browser-imports"
+	require.NotContains(t, getJSON[map[string]any](t, ts, endpoint), "import")
+	require.Contains(t, getJSON[map[string]any](t, ts, endpoint+"?source_id="+source), "import")
 }
 
 func TestBrowserPhotoRecoveryRequiresEveryGroupMember(t *testing.T) {
@@ -1219,10 +1272,7 @@ func TestBrowserPhotoFolderContinuationKeepsImportedSource(t *testing.T) {
 			asset, err := catalog.PhotoAssetByID(t.Context(), reply.Receipt.AssetID)
 			require.NoError(t, err)
 			require.Len(t, asset.Files, 1)
-			resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID), nil)
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var provenance api.ProvenancePage
-			require.NoError(t, json.Unmarshal([]byte(body), &provenance))
+			provenance := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", asset.Files[0].NodeID))
 			require.Len(t, provenance.Items, 1)
 			expectedPath := "browser:" + source + "/" + fmt.Sprint(file["relative_path"])
 			if selection == 1 && i == 0 {
@@ -1296,10 +1346,7 @@ func TestBrowserPhotoPlanAsksForHashesOnlyOfSizeMatches(t *testing.T) {
 	// The unhashed sibling still joins the folder its hashed neighbor continued.
 	node, err := catalog.NodeByPath(t.Context(), "/photos/IMG_002.JPG")
 	require.NoError(t, err)
-	resp, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID), nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var provenance api.ProvenancePage
-	require.NoError(t, json.Unmarshal([]byte(body), &provenance))
+	provenance := getJSON[api.ProvenancePage](t, ts, fmt.Sprintf("/api/v1/nodes/%d/provenance?limit=1&offset=0", node.ID))
 	require.Equal(t, "browser:"+first+"/Preview/IMG_002.JPG", provenance.Items[0].OriginalPath)
 }
 

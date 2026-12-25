@@ -66,6 +66,9 @@ func (w *ExportWorker) Run(ctx context.Context) error {
 	if err := w.retryCatalogMutation(ctx, func() error { return w.catalog.RevokeAbandonedExportSessions(ctx) }); err != nil {
 		return err
 	}
+	if _, err := w.ReleaseBrowserExports(ctx, "", 0); err != nil {
+		return err
+	}
 	if err := w.retryCatalogMutation(ctx, func() error { return w.catalog.RequeueExportJobs(ctx) }); err != nil {
 		return err
 	}
@@ -259,7 +262,11 @@ func (w *ExportWorker) RunOne(ctx context.Context) (bool, error) {
 	}
 	if err != nil {
 		if errors.Is(context.Cause(work), errOwnerRevoked) {
-			return true, w.retryCatalogMutation(ctx, func() error { return w.catalog.CancelExportJob(ctx, claim.Owner, claim.Job.ID) })
+			err := w.retryCatalogMutation(ctx, func() error { return w.catalog.CancelExportJob(ctx, claim.Owner, claim.Job.ID) })
+			if errors.Is(err, store.ErrNotFound) {
+				return true, nil // Session cleanup already released it.
+			}
+			return true, err
 		}
 		finish := w.retryCatalogMutation(ctx, func() error { return w.catalog.FinishExportJob(ctx, claim, nil, "", "archive_failed") })
 		if errors.Is(finish, bundle.ErrFenced) {

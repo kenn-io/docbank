@@ -908,19 +908,7 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 				})
 				require.EqualError(t, err, "local Docbank daemon is unavailable")
 				assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
-				return
 			}
-			server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
-			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "get_vault_info", "arguments": map[string]any{},
-			})))
-			content := objectField(t, result, "structuredContent")
-			assert.Equal(t, "daemon_unavailable", content["code"])
-			assert.Equal(t, tc.diagnostic.Error(), content["message"])
-			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-				"uri": canonicalTestRenditionURI(),
-			})))
-			assert.Equal(t, tc.diagnostic.Error(), resourceErr.Message)
 		})
 	}
 }

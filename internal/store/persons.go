@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 var (
@@ -324,12 +326,21 @@ type PeopleSearchOptions struct {
 func (s *Store) peopleCandidatesSQL(prefix string, photosOnly, unlocked bool) (string, []any) {
 	clause, args := "", []any{}
 	if prefix != "" {
-		clause, args = `instr(persons.display_name_folded, $1) > 0 AND docbank_person_name_starts_with_word_v1(persons.display_name_folded, $2) AND `, []any{prefix, prefix}
+		// Stored names keep accents, so both sides take the matching rule here; an
+		// ASCII miss skips the calls. Names holding NUL match exact letters.
+		folded := textmatch.Fold(prefix)
+		clause, args = `(instr(persons.display_name_folded, $1) > 0 OR length(persons.display_name_folded) <> octet_length(persons.display_name_folded))
+ AND docbank_person_name_starts_with_word_v1(iif(instr(persons.display_name_folded, char(0)), persons.display_name_folded, docbank_match_text_v1(persons.display_name_folded)), iif(instr(persons.display_name_folded, char(0)), $2, $1)) AND `, []any{folded, prefix}
 		if s.postgresSchema != "" {
-			clause = `position($1 in persons.display_name_folded)>0 AND CASE WHEN position('\x00'::bytea in persons.display_name_folded)=0
- THEN convert_from(persons.display_name_folded,'UTF8') COLLATE "C" ~ $2
- ELSE ` + fmt.Sprintf(personBytePrefixPostgres, "$3") + ` END AND `
-			args = []any{[]byte(prefix), personWordStartPostgres + regexp.QuoteMeta(prefix), personWordStartPostgres + "$"}
+			start := personWordStartPostgres
+			if query.PersonNameMatchesAnywhere(prefix) {
+				start = ""
+			}
+			// The escape form holds a backslash for every non-ASCII or NUL byte.
+			clause = `(position($5 in persons.display_name_folded)>0 OR position('\' in encode(persons.display_name_folded,'escape'))>0) AND CASE WHEN position('\x00'::bytea in persons.display_name_folded)=0
+ THEN match_text(convert_from(persons.display_name_folded,'UTF8')) COLLATE "C" ~ ($2 || match_text($3))
+ ELSE ` + fmt.Sprintf(personBytePrefixPostgres, "$4") + ` END AND `
+			args = []any{[]byte(prefix), start, regexp.QuoteMeta(prefix), personWordStartPostgres + "$", []byte(folded)}
 			if strings.ContainsRune(prefix, 0) {
 				clause = fmt.Sprintf(personBytePrefixPostgres, "$2") + " AND "
 				args = []any{[]byte(prefix), personWordStartPostgres + "$"}
@@ -873,7 +884,11 @@ var personWordStartPostgres = func() string {
 }()
 
 func (s *Store) peopleJoin() string {
-	if s.postgresSchema != "" {
+	return orderedSQLiteJoin(s.postgresSchema != "")
+}
+
+func orderedSQLiteJoin(postgres bool) string {
+	if postgres {
 		return "JOIN"
 	}
 	return "CROSS JOIN"

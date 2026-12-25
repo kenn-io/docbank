@@ -17,8 +17,7 @@ import (
 // without making ordinary test runs pay the fixture cost.
 func BenchmarkQuerySnapshotScale(b *testing.B) {
 	s := newTestStore(b)
-	run, err := s.BeginIngest(b.Context(), "cli", "Synthetic snapshot scale")
-	require.NoError(b, err)
+	run := mustIngestRun(b, s, "cli", "Synthetic snapshot scale")
 	const sourceCount = 1024
 	hashes := make([]string, sourceCount)
 	for i := range hashes {

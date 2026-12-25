@@ -151,8 +151,7 @@ func checkMediaPublicationRollbackPostgres(t *testing.T) {
 			replayed, err := publish()
 			require.NoError(t, err)
 			require.Equal(t, receipt, replayed)
-			node, err := s.NodeByPath(ctx, virtualPath)
-			require.NoError(t, err)
+			node := mustNodeAt(t, s, virtualPath)
 			require.Equal(t, receipt.ContentVersionID, node.CurrentVersionID)
 			checkRetentionMetadata(t, s)
 		})
@@ -266,10 +265,8 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	ctx := t.Context()
 	principal := `operator\name`
 	seedRenditionCatalogVersions(t, s)
-	file, err := s.CreateFile(ctx, s.RootID(), "recording.wav", catalogSourceHash, 20, "audio/wav")
-	require.NoError(t, err)
-	version, err := s.ContentVersionByID(ctx, file.CurrentVersionID)
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "recording.wav", catalogSourceHash, 20, "audio/wav")
+	version := mustVersion(t, s, file.CurrentVersionID)
 	sourceID := testSHA256([]byte("rendition-media-source"))
 	publication := MediaPublicationRequest{
 		Operation: testMediaOperation("submit_supplied_media", principal),
@@ -295,11 +292,9 @@ func checkMediaRevocationRemovesInputBoundRendition(t *testing.T, open func(*tes
 	request.ExecutionIdentity.Upload.InputBinding = input.InputID
 	request.ExecutionIdentity.Upload.MediaFamily, request.ExecutionIdentity.Authorization.MediaFamily = "audio", "audio"
 	request.ExecutionIdentity.Upload.MediaType, request.ExecutionIdentity.Authorization.MediaType = "audio/wav", "audio/wav"
-	grantRenditionJobConsent(t, s, request)
-	job, waiter, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC()
-	claim, err := s.ClaimRenditionJob(ctx, job.ID, "media-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(ctx, job.ID, "media-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(ctx, claim, waiter.ID, at, renditionJobTestSnapshot(request))
 	require.NoError(t, err)

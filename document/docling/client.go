@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	providerID = "docling.serve-v1"
+	providerID = document.DoclingProviderID
 	provider   = providerutil.Provider("Docling")
 
 	convertPath = "/v1/convert/file/async"
@@ -157,7 +157,34 @@ func (client *Client) Descriptor() document.RenditionDescriptor {
 func (client *Client) Render(
 	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
 ) (document.RenditionResult, error) {
-	return client.render(ctx, upload, authorization, PageRange{})
+	return client.RenderResumable(ctx, upload, authorization, nil, nil)
+}
+
+// RenderResumable saves the accepted task before polling or resumes it without an upload.
+func (client *Client) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
+	if resume == nil {
+		return client.render(ctx, upload, authorization, PageRange{}, checkpoint)
+	}
+	run, _, task, result, err := client.resume(ctx, upload, authorization, resume)
+	if err != nil {
+		return document.RenditionResult{}, err
+	}
+	return client.buildResult(run, task, result, 1, false)
+}
+
+// resume collects a saved task's result without another upload.
+func (client *Client) resume(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle) (*rendering, workerResume, taskResponse, doclingResult, error) {
+	fingerprint, err := authorization.Fingerprint()
+	if err != nil {
+		return nil, workerResume{}, taskResponse{}, doclingResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid Docling authorization", err)
+	}
+	run, saved, err := client.resumeRendering(ctx, upload, authorization, resume, fingerprint, false)
+	if err != nil {
+		return nil, workerResume{}, taskResponse{}, doclingResult{}, err
+	}
+	defer func() { run.operation.Cancel() }() // boundResume replaces the operation
+	task, result, err := client.boundResume(ctx, run, saved.accepted).finish(run, taskResponse{id: saved.id, status: "pending"})
+	return run, saved, task, result, err
 }
 
 // PageRange selects inclusive, one-based PDF pages. Last must not exceed the
@@ -188,13 +215,13 @@ func (ranged pageRangeProvider) Render(
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected,
 			"Docling page ranges require ordered positive bounds on a PDF", nil)
 	}
-	return ranged.render(ctx, upload, authorization, ranged.pages)
+	return ranged.render(ctx, upload, authorization, ranged.pages, nil)
 }
 
 // render runs one Docling job; a zero PageRange converts the whole document.
 func (client *Client) render(
 	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
-	pages PageRange,
+	pages PageRange, checkpoint document.RenditionResumeCheckpoint,
 ) (document.RenditionResult, error) {
 	run, err := client.startRender(ctx, upload, authorization)
 	if err != nil {
@@ -210,7 +237,7 @@ func (client *Client) render(
 		fields = append(fields, [2]string{"page_range", strconv.FormatInt(pages.First, 10)},
 			[2]string{"page_range", strconv.FormatInt(pages.Last, 10)})
 	}
-	task, result, err := client.convert(run, fields)
+	task, result, err := client.convert(run, fields, 0, checkpoint)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -308,7 +335,7 @@ func (client *Client) newRendering(ctx context.Context, metadata document.Author
 	if err != nil {
 		return nil, err
 	}
-	return &rendering{operation: operation, metadata: metadata, authorization: authorization, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, started: recordtime.Now().UTC()}, nil
+	return &rendering{operation: operation, metadata: metadata, expectedFilenameSHA256: providerutil.SHA256Hex([]byte(metadata.Filename)), authorization: authorization, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, started: recordtime.Now().UTC()}, nil
 }
 func (client *Client) readSource(run *rendering, upload document.AuthorizedUpload) error {
 	source, err := run.operation.ReadUpload(upload)
@@ -338,12 +365,25 @@ func (run *rendering) completedAt() time.Time {
 	return recordtime.Now().UTC()
 }
 
-func (client *Client) convert(run *rendering, fields [][2]string) (taskResponse, doclingResult, error) {
+func (client *Client) convert(run *rendering, fields [][2]string, durationMS int64, checkpoint document.RenditionResumeCheckpoint) (taskResponse, doclingResult, error) {
 	task, err := client.submit(run, fields)
 	if err != nil {
 		return taskResponse{}, doclingResult{}, err
 	}
-	task, err = client.awaitTask(run, task)
+	if checkpoint != nil {
+		fingerprint, err := run.authorization.Fingerprint()
+		if err != nil {
+			return taskResponse{}, doclingResult{}, err
+		}
+		if err := run.checkpointTask(task.id, fingerprint, durationMS, checkpoint); err != nil {
+			return taskResponse{}, doclingResult{}, err
+		}
+	}
+	return client.finish(run, task)
+}
+
+func (client *Client) finish(run *rendering, task taskResponse) (taskResponse, doclingResult, error) {
+	task, err := client.awaitTask(run, task)
 	if err != nil {
 		return taskResponse{}, doclingResult{}, err
 	}
@@ -354,7 +394,7 @@ func (client *Client) convert(run *rendering, fields [][2]string) (taskResponse,
 	if task.status == "success" && result.status == "success" && len(result.errors) != 0 {
 		return taskResponse{}, doclingResult{}, provider.Malformed("Docling successful result contains errors", nil)
 	}
-	if run.authorization.DiscloseFilename && result.filename != run.metadata.Filename {
+	if run.authorization.DiscloseFilename && providerutil.SHA256Hex([]byte(result.filename)) != run.expectedFilenameSHA256 {
 		return taskResponse{}, doclingResult{}, provider.Classified(document.RenditionErrorPolicyRejected,
 			"Docling result source identity does not match upload", nil)
 	}

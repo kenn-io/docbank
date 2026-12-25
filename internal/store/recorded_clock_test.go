@@ -48,16 +48,14 @@ func TestFixedEpochStampsStoredTimesAndKeepsLifetimes(t *testing.T) {
 		s := newTestStore(t)
 		ctx := t.Context()
 
-		dir, err := s.Mkdir(ctx, s.rootID, "reports")
-		require.NoError(t, err)
+		dir := mustDir(t, s, s.rootID, "reports")
 		for _, stamp := range []string{dir.CreatedAt, dir.ModifiedAt} {
 			recorded, err := time.Parse(timestampLayout, stamp)
 			require.NoError(t, err)
 			assert.Equal(t, epoch, recorded)
 		}
 
-		file, err := s.CreateFile(ctx, dir.ID, "report", fakeHash("a"), 1, "text/plain")
-		require.NoError(t, err)
+		file := mustFile(t, s, dir.ID, "report", fakeHash("a"), 1, "text/plain")
 		validity, err := s.NodeValidity(ctx, file.ID, "")
 		require.NoError(t, err)
 		assert.Equal(t, epoch.Format(time.DateOnly), validity.AsOf)

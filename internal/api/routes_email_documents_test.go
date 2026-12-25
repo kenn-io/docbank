@@ -7,6 +7,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTrashEmptyReportsEmailRetentionWithoutBlockingOtherRoots(t *testing.T) {
@@ -37,9 +39,7 @@ func TestTrashEmptyReportsEmailRetentionWithoutBlockingOtherRoots(t *testing.T) 
 		require.NoError(t, err)
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]bool{"run": true})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var report api.TrashEmptyReport
-	require.NoError(t, json.Unmarshal([]byte(body), &report))
+	report := decodeReply[api.TrashEmptyReport](t, http.StatusOK, response, body)
 	require.EqualValues(t, 1, report.CandidateRoots)
 	require.EqualValues(t, 1, report.Deleted)
 	require.EqualValues(t, 1, report.RetainedRoots)
@@ -113,10 +113,7 @@ func TestEmailDocumentConsentErrorStatuses(t *testing.T) {
 					return document.EmailDocumentPublicationReceipt{}, test.cause
 				}
 			})
-			response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-publications", nil, struct{}{})
-			require.Equal(t, test.status, response.StatusCode, body)
-			var problem api.Error
-			require.NoError(t, json.Unmarshal([]byte(body), &problem))
+			problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/email-document-publications", nil, struct{}{}, test.status)
 			require.Equal(t, test.code, problem.Code)
 		})
 	}
@@ -147,9 +144,7 @@ func TestEmailDocumentProcessingRejectsInvalidJob(t *testing.T) {
 	request.ExecutionIdentity.Upload.SHA256 = receipt.Relations[0].Child.SHA256
 	request.ExecutionIdentity.Upload.ByteLength = receipt.Relations[0].Child.Size
 	response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, request)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := decodeReply[api.Error](t, http.StatusUnprocessableEntity, response, body)
 	require.Equal(t, "validation", problem.Code)
 
 	request.Profile.Rendition.MaxUnits++
@@ -172,9 +167,100 @@ func TestEmailDocumentProcessingRejectsInvalidJob(t *testing.T) {
 func TestEmailDocumentProcessingRequiresConfiguredService(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
-	response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, struct{}{})
-	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, struct{}{}, http.StatusServiceUnavailable)
 	require.Equal(t, "processing_unavailable", problem.Code)
+}
+
+// identityRecorder keeps the execution identity a provider was given.
+type identityRecorder struct {
+	document.RenditionProvider
+
+	upload        document.AuthorizedUploadMetadata
+	authorization document.RenditionAuthorization
+}
+
+func (r *identityRecorder) Render(ctx context.Context, upload document.AuthorizedUpload,
+	authorization document.RenditionAuthorization,
+) (document.RenditionResult, error) {
+	r.upload, r.authorization = upload.Metadata(), authorization
+	return r.RenditionProvider.Render(ctx, upload, authorization)
+}
+
+// An attachment the provider is still converting under an earlier local file
+// check must be reported as retryable.
+func TestEmailDocumentProcessingReportsUnfinishedConversionAsRetryable(t *testing.T) {
+	t.Parallel()
+	inner, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	provider := &identityRecorder{RenditionProvider: inner}
+	profile := processingTestProfile(provider.Descriptor())
+	attachment := "item,count\nsynthetic,1"
+
+	// Processing a copy of the published attachment, under its name, in another
+	// vault yields its execution identity and leaves no job in this one.
+	other, otherStore := newTestServer(t, configureProcessingTestServiceWithProvider(t, provider))
+	otherClient := daemonconn.New(other.URL, testAPIKey)
+	file, err := otherClient.Upload(t.Context(), otherStore.RootID(), "table--held-processing-job-0001.csv", "text/csv",
+		testHash(attachment), int64(len(attachment)), strings.NewReader(attachment))
+	require.NoError(t, err)
+	selector := api.ProcessingSelector{NodeID: file.Node.ID, ContentVersionID: file.Node.CurrentVersionID, Profile: "private"}
+	plan, err := otherClient.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
+	require.NoError(t, err)
+	_, err = otherClient.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
+	require.NoError(t, err)
+	evidence, rendition, err := document.RenditionExecutionPoliciesForProfileV1(profile)
+	require.NoError(t, err)
+	identity, err := document.NewRenditionExecutionIdentityV1(provider.upload, provider.authorization, evidence, rendition)
+	require.NoError(t, err)
+
+	ts, s := newTestServer(t, configureProcessingTestServiceWithProvider(t, provider))
+	c := daemonconn.New(ts.URL, testAPIKey)
+	raw := "Content-Type: multipart/mixed; boundary=m\r\n\r\n--m\r\nContent-Type: text/plain\r\n\r\nbody\r\n--m\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filename=table.csv\r\n\r\n" + attachment + "\r\n--m--\r\n"
+	uploaded, err := c.Upload(t.Context(), s.RootID(), "held.eml", "message/rfc822", testHash(raw), int64(len(raw)), strings.NewReader(raw))
+	require.NoError(t, err)
+	view, err := c.EnsureEmailMetadata(t.Context(), uploaded.Node.CurrentVersionID)
+	require.NoError(t, err)
+	dir, err := s.NodeByID(t.Context(), s.RootID())
+	require.NoError(t, err)
+	receipt, err := c.PublishEmailDocuments(t.Context(), document.EmailDocumentPublicationRequest{
+		OperationID: "held-processing-job", Parent: document.EmailDocumentIdentity{NodeID: view.Version.NodeID, VersionID: view.Version.ID, SHA256: view.Version.BlobHash, Size: view.Version.Size},
+		GenerationID: view.GenerationID, AttachmentID: view.AttachmentID, DestinationID: dir.ID, DestinationRevision: dir.Revision,
+	})
+	require.NoError(t, err)
+	request := document.EmailDocumentProcessingRequest{
+		OperationID: receipt.OperationID, RequestDigest: receipt.RequestDigest, Order: 1,
+		Profile: profile, ExecutionIdentity: identity,
+		CapturedArtifactPolicy: []byte(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"}],"version":1}`),
+		Principal:              "operator:synthetic", Scope: "document-processing",
+		InputClasses: []string{"original_file"}, RetainedArtifactClasses: []string{"normalized_evidence", "sanitized_markdown"},
+	}
+	_, fingerprint, err := document.CanonicalProfile(profile)
+	require.NoError(t, err)
+	_, err = s.GrantProcessingConsent(t.Context(), document.ProcessingConsentRequest{
+		Principal: request.Principal, Scope: request.Scope, ProfileFingerprint: fingerprint.Profile,
+		DisclosureFingerprint: profile.Rendition.DisclosureFingerprint,
+		InputClasses:          request.InputClasses, RetainedArtifactClasses: request.RetainedArtifactClasses,
+	})
+	require.NoError(t, err)
+
+	// A job under an earlier file check reaches the provider and stays unfinished.
+	earlier := request
+	earlier.ExecutionIdentity.Upload.CapabilityRecordChecksum = testHash("earlier file check")
+	earlier.ExecutionIdentity.Authorization.CapabilityRecordChecksum = testHash("earlier file check")
+	held, err := s.RequestEmailDocumentProcessing(t.Context(), earlier)
+	require.NoError(t, err)
+	now := time.Now().UTC().Add(time.Second)
+	claim, err := s.ClaimRenditionJob(t.Context(), held.JobID, "worker:earlier", now, time.Minute, nil)
+	require.NoError(t, err)
+	authorization := provider.authorization
+	authorization.CapabilityRecordChecksum = testHash("earlier file check")
+	snapshot, err := document.NewRenditionExecutionSnapshotV1(earlier.ExecutionIdentity, authorization)
+	require.NoError(t, err)
+	_, err = s.BeginRenditionProvider(t.Context(), claim, held.WaiterID, now, snapshot)
+	require.NoError(t, err)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now))
+
+	response, body := do(t, ts, http.MethodPost, "/api/v1/email-document-processing", nil, request)
+	problem := decodeReply[api.Error](t, http.StatusServiceUnavailable, response, body)
+	require.Equal(t, "rendition_runtime_unavailable", problem.Code)
 }

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -74,8 +73,7 @@ func TestWatchSourceAbsenceEvidenceAndStorageBoundary(t *testing.T) {
 	s := newTestStore(t)
 	node := seedWatchRebind(t, s, "sub/draft.md", "draft.md")
 	ctx := t.Context()
-	var before bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &before))
+	before := exportMetadata(t, s)
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	for _, scan := range []WatchPresenceScan{
 		{}, {ListedDirs: []string{""}, Unsettled: []string{"sub"}}, {ListedDirs: []string{""}, ListedEntries: []string{"sub"}},
@@ -96,18 +94,15 @@ func TestWatchSourceAbsenceEvidenceAndStorageBoundary(t *testing.T) {
 	requireAbsence(t, s, "sub/draft.md", "2026-01-02T03:04:05Z")
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", WatchPresenceScan{}, now))
 	requireAbsence(t, s, "sub/draft.md", "2026-01-02T03:04:05Z")
-	var after bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &after))
-	require.Equal(t, before.String(), after.String())
+	after := exportMetadata(t, s)
+	require.Equal(t, string(before), string(after))
 	require.NoError(t, s.ValidateMetadata(ctx))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(after.Bytes())))
+	restored := restoreMetadata(t, after)
 	requireAbsence(t, restored, "sub/draft.md", "")
 	require.Equal(t, node, requireNodeByID(t, s, node.ID))
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", WatchPresenceScan{RegularFiles: []string{"sub/draft.md"}}, now))
 	requireAbsence(t, s, "sub/draft.md", "")
-	trashed, _, err := s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, node.ID, node.Revision)
 	require.NoError(t, s.ReconcileWatchSourcePresence(ctx, "notes", absent, now))
 	requireAbsence(t, s, "sub/draft.md", "2026-01-02T03:04:05Z")
 	require.Equal(t, trashed, requireNodeByID(t, s, node.ID))
@@ -148,10 +143,9 @@ func TestWatchSourceAbsenceCascadeAndRebind(t *testing.T) {
 		requireAbsence(t, s, ref, "2026-01-02T03:04:05Z")
 	}
 	mark("draft.md")
-	_, err := s.db.ExecContext(ctx, `UPDATE watch_sources SET source_ref='moved.md' WHERE watch_name='notes'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE watch_sources SET source_ref='moved.md' WHERE watch_name='notes'`)
 	requireAbsence(t, s, "moved.md", "2026-01-02T03:04:05Z")
-	_, err = s.RebindWatchedSource(ctx, "notes", "moved.md", "final.md", node.ID)
+	_, err := s.RebindWatchedSource(ctx, "notes", "moved.md", "final.md", node.ID)
 	require.NoError(t, err)
 	requireAbsence(t, s, "final.md", "")
 	mark("final.md")
@@ -164,8 +158,7 @@ func TestWatchSourceAbsenceCascadeAndRebind(t *testing.T) {
 	require.NoError(t, s.DeleteWatchSourceAbsencesExcept(ctx, []string{"other"}))
 	requireAbsence(t, s, "final.md", "")
 	mark("final.md")
-	_, err = s.db.ExecContext(ctx, `DELETE FROM watch_sources WHERE watch_name='notes'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM watch_sources WHERE watch_name='notes'`)
 	requireAbsence(t, s, "final.md", "")
 }
 

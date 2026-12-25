@@ -12,8 +12,7 @@ import (
 func indexedPhotoRun(t *testing.T, count, seconds int) (imageEmbeddingCatalogFixture, []string) {
 	t.Helper()
 	f := newImageEmbeddingCatalogFixture(t)
-	run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic indexed camera stream")
-	require.NoError(t, err)
+	run := mustIngestRun(t, f.s, "cli", "synthetic indexed camera stream")
 	index := newCursorIndexFixture(f)
 	ids := make([]string, count)
 	for i := range ids {

@@ -19,10 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/recordtime"
 )
 
-const (
-	renditionProviderID = "mistral.ocr-v1"
-	renditionProvider   = providerutil.Provider("Mistral")
-)
+const renditionProvider = providerutil.Provider("Mistral")
 
 var _ document.RenditionProvider = (*RenditionClient)(nil)
 
@@ -66,8 +63,8 @@ func NewRenditionProvider(
 	if err != nil {
 		return nil, err
 	}
-	if descriptor.ID != renditionProviderID {
-		return nil, fmt.Errorf("mistral rendition descriptor ID must be %s", renditionProviderID)
+	if descriptor.ID != document.MistralOCRProviderID {
+		return nil, fmt.Errorf("mistral rendition descriptor ID must be %s", document.MistralOCRProviderID)
 	}
 	if descriptor.TrustBoundary != document.RenditionTrustHostedProvider ||
 		!descriptor.ReturnsMarkdown || !descriptor.ReturnsStructured || len(descriptor.ArtifactRoles) != 0 {

@@ -23,7 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func TestStartProcessingJobsRegistersVisualPreview(t *testing.T) {
+func TestStartProcessingJobsRegistersPreviewAndEmailWithoutRenditionRuntime(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	layout := home.Layout{Root: root}
@@ -51,6 +51,7 @@ func TestStartProcessingJobsRegistersVisualPreview(t *testing.T) {
 	for _, job := range supervisor.Snapshot() {
 		names = append(names, job.Name)
 	}
+	require.Contains(t, names, "extract:email")
 	require.Contains(t, names, "derive:visual-previews")
 	require.Equal(t, 1, strings.Count(strings.Join(names, ","), "derive:visual-previews"))
 	require.NotContains(t, names, "process:renditions")

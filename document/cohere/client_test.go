@@ -31,7 +31,7 @@ func TestEmbedSendsExactRoleAndImageRequestsAndRestoresCallerOrder(t *testing.T)
 	profile := testProfile(t, 256)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, profile, secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		assert.Equal(t, http.MethodPost, request.Method)
 		assert.Equal(t, "https://api.cohere.com/v2/embed", request.URL.String())
@@ -123,7 +123,7 @@ func TestEmbedRejectsImageOverPerItemBoundBeforeSecretOrRequest(t *testing.T) {
 	profile.Descriptor = descriptorFor(t, profile)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -144,7 +144,7 @@ func TestEmbedRejectsImageOverPerItemBoundBeforeSecretOrRequest(t *testing.T) {
 
 func TestEmbedRejectsUnboundedProviderUsage(t *testing.T) {
 	profile := testProfile(t, 256)
-	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		vector[0] = 1
 		body, err := json.Marshal(map[string]any{
@@ -163,7 +163,7 @@ func TestEmbedRejectsUnboundedProviderUsage(t *testing.T) {
 
 func TestEmbedAcceptsDocumentedFractionalUsageAndPreservesItInReceipt(t *testing.T) {
 	profile := testProfile(t, 256)
-	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		body, err := json.Marshal(map[string]any{
 			"id": "synthetic-id", "embeddings": map[string]any{"float": [][]float32{vector}},
@@ -194,7 +194,7 @@ func TestEmbedAcceptsDocumentedFractionalUsageAndPreservesItInReceipt(t *testing
 
 func TestEmbedRejectsNonzeroImageTokensForTextRequest(t *testing.T) {
 	profile := testProfile(t, 256)
-	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		body, err := json.Marshal(map[string]any{"id": "synthetic-id", "embeddings": map[string]any{"float": [][]float32{vector}},
 			"meta": map[string]any{"billed_units": map[string]any{"image_tokens": 2.25}}})
@@ -210,7 +210,7 @@ func TestEmbedRejectsNonzeroImageTokensForTextRequest(t *testing.T) {
 
 func TestEmbedPreservesFractionalImageTokensForImageRequest(t *testing.T) {
 	profile := testProfile(t, 256)
-	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		body, err := json.Marshal(map[string]any{"id": "synthetic-id", "embeddings": map[string]any{"float": [][]float32{vector}},
 			"images": []map[string]any{{"width": 1, "height": 1, "format": "png", "bit_depth": 8}},
@@ -228,7 +228,7 @@ func TestEmbedPreservesFractionalImageTokensForImageRequest(t *testing.T) {
 
 func TestEmbedAcceptsDistinctBilledAndTotalUsage(t *testing.T) {
 	profile := testProfile(t, 256)
-	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		vector := make([]float32, 256)
 		body, err := json.Marshal(map[string]any{
 			"id": "synthetic-id", "embeddings": map[string]any{"float": [][]float32{vector}},
@@ -259,7 +259,7 @@ func TestEmbedAcceptsOnlyLocallyVerifiedCohereImageFormats(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				vector := make([]float32, 256)
 				body, err := json.Marshal(map[string]any{"id": "synthetic", "embeddings": map[string]any{"float": [][]float32{vector}},
 					"images": []map[string]any{{"width": 2, "height": 2, "format": test.format, "bit_depth": 8}}})
@@ -279,7 +279,7 @@ func TestEmbedAcceptsOnlyLocallyVerifiedCohereImageFormats(t *testing.T) {
 func TestEmbedAcceptsProcessedDimensionsForNonSquareImage(t *testing.T) {
 	// Cohere's v2 multimodal guide shows a 1080x1350 JPEG returning 1080x1080 metadata.
 	data := mediatest.JPEG(1080, 1350, color.Black)
-	client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := []byte(`{"id":"synthetic","embeddings":{"float":[` + vectorJSON() + `]},"images":[{"width":1080,"height":1080,"format":"jpeg","bit_depth":24}]}`)
 		return jsonResponse(request, http.StatusOK, body), nil
 	}))
@@ -296,7 +296,7 @@ func TestEmbedClosesEverySourceAndMakesNoEgressWhenSourceAuthorityFails(t *testi
 	second := imageUpload(t, tinyPNG(t), "image/png")
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := testClient(t, testProfile(t, 256), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -317,7 +317,7 @@ func TestEmbedPreservesCancellationWhileClosingEveryImageSource(t *testing.T) {
 	first := imageUpload(t, tinyPNG(t), "image/png")
 	second := imageUpload(t, tinyPNG(t), "image/png")
 	secrets := &countingSecrets{value: "synthetic-key"}
-	client := testClient(t, testProfile(t, 256), secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, errors.New("request must not run")
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -350,7 +350,7 @@ func TestEmbedRejectsStrictResponseDrift(t *testing.T) {
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
-			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return jsonResponse(request, http.StatusOK, []byte(body)), nil
 			}))
 			input := document.EmbeddingInput{Key: "document", Role: document.EmbeddingRoleDocument,
@@ -363,7 +363,7 @@ func TestEmbedRejectsStrictResponseDrift(t *testing.T) {
 }
 
 func TestEmbedAcceptsDocumentedEmptyUnrequestedRepresentations(t *testing.T) {
-	client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body := []byte(`{"id":"synthetic","embeddings":{"float":[` + vectorJSON() + `],"int8":null,"uint8":[],"binary":null,"ubinary":[],"base64":[]}}`)
 		return jsonResponse(request, http.StatusOK, body), nil
 	}))
@@ -383,7 +383,7 @@ func TestEmbedRejectsNonemptyUnrequestedRepresentations(t *testing.T) {
 		"base64":  `"base64":["AA=="]`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body := []byte(`{"id":"synthetic","embeddings":{"float":[` + vectorJSON() + `],` + representation + `}}`)
 				return jsonResponse(request, http.StatusOK, body), nil
 			}))
@@ -409,7 +409,7 @@ func TestEmbedClassifiesSanitizedHTTPFailuresAndRetryAfter(t *testing.T) {
 		{status: http.StatusTemporaryRedirect, want: ErrPermanentResponse},
 	}
 	for _, test := range tests {
-		client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := testClient(t, testProfile(t, 256), &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			response := jsonResponse(request, test.status, []byte(`{"private":"provider body"}`))
 			response.Header.Set("Retry-After", "7200")
 			return response, nil
@@ -442,10 +442,10 @@ func TestEmbedClassifiesTransportFailures(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			// The real transport rejects this DNS answer outside the profile's CIDR.
 			client, err := New(testProfile(t, 256), &countingSecrets{value: "synthetic-key"},
-				testResolver{netip.MustParseAddr("198.51.100.1")}, &http.Client{})
+				mediatest.Resolver{netip.MustParseAddr("198.51.100.1")}, &http.Client{})
 			require.NoError(t, err)
 			if test.cause != nil {
-				client.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+				client.http.Transport = mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					return nil, fmt.Errorf("synthetic transport detail: %w", test.cause)
 				})
 			}
@@ -472,12 +472,6 @@ type countingSecrets struct {
 func (resolver *countingSecrets) ResolveSecret(context.Context, string) (string, error) {
 	resolver.calls.Add(1)
 	return resolver.value, resolver.err
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }
 
 type upload struct {
@@ -517,7 +511,7 @@ func authorization(descriptor document.EmbeddingDescriptor, batch int) document.
 
 func testClient(t *testing.T, profile Profile, secrets SecretResolver, transport http.RoundTripper) *Client {
 	t.Helper()
-	client, err := New(profile, secrets, testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+	client, err := New(profile, secrets, mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 	require.NoError(t, err)
 	client.http.Transport = transport
 	return client

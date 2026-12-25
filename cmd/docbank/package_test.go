@@ -17,6 +17,31 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+func TestPackageImportRejectsInvalidIDBeforeConnecting(t *testing.T) {
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request: %s", r.URL.Path)
+		http.NotFound(w, r)
+	})
+	for _, action := range []string{"status", "cancel"} {
+		_, err := runCLI(t, "package", "import", action, "bad-id")
+		assert.ErrorContains(t, err, "operation ID must be a UUID")
+	}
+}
+
+func TestLabelsLookupShowsStampedSourcePageAndVersion(t *testing.T) {
+	version := uuid.NewString()
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v1/packages/label-candidates", r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.PackageLabelCandidatePage{Items: []store.PackageLabelRow{{
+			Label: "ACME000002", Provenance: "assigned", LabelSet: "set", OccurrenceID: "occurrence", ContentVersionID: version, PageNumber: 2,
+		}}}))
+	})
+	out, err := runCLI(t, "labels", "lookup", "ACME000002")
+	require.NoError(t, err)
+	require.Equal(t, "\"ACME000002\"\tassigned\t\"set\"\t\toccurrence\tpage 2\t"+version+"\n", out)
+}
+
 func TestPackageReceiptsCLITextContinuation(t *testing.T) {
 	packageID := uuid.NewString()
 	cursor := strings.Repeat("a", 64)
@@ -239,4 +264,20 @@ func TestPackagePreflightSourceRejectsMissingPathAndFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("synthetic"), 0o600))
 	_, err = packagePreflightSource(path)
 	require.ErrorContains(t, err, "must be a directory")
+}
+
+func TestPackagePreflightCLIShowsWarnings(t *testing.T) {
+	setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.MarshalWrite(w, api.PackagePreflight{
+			PreflightID: uuid.NewString(), DiagnosticCount: 5,
+			Diagnostics: []api.PackageDiagnostic{
+				{Severity: "warning", Detail: "Map the original files."},
+				{Severity: "warning", Detail: "Map the text files."},
+			},
+		}))
+	})
+	out, err := runCLI(t, "package", "preflight", t.TempDir(), "--profile", "dat-concordance-v1", "--encoding", "utf-8")
+	require.NoError(t, err)
+	require.Contains(t, out, "blocking=false\nwarning: Map the original files.\nwarning: Map the text files.\n3 more diagnostics not shown")
 }

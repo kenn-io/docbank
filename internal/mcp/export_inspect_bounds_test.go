@@ -141,9 +141,7 @@ func TestExportInspectionBoundedPage(t *testing.T) {
 	server := newServerWithOptionsAndDaemon(
 		testImplementation(), ServerOptions{}, exportTestLease(t, daemon.URL),
 	)
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "get_export_problems", "arguments": map[string]any{"plan_id": testVersionID, "after": 17},
-	})))
+	result := callToolResult(t, server, "get_export_problems", map[string]any{"plan_id": testVersionID, "after": 17})
 	output := objectField(t, result, "structuredContent")
 	encoded, err := json.Marshal(output["problems"])
 	require.NoError(t, err)

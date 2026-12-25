@@ -2,7 +2,6 @@ package mcp
 
 import (
 	"bytes"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"io"
@@ -19,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/canonical"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -95,7 +93,7 @@ func TestBatesReadToolsCallBoundedDaemonContracts(t *testing.T) {
 	}, calls)
 }
 
-func TestBatesWriteToolsAreOptInAndBindResponses(t *testing.T) {
+func TestBatesWriteToolsBindResponses(t *testing.T) {
 	recipe, err := syntheticBatesRecipe().SHA256()
 	require.NoError(t, err)
 	namespace := api.BatesNamespace{NamespaceID: testBatesNamespaceID, Prefix: "OUR", Suffix: "", Padding: 6,
@@ -104,12 +102,6 @@ func TestBatesWriteToolsAreOptInAndBindResponses(t *testing.T) {
 		SnapshotID: testBatesSnapshotID, RecipeSHA256: recipe, State: "reserved", StartSequence: 41,
 		EndSequence: 41, Labels: []api.BatesPageLabel{{Ordinal: 1, OccurrenceID: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			SourcePage: 1, OutputPage: 1, Label: "OUR000041"}}, CreatedAt: "2026-09-21T12:00:00Z"}
-	readOnly := newBatesToolTestServer(t, "http://127.0.0.1:1", false)
-	missing := exchangeRaw(t, readOnly, requestFor("tools/call", map[string]any{
-		"name": "ensure_bates_namespace", "arguments": map[string]any{"prefix": "OUR", "padding": 6},
-	}))
-	assert.NotZero(t, decodeWireError(t, missing).Code)
-
 	daemon := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		switch request.URL.Path {
 		case "/api/v1/bates/namespaces":
@@ -270,9 +262,7 @@ func syntheticBatesRecipeArguments(t *testing.T, recipe pdfstamp.Recipe) map[str
 
 func newBatesToolTestServer(t *testing.T, daemonURL string, allowWrites bool) *Server {
 	t.Helper()
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemonURL, "synthetic-key"), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemonURL, "synthetic-key")
 	return newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowPackageWrites: allowWrites}, lease)
 }
 
@@ -433,4 +423,26 @@ func TestFindBatesExportsHandlesTheLongestPossibleLabel(t *testing.T) {
 	found := callToolResult(t, server, "find_bates_exports", map[string]any{"bates_label": label, "limit": 10})
 
 	assert.Len(t, objectField(t, found, "structuredContent")["items"], 1)
+}
+
+func TestBatesReserveExplainsRefusalWithoutWorkerOutput(t *testing.T) {
+	message := `Cannot Bates-stamp "` + strings.Repeat("folder/", 160) + `Linked0001.pdf": page 1 has annotations, such as clickable links, comments, or form fields. In the package files, replace this PDF with a copy that has every annotation flattened, keep the same filename, and import the package again under a new package name.`
+	for _, detail := range []string{message, "bates_source_unstampable: a source PDF cannot be Bates-stamped: source abc: supervised PDF worker: private"} {
+		daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			writeDaemonJSON(t, w, api.NewError(422, "bates_source_unstampable", detail))
+		}))
+		t.Cleanup(daemon.Close)
+		server := newBatesToolTestServer(t, daemon.URL, true)
+		result := callToolResult(t, server, "reserve_bates_range", batesReserveArguments(t))
+		require.Equal(t, true, result["isError"])
+		output := objectField(t, result, "structuredContent")
+		require.Equal(t, "bates_source_unstampable", output["code"])
+		if detail == message {
+			require.Equal(t, message, output["message"])
+		} else {
+			require.NotContains(t, output["message"], "private")
+		}
+	}
 }

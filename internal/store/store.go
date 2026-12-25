@@ -102,7 +102,7 @@ type Store struct {
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
 	photoHiddenSessions      map[string]time.Time
-	exportChunkSize          int // Test override; zero uses bundle.ChunkMembers.
+	exportChunkSize          int // Test override for upload chunks and seal checks; zero uses bundle.ChunkMembers.
 	maxPeopleInputRows       int // Test override; zero uses document.MaxPersonEdgesPerVersion+1.
 	maxSearchSourceFenceIDs  int // Test override; zero uses MaxSearchSourceFenceIDs.
 	maxOpenPersonCandidates  int // Test override; zero uses maxOpenPersonCandidates.
@@ -111,6 +111,7 @@ type Store struct {
 	photoFaceMaxRejections   int // Test override; zero uses maxPhotoFaceRejections.
 	photoSetReceiptChunkSize int // Test override; zero uses 256.
 	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
+	renditionClaimScanLimit  int // Test override; zero uses 64.
 	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
 	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
 	activeLexicalCollectors  atomic.Int32
@@ -122,7 +123,7 @@ type Store struct {
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const currentStorageSchemaVersion = 52
+const currentStorageSchemaVersion = 55
 const auditEventSequenceStorageSchemaVersion = 46
 const supersessionStorageSchemaVersion = 49
 const photoSuggestionsStorageSchemaVersion = 43
@@ -193,6 +194,12 @@ func OpenWithOptions(ctx context.Context, path string, opts OpenOptions) (*Store
 	s, err := openCurrentStoreWithOptions(ctx, path, driver, nil, opts.DeferBackgroundMaintenance)
 	if err != nil {
 		return nil, err
+	}
+	if err := s.RefreshCR2Previews(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
+	}
+	if err := s.repairPhotoDisplays(ctx); err != nil {
+		return nil, errors.Join(err, s.Close())
 	}
 	if !opts.DeferBackgroundMaintenance {
 		if _, err := s.MigrateLegacyPlainText(ctx); err != nil {
@@ -268,6 +275,8 @@ func openCurrentStoreOnce(
 	if err != nil {
 		return nil, fmt.Errorf("opening database %s with %s: %w", path, driver.Name(), err)
 	}
+	// Reuse SQLite connections across parallel backup and import reads.
+	db.SetMaxIdleConns(32)
 	writeDB, err := driver.Open(path, docsqlite.OpenOptions{
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})

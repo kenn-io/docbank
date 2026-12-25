@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json/v2"
 	"os"
 	"path/filepath"
 	"slices"
@@ -179,7 +178,7 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 		cfg = loaded
 		providers, _, err := configureRenditionProviders(cfg)
 		require.NoError(t, err)
-		provider, ok := providers["asr"].(*configuredRenditionProvider)
+		provider, ok := providers["asr"].(*configuredResumableRenditionProvider)
 		require.True(t, ok)
 		resolved, err := cfg.ProcessingProfile("asr")
 		require.NoError(t, err)
@@ -454,6 +453,7 @@ func epubRuntimeConfig(t *testing.T, maxBytes int64, maxUnits int) config.Config
 }
 
 func TestEPUBRuntimeDescriptorAndLimits(t *testing.T) {
+	expected := epubRuntimeConfig(t, 500<<20, 1).RenditionProfiles["epub"]
 	for _, test := range []struct {
 		name   string
 		change func(*config.RenditionProfileConfig)
@@ -461,9 +461,9 @@ func TestEPUBRuntimeDescriptorAndLimits(t *testing.T) {
 	}{
 		{"500 MiB boundary", func(*config.RenditionProfileConfig) {}, ""},
 		{"above 500 MiB", func(p *config.RenditionProfileConfig) { p.MaxDocumentBytes++ }, "max document bytes"},
-		{"stale fingerprint", func(p *config.RenditionProfileConfig) { p.DescriptorFingerprint = strings.Repeat("0", 64) }, "descriptor differs"},
-		{"wrong provider", func(p *config.RenditionProfileConfig) { p.DescriptorID = "plaintext.in-process-v1" }, "descriptor differs"},
-		{"wrong trust", func(p *config.RenditionProfileConfig) { p.TrustBoundary = "operator_network" }, "descriptor differs"},
+		{"stale fingerprint", func(p *config.RenditionProfileConfig) { p.DescriptorFingerprint = strings.Repeat("0", 64) }, `descriptor differs from portable binding; expected descriptor_fingerprint = "` + expected.DescriptorFingerprint + `"`},
+		{"wrong provider", func(p *config.RenditionProfileConfig) { p.DescriptorID = "plaintext.in-process-v1" }, `expected descriptor_id = "` + expected.DescriptorID + `"`},
+		{"wrong trust", func(p *config.RenditionProfileConfig) { p.TrustBoundary = "operator_network" }, `expected trust_boundary = "` + expected.TrustBoundary + `"`},
 		{"changed byte limit", func(p *config.RenditionProfileConfig) { p.MaxDocumentBytes-- }, "descriptor differs"},
 		{"changed unit limit", func(p *config.RenditionProfileConfig) { p.MaxUnits++ }, "descriptor differs"},
 		{"unknown adapter", func(p *config.RenditionProfileConfig) { p.AdapterContract = "missing/v1" }, "skip"},
@@ -548,10 +548,8 @@ func TestDaemonEPUBAndPlaintextProcessing(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 			path := filepath.Join(t.TempDir(), filename)
 			require.NoError(t, os.WriteFile(path, source.Bytes(), 0o600))
-			_, err := runCLI(t, "add", path, "--dest", "/books")
-			require.NoError(t, err)
-			node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/books/" + filename}})
-			require.NoError(t, err)
+			mustCLI(t, "add", path, "--dest", "/books")
+			node := resolveNode(t, daemon, "/books/"+filename)
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profileName}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
@@ -631,10 +629,7 @@ func TestDaemonStartsConfiguredRenditionWorker(t *testing.T) {
 	runtime := waitForDaemon(t, root)
 	c := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, c.Close()) })
-	out, err := runCLI(t, "formats", "--json")
-	require.NoError(t, err)
-	var coverage api.FormatCoverageResponse
-	require.NoError(t, json.Unmarshal([]byte(out), &coverage))
+	coverage := cliJSON[api.FormatCoverageResponse](t, "formats", "--json")
 	// The daemon also registers PDF text and two supplied media providers.
 	assert.Len(t, coverage.GeneratedBy.BoundProviders, 4)
 	assert.Contains(t, coverage.GeneratedBy.BoundProviders, provider.Descriptor().Fingerprint)

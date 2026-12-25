@@ -3,6 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"image/color"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -404,10 +406,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 			path := filepath.Join(t.TempDir(), filename)
 			require.NoError(t, os.WriteFile(path, source, 0o600))
-			_, err := runCLI(t, "add", path, "--dest", "/documents")
-			require.NoError(t, err)
-			node, err := daemon.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/documents/" + filename}})
-			require.NoError(t, err)
+			mustCLI(t, "add", path, "--dest", "/documents")
+			node := resolveNode(t, daemon, "/documents/"+filename)
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
@@ -473,4 +473,71 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			require.Equal(t, selector.ContentVersionID, search.Results[0].ContentVersionID)
 		})
 	}
+}
+
+func TestDaemonResumesDoclingTask(t *testing.T) {
+	const child = "DOCBANK_TEST_DOCLING_CHILD"
+	if os.Getenv(child) == "1" {
+		startServe(t)
+		settleDaemon(t)
+		t.Fatal("expected interruption during polling")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
+	defer cancel()
+	var uploads, polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/convert/file/async":
+			uploads.Add(1)
+			_, _ = io.WriteString(w, `{"task_id":"saved-task","task_type":"convert","task_status":"pending"}`)
+		case "/v1/status/poll/saved-task":
+			if polls.Add(1) == 1 {
+				cancel()
+				<-r.Context().Done()
+				return
+			}
+			_, _ = io.WriteString(w, `{"task_id":"saved-task","task_type":"convert","task_status":"success"}`)
+		case "/v1/result/saved-task":
+			_, _ = io.WriteString(w, `{"document":{"filename":"scan.pdf","md_content":"needle","json_content":{"schema_name":"DoclingDocument","version":"1.7.0","pages":{"1":{}},"texts":[{"text":"needle","prov":[{"page_no":1}]}]}},"status":"success","errors":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	cfg, _ := doclingDocumentProcessingConfig(t, server.URL)
+	cfg.Server.APIKey = "synthetic-document-daemon-key"
+	inbox, root := t.TempDir(), t.TempDir()
+	cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: "documents", CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}
+	t.Setenv("DOCBANK_TEST_DOCLING_KEY", "synthetic-document-key")
+	t.Setenv("DOCBANK_HOME", root)
+	require.NoError(t, writeDaemonASRConfig(root, cfg))
+	stop := startServe(t)
+	daemon := daemonClient(t)
+	path := filepath.Join(t.TempDir(), "consent.pdf")
+	require.NoError(t, os.WriteFile(path, mediatest.PDF(), 0600))
+	mustCLI(t, "add", path, "--dest", "/documents")
+	node := resolveNode(t, daemon, "/documents/consent.pdf")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
+	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
+	require.NoError(t, err)
+	_, err = daemon.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint}})
+	require.NoError(t, err)
+	stop()
+	require.NoError(t, os.WriteFile(filepath.Join(inbox, "scan.pdf"), doclingTestPDFPages(1), 0600))
+	executable, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonResumesDoclingTask$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	output, err := cmd.CombinedOutput()
+	require.Error(t, err)
+	require.EqualValues(t, 1, polls.Load(), "%s", output)
+	startServe(t)
+	settleDaemon(t)
+	daemon = daemonClient(t)
+	watched := resolveNode(t, daemon, "/inbox/scan.pdf")
+	search, err := daemon.SearchDocuments(t.Context(), api.DocumentSearchRequest{Query: "needle", Mode: "lexical", Profile: "documents", Limit: 10, Fence: api.DocumentSourceFence{VaultUID: plan.VaultUID, ContentVersionIDs: []string{watched.CurrentVersionID}}})
+	require.NoError(t, err)
+	require.Len(t, search.Results, 1)
+	require.EqualValues(t, 1, uploads.Load())
 }

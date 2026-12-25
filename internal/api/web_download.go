@@ -19,13 +19,16 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/ingest"
+	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/kit/safefileio"
 	_ "golang.org/x/image/webp" // Register WebP decoding for browser previews.
 )
@@ -83,6 +86,7 @@ func (t webDownloadTicket) release() {
 }
 
 type webDownloadRequest struct {
+	ZIPEntry           string `json:"zip_entry,omitzero"`
 	Provider           string `json:"provider,omitzero"`
 	VaultID            string `json:"vault_id,omitzero"`
 	ConfigRevision     string `json:"config_revision,omitzero"`
@@ -235,7 +239,8 @@ func registerWebDownload(
 	downloads *webDownloadRegistry,
 	hostedStaging *hostedDownloadStaging,
 	sessions *webSessionRegistry,
-	reports *store.ReportCache,
+	reports *reporting.ReportCache,
+	zipEntries *zipDirectories,
 ) {
 	mux.HandleFunc("POST "+webDownloadPreparePath, func(w http.ResponseWriter, r *http.Request) {
 		if !enabled || d.WebURL == "" {
@@ -295,7 +300,19 @@ func registerWebDownload(
 				"the selected document or version changed; refresh it before downloading"))
 			return
 		}
-		if problem := validateWebPreview(request.Purpose, contentType, contentSize); problem != nil {
+		var entry mailbox.ArchiveEntry
+		if request.ZIPEntry != "" {
+			var problem *Error
+			entry, problem = zipEntries.find(r.Context(), version, request.ZIPEntry)
+			if problem != nil {
+				writeError(w, problem)
+				return
+			}
+			if entry.Size > webPreviewPDFMaxBytes {
+				writeError(w, NewError(http.StatusRequestEntityTooLarge, "preview_too_large", "ZIP entry previews are limited to 64 MiB"))
+				return
+			}
+		} else if problem := validateWebPreview(request.Purpose, contentType, contentSize); problem != nil {
 			writeError(w, problem)
 			return
 		}
@@ -319,6 +336,9 @@ func registerWebDownload(
 			return
 		}
 
+		if request.ZIPEntry != "" {
+			contentSize, contentName = entry.Size, path.Base(entry.Path)
+		}
 		file, stagedPath, err := downloads.createStagingFile()
 		if err != nil {
 			_ = stream.Close()
@@ -357,16 +377,39 @@ func registerWebDownload(
 		progress := &webDownloadProgressWriter{
 			ctx: r.Context(), dst: file, total: contentSize, report: report,
 		}
-		_, copyErr := io.CopyBuffer(progress, stream, make([]byte, 256<<10))
+		var copyErr error
+		if request.ZIPEntry != "" {
+			var digest []byte
+			digest, copyErr = streamZIPEntry(r.Context(), progress, stream, entry)
+			if copyErr == nil {
+				contentHash = hex.EncodeToString(digest)
+				head := make([]byte, min(contentSize, 64<<10))
+				_, copyErr = file.ReadAt(head, 0)
+				contentType = ingest.DetectMIME(contentName, head)
+			}
+		} else {
+			_, copyErr = io.CopyBuffer(progress, stream, make([]byte, 256<<10))
+		}
 		closeStreamErr := stream.Close()
 		closeFileErr := file.Close()
 		if err := errors.Join(copyErr, closeStreamErr, closeFileErr); err != nil ||
 			!stream.Verified() || progress.written != contentSize {
+			if errors.Is(copyErr, errZIPEntryDamaged) && closeStreamErr == nil && closeFileErr == nil {
+				_ = report(webDownloadEvent{Phase: webDownloadErrorPhase, Total: contentSize,
+					Code: "zip_entry_damaged", Detail: "The ZIP entry is damaged and could not be verified"})
+				return
+			}
 			_ = report(webDownloadEvent{
 				Phase: webDownloadErrorPhase, Total: contentSize,
 				Detail: "Docbank could not verify the complete document; run docbank verify",
 			})
 			return
+		}
+		if request.ZIPEntry != "" {
+			if problem := validateWebPreview(request.Purpose, contentType, contentSize); problem != nil {
+				_ = report(webDownloadEvent{Phase: webDownloadErrorPhase, Total: contentSize, Code: problem.Code, Detail: problem.Detail})
+				return
+			}
 		}
 		if request.Purpose == "preview" {
 			if err := validateStagedWebPreview(stagedPath, contentType); err != nil {
@@ -533,6 +576,10 @@ func decodeWebDownloadRequest(w http.ResponseWriter, r *http.Request) (webDownlo
 		return webDownloadRequest{}, NewError(http.StatusUnprocessableEntity, "validation",
 			"download request has invalid document authority")
 	}
+	if request.ZIPEntry != "" && (request.Purpose != "preview" || request.EmailPDFProfile != "" ||
+		request.Provider != "" || request.VaultID != "" || request.ConfigRevision != "") {
+		return webDownloadRequest{}, NewError(http.StatusUnprocessableEntity, "validation", "ZIP entries require a local archive preview")
+	}
 	if (request.EmailPDFProfile == "") != (request.EmailPDFAttachment == "") {
 		return webDownloadRequest{}, NewError(http.StatusUnprocessableEntity, "validation", "PDF downloads require both profile and retained attachment")
 	}
@@ -568,7 +615,9 @@ func validateWebPreview(purpose, rawMediaType string, size int64) *Error {
 		mediaType == "application/x-ndjson" || mediaType == "application/xml" ||
 		mediaType == "application/yaml" || mediaType == "application/x-tex"
 	if text {
-		if charset != "" && charset != "utf-8" && charset != "us-ascii" {
+		switch charset {
+		case "", "utf-8", "us-ascii", "utf-16le", "utf-16be", "iso-8859-1", "windows-1252":
+		default:
 			return NewError(http.StatusUnprocessableEntity, "preview_unsupported",
 				"the selected text version uses an unsupported character set")
 		}

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/canonical"
@@ -245,13 +246,36 @@ func validateBoundPixels(img image.Image, a PageArtifact, r redaction.Recipe) er
 	return nil
 }
 
-// A whitespace-only run has no source ink. Give it deterministic invisible
-// placement without changing its canonical boxes, Unicode, or source anchor.
-func runPlacement(run redaction.Run, page redaction.Page) redaction.Box {
-	if len(run.Boxes) > 0 {
-		return run.Boxes[0]
+func runPlacement(run redaction.Run, page redaction.Page, version string) redaction.Box {
+	if len(run.Boxes) == 0 {
+		// A whitespace-only run has no source ink.
+		return redaction.Box{Page: page.Number, FrameSHA256: page.FrameSHA256, X1: min(page.Width, 1000), Y1: min(page.Height, 1000)}
 	}
-	return redaction.Box{Page: page.Number, FrameSHA256: page.FrameSHA256, X1: min(page.Width, 1000), Y1: min(page.Height, 1000)}
+	bounds := run.Boxes[0]
+	if version != writerVersion {
+		return bounds
+	}
+	for _, box := range run.Boxes[1:] {
+		bounds.X0 = min(bounds.X0, box.X0)
+		bounds.Y0 = min(bounds.Y0, box.Y0)
+		bounds.X1 = max(bounds.X1, box.X1)
+		bounds.Y1 = max(bounds.Y1, box.Y1)
+	}
+	return coverSpaces(bounds, run.Text)
+}
+
+// Whitespace has no source box. Give each space one glyph width outside the
+// word's box, so the visible glyphs exactly fill it.
+func coverSpaces(box redaction.Box, text string) redaction.Box {
+	fromWord := strings.TrimLeftFunc(text, unicode.IsSpace)
+	word := strings.TrimRightFunc(fromWord, unicode.IsSpace)
+	if word == "" {
+		return box
+	}
+	width, glyphs := box.X1-box.X0, int64(utf8.RuneCountInString(word))
+	box.X0 -= width * int64(utf8.RuneCountInString(text)-utf8.RuneCountInString(fromWord)) / glyphs
+	box.X1 += width * int64(utf8.RuneCountInString(fromWord)-utf8.RuneCountInString(word)) / glyphs
+	return box
 }
 func whitespaceOnly(text string) bool {
 	return text != "" && strings.IndexFunc(text, func(r rune) bool { return !unicode.IsSpace(r) }) < 0

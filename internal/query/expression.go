@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,7 +12,14 @@ import (
 const (
 	maxExpressionNodes = 512
 	maxExpressionDepth = 32
+	// curlyQuotes close a phrase opened by any of them.
+	curlyQuotes  = `“”„`
+	phraseQuotes = `"` + curlyQuotes
 )
+
+// guillemetPhrase matches a « closed by » before any unescaped newline or
+// other guillemet.
+var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\\n«»])*»`)
 
 // ExpressionKind identifies one node in a parsed search expression.
 type ExpressionKind string
@@ -182,6 +190,9 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	}
 
 	start := lexer.pos
+	if lexer.atPhrase() {
+		return lexer.phrase()
+	}
 	switch lexer.text[lexer.pos] {
 	case '(':
 		lexer.pos++
@@ -198,8 +209,6 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	case ':':
 		lexer.pos++
 		return expressionToken{kind: expressionTokenColon, start: start, end: lexer.pos}, nil
-	case '"':
-		return lexer.phrase()
 	case '*':
 		lexer.pos++
 		return expressionToken{}, expressionError(start, lexer.pos, "star requires a preceding term or phrase")
@@ -208,13 +217,38 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	}
 }
 
+// atPhrase reports whether a phrase opens at the current position: a quote
+// mark, or a « that starts a guillemetPhrase.
+func (lexer *expressionLexer) atPhrase() bool {
+	rest := lexer.text[lexer.pos:]
+	if strings.HasPrefix(rest, "«") {
+		return guillemetPhrase.MatchString(rest)
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return strings.ContainsRune(phraseQuotes, r)
+}
+
+// phraseClosers returns the marks that close a phrase opened by open.
+func phraseClosers(open rune) string {
+	switch open {
+	case '"':
+		return `"`
+	case '«':
+		return "»"
+	default:
+		return curlyQuotes
+	}
+}
+
 func (lexer *expressionLexer) phrase() (expressionToken, error) {
 	start := lexer.pos
-	lexer.pos++
+	open, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
+	closers := phraseClosers(open)
+	lexer.pos += size
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
 		r, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-		if r == '"' {
+		if strings.ContainsRune(closers, r) {
 			lexer.pos += size
 			prefix := false
 			if lexer.pos < len(lexer.text) && lexer.text[lexer.pos] == '*' {
@@ -557,6 +591,13 @@ func (parser *expressionParser) parseField(name expressionToken, depth int) (*Ex
 	if err != nil {
 		return nil, err
 	}
+	if name.value == "id" {
+		id, err := strconv.ParseUint(child.Value, 10, 63)
+		validNode := err == nil && id > 0 && child.Value[0] != '0'
+		if child.Prefix || (!validNode && !validUUIDv4(child.Value)) {
+			return nil, expressionError(child.Start, child.End, "id requires a positive node ID without leading zeros or a lowercase version UUIDv4")
+		}
+	}
 	return parser.node(&Expression{
 		Kind: ExpressionField, Start: name.start, End: child.End, Field: name.value,
 		Children: []*Expression{child},
@@ -642,7 +683,7 @@ func IsRoleOperand(field string) bool {
 var expressionFields = withPDFFields(withQualityFields(map[string]struct{}{
 	"xmp": {}, "date": {}, "date_kind": {}, "date_precision": {},
 	"name": {}, "path": {}, "tag": {}, "collection": {}, "saved": {}, "person": {},
-	"between": {}, "mentions": {},
+	"id": {}, "between": {}, "mentions": {},
 	"mime": {}, "extension": {}, "media_family": {},
 	"rating": {}, "rating_min": {}, "rating_max": {}, "flag": {}, "label": {},
 	"modified_after": {}, "modified_before": {}, "size_min": {}, "size_max": {},

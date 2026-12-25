@@ -353,7 +353,7 @@ func photoAgreement(files []PhotoFile) map[string]bool {
 }
 
 // photoFileLookupColumns matches scanPhotoFile and reads a file without an asset as an empty asset ID.
-const photoFileLookupColumns = `file_id,COALESCE(asset_id,''),node_id,role,sidecar_of_file_id,created_at,revision,rating,flag,label,caption,creator,copyright,rotation,confirmed_fields,flag_owner`
+const photoFileLookupColumns = `file_id,COALESCE(asset_id,''),node_id,role,sidecar_of_file_id,created_at,revision,rating,flag,label,caption,creator,copyright,rotation,confirmed_fields,flag_owner` + photoFileMediaType
 
 func photoFileByIDQuery(ctx context.Context, q metadataQuerier, id string) (PhotoFile, error) {
 	f, err := scanPhotoFile(q.QueryRowContext(ctx, `SELECT `+photoFileLookupColumns+` FROM photo_files WHERE file_id=$1`, id))
@@ -575,6 +575,29 @@ func (s *Store) persistPhotoAuthoredReceiptTx(ctx context.Context, tx *sql.Tx, r
 		operation = "authored_sidecar"
 	}
 	return s.writePhotoReceiptTx(ctx, tx, photoReceipt{ReceiptID: result.ReceiptID, Operation: operation, BeforeRevision: 0, AfterRevision: 1, Before: result.Before, After: result.afterState()})
+}
+
+// inheritPhotoAuthoredTx gives a RAW or image that joined a photo the source
+// file's decisions for the fields it has none of.
+func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source, target PhotoFile) error {
+	missing := source.Confirmed &^ target.Confirmed
+	if missing == 0 {
+		return nil
+	}
+	values := PhotoXMPOverlay(target.Authored(), source.Authored(), missing)
+	if missing&PhotoConfirmedFlag != 0 {
+		values.FlagOwner = source.flagOwner
+	}
+	node, err := nodeByIDQuery(ctx, tx, target.NodeID)
+	if err != nil {
+		return err
+	}
+	// Supplying the file as loaded lets an import into a locked hidden photo through.
+	if _, err := s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: target.ID, Revision: target.Revision, restore: &values}},
+		photoAuthoredApply{loaded: map[string]photoAuthoredLoaded{target.ID: {target, node}}}); err != nil {
+		return err
+	}
+	return s.recordPhotoXMPInheritedTx(ctx, tx, target, missing)
 }
 
 // photoAuthoredAccessTx keeps a person's edits and undo of hidden photos behind the unlock session.

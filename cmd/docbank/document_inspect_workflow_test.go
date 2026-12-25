@@ -13,7 +13,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/daemonconn"
+
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -25,27 +25,20 @@ func TestDocumentInspectionWorkflow(t *testing.T) {
 	waitForDaemon(t, f.root)
 	node := f.nodes["notes.txt"]
 	for name, state := range map[string]string{"notes.txt": "complete", "missing.txt": "unavailable"} {
-		output, err := runCLI(t, "processing", "coverage", f.nodes[name].CurrentVersionID,
+		output := mustCLI(t, "processing", "coverage", f.nodes[name].CurrentVersionID,
 			"--profile", "archive", "--json")
-		require.NoError(t, err)
-		var got processingCoverageOutput
-		require.NoError(t, json.Unmarshal([]byte(output), &got))
+		got := decodeJSON[processingCoverageOutput](t, output)
 		require.Equal(t, f.nodes[name].CurrentVersionID, got.ContentVersionID.String())
 		require.Equal(t, state, got.Coverage.Renditions.State)
 		require.Equal(t, 1, got.Coverage.Renditions.Total)
 	}
-	output, err := runCLI(t, "processing", "coverage", uuid.New().String(), "--profile", "archive", "--json")
-	require.NoError(t, err)
-	var missing processingCoverageOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &missing))
+	output := mustCLI(t, "processing", "coverage", uuid.New().String(), "--profile", "archive", "--json")
+	missing := decodeJSON[processingCoverageOutput](t, output)
 	require.Equal(t, 1, missing.Coverage.Renditions.Stale)
 
 	args := []string{"rendition", "window", "/notes.txt", "--version", node.CurrentVersionID,
 		"--profile", "archive"}
-	output, err = runCLI(t, append(args, "--json")...)
-	require.NoError(t, err)
-	var first api.RenditionTextWindow
-	require.NoError(t, json.Unmarshal([]byte(output), &first))
+	first := cliJSON[api.RenditionTextWindow](t, append(args, "--json")...)
 	require.Equal(t, f.attachments["notes.txt"].ID, first.AttachmentID)
 	require.Equal(t, f.attachments["notes.txt"].BuildID, first.BuildID)
 	require.Equal(t, f.attachments["notes.txt"].Profile.Fingerprint, first.ProfileFingerprint)
@@ -56,22 +49,18 @@ func TestDocumentInspectionWorkflow(t *testing.T) {
 	offset := utf8.RuneCountInString(first.Text[:start]) + 1
 	windowArgs := append(append([]string{}, args...), "--attachment", first.AttachmentID,
 		"--offset", strconv.Itoa(offset), "--max-chars", "3")
-	output, err = runCLI(t, append(windowArgs, "--json")...)
-	require.NoError(t, err)
-	var window api.RenditionTextWindow
-	require.NoError(t, json.Unmarshal([]byte(output), &window))
+	window := cliJSON[api.RenditionTextWindow](t, append(windowArgs, "--json")...)
 	require.Equal(t, "é界🙂", window.Text)
 	require.Equal(t, offset+3, window.NextOffset)
-	output, err = runCLI(t, windowArgs...)
-	require.NoError(t, err)
+	output = mustCLI(t, windowArgs...)
 	_, continuation, ok := strings.Cut(output, "Next window: docbank ")
 	require.True(t, ok)
-	output, err = runCLI(t, append(strings.Fields(continuation), "--json")...)
-	require.NoError(t, err)
+	output = mustCLI(t, append(strings.Fields(continuation), "--json")...)
 	require.NoError(t, json.Unmarshal([]byte(output), &window))
 	require.True(t, strings.HasPrefix(window.Text, "z"))
 	require.Equal(t, offset+3, window.ActualStart)
 	for _, beyond := range []int{0, 1} {
+		var err error
 		output, err = runCLI(t, append(args, "--attachment", first.AttachmentID,
 			"--offset", strconv.Itoa(utf8.RuneCountInString(first.Text)+beyond), "--json")...)
 		if beyond == 1 {
@@ -101,8 +90,7 @@ func TestDocumentInspectionLimitsAndStaleSelection(t *testing.T) {
 	require.ErrorContains(t, err, "catalog filename limit")
 	require.NotContains(t, err.Error(), "refresh")
 	require.Empty(t, output)
-	output, err = runCLI(t, append(args, "--attachment", f.attachments[longName].ID)...)
-	require.NoError(t, err)
+	output = mustCLI(t, append(args, "--attachment", f.attachments[longName].ID)...)
 	require.Contains(t, output, "aé界🙂z")
 	output, err = runCLI(t, "processing", "coverage", f.nodes["portable.txt"].CurrentVersionID, "--profile", "portable")
 	require.ErrorContains(t, err, "executable profile list")
@@ -115,26 +103,20 @@ func TestDocumentInspectionLimitsAndStaleSelection(t *testing.T) {
 		"--profile", "archive", "--json"}
 	_, err = runCLI(t, append(args, "--attachment", f.attachments["other"].ID)...)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
-	_, err = runCLI(t, "put", writeSourceFile(t, "replacement.txt", "replacement"),
+	mustCLI(t, "put", writeSourceFile(t, "replacement.txt", "replacement"),
 		"/notes.txt", "--progress", "plain")
-	require.NoError(t, err)
 	output, err = runCLI(t, args...)
 	require.ErrorContains(t, err, "refresh and reselect")
 	require.Empty(t, output)
-	output, err = runCLI(t, "processing", "coverage", node.CurrentVersionID,
+	stale := cliJSON[processingCoverageOutput](t, "processing", "coverage", node.CurrentVersionID,
 		"--profile", "archive", "--json")
-	require.NoError(t, err)
-	var stale processingCoverageOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &stale))
 	require.Equal(t, 1, stale.Coverage.Renditions.Stale)
-	_, err = runCLI(t, "rm", formatNodeSelector(long.ID))
-	require.NoError(t, err)
+	mustCLI(t, "rm", formatNodeSelector(long.ID))
 	_, err = runCLI(t, "rendition", "window", formatNodeSelector(long.ID),
 		"--version", long.CurrentVersionID, "--profile", "archive", "--attachment", f.attachments[longName].ID)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
-	output, err = runCLI(t, "processing", "coverage", long.CurrentVersionID,
+	output = mustCLI(t, "processing", "coverage", long.CurrentVersionID,
 		"--profile", "archive", "--json")
-	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(output), &stale))
 	require.Equal(t, 1, stale.Coverage.Renditions.Stale)
 	stop()
@@ -149,8 +131,7 @@ func TestDocumentInspectionRenditionReplacement(t *testing.T) {
 	node := f.nodes["notes.txt"]
 	args := []string{"rendition", "window", formatNodeSelector(node.ID),
 		"--version", node.CurrentVersionID, "--profile", "archive", "--json"}
-	_, err := runCLI(t, args...)
-	require.NoError(t, err)
+	mustCLI(t, args...)
 	stop()
 	catalog, err := store.Open(t.Context(), filepath.Join(f.root, "docbank.db"))
 	require.NoError(t, err)
@@ -170,21 +151,14 @@ func TestDocumentInspectionRenditionReplacement(t *testing.T) {
 		"--offset", "1")...)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
 	require.Empty(t, output)
-	output, err = runCLI(t, args...)
-	require.NoError(t, err)
-	var window api.RenditionTextWindow
-	require.NoError(t, json.Unmarshal([]byte(output), &window))
+	window := cliJSON[api.RenditionTextWindow](t, args...)
 	require.Equal(t, replacement.ID, window.AttachmentID)
 	require.Equal(t, replacement.BuildID, window.BuildID)
 	require.Contains(t, window.Text, "replacement retained text")
-	output, err = runCLI(t, "processing", "coverage", node.CurrentVersionID,
+	coverage := cliJSON[processingCoverageOutput](t, "processing", "coverage", node.CurrentVersionID,
 		"--profile", "archive", "--json")
-	require.NoError(t, err)
-	var coverage processingCoverageOutput
-	require.NoError(t, json.Unmarshal([]byte(output), &coverage))
 	require.Equal(t, window.VaultID, coverage.Coverage.VaultUID)
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	connection := daemonClient(t)
 	status, err := connection.API().AuditStatus(t.Context(), &apiclient.AuditStatusRequestOptions{})
 	require.NoError(t, err)
 	require.True(t, status.Enabled)

@@ -80,11 +80,11 @@ func buildPackageImportFixture(t *testing.T, openCatalog openPackageImportCatalo
 	if withPages {
 		pages = 2
 	}
-	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nativeName, nativeContent, families...)
+	return buildPackageImportPages(t, openCatalog, count, acceptPartial, pages, indexText, nativeName, nativeContent, nil, families...)
 }
 
 func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog, count int, acceptPartial bool, firstPages int, indexText bool,
-	nativeName string, nativeContent []byte, families ...loadfile.Family) *packageImportTestEnv {
+	nativeName string, nativeContent []byte, configure func([]loadfile.Record, *loadfile.Mapping), families ...loadfile.Family) *packageImportTestEnv {
 	t.Helper()
 	ctx := t.Context()
 	catalog, blobs := packageImportStorage(t, openCatalog)
@@ -173,6 +173,9 @@ func buildPackageImportPages(t *testing.T, openCatalog openPackageImportCatalog,
 	profileSHA := packageImportTestHash(profileJSON)
 	mapping := loadfile.Mapping{Contract: loadfile.MappingContractV1, Columns: []loadfile.MappingColumn{},
 		DefaultCustodian: "Doe, Jane"}
+	if configure != nil {
+		configure(records, &mapping)
+	}
 	mappingJSON, err := canonical.Marshal(mapping)
 	require.NoError(t, err)
 	mappingSHA := packageImportTestHash(mappingJSON)
@@ -297,6 +300,36 @@ func TestPackageRecordLabelsKeepReceivedAndAssignedProvenanceSeparate(t *testing
 	require.Equal(t, "CASE", assigned[0].LabelSet)
 	require.Equal(t, "CASE000001", assigned[0].Label)
 	require.Equal(t, "CASE000002", assigned[1].Label)
+}
+
+func TestPackageImportWorkerReclaimsInterruptedImportOnStartup(t *testing.T) {
+	t.Parallel()
+	checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t, sqlitePackageImportCatalog)
+}
+
+func checkPackageImportWorkerReclaimsInterruptedImportOnStartup(t *testing.T, openCatalog openPackageImportCatalog) {
+	t.Helper()
+	env := buildPackageImportFixture(t, openCatalog, 1, false, false, false, "", nil)
+	cfg := env.config()
+	_, err := env.Catalog.ClaimPackageImportJob(t.Context(), cfg.Owner, 5*time.Minute)
+	require.NoError(t, err)
+
+	// Stop at the first empty poll, before the worker can sleep or the lease expires.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg.Mutate = func(_ context.Context, fn func() error) error {
+		err := fn()
+		if errors.Is(err, store.ErrNotFound) {
+			cancel()
+		}
+		return err
+	}
+	worker, err := NewPackageImportWorker(cfg)
+	require.NoError(t, err)
+	require.ErrorIs(t, worker.Run(ctx), context.Canceled)
+	pkg, err := env.Catalog.Package(t.Context(), env.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", pkg.State)
 }
 
 func TestPackageImportWorkerResumesAfterCommittedRecord(t *testing.T) {
@@ -934,7 +967,7 @@ func TestPackageImportOverlapsWritesBeforeCatalog(t *testing.T) { //nolint:paral
 
 func TestPackageImportPagesAcrossGroups(t *testing.T) {
 	t.Parallel()
-	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, "", nil)
+	env := buildPackageImportPages(t, sqlitePackageImportCatalog, 2, false, 33, false, "", nil, nil)
 	worker, err := NewPackageImportWorker(env.config())
 	require.NoError(t, err)
 	_, err = worker.ProcessOnce(t.Context())

@@ -19,7 +19,12 @@ return a non-zero status, while HTTP errors include a machine-readable `code`.
 
 ## The daemon does not start
 
-Run the daemon in the foreground to see the startup error directly:
+Run `docbank daemon status`. When no daemon is running, its `log:` line gives the
+path of the newest service log. Open that file to see why the last background
+start failed, including a restart from the web page, unless another process holds
+the vault; the failed command says so itself.
+
+To see the startup error in your terminal, run the daemon in the foreground:
 
 ```bash
 DOCBANK_LOG_LEVEL=debug docbank daemon run
@@ -89,13 +94,15 @@ docbank search "lease renewal"
 docbank jobs
 ```
 
-Docbank indexes UTF-8 text, Markdown, JSON, and JSONL up to 16 MiB, and the
-text layer of PDFs up to 500 MiB and 5,000 pages. Indexing runs in the
-background and may take a moment after you add a file. Scanned PDF pages,
-office documents, and images need a processing profile, while filename search
-still works for every file. See
-[Why did a text search find nothing?](usage/searching.md#why-did-a-text-search-find-nothing)
-and [how words match](usage/searching.md#how-do-words-match-in-lexical-search).
+Docbank indexes text, Markdown, JSON, JSONL, Ruby files, shell scripts, and
+SubRip (`.srt`) subtitles up to 16 MiB, and the text layer of PDFs up to 500 MiB and 5,000 pages. If a text file is missing from
+results or only its non-English words are, save it as UTF-8 and add it again;
+see [which encodings Docbank reads](usage/searching.md#text-extraction).
+Indexing runs in the background and may take a moment after you add a file.
+Scanned PDF pages, office documents, and images need a processing profile,
+while filename search still works for every file. See [Why did a text search
+find nothing?](usage/searching.md#why-did-a-text-search-find-nothing) and [how
+words match](usage/searching.md#how-do-words-match-in-lexical-search).
 
 The running extractor keeps transient blob open, read, and verification
 failures queued and retries them. Repair or restore unavailable content, then

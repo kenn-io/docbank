@@ -71,11 +71,7 @@ function receipt(overrides: Record<string, unknown> = {}): Record<string, unknow
 }
 
 it("resolves an exact snapshot rendition and submits every observed authority", async () => {
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify(receipt()), {
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt()));
   const resolved = await resolveRenditionText(
     "session",
     source,
@@ -104,15 +100,43 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
+it("accepts PDF text for a saved result that recorded no rendition", async () => {
+  const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
+  const reply = receipt({
+    source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    profile: { name: "docbank-pdf-text", configuration: "configured", fingerprint: "9".repeat(64) },
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  const unrecorded: RenditionObservation = {
+    configuration: "configured",
+    profileFingerprint: observation.profileFingerprint,
+    coverageState: "unprocessed",
+  };
+  const signal = new AbortController().signal;
+
+  await expect(
+    resolveRenditionText("session", pdf, 9, "", unrecorded, signal),
+  ).resolves.toMatchObject({ profile: { name: "docbank-pdf-text" } });
+  await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+  // Only an answer from a reader can stand in for the saved one.
+  reply.profile = {
+    name: "notes-pdf-pages",
+    configuration: "profile_required",
+    fingerprint: "9".repeat(64),
+  };
+  await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+});
+
 it("accepts the worker's bounded digest-form artifact identity", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify(
-        receipt({
-          artifact: { ...artifact, id: "f".repeat(64) },
-        }),
-      ),
-      { headers: { "Content-Type": "application/json" } },
+    Response.json(
+      receipt({
+        artifact: { ...artifact, id: "f".repeat(64) },
+      }),
     ),
   );
   await expect(
@@ -131,7 +155,7 @@ it("validates page fields", async () => {
   const fetchMock = vi.spyOn(globalThis, "fetch");
   const signal = new AbortController().signal;
   const resolve = (fields: Record<string, unknown>) => {
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(receipt(fields))));
+    fetchMock.mockResolvedValueOnce(Response.json(receipt(fields)));
     return resolveRenditionText("session", source, 9, "archive", observation, signal);
   };
   for (const [fields, expected] of [
@@ -161,11 +185,7 @@ it.each([
   ["invalid schema link", receipt({ $schema: "" })],
   ["unbounded artifact identity", receipt({ artifact: { ...artifact, id: "x".repeat(129) } })],
 ])("rejects a mismatched or widened %s receipt", async (_name, value) => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify(value), {
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(value));
   await expect(
     resolveRenditionText(
       "session",
@@ -296,18 +316,15 @@ it.each(["body digest", "generation header"])("rejects a wrong %s", async (probl
 
 async function resolveReady(size: number, digest: string, selected = source) {
   vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    new Response(
-      JSON.stringify(
-        receipt({
-          source: { ...(receipt().source as object), media_type: selected.mimeType },
-          artifact: {
-            ...artifact,
-            sha256: digest,
-            size,
-          },
-        }),
-      ),
-      { headers: { "Content-Type": "application/json" } },
+    Response.json(
+      receipt({
+        source: { ...(receipt().source as object), media_type: selected.mimeType },
+        artifact: {
+          ...artifact,
+          sha256: digest,
+          size,
+        },
+      }),
     ),
   );
   const resolved = await resolveRenditionText(

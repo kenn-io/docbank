@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/kit/cliflag"
 	"go.kenn.io/kit/clisearch"
 )
 
@@ -39,16 +41,55 @@ func newAgentSetupCommand() *cobra.Command {
 	})
 	run := cmd.RunE
 	cmd.RunE = func(c *cobra.Command, args []string) error {
+		// The kit command detects every agent when the list is empty; refuse
+		// that only where setup would write to them.
+		check, _ := c.Flags().GetBool("check")
+		printOnly, _ := c.Flags().GetBool("print")
+		if !check && !printOnly {
+			if err := cliflag.RejectBlank(c, "agent"); err != nil {
+				return usageError(err)
+			}
+		}
+		if err := resolveSetupAgents(c.Flags()); err != nil {
+			return usageError(err)
+		}
 		err := run(c, args)
 		if err != nil && strings.Contains(err.Error(), "no supported agent") {
 			err = withHint(err, "install Claude Code or Codex, or pass --agent")
 		}
 		return err
 	}
+	cmd.Flags().Lookup("agent").Usage = "claude (or claude-code), codex or another supported MCP client (repeatable)"
 	cmd.Flags().Lookup("json").Usage = "print JSON to stdout"
 	clisearch.SetKeywords(cmd, "connect Claude Code and Codex to docbank")
 	cmd.Example = "  docbank agent setup\n  docbank agent setup --agent codex --check"
 	return cmd
+}
+
+// resolveSetupAgents accepts the "claude-code" spelling that mcp config uses
+// and refuses names the kit command would report on without setting up.
+func resolveSetupAgents(flags *pflag.FlagSet) error {
+	names, err := flags.GetStringSlice("agent")
+	if err != nil {
+		return fmt.Errorf("reading --agent: %w", err)
+	}
+	for i, name := range names {
+		if strings.EqualFold(strings.TrimSpace(name), "claude-code") {
+			names[i] = string(agentmcp.AgentClaude)
+		} else if _, err := agentmcp.ParseAgent(name); err != nil {
+			valid := []string{"claude-code"}
+			for _, profile := range agentmcp.Profiles() {
+				valid = append(valid, string(profile.Agent))
+			}
+			return fmt.Errorf("unknown --agent %q; use one of %s", name, strings.Join(valid, ", "))
+		}
+	}
+	if value, ok := flags.Lookup("agent").Value.(pflag.SliceValue); ok && len(names) > 0 {
+		if err := value.Replace(names); err != nil {
+			return fmt.Errorf("setting --agent: %w", err)
+		}
+	}
+	return nil
 }
 
 // codexCommand runs in dir; an empty dir keeps the current project's settings in effect.

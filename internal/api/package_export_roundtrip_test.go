@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +22,51 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestPackageImportSharesPagePDFWithinRecord(t *testing.T) {
+	t.Parallel()
+	root := syntheticPackageRoot(t)
+	data := filepath.Join(root, "VOL001", "DATA")
+	pdf, err := os.ReadFile(filepath.Join(root, "VOL001", "NATIVES", "DOC-A.pdf"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "NATIVES", "A.bin"), pdf, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "VOL001", "IMAGES", "copy.pdf"), pdf, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.dat"), []byte("DOCID\x14NATIVE\nREC001\x14NATIVES/A.bin\nREC003\x14NATIVES/DOC-A.pdf\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "ab-package.opt"), []byte(
+		"REC001,VOL001,IMAGES/copy.pdf,Y,,,2\n"+
+			"REC002,VOL001,IMAGES\\copy.pdf,,,,\n"+
+			"REC003,VOL001,NATIVES/DOC-A.pdf,Y,,,2\n"+
+			"REC004,VOL001,NATIVES/DOC-A.pdf,,,,\n"), 0o600))
+	srv, catalog := newPackageTestServer(t)
+	pkg, members := importExportFixture(t, srv, catalog, root, "dat-concordance-v1", nil)
+	require.Len(t, members, 2)
+	require.NotEqual(t, members[0].NodeID, members[1].NodeID)
+	folders, err := catalog.Children(t.Context(), catalog.RootID())
+	require.NoError(t, err)
+	require.Len(t, folders, 1)
+	docs, err := catalog.Children(t.Context(), folders[0].ID)
+	require.NoError(t, err)
+	require.Len(t, docs, 2)
+	var pages []int
+	for _, rep := range members[0].Representations {
+		if rep.Role == "page_image" {
+			require.Equal(t, members[0].ContentVersionID, rep.ContentVersionID)
+			require.Zero(t, rep.VerifiedPageCount)
+			require.Equal(t, rep.PageNumber, rep.Ordinal)
+			pages = append(pages, rep.PageNumber)
+		}
+	}
+	require.Equal(t, []int{1, 2}, pages)
+	labels, err := catalog.PackageLabels(t.Context(), pkg.PackageID, members[0].OccurrenceID)
+	require.NoError(t, err)
+	var keys []string
+	for _, label := range labels {
+		if label.Endpoint == "page" {
+			keys = append(keys, label.Label)
+		}
+	}
+	require.ElementsMatch(t, []string{"REC001", "REC002"}, keys)
+}
 
 func TestPackageExportProfilesThroughPublicPreflightAndImport(t *testing.T) {
 	t.Parallel()
@@ -215,6 +259,49 @@ func TestPackageExportSelectedPDFThroughPublicImport(t *testing.T) {
 	}
 }
 
+func TestPackageExportPreservesSuppliedText(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, text string }{
+		{"utf8", "café contract"},
+		{"empty", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source, catalog := newPackageTestServer(t)
+			root := syntheticPackageRoot(t)
+			dat := "þDOCIDþ\x14þNATIVEþ\x14þTEXTþ\r\n" +
+				"þDOC-Aþ\x14þNATIVES/DOC-A.pdfþ\x14þA.txtþ\r\n" +
+				"þDOC-Bþ\x14þNATIVES/DOC-B.pdfþ\x14þB.txtþ\r\n"
+			volume := filepath.Join(root, "VOL001")
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte(dat), 0o600))
+			const windows1252Text = "caf\xe9"
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "A.txt"), []byte(tc.text), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "B.txt"), []byte(windows1252Text), 0o600))
+			pkg, _ := importExportFixture(t, source, catalog, root, "dat-concordance-v1", nil)
+			for _, profile := range []string{"export-csv-natives-v1", "export-dat-opt-images-v1"} {
+				t.Run(profile, func(t *testing.T) {
+					var archive bytes.Buffer
+					_, err := processing.WriteLoadFileExport(t.Context(), catalog.Store, catalog.Blobs,
+						processing.LoadFileExportRequest{SnapshotID: pkg.SnapshotID, SourcePackageID: pkg.PackageID, ProfileID: profile}, &archive)
+					require.NoError(t, err)
+					extracted, err := loadfile.ExtractZIP(t.Context(), bytes.NewReader(archive.Bytes()), int64(archive.Len()))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(extracted)) })
+					files, err := filepath.Glob(filepath.Join(extracted, "VOL001", "TEXT", "*.txt"))
+					require.NoError(t, err)
+					require.Len(t, files, 2)
+					var texts []string
+					for _, file := range files {
+						content, err := os.ReadFile(file)
+						require.NoError(t, err)
+						texts = append(texts, string(content))
+					}
+					require.ElementsMatch(t, []string{tc.text, windows1252Text}, texts)
+				})
+			}
+		})
+	}
+}
+
 func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 	t.Parallel()
 	source, catalog := newPackageTestServer(t)
@@ -238,8 +325,8 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 		want [3]string // supplied only, rendition only, both
 	}{
 		{"export-dat-pdf-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
-		{"export-dat-opt-images-v1", [3]string{"", "rendition_text", "rendition_text"}},
-		{"export-csv-natives-v1", [3]string{"", "rendition_text", "rendition_text"}},
+		{"export-dat-opt-images-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
+		{"export-csv-natives-v1", [3]string{"supplied_text", "rendition_text", "supplied_text"}},
 		{"export-dat-lfp-images-v1", [3]string{"supplied_text", "", "supplied_text"}},
 	} {
 		for index, roles := range [][]string{{"supplied_text"}, {"rendition_text"}, {"supplied_text", "rendition_text"}} {
@@ -311,32 +398,71 @@ func TestPackageExportSelectsOnlyProfileTextRoles(t *testing.T) {
 
 // Use normal preflight and import admission; never install a prepared manifest
 // or preflight row in the destination vault.
-func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
+func admitExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte, acceptPartial bool) (string, *processing.PackageImportWorker) {
 	t.Helper()
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		SourceKind: "root", SourceRef: root, Profile: profile, Encoding: "utf-8", Mapping: mapping,
 	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking, "%+v", preview.Diagnostics)
-	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString()}
+	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-export", OperationID: uuid.NewString(), AcceptPartial: acceptPartial}
 	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, request), nil)
 	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
 	worker, err := processing.NewPackageImportWorker(processing.PackageImportConfig{
 		Catalog: catalog.Store, Blobs: catalog.Blobs, Owner: "synthetic-worker",
 	})
 	require.NoError(t, err)
-	_, err = worker.ProcessOnce(t.Context())
+	return request.OperationID, worker
+}
+
+func importExportFixture(t *testing.T, srv *testServer, catalog *testStore, root, profile string, mapping []byte) (store.Package, []store.CollectionSnapshotMember) {
+	t.Helper()
+	operationID, worker := admitExportFixture(t, srv, catalog, root, profile, mapping, false)
+	_, err := worker.ProcessOnce(t.Context())
 	require.NoError(t, err)
-	response = srv.get(t, "/api/v1/packages/imports/"+request.OperationID)
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var job api.PackageImportJob
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
+	response := srv.get(t, "/api/v1/packages/imports/"+operationID)
+	job := decodeRecorded[api.PackageImportJob](t, http.StatusOK, response)
 	require.Equal(t, "complete", job.State)
 	pkg, err := catalog.Package(t.Context(), job.PackageID)
 	require.NoError(t, err)
 	members, err := catalog.SnapshotMembers(t.Context(), pkg.SnapshotID, 0, 10)
 	require.NoError(t, err)
 	return pkg, members
+}
+
+func TestPackageImportPartialChecksEachPDFCopy(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"missing native", "changed page copy"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			root := syntheticPackageRoot(t)
+			volume := filepath.Join(root, "VOL001")
+			native := filepath.Join(volume, "NATIVES", "DOC-A.pdf")
+			page := filepath.Join(volume, "IMAGES", "copy.pdf")
+			pdf, err := os.ReadFile(native)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(page, pdf, 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.dat"), []byte("DOCID\x14NATIVE\nREC001\x14NATIVES/DOC-A.pdf\n"), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(volume, "DATA", "ab-package.opt"), []byte("REC001,VOL001,IMAGES/copy.pdf,Y,,,2\nREC002,VOL001,IMAGES/copy.pdf,,,,\n"), 0o600))
+			srv, catalog := newPackageTestServer(t)
+			operationID, worker := admitExportFixture(t, srv, catalog, root, "dat-concordance-v1", nil, true)
+			if scenario == "missing native" {
+				require.NoError(t, os.Remove(native))
+			} else {
+				pdf[len(pdf)-1] ^= 1
+				require.NoError(t, os.WriteFile(page, pdf, 0o600))
+			}
+			_, err = worker.ProcessOnce(t.Context())
+			if scenario == "changed page copy" {
+				require.ErrorIs(t, err, store.ErrPackageConflict)
+				return
+			}
+			require.NoError(t, err)
+			job := decodeRecorded[api.PackageImportJob](t, http.StatusOK, srv.get(t, "/api/v1/packages/imports/"+operationID))
+			pkg, err := catalog.Package(t.Context(), job.PackageID)
+			require.NoError(t, err)
+			require.Equal(t, "partial", pkg.State)
+			require.Equal(t, 1, pkg.MemberCount)
+		})
+	}
 }

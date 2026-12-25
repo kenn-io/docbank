@@ -55,8 +55,7 @@ func TestRelativeSecretPathsCleanParentLexically(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join("root", "config.toml"),
 		[]byte("[media]\npdf_passwords_file='link/../passwords'\n"), 0o600))
 
-	cfg, err := Load("root")
-	require.NoError(t, err)
+	cfg := mustLoad(t, "root")
 	passwords, err := ReadPDFPasswords(cfg.Media.PDFPasswordsFile)
 	require.NoError(t, err)
 	require.Equal(t, []string{"synthetic-lexical"}, passwords)

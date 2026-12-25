@@ -34,6 +34,7 @@ import (
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -78,7 +79,7 @@ func (s *daemonStartupStatus) Fail(code string, err error) {
 	defer s.mu.Unlock()
 	s.failed = true
 	s.code = code
-	s.detail = err.Error()
+	s.detail = "the vault upgrade did not finish; check the daemon logs for the cause: " + err.Error()
 }
 
 func (s *daemonStartupStatus) State() (bool, string, string) {
@@ -227,6 +228,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, err
 	}
 	addCleanup(func(context.Context) { _ = s.Close() })
+	if err := s.ExpireInterruptedRenditionLeases(sigCtx, time.Now()); err != nil {
+		return nil, fmt.Errorf("recovering interrupted rendition jobs: %w", err)
+	}
 
 	catalogStores, err := s.BlobStores(sigCtx)
 	if err != nil {
@@ -634,6 +638,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, fmt.Errorf("configuring watch %q: %w", watchConfig.Name, err)
 		}
+		watcher.QueueImport = watchImportQueue(watchConfig, processingService.RenditionConsentState, logger)
 		watcher.AfterImport = watchImportAdmission(watchConfig, processingService.AdmitImportedRendition)
 		configuredWatches = append(configuredWatches, configuredWatch{name: watchConfig.Name, watcher: watcher})
 	}
@@ -869,7 +874,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if cfg.Storage.PackInterval.Std() > 0 {
 		packRun := api.ScheduledPackRunner(operationGate, s, blobs, cfg.Storage.PackMaxBytes, logger)
 		if err := jobSupervisor.StartWorker("storage:pack", func(ctx context.Context) error {
-			return processing.RunPackSchedule(
+			return maintenance.RunPackSchedule(
 				ctx, cfg.Storage.PackInterval.Std(), packRun, logger)
 		}); err != nil {
 			return nil, fmt.Errorf("starting automatic packing: %w", err)

@@ -1,10 +1,16 @@
-package store
+package store_test
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
+)
+
+var (
+	newTestStore, fakeHash                                       = store.NewTestStore, store.FakeHash
+	mustDir, mustFile, mustMove, mustNode, mustNodeAt, mustTrash = store.MustDir, store.MustFile, store.MustMove, store.MustNode, store.MustNodeAt, store.MustTrash
 )
 
 func TestMoveRename(t *testing.T) {
@@ -12,10 +18,8 @@ func TestMoveRename(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	docs := mustDir(t, s, s.RootID(), "docs")
+	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 
 	// Pure rename.
 	renamed, renamedPath, err := s.Move(ctx, f.ID, docs.ID, "b.txt", -1)
@@ -33,27 +37,18 @@ func TestMoveRename(t *testing.T) {
 func TestMoveBumpsBothParents(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	ctx := t.Context()
 
-	src, err := s.Mkdir(ctx, s.RootID(), "src")
-	require.NoError(t, err)
-	dst, err := s.Mkdir(ctx, s.RootID(), "dst")
-	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, src.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	src := mustDir(t, s, s.RootID(), "src")
+	dst := mustDir(t, s, s.RootID(), "dst")
+	f := mustFile(t, s, src.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 
-	srcBefore, err := s.NodeByID(ctx, src.ID)
-	require.NoError(t, err)
-	dstBefore, err := s.NodeByID(ctx, dst.ID)
-	require.NoError(t, err)
+	srcBefore := mustNode(t, s, src.ID)
+	dstBefore := mustNode(t, s, dst.ID)
 
-	_, _, err = s.Move(ctx, f.ID, dst.ID, "a.txt", -1)
-	require.NoError(t, err)
+	mustMove(t, s, f.ID, dst.ID, "a.txt", -1)
 
-	srcAfter, err := s.NodeByID(ctx, src.ID)
-	require.NoError(t, err)
-	dstAfter, err := s.NodeByID(ctx, dst.ID)
-	require.NoError(t, err)
+	srcAfter := mustNode(t, s, src.ID)
+	dstAfter := mustNode(t, s, dst.ID)
 	assert.Equal(t, srcBefore.Revision+1, srcAfter.Revision)
 	assert.Equal(t, dstBefore.Revision+1, dstAfter.Revision)
 }
@@ -63,32 +58,28 @@ func TestMoveRejectsCycleCollisionRoot(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	a, err := s.Mkdir(ctx, s.RootID(), "a")
-	require.NoError(t, err)
-	b, err := s.Mkdir(ctx, a.ID, "b")
-	require.NoError(t, err)
+	a := mustDir(t, s, s.RootID(), "a")
+	b := mustDir(t, s, a.ID, "b")
 
 	// Cycle: a under its own child b; and a under itself.
-	_, _, err = s.Move(ctx, a.ID, b.ID, "a", -1)
-	require.ErrorIs(t, err, ErrCycle)
+	_, _, err := s.Move(ctx, a.ID, b.ID, "a", -1)
+	require.ErrorIs(t, err, store.ErrCycle)
 	_, _, err = s.Move(ctx, a.ID, a.ID, "a", -1)
-	require.ErrorIs(t, err, ErrCycle)
+	require.ErrorIs(t, err, store.ErrCycle)
 
 	// Collision at destination.
-	_, err = s.Mkdir(ctx, s.RootID(), "b")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "b")
 	_, _, err = s.Move(ctx, b.ID, s.RootID(), "b", -1)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, store.ErrExists)
 
 	// Root cannot move.
 	_, _, err = s.Move(ctx, s.RootID(), a.ID, "root", -1)
-	require.ErrorIs(t, err, ErrIsRoot)
+	require.ErrorIs(t, err, store.ErrIsRoot)
 
 	// Destination must be a live dir.
-	f, err := s.CreateFile(ctx, s.RootID(), "f.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	f := mustFile(t, s, s.RootID(), "f.txt", fakeHash("a1"), 1, "text/plain")
 	_, _, err = s.Move(ctx, b.ID, f.ID, "b", -1)
-	assert.ErrorIs(t, err, ErrNotDir)
+	assert.ErrorIs(t, err, store.ErrNotDir)
 }
 
 func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
@@ -98,15 +89,13 @@ func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
 
 	// Nonexistent node id.
 	_, _, err := s.Move(ctx, 999999, s.RootID(), "nope", -1)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	// Trashed source node.
-	f, err := s.CreateFile(ctx, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, f.ID, -1)
-	require.NoError(t, err)
+	f := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
+	mustTrash(t, s, f.ID, -1)
 	_, _, err = s.Move(ctx, f.ID, s.RootID(), "b.txt", -1)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestMovePath(t *testing.T) {
@@ -114,12 +103,9 @@ func TestMovePath(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "filed")
-	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	docs := mustDir(t, s, s.RootID(), "docs")
+	mustDir(t, s, s.RootID(), "filed")
+	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 
 	// Non-existing dest path: parent + basename = rename.
 	moved, movedPath, err := s.MovePath(ctx, "/docs/a.txt", "/docs/b.txt")
@@ -134,22 +120,20 @@ func TestMovePath(t *testing.T) {
 	assert.Equal(t, "/filed/b.txt", movedPath)
 
 	// Dest exists and is a file: refused.
-	_, err = s.CreateFile(ctx, docs.ID, "c.txt", fakeHash("c1"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, docs.ID, "c.txt", fakeHash("c1"), 1, "text/plain")
 	_, _, err = s.MovePath(ctx, "/filed/b.txt", "/docs/c.txt")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, store.ErrExists)
 
 	// Missing source, missing dest parent, root source, cycle.
 	_, _, err = s.MovePath(ctx, "/nope", "/docs/x")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, _, err = s.MovePath(ctx, "/filed/b.txt", "/nope/x")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, _, err = s.MovePath(ctx, "/", "/docs")
-	require.ErrorIs(t, err, ErrIsRoot)
-	_, err = s.Mkdir(ctx, docs.ID, "sub")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, store.ErrIsRoot)
+	mustDir(t, s, docs.ID, "sub")
 	_, _, err = s.MovePath(ctx, "/docs", "/docs/sub")
-	assert.ErrorIs(t, err, ErrCycle)
+	assert.ErrorIs(t, err, store.ErrCycle)
 }
 
 func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
@@ -157,12 +141,9 @@ func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	filed, err := s.Mkdir(ctx, s.RootID(), "filed")
-	require.NoError(t, err)
-	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	docs := mustDir(t, s, s.RootID(), "docs")
+	filed := mustDir(t, s, s.RootID(), "filed")
+	f := mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 
 	moved, movedPath, err := s.MoveToPath(ctx, f.ID, f.Revision, "/filed/b.txt")
 	require.NoError(t, err)
@@ -172,9 +153,8 @@ func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
 	assert.Equal(t, "/filed/b.txt", movedPath)
 
 	_, _, err = s.MoveToPath(ctx, f.ID, f.Revision, "/docs")
-	require.ErrorIs(t, err, ErrStaleRevision)
-	stillMoved, err := s.NodeByPath(ctx, "/filed/b.txt")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, store.ErrStaleRevision)
+	stillMoved := mustNodeAt(t, s, "/filed/b.txt")
 	assert.Equal(t, f.ID, stillMoved.ID)
 }
 
@@ -183,25 +163,22 @@ func TestMovePathRejectsDotSegments(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	docs, err := s.Mkdir(ctx, s.RootID(), "docs")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	docs := mustDir(t, s, s.RootID(), "docs")
+	mustFile(t, s, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 
 	// path.Dir semantics would Clean "/missing/../renamed" into a rename at
 	// the root; virtual paths have no dot segments, so this must be
 	// rejected outright and nothing may land at /renamed.
-	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/missing/../renamed")
-	require.ErrorIs(t, err, ErrInvalidName)
+	_, _, err := s.MovePath(ctx, "/docs/a.txt", "/missing/../renamed")
+	require.ErrorIs(t, err, store.ErrInvalidName)
 	_, err = s.NodeByPath(ctx, "/renamed")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/docs/..")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, store.ErrInvalidName)
 	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/docs/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, store.ErrInvalidName)
 
 	// The file never moved.
-	_, err = s.NodeByPath(ctx, "/docs/a.txt")
-	require.NoError(t, err)
+	mustNodeAt(t, s, "/docs/a.txt")
 }

@@ -31,7 +31,7 @@ operation_id in jobs --json (text output names it storage:<uuid>).`,
 	Short:   "List daemon background workers and storage operations",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		c, err := daemonconn.Ensure(cmd.Context())
+		c, err := daemonconn.EnsureStartup(cmd.Context())
 		if err != nil {
 			return err
 		}

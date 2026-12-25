@@ -31,13 +31,10 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 		name, date string
 		size       int64
 	}{{"first.jpg", "2024-01-01", 10}, {"last.jpg", "2025-12-31", 20}, {"outside.jpg", "2026-01-01", 40}} {
-		n, err := s.CreateFile(ctx, s.RootID(), v.name, browseHash(v.name), v.size, "image/jpeg")
-		require.NoError(t, err)
-		asset, err := s.PhotoAssetForNode(ctx, n.ID)
-		require.NoError(t, err)
+		n := mustFile(t, s, s.RootID(), v.name, browseHash(v.name), v.size, "image/jpeg")
+		asset := mustAssetOf(t, s, n.ID)
 		if v.name == "first.jpg" {
-			run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "photo-import", t.TempDir())
 			group := photoImportTestGroup(
 				photoImportTestMember("first.ARW", PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
 				photoImportTestMember("first.jpg", PhotoRoleImage, browseHash(v.name), "image/jpeg"),
@@ -45,20 +42,16 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 			group.Members[0].Size = v.size + 1
 			group.Members[1].Size = v.size
 			group.Members[2].Size = v.size + 2
-			result, err := s.IngestPhotoGroup(ctx, run, group)
-			require.NoError(t, err)
+			result := mustIngestGroup(t, s, run, group)
 			asset = result.Asset
-			n, err = s.NodeByID(ctx, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
-			require.NoError(t, err)
+			n = mustNode(t, s, fileByRole(asset.Files, PhotoRoleRAW).NodeID)
 		}
 		assets = append(assets, asset)
 		browsePhotoMetadata(t, s, n, v.date, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(v.date, v.date, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 	}
 	a, b, c := assets[0], assets[1], assets[2]
-	set, err := s.CreatePhotoSet(ctx, "Trip")
-	require.NoError(t, err)
-	_, err = s.ChangePhotoSetMembers(ctx, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
-	require.NoError(t, err)
+	set := mustCreatePhotoSet(t, s, "Trip")
+	mustChangeMembers(t, s, set.ID, set.Revision, true, PhotoSetSelection{AssetIDs: []string{a.ID, b.ID}})
 	for _, test := range []struct {
 		selection            PhotoCheckoutSelection
 		assets, files, bytes int64
@@ -75,15 +68,12 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 		require.Equal(t, test.assets, estimate.Assets)
 		require.Equal(t, test.files, estimate.Files)
 		require.Equal(t, test.bytes, estimate.Bytes)
-		checkout, _, _, err := s.CreatePhotoCheckout(ctx, test.selection, t.TempDir(), "", test.bytes)
-		require.NoError(t, err)
-		entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-		require.NoError(t, err)
+		checkout := mustCheckout(t, s, test.selection, t.TempDir(), "", test.bytes)
+		entries := mustCheckoutEntries(t, s, checkout.ID)
 		expectedVersions := make(map[string]string)
 		for _, asset := range test.selected {
 			for _, file := range asset.Files {
-				node, err := s.NodeByID(ctx, file.NodeID)
-				require.NoError(t, err)
+				node := mustNode(t, s, file.NodeID)
 				expectedVersions[file.ID] = node.CurrentVersionID
 			}
 		}
@@ -94,11 +84,9 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 		require.Len(t, entries, len(expectedVersions))
 		require.Equal(t, expectedVersions, actualVersions)
 	}
-	_, err = s.SetPhotoAssetExcluded(ctx, c.ID, c.Revision, true)
-	require.NoError(t, err)
+	mustExclude(t, s, c.ID, c.Revision)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	_, err = s.SetPhotoAssetHidden(ctx, b.ID, b.Revision, true)
-	require.NoError(t, err)
+	mustHideAsset(t, s, b.ID, b.Revision, true)
 	var eligibleFiles []string
 	for _, file := range a.Files {
 		eligibleFiles = append(eligibleFiles, file.ID)
@@ -111,10 +99,8 @@ func TestPhotoCheckoutSelections(t *testing.T) {
 		estimate, err := s.EstimatePhotoCheckout(ctx, selection)
 		require.NoError(t, err)
 		require.Equal(t, PhotoCheckoutEstimate{Assets: 1, Files: 3, Bytes: 33}, estimate)
-		checkout, _, _, err := s.CreatePhotoCheckout(ctx, selection, t.TempDir(), "", estimate.Bytes)
-		require.NoError(t, err)
-		entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-		require.NoError(t, err)
+		checkout := mustCheckout(t, s, selection, t.TempDir(), "", estimate.Bytes)
+		entries := mustCheckoutEntries(t, s, checkout.ID)
 		var selectedFiles []string
 		for _, entry := range entries {
 			selectedFiles = append(selectedFiles, entry.FileID)
@@ -135,22 +121,15 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 		t.Helper()
 		a := albumAsset(t, s, "photo.jpg")
 		second := albumAsset(t, s, "second.jpg")
-		dir, err := s.Mkdir(t.Context(), s.RootID(), "duplicate")
-		require.NoError(t, err)
-		node, err := s.CreateFile(t.Context(), dir.ID, "second.jpg", browseHash("duplicate"), 20, "image/jpeg")
-		require.NoError(t, err)
-		duplicate, err := s.PhotoAssetForNode(t.Context(), node.ID)
-		require.NoError(t, err)
-		_, err = s.DetachPhotoFile(t.Context(), duplicate.ID, duplicate.Revision, duplicate.Files[0].ID, PhotoDetachOptions{})
-		require.NoError(t, err)
-		second, err = s.AttachPhotoFile(t.Context(), second.ID, second.Revision, node.ID, PhotoRoleImage, nil)
-		require.NoError(t, err)
-		c, _, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{a.ID, second.ID}}, "machine-local-checkout", "", 100)
-		require.NoError(t, err)
+		dir := mustDir(t, s, s.RootID(), "duplicate")
+		node := mustFile(t, s, dir.ID, "second.jpg", browseHash("duplicate"), 20, "image/jpeg")
+		duplicate := mustAssetOf(t, s, node.ID)
+		mustDetach(t, s, duplicate.ID, duplicate.Revision, duplicate.Files[0].ID, PhotoDetachOptions{})
+		second = mustAttach(t, s, second.ID, second.Revision, node.ID, PhotoRoleImage, nil)
+		c := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{a.ID, second.ID}}, "machine-local-checkout", "", 100)
 		require.EqualValues(t, 1, c.SkippedPhotoCount)
 		require.Len(t, c.SkippedPhotos, 1)
-		entries, err := s.PhotoCheckoutEntries(t.Context(), c.ID)
-		require.NoError(t, err)
+		entries := mustCheckoutEntries(t, s, c.ID)
 		require.NoError(t, s.PublishPhotoCheckoutEntry(t.Context(), entries[0], func() (bool, error) { return true, nil }))
 		require.NoError(t, s.FinishPhotoCheckout(t.Context(), c.ID, c.OperationID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
 		var exported bytes.Buffer
@@ -174,8 +153,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 			require.Empty(t, actual.Destination)
 			require.Empty(t, actual.OperationID)
 			require.Empty(t, actual.Error)
-			actualEntries, err := restored.PhotoCheckoutEntries(t.Context(), f.checkout.ID)
-			require.NoError(t, err)
+			actualEntries := mustCheckoutEntries(t, restored, f.checkout.ID)
 			require.Equal(t, f.entries, actualEntries)
 			var roundtrip bytes.Buffer
 			require.NoError(t, restored.ExportMetadata(t.Context(), &roundtrip))
@@ -214,8 +192,7 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 				require.NoError(t, err)
 				require.Equal(t, "unbound", actual.State)
 				require.Empty(t, actual.LastOperationID)
-				actualEntries, err := restored.PhotoCheckoutEntries(t.Context(), c.ID)
-				require.NoError(t, err)
+				actualEntries := mustCheckoutEntries(t, restored, c.ID)
 				require.Len(t, actualEntries, 1)
 				require.Equal(t, status.Entries[0].VersionID, actualEntries[0].VersionID)
 				receiptFound, err := restored.CheckPhotoCheckoutCommitEntry(t.Context(), c, original)
@@ -330,15 +307,12 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 			portableLines[i] = encoded
 			require.NoError(t, err)
 		}
-		windowsRestored, err := Open(t.Context(), filepath.Join(t.TempDir(), "windows-colon-restored.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, windowsRestored.Close()) })
+		windowsRestored := newTestStore(t)
 		require.NoError(t, windowsRestored.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(portableLines, []byte{'\n'}))))
 		actual, err := windowsRestored.PhotoCheckout(t.Context(), f.checkout.ID)
 		require.NoError(t, err)
 		require.Equal(t, "unbound", actual.State)
-		actualEntries, err := windowsRestored.PhotoCheckoutEntries(t.Context(), f.checkout.ID)
-		require.NoError(t, err)
+		actualEntries := mustCheckoutEntries(t, windowsRestored, f.checkout.ID)
 		require.Equal(t, colonPath, actualEntries[0].Path)
 		require.NoError(t, windowsRestored.ExportMetadata(t.Context(), &bytes.Buffer{}))
 	})
@@ -373,10 +347,8 @@ func TestPhotoCheckoutMetadata(t *testing.T) {
 				}
 			}
 			require.True(t, changed, bad.name)
-			invalid, err := Open(t.Context(), filepath.Join(t.TempDir(), bad.name+".db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, invalid.Close()) })
-			err = invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'})))
+			invalid := newTestStore(t)
+			err := invalid.ImportMetadata(t.Context(), bytes.NewReader(bytes.Join(lines, []byte{'\n'})))
 			if bad.path {
 				require.ErrorIs(t, err, ErrInvalidPhotoCheckout)
 			} else {
@@ -449,8 +421,7 @@ func checkPhotoCheckoutRejected(t *testing.T, newStore func(*testing.T) *Store, 
 				}
 			}
 			if tc.overflow {
-				_, err := s.CreateFile(t.Context(), s.RootID(), "large.jpg", browseHash("large"), math.MaxInt64, "image/jpeg")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), "large.jpg", browseHash("large"), math.MaxInt64, "image/jpeg")
 			}
 			_, _, _, err := s.CreatePhotoCheckout(t.Context(), selection, "checkout", "", tc.limit)
 			require.ErrorIs(t, err, expectedErr)
@@ -537,8 +508,7 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 	require.NoError(t, err)
 	require.Equal(t, "running", resumed.State)
 	require.Empty(t, resumed.Error)
-	entries, err := s.PhotoCheckoutEntries(t.Context(), checkout.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.NoError(t, s.PublishPhotoCheckoutEntry(t.Context(), entries[0], func() (bool, error) { return true, nil }))
 	status, err = s.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 100)
 	require.NoError(t, err)
@@ -567,8 +537,7 @@ func checkPhotoCheckoutStatusTracksOperationAcrossPauseAndFinish(t *testing.T, n
 	require.Equal(t, retired, again)
 	t.Run("status paging", func(t *testing.T) {
 		albumAsset(t, s, "second.jpg")
-		checkout, _, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "paged-checkout", "", 40)
-		require.NoError(t, err)
+		checkout := mustCheckout(t, s, PhotoCheckoutSelection{All: true}, "paged-checkout", "", 40)
 		first, err := s.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 1)
 		require.NoError(t, err)
 		require.Len(t, first.Entries, 1)
@@ -635,10 +604,9 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
-			ctx := t.Context()
+
 			source := t.TempDir()
-			run, err := s.BeginIngest(ctx, "photo-import", source)
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "photo-import", source)
 			members := []PhotoImportMember{
 				photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
 				photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
@@ -646,54 +614,39 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 			if tc.multipleSidecars {
 				members = append(members, photoImportTestMember(filepath.Join(source, "IMG.XMP"), PhotoRoleSidecar, browseHash("first sidecar"), "application/rdf+xml"))
 			}
-			result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(members...))
-			require.NoError(t, err)
+			result := mustIngestGroup(t, s, run, photoImportTestGroup(members...))
 			if tc.multipleSidecars {
 				// An import adds a copy to the one sidecar, so a second sidecar is attached.
-				run, err = s.BeginIngest(ctx, "photo-import", source)
-				require.NoError(t, err)
-				node, err := s.IngestFileExact(ctx, run, s.RootID(), "RENAMED.ARW.XMP", browseHash("second sidecar"), 20, "application/rdf+xml", filepath.Join(source, "RENAMED.ARW.XMP"), "")
-				require.NoError(t, err)
+				run = mustIngestRun(t, s, "photo-import", source)
+				node := mustIngestExact(t, s, run, s.RootID(), "RENAMED.ARW.XMP", browseHash("second sidecar"), 20, "application/rdf+xml", filepath.Join(source, "RENAMED.ARW.XMP"), "")
 				target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-				result.Asset, err = s.AttachPhotoFile(ctx, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
-				require.NoError(t, err)
+				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
 			} else {
-				run, err = s.BeginIngest(ctx, "photo-import", source)
-				require.NoError(t, err)
-				node, err := s.IngestFileExact(ctx, run, s.RootID(), tc.sidecar, browseHash("sidecar"), 20, "application/rdf+xml", filepath.Join(source, tc.sidecar), "")
-				require.NoError(t, err)
+				run = mustIngestRun(t, s, "photo-import", source)
+				node := mustIngestExact(t, s, run, s.RootID(), tc.sidecar, browseHash("sidecar"), 20, "application/rdf+xml", filepath.Join(source, tc.sidecar), "")
 				target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-				result.Asset, err = s.AttachPhotoFile(ctx, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
-				require.NoError(t, err)
+				result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, node.ID, PhotoRoleSidecar, &target)
 				for i, file := range result.Asset.Files {
-					node, err := s.NodeByID(ctx, file.NodeID)
-					require.NoError(t, err)
-					node, _, err = s.Move(ctx, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.dat", i), node.Revision)
-					require.NoError(t, err)
+					node := mustNode(t, s, file.NodeID)
+					node = mustMove(t, s, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.dat", i), node.Revision)
 					if file.Role == tc.trashRole {
-						_, _, err = s.Trash(ctx, node.ID, node.Revision)
-						require.NoError(t, err)
+						mustTrash(t, s, node.ID, node.Revision)
 					}
 				}
 				if tc.trashRole == PhotoRoleRAW {
 					jpeg := fileByRole(result.Asset.Files, PhotoRoleImage).ID
-					_, err = s.SetPhotoDisplay(ctx, result.Asset.ID, result.Asset.Revision, &jpeg)
-					require.NoError(t, err)
+					mustSetDisplay(t, s, result.Asset.ID, result.Asset.Revision, &jpeg)
 				}
 			}
 			if tc.captureDate != "" {
-				node, err := s.NodeByID(ctx, fileByRole(result.Asset.Files, PhotoRoleRAW).NodeID)
-				require.NoError(t, err)
+				node := mustNode(t, s, fileByRole(result.Asset.Files, PhotoRoleRAW).NodeID)
 				browsePhotoMetadata(t, s, node, tc.captureDate, photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp(tc.captureDate, tc.captureDate, document.SourceMetadataPrecisionDate, document.SourceMetadataTimezoneOmitted, "")))
 			}
-			checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
-			require.NoError(t, err)
-			entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-			require.NoError(t, err)
+			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
+			entries := mustCheckoutEntries(t, s, checkout.ID)
 			expected := make(map[string]string, len(tc.paths))
 			for _, file := range result.Asset.Files {
-				node, err := s.NodeByID(ctx, file.NodeID)
-				require.NoError(t, err)
+				node := mustNode(t, s, file.NodeID)
 				for hash, template := range tc.paths {
 					if node.BlobHash == browseHash(hash) {
 						expected[file.ID] = fmt.Sprintf(template, result.Asset.ID)
@@ -711,23 +664,17 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 	t.Run("first observation after replacement pruning and rename", func(t *testing.T) {
 		s := newStore(t)
 		ctx := t.Context()
-		run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "photo-import", t.TempDir())
 		source := filepath.Join(t.TempDir(), "camera")
-		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
+		result := mustIngestGroup(t, s, run, photoImportTestGroup(
 			photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
 			photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
 		))
-		require.NoError(t, err)
-		sidecarRun, err := s.BeginIngest(ctx, "photo-import", source)
-		require.NoError(t, err)
-		sidecar, err := s.IngestFileExact(ctx, sidecarRun, s.RootID(), "IMG.ARW.XMP", browseHash("xmp"), 4, "application/rdf+xml", filepath.Join(source, "IMG.ARW.XMP"), "")
-		require.NoError(t, err)
+		sidecarRun := mustIngestRun(t, s, "photo-import", source)
+		sidecar := mustIngestExact(t, s, sidecarRun, s.RootID(), "IMG.ARW.XMP", browseHash("xmp"), 4, "application/rdf+xml", filepath.Join(source, "IMG.ARW.XMP"), "")
 		target := fileByRole(result.Asset.Files, PhotoRoleRAW).ID
-		result.Asset, err = s.AttachPhotoFile(ctx, result.Asset.ID, result.Asset.Revision, sidecar.ID, PhotoRoleSidecar, &target)
-		require.NoError(t, err)
-		laterRun, err := s.BeginIngest(ctx, "photo-import", "renamed duplicates")
-		require.NoError(t, err)
+		result.Asset = mustAttach(t, s, result.Asset.ID, result.Asset.Revision, sidecar.ID, PhotoRoleSidecar, &target)
+		laterRun := mustIngestRun(t, s, "photo-import", "renamed duplicates")
 		for _, observation := range []struct {
 			run  IngestRun
 			name string
@@ -739,30 +686,26 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 			if observation.name == "RENAMED" {
 				members = append(members, photoImportTestMember(filepath.Join(source, "RENAMED.ARW.XMP"), PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml"))
 			}
-			duplicate, err := s.IngestPhotoGroup(ctx, observation.run, photoImportTestGroup(members...))
-			require.NoError(t, err)
+			duplicate := mustIngestGroup(t, s, observation.run, photoImportTestGroup(members...))
 			require.Equal(t, result.Asset.ID, duplicate.Asset.ID)
 		}
 		raw := fileByRole(result.Asset.Files, PhotoRoleRAW)
-		rawNode, err := s.NodeByID(ctx, raw.NodeID)
-		require.NoError(t, err)
+		rawNode := mustNode(t, s, raw.NodeID)
 		originalRAWVersion := rawNode.CurrentVersionID
-		rawNode, _, err = s.ReplaceContent(ctx, rawNode.ID, rawNode.Revision, browseHash("replacement raw"), 20, "image/x-sony-arw")
+		rawNode, _ = mustReplace(t, s, rawNode.ID, rawNode.Revision, browseHash("replacement raw"), 20, "image/x-sony-arw")
+		pruned := mustPrune(t, s, rawNode.ID, rawNode.Revision, VersionPruneSelector{AllPrior: true})
+		require.Zero(t, pruned.DeletedVersions)
+		require.Len(t, pruned.DependencyRetained, 1)
+		require.Equal(t, originalRAWVersion, pruned.DependencyRetained[0].ID)
+		retained, err := s.ContentVersionByID(ctx, originalRAWVersion)
 		require.NoError(t, err)
-		_, err = s.PruneContentVersions(ctx, rawNode.ID, rawNode.Revision, VersionPruneSelector{AllPrior: true}, true)
-		require.NoError(t, err)
-		_, err = s.ContentVersionByID(ctx, originalRAWVersion)
-		require.ErrorIs(t, err, ErrNotFound)
+		require.Equal(t, originalRAWVersion, retained.ID)
 		for i, node := range result.Nodes {
-			node, err = s.NodeByID(ctx, node.ID)
-			require.NoError(t, err)
-			_, _, err = s.Move(ctx, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.%s", i, strings.TrimPrefix(filepath.Ext(node.Name), ".")), node.Revision)
-			require.NoError(t, err)
+			node = mustNode(t, s, node.ID)
+			mustMove(t, s, node.ID, s.RootID(), fmt.Sprintf("virtual-%d.%s", i, strings.TrimPrefix(filepath.Ext(node.Name), ".")), node.Revision)
 		}
-		checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
-		require.NoError(t, err)
-		entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-		require.NoError(t, err)
+		checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{result.Asset.ID}}, "checkout", "", 0)
+		entries := mustCheckoutEntries(t, s, checkout.ID)
 		names := make([]string, 0, len(entries))
 		for _, entry := range entries {
 			names = append(names, filepath.Base(entry.Path))
@@ -785,23 +728,18 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 			var asset PhotoAsset
 			if tc.sourcePath == "" {
 				asset = albumAsset(t, s, tc.basename)
-				node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-				require.NoError(t, err)
-				_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "synthetic", OriginalPath: filepath.Join(t.TempDir(), "ignored.jpg")})
+				node := mustNode(t, s, asset.Files[0].NodeID)
+				_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent", SourceDescription: "synthetic", OriginalPath: filepath.Join(t.TempDir(), "ignored.jpg")})
 				require.NoError(t, err)
 			} else {
-				run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
-				require.NoError(t, err)
+				run := mustIngestRun(t, s, "photo-import", t.TempDir())
 				member := photoImportTestMember(tc.sourcePath, PhotoRoleImage, browseHash("capture"), "image/jpeg")
 				member.Name = "renamed.JPG"
-				result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
-				require.NoError(t, err)
+				result := mustIngestGroup(t, s, run, photoImportTestGroup(member))
 				asset = result.Asset
 			}
-			checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
-			require.NoError(t, err)
-			entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-			require.NoError(t, err)
+			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			entries := mustCheckoutEntries(t, s, checkout.ID)
 			require.Len(t, entries, 1)
 			require.Equal(t, "undated/"+asset.ID+"/"+tc.basename, entries[0].Path)
 		})
@@ -815,12 +753,10 @@ func checkPhotoCheckoutPreservesNodeBasenameWithoutProvenance(t *testing.T, newS
 		t.Skip("node basename is incompatible with Windows filenames")
 	}
 	s := newStore(t)
-	ctx := t.Context()
+
 	asset := albumAsset(t, s, `C:\capture.jpg`)
-	checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
-	require.NoError(t, err)
-	entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+	checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, "undated/"+asset.ID+`/C:\capture.jpg`, entries[0].Path)
 }
@@ -858,17 +794,13 @@ func checkPhotoCheckoutNamesURLImportsByDocument(t *testing.T, newStore func(*te
 	ctx := t.Context()
 	source := "https://example.com/download?id=7&sig=" + strings.Repeat("a", 300)
 	fetch := fmt.Sprintf(`{"version":1,"requested_url":%q,"final_url":"https://example.com/filing.png","fetched_at":"2026-10-01T12:34:56Z"}`, source)
-	run, err := s.BeginIngest(ctx, "url", fetch)
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "url", fetch)
 	node, _, err := s.IngestFile(ctx, run, s.RootID(), "filing.png", browseHash("png"), 20, "image/png", source, "")
 	require.NoError(t, err)
-	asset, err := s.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
-	checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, node.ID)
+	checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.Empty(t, checkout.SkippedPhotos)
-	entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, "filing.png", path.Base(entries[0].Path))
 }
@@ -881,27 +813,21 @@ func checkPhotoCheckoutEntryRequiresFrozenEligibleSource(t *testing.T, newStore 
 			s := newStore(t)
 			ctx := t.Context()
 			source := t.TempDir()
-			run, err := s.BeginIngest(ctx, "photo-import", source)
-			require.NoError(t, err)
-			result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(
+			run := mustIngestRun(t, s, "photo-import", source)
+			result := mustIngestGroup(t, s, run, photoImportTestGroup(
 				photoImportTestMember(filepath.Join(source, "IMG.ARW"), PhotoRoleRAW, browseHash("raw"), "image/x-sony-arw"),
 				photoImportTestMember(filepath.Join(source, "IMG.JPG"), PhotoRoleImage, browseHash("jpeg"), "image/jpeg"),
 				photoImportTestMember(filepath.Join(source, "IMG.ARW.XMP"), PhotoRoleSidecar, browseHash("xmp"), "application/rdf+xml")))
-			require.NoError(t, err)
 			asset := result.Asset
-			asset, err = s.SetPhotoDisplay(ctx, asset.ID, asset.Revision, new(fileByRole(asset.Files, PhotoRoleImage).ID))
-			require.NoError(t, err)
-			checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
-			require.NoError(t, err)
-			entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-			require.NoError(t, err)
+			asset = mustSetDisplay(t, s, asset.ID, asset.Revision, new(fileByRole(asset.Files, PhotoRoleImage).ID))
+			checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+			entries := mustCheckoutEntries(t, s, checkout.ID)
 			sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
 			raw := fileByRole(asset.Files, PhotoRoleRAW)
+			var err error
 			if mutation == "detached own file" {
-				_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{ClearDependentSidecars: true})
-				require.NoError(t, err)
-				after, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-				require.NoError(t, err)
+				mustDetach(t, s, asset.ID, asset.Revision, raw.ID, PhotoDetachOptions{ClearDependentSidecars: true})
+				after := mustCheckoutEntries(t, s, checkout.ID)
 				require.Equal(t, entries, after)
 				for _, entry := range entries {
 					if entry.FileID == raw.ID {
@@ -928,8 +854,7 @@ func checkPhotoCheckoutEntryRequiresFrozenEligibleSource(t *testing.T, newStore 
 				require.NoError(t, lookupErr)
 				_, _, err = s.Trash(ctx, node.ID, node.Revision)
 			case "retargeted":
-				asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoDetachOptions{})
-				require.NoError(t, err)
+				asset = mustDetach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoDetachOptions{})
 				_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.NodeID, PhotoRoleSidecar, new(fileByRole(asset.Files, PhotoRoleImage).ID))
 			}
 			require.NoError(t, err)
@@ -962,13 +887,11 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 					ctx := t.Context()
 					asset := albumAsset(t, s, "published.jpg")
 					second := albumAsset(t, s, "unpublished.jpg")
-					node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-					require.NoError(t, err)
+					node := mustNode(t, s, asset.Files[0].NodeID)
 					checkout, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID, second.ID}}, "checkout", "", 0)
 					require.NoError(t, err)
 					require.NoError(t, s.ClaimPhotoCheckout(ctx, checkout.ID, op.ID))
-					entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-					require.NoError(t, err)
+					entries := mustCheckoutEntries(t, s, checkout.ID)
 					for _, entry := range entries {
 						if entry.AssetID != asset.ID {
 							continue
@@ -990,17 +913,13 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 					case "completed", "failed", "cancelled":
 						require.NoError(t, s.FinishPhotoCheckout(ctx, checkout.ID, op.ID, StorageOperationState(tc.state), "{}", "result", retainUntil))
 					}
-					updated, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, browseHash("replacement"), 30, "image/jpeg")
-					require.NoError(t, err)
-					unpublished, err := s.NodeByID(ctx, second.Files[0].NodeID)
-					require.NoError(t, err)
-					unpublishedUpdated, _, err := s.ReplaceContent(ctx, unpublished.ID, unpublished.Revision, browseHash("unpublished replacement"), 30, "image/jpeg")
-					require.NoError(t, err)
+					updated, _ := mustReplace(t, s, node.ID, node.Revision, browseHash("replacement"), 30, "image/jpeg")
+					unpublished := mustNode(t, s, second.Files[0].NodeID)
+					unpublishedUpdated, _ := mustReplace(t, s, unpublished.ID, unpublished.Revision, browseHash("unpublished replacement"), 30, "image/jpeg")
 					unpublishedSelector := VersionPruneSelector{VersionIDs: []string{unpublished.CurrentVersionID}}
 					prunedUnpublished := tc.state == "failed"
 					if prunedUnpublished {
-						result, err := s.PruneContentVersions(ctx, unpublished.ID, unpublishedUpdated.Revision, unpublishedSelector, true)
-						require.NoError(t, err)
+						result := mustPrune(t, s, unpublished.ID, unpublishedUpdated.Revision, unpublishedSelector)
 						require.Equal(t, 1, result.DeletedVersions)
 					}
 					if tc.expired {
@@ -1008,8 +927,7 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 						require.NoError(t, err)
 						_, err = s.StorageOperation(ctx, op.ID)
 						require.NoError(t, err)
-						held, err := s.PruneContentVersions(ctx, node.ID, updated.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}, true)
-						require.NoError(t, err)
+						held := mustPrune(t, s, node.ID, updated.Revision, VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}})
 						require.Zero(t, held.DeletedVersions)
 						require.Len(t, held.DependencyRetained, 1)
 					}
@@ -1027,13 +945,11 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 					require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
 					released := tc.legacy || !tc.published && !tc.uncertain
 					if !prunedUnpublished && !tc.published {
-						result, err := restored.PruneContentVersions(ctx, unpublished.ID, unpublishedUpdated.Revision, unpublishedSelector, true)
-						require.NoError(t, err)
+						result := mustPrune(t, restored, unpublished.ID, unpublishedUpdated.Revision, unpublishedSelector)
 						require.Equal(t, 1, result.DeletedVersions)
 					}
 					selector := VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}
-					pruned, err := restored.PruneContentVersions(ctx, node.ID, updated.Revision, selector, true)
-					require.NoError(t, err)
+					pruned := mustPrune(t, restored, node.ID, updated.Revision, selector)
 					if released {
 						require.Equal(t, 1, pruned.DeletedVersions)
 					} else {
@@ -1049,8 +965,7 @@ func TestPhotoCheckoutBackupRetentionAcrossLifecycleStates(t *testing.T) {
 							_, err = s.StorageOperation(ctx, op.ID)
 							require.ErrorIs(t, err, ErrNotFound)
 						}
-						pruned, err = restored.PruneContentVersions(ctx, node.ID, updated.Revision, selector, true)
-						require.NoError(t, err)
+						pruned = mustPrune(t, restored, node.ID, updated.Revision, selector)
 						require.Equal(t, 1, pruned.DeletedVersions)
 					}
 				})
@@ -1150,13 +1065,11 @@ func TestPhotoCheckoutPublicationOrdersEligibilityMutationsAndRecordsCancellatio
 		t.Parallel()
 		s := newTestStore(t)
 		asset := albumAsset(t, s, "photo.jpg")
-		checkout, _, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
-		require.NoError(t, err)
-		entries, err := s.PhotoCheckoutEntries(t.Context(), checkout.ID)
-		require.NoError(t, err)
+		checkout := mustCheckout(t, s, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
+		entries := mustCheckoutEntries(t, s, checkout.ID)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		err = s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { cancel(); return true, context.Canceled })
+		err := s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { cancel(); return true, context.Canceled })
 		require.ErrorIs(t, err, context.Canceled)
 		status, err := s.PhotoCheckoutStatus(t.Context(), checkout.ID, "", 100)
 		require.NoError(t, err)
@@ -1172,13 +1085,11 @@ func checkPreserveUncertainPhotoCheckoutHoldsSurvivesClearedPublication(t *testi
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "photo.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	checkout, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{asset.ID}}, "checkout", "", 0)
 	require.NoError(t, err)
 	require.NoError(t, s.ClaimPhotoCheckout(ctx, checkout.ID, op.ID))
-	entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	// Interrupt at the external-copy boundary, after intent is committed but
 	// before completion can set published or base_held. Recovery sees this
 	// same state if the process stops after installing the working copy.
@@ -1190,22 +1101,18 @@ func checkPreserveUncertainPhotoCheckoutHoldsSurvivesClearedPublication(t *testi
 	require.NoError(t, s.ObservePhotoCheckout(ctx, checkout.ID, op.ID, nil))
 	require.NoError(t, s.FinishPhotoCheckout(ctx, checkout.ID, op.ID, StorageOperationFailed, "{}", "destination unreachable", time.Now().Add(time.Hour)))
 
-	entries, err = s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+	entries = mustCheckoutEntries(t, s, checkout.ID)
 	require.False(t, entries[0].Published, "publication can no longer be confirmed")
 
-	updated, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, browseHash("replacement"), 30, "image/jpeg")
-	require.NoError(t, err)
+	updated, _ := mustReplace(t, s, node.ID, node.Revision, browseHash("replacement"), 30, "image/jpeg")
 	selector := VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}
-	pruned, err := s.PruneContentVersions(ctx, node.ID, updated.Revision, selector, true)
-	require.NoError(t, err)
+	pruned := mustPrune(t, s, node.ID, updated.Revision, selector)
 	require.Zero(t, pruned.DeletedVersions, "an uncertain copy must keep its source base until retirement")
 	require.Len(t, pruned.DependencyRetained, 1)
 
 	_, err = s.RetirePhotoCheckout(ctx, checkout.ID)
 	require.NoError(t, err)
-	pruned, err = s.PruneContentVersions(ctx, node.ID, updated.Revision, selector, true)
-	require.NoError(t, err)
+	pruned = mustPrune(t, s, node.ID, updated.Revision, selector)
 	require.Equal(t, 1, pruned.DeletedVersions, "retirement releases the hold")
 }
 
@@ -1232,17 +1139,12 @@ func checkPhotoCheckoutYearFolderUsesTimelineDay(t *testing.T, newStore func(*te
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "photo-import", t.TempDir())
-	require.NoError(t, err)
-	node, err := s.IngestFileExact(ctx, run, s.RootID(), "photo.jpg", browseHash("mtime-photo"), 1, "image/jpeg", "photo.jpg", "2026-03-14T12:00:00Z")
-	require.NoError(t, err)
-	asset, err := s.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
-	checkout, _, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2026, To: 2026}}, t.TempDir(), "", 0)
-	require.NoError(t, err)
-	entries, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+
+	run := mustIngestRun(t, s, "photo-import", t.TempDir())
+	node := mustIngestExact(t, s, run, s.RootID(), "photo.jpg", browseHash("mtime-photo"), 1, "image/jpeg", "photo.jpg", "2026-03-14T12:00:00Z")
+	asset := mustAssetOf(t, s, node.ID)
+	checkout := mustCheckout(t, s, PhotoCheckoutSelection{Years: &PhotoCheckoutYears{From: 2026, To: 2026}}, t.TempDir(), "", 0)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, "2026/03/14/"+asset.ID+"/photo.jpg", entries[0].Path)
 }
@@ -1265,11 +1167,9 @@ func checkPhotoCheckoutCreationRejectsSelectionPurgedBeforeCommit(t *testing.T, 
 		return err
 	}))
 	require.Len(t, entries, 2)
-	node, err := s.NodeByID(ctx, purged.Files[0].NodeID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
-	_, err = s.TrashEmpty(ctx, 0, true)
+	node := mustNode(t, s, purged.Files[0].NodeID)
+	mustTrash(t, s, node.ID, node.Revision)
+	_, err := s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 
 	checkout, operation, _, err := s.insertPhotoCheckout(ctx, selection, "checkout", "", 0, func(*sql.Tx) ([]PhotoCheckoutEntry, PhotoCheckoutEstimate, error) {
@@ -1288,8 +1188,7 @@ func checkPhotoCheckoutCreationRejectsSelectionPurgedBeforeCommit(t *testing.T, 
 	require.NoError(t, err)
 	require.NotEmpty(t, operation.ID)
 	require.Equal(t, int64(1), createdEstimate.Files)
-	frozen, err := s.PhotoCheckoutEntries(ctx, checkout.ID)
-	require.NoError(t, err)
+	frozen := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, frozen, 1)
 	require.Equal(t, kept.Files[0].ID, frozen[0].FileID)
 }
@@ -1305,19 +1204,14 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 		var assets []PhotoAsset
 		for _, folder := range []string{"first", "second"} {
 			name := fmt.Sprintf("%s-%d", folder, i)
-			dir, err := s.Mkdir(ctx, s.RootID(), name)
-			require.NoError(t, err)
-			node, err := s.CreateFile(ctx, dir.ID, "photo.jpg", browseHash(name), 20, "image/jpeg")
-			require.NoError(t, err)
-			asset, err := s.PhotoAssetForNode(ctx, node.ID)
-			require.NoError(t, err)
+			dir := mustDir(t, s, s.RootID(), name)
+			node := mustFile(t, s, dir.ID, "photo.jpg", browseHash(name), 20, "image/jpeg")
+			asset := mustAssetOf(t, s, node.ID)
 			assets = append(assets, asset)
 		}
 		first, second := assets[0], assets[1]
-		_, err := s.DetachPhotoFile(ctx, second.ID, second.Revision, second.Files[0].ID, PhotoDetachOptions{})
-		require.NoError(t, err)
-		first, err = s.AttachPhotoFile(ctx, first.ID, first.Revision, second.Files[0].NodeID, PhotoRoleImage, nil)
-		require.NoError(t, err)
+		mustDetach(t, s, second.ID, second.Revision, second.Files[0].ID, PhotoDetachOptions{})
+		first = mustAttach(t, s, first.ID, first.Revision, second.Files[0].NodeID, PhotoRoleImage, nil)
 		duplicateAssets[first.ID] = []string{first.Files[0].ID, first.Files[1].ID}
 	}
 	selection := PhotoCheckoutSelection{All: true}
@@ -1353,8 +1247,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 		require.Equal(t, estimate.SkippedPhotos, actual.SkippedPhotos)
 	}
 
-	entries, err := s.PhotoCheckoutEntries(t.Context(), checkout.ID)
-	require.NoError(t, err)
+	entries := mustCheckoutEntries(t, s, checkout.ID)
 	require.Len(t, entries, 1)
 	require.Equal(t, good.ID, entries[0].AssetID)
 	var duplicateIDs []string
@@ -1391,8 +1284,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 		s := newStore(t)
 		albumAsset(t, s, "first?.jpg")
 		for _, name := range []string{"second:.jpg", "valid.jpg"} {
-			_, err := s.CreateFile(t.Context(), s.RootID(), name, browseHash(name), 10, "image/jpeg")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), name, browseHash(name), 10, "image/jpeg")
 		}
 		selection := PhotoCheckoutSelection{All: true}
 		estimate, err := s.EstimatePhotoCheckout(t.Context(), selection)
@@ -1406,8 +1298,7 @@ func checkPhotoCheckoutSkipsDuplicateNamesWithBoundedDetails(t *testing.T, newSt
 		checkout, _, createdEstimate, err := s.CreatePhotoCheckout(t.Context(), selection, "checkout", "", 100)
 		require.NoError(t, err)
 		require.Equal(t, estimate, createdEstimate)
-		entries, err := s.PhotoCheckoutEntries(t.Context(), checkout.ID)
-		require.NoError(t, err)
+		entries := mustCheckoutEntries(t, s, checkout.ID)
 		require.Len(t, entries, 1)
 		require.Equal(t, "valid.jpg", filepath.Base(entries[0].Path))
 	})
@@ -1419,10 +1310,8 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 	for i := range 258 {
 		albumAsset(t, s, fmt.Sprintf("photo-%03d.jpg", i))
 	}
-	c, _, _, err := s.CreatePhotoCheckout(t.Context(), PhotoCheckoutSelection{All: true}, "checkout", "identity", 1<<30)
-	require.NoError(t, err)
-	entries, err := s.PhotoCheckoutEntries(t.Context(), c.ID)
-	require.NoError(t, err)
+	c := mustCheckout(t, s, PhotoCheckoutSelection{All: true}, "checkout", "identity", 1<<30)
+	entries := mustCheckoutEntries(t, s, c.ID)
 	require.Len(t, entries, 258)
 	observations := make([]PhotoCheckoutObservation, 0, len(entries))
 	for i, e := range entries {
@@ -1460,14 +1349,12 @@ func TestPhotoCheckoutObservationBatchesKeepSummaryAndRollback(t *testing.T) {
 	}
 	observations[0].Hash, observations[0].State = "", "pending"
 	// Refuse an update in the second batch after the first batch changed a row.
-	_, err = s.db.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER fail_checkout_observation BEFORE UPDATE ON photo_checkout_entries WHEN NEW.file_id='%s' BEGIN SELECT RAISE(ABORT, 'observation write refused'); END`, entries[257].FileID))
-	require.NoError(t, err)
+	mustExec(t, s.db, fmt.Sprintf(`CREATE TRIGGER fail_checkout_observation BEFORE UPDATE ON photo_checkout_entries WHEN NEW.file_id='%s' BEGIN SELECT RAISE(ABORT, 'observation write refused'); END`, entries[257].FileID))
 	require.ErrorContains(t, s.ObservePhotoCheckoutEntries(t.Context(), c.ID, "identity", observations), "observation write refused")
 	counts, _, err = s.PhotoCheckoutWorkingSummary(t.Context(), c.ID, 10)
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"clean": 129, "missing": 129}, counts)
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER fail_checkout_observation`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TRIGGER fail_checkout_observation`)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, s.ObservePhotoCheckoutEntries(ctx, c.ID, "identity", observations), context.Canceled)

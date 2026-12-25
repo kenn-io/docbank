@@ -65,6 +65,8 @@ Before committing a move, Docbank enforces these rules:
 
 - Moving onto an existing live file or directory name fails with
   `name already exists`. Rename or trash the occupant first.
+- A destination that ends with `/` must be an existing directory. Otherwise
+  nothing moves.
 - A directory cannot move under its own descendant.
 - Empty names, `.`, `..`, and names containing `/` or NUL are rejected. Names
   are Unicode-normalized (NFC) so visually identical names cannot coexist, and

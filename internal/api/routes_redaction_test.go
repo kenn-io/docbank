@@ -50,9 +50,7 @@ func TestRedactionHTTP(t *testing.T) {
 	masks := []processing.RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
 	request := map[string]any{"preparation": rawPreparation, "masks": masks}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/resolve", nil, request)
-	require.Equal(t, 200, response.StatusCode, body)
-	var review processing.RedactionReview
-	require.NoError(t, json.Unmarshal([]byte(body), &review))
+	review := decodeReply[processing.RedactionReview](t, 200, response, body)
 	require.NoError(t, processing.ValidateRedactionReview(prep, masks, review))
 	ns, err := s.EnsureBatesNamespace(t.Context(), "HTTP", "", 6)
 	require.NoError(t, err)
@@ -72,9 +70,7 @@ func TestRedactionHTTP(t *testing.T) {
 		NamespaceID: uuid.MustParse(ns.NamespaceID), StartAt: 1, RetainOriginal: true,
 	})
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/reservations", nil, reserve)
-	require.Equal(t, 200, response.StatusCode, body)
-	var reservation processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(body), &reservation))
+	reservation := decodeReply[processing.NumberedReservation](t, 200, response, body)
 	require.NoError(t, processing.ValidateNumberedReservation(reservation, &review))
 	require.Equal(t, committed, reservation, "a lost reply must reuse the committed reservation")
 
@@ -110,17 +106,13 @@ func TestRedactionHTTP(t *testing.T) {
 	require.Equal(t, 200, response.StatusCode, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/publications", nil, map[string]any{
 		"preparation": rawPreparation, "masks": masks, "review_sha256": review.SHA256, "allocation_id": reservation.AllocationID})
-	require.Equal(t, 200, response.StatusCode, body)
-	var published api.BatesExport
-	require.NoError(t, json.Unmarshal([]byte(body), &published))
+	published := decodeReply[api.BatesExport](t, 200, response, body)
 	require.Equal(t, reservation.AllocationID.String(), published.ArtifactID)
 	require.Equal(t, "HTTP000001", published.Pages[0].Label)
 	require.NotNil(t, published.Namespace)
 	require.NotNil(t, published.Allocation)
 	response, body = do(t, ts, http.MethodGet, "/api/v1/bates/namespaces/"+ns.NamespaceID, nil, nil)
-	require.Equal(t, 200, response.StatusCode, body)
-	var detail api.BatesNamespaceDetail
-	require.NoError(t, json.Unmarshal([]byte(body), &detail))
+	detail := decodeReply[api.BatesNamespaceDetail](t, 200, response, body)
 	require.Equal(t, int64(3), detail.NextSequence)
 	require.Equal(t, "private, no-store", response.Header.Get("Cache-Control"))
 	render := processing.RedactionRenderRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256}
@@ -143,9 +135,7 @@ func TestRedactionHTTP(t *testing.T) {
 	box.X1 = box.X0 + (box.X1-box.X0)/2
 	partial := processing.RedactionResolveRequest{Preparation: prep, Masks: []processing.RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "rectangle", MapSHA256: prep.Map.SHA256, Boxes: []redaction.Box{box}}}}}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/redaction/resolve", nil, partial)
-	require.Equal(t, 422, response.StatusCode, body)
-	var problem api.Error
-	require.NoError(t, json.Unmarshal([]byte(body), &problem))
+	problem := decodeReply[api.Error](t, 422, response, body)
 	require.Equal(t, "selection_expansion_required", problem.Code)
 	require.NotNil(t, problem.Redaction)
 	require.NotEmpty(t, problem.Redaction.ExpandedBoxes)

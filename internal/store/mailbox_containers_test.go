@@ -32,8 +32,7 @@ func TestMailboxContainerSessions(t *testing.T) {
 	require.Equal(t, "sealed", sealed.State)
 	require.Len(t, sealed.Chunks, 1)
 	require.Error(t, s.AbortMailboxContainer(ctx, req.Owner, req.ID))
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_containers SET created_at=?`, time.Now().Add(-48*time.Hour).UTC().Format(timestampLayout))
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_containers SET created_at=?`, time.Now().Add(-48*time.Hour).UTC().Format(timestampLayout))
 	require.NoError(t, s.CleanupMailboxContainers(ctx))
 	_, err = s.MailboxContainer(ctx, req.Owner, req.ID)
 	require.NoError(t, err)
@@ -42,8 +41,7 @@ func TestMailboxContainerSessions(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, snapshot.ExportBackup(ctx, &backup))
 	require.NoError(t, snapshot.Close())
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
+	restored := restoreMetadata(t, backup.Bytes())
 	got, err := restored.MailboxContainer(ctx, req.Owner, req.ID)
 	require.NoError(t, err)
 	require.Equal(t, sealed.Chunks, got.Chunks)
@@ -68,8 +66,7 @@ func TestMailboxContainerPolicyValidationWithoutSchemaEnums(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, s.RecordRenditionBlob(t.Context(), request.SHA256, 1, BlobPhysical{Encoding: "raw", StoredBytes: 1, PackEligible: true, Created: true}))
 			require.NoError(t, s.PutMailboxChunk(t.Context(), request.Owner, request.ID, MailboxChunk{Index: 0, SHA256: request.SHA256, Size: 1}))
-			_, err = s.db.ExecContext(t.Context(), update)
-			require.NoError(t, err)
+			mustExec(t, s.db, update)
 			_, err = s.MailboxContainer(t.Context(), request.Owner, request.ID)
 			require.ErrorIs(t, err, ErrMailboxInvalid)
 			require.ErrorIs(t, s.ValidateMetadata(t.Context()), ErrMailboxInvalid)
@@ -108,10 +105,8 @@ func TestMailboxContainerMaximumOrderedManifest(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, sealed.Chunks, maxChunks)
 	require.Equal(t, totalSize, sealed.Size)
-	var out bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &out))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(out.Bytes())))
+	out := exportMetadata(t, s)
+	restored := restoreMetadata(t, out)
 	got, err := restored.MailboxContainer(ctx, c.Owner, c.ID)
 	require.NoError(t, err)
 	require.Equal(t, sealed.ManifestSHA256, got.ManifestSHA256)
@@ -138,14 +133,54 @@ func TestMailboxContainerQuotaExpiryAndCapacity(t *testing.T) {
 	require.NoError(t, err)
 	req.ID = "c"
 	_, err = s.BeginMailboxContainer(ctx, req)
-	require.Error(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_containers SET created_at=?`, time.Now().Add(-25*time.Hour).UTC().Format(timestampLayout))
+	require.ErrorIs(t, err, ErrMailboxLimit)
+	require.ErrorContains(t, err, `"a"`)
+	require.ErrorContains(t, err, `"b"`)
+	other := MailboxContainerRequest{ID: "other", Owner: "two", SHA256: fakeHash("bb"), Size: 1, Format: "mbox"}
+	_, err = s.BeginMailboxContainer(ctx, other)
 	require.NoError(t, err)
+	listed := func() []string {
+		t.Helper()
+		uploads, err := s.UnfinishedMailboxContainers(ctx, "one")
+		require.NoError(t, err)
+		ids := []string{}
+		for _, upload := range uploads {
+			ids = append(ids, upload.ID)
+		}
+		return ids
+	}
+	require.ElementsMatch(t, []string{"a", "b"}, listed())
+	require.NoError(t, s.AbortMailboxContainer(ctx, "one", "a"))
 	_, err = s.BeginMailboxContainer(ctx, req)
 	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_containers SET created_at=?`, time.Now().Add(-25*time.Hour).UTC().Format(timestampLayout))
+	_, err = s.BeginMailboxContainer(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, []string{"c"}, listed())
+	sealed := MailboxContainerRequest{ID: "sealed", Owner: "one", SHA256: fakeHash("cc"), Size: 1, Format: "mbox"}
+	_, err = s.BeginMailboxContainer(ctx, sealed)
+	require.NoError(t, err)
+	require.NoError(t, s.RecordRenditionBlob(ctx, sealed.SHA256, 1, BlobPhysical{Encoding: "raw", StoredBytes: 1, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, sealed.Owner, sealed.ID, MailboxChunk{Index: 0, SHA256: sealed.SHA256, Size: 1}))
+	_, err = s.SealMailboxContainer(ctx, sealed.Owner, sealed.ID, sealed.SHA256, 1)
+	require.NoError(t, err)
+	require.Equal(t, []string{"c"}, listed())
+	mustExec(t, s.db, `UPDATE mailbox_containers SET created_at=? WHERE id='c'`, time.Now().Add(-25*time.Hour).UTC().Format(timestampLayout))
+	require.Empty(t, listed())
 	req.ID = "d"
 	req.Size++
 	_, err = s.BeginMailboxContainer(ctx, req)
 	require.Error(t, err)
 	require.NoError(t, s.AbortMailboxContainer(ctx, "one", "c"))
+}
+
+// URL normalization strips "." and ".." path segments, so an upload created
+// under either ID could never be discarded.
+func TestMailboxContainerRefusesDotSegmentIDs(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	for _, id := range []string{".", ".."} {
+		_, err := s.BeginMailboxContainer(t.Context(), MailboxContainerRequest{ID: id, Owner: "owner", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"})
+		require.ErrorIs(t, err, ErrMailboxInvalid, "ID %q", id)
+	}
 }

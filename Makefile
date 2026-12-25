@@ -39,7 +39,10 @@ gotestsum = mkdir -p gotestsum && scripts/with-test-tmpdir.sh go tool gotestsum 
 # Output directory for make homebrew.
 BINDIR ?= bin
 
-# golangci-lint built with kit's kennlint plugin; rebuilt when its pins change.
+# fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
+# faster engine. Each fastgcl release supports exactly one golangci-lint version,
+# so update both together.
+FASTGCL_VERSION := v0.0.4
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Compile without absolute source paths so every checkout and worktree shares
@@ -74,7 +77,8 @@ install: frontend
 clean:
 	rm -rf bin
 	find internal/web/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
-	rm -rf frontend/dist
+	rm -rf frontend/dist frontend/node_modules docs/.venv .cache/golangci-lint
+	rm -f custom-gcl
 
 TEST_PACKAGES ?= ./...
 TEST_RUN_ARG = $(if $(filter undefined,$(origin TEST_RUN)),,-run '$(subst ','"'"',$(value TEST_RUN))')
@@ -155,7 +159,7 @@ report-export-browser-test: frontend
 	node frontend/screenshots/report-export.run.mjs
 
 theme-contrast-browser-test: build
-	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast node frontend/node_modules/@playwright/test/cli.js test face-grade-contrast.screenshot.ts tag-error-contrast.screenshot.ts host-theme.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
+	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast node frontend/node_modules/@playwright/test/cli.js test face-grade-contrast.screenshot.ts tag-error-contrast.screenshot.ts host-theme.screenshot.ts vault-upgrade.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
 	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast-snapshot DOCBANK_SNAPSHOT_SCREENSHOT_DIR="$(CURDIR)/.superpowers" node frontend/node_modules/@playwright/test/cli.js test snapshot-workspace.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium -g 'retries an interrupted send'
 
 .PHONY: bates-recovery-browser-test
@@ -198,12 +202,12 @@ endif
 fmt:
 	go fmt ./...
 
-$(CUSTOM_GCL): .custom-gcl.yml
-	@if ! command -v golangci-lint >/dev/null 2>&1; then \
-		echo "golangci-lint not found. Install: https://golangci-lint.run/usage/install/" >&2; \
-		exit 1; \
-	fi
-	golangci-lint custom --destination "$(CURDIR)/.cache/golangci-lint" --name custom-gcl
+# The Makefile pins fastgcl.
+$(CUSTOM_GCL): .custom-gcl.yml Makefile
+	go run go.kenn.io/fastgcl@$(FASTGCL_VERSION) -destination "$(CURDIR)/.cache/golangci-lint" -name custom-gcl
+
+.PHONY: custom-gcl
+custom-gcl: $(CUSTOM_GCL)
 
 # Lint with absolute source paths. cgo writes each source file's absolute path
 # into its generated code, but -trimpath leaves the directory out of the Go
@@ -212,11 +216,14 @@ $(CUSTOM_GCL): .custom-gcl.yml
 # fail once one is deleted.
 lint lint-ci: override GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
-lint: $(CUSTOM_GCL) check-timing-suppressions
+lint: $(CUSTOM_GCL) check-install-scripts check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
-lint-ci: $(CUSTOM_GCL) lint-workflow-retries check-timing-suppressions
-	"$(CUSTOM_GCL)" run --allow-serial-runners ./...
+# LINT_GOOS=linux,windows lints for several systems in one run.
+LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
+
+lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
+	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
 check-timing-suppressions:
@@ -255,6 +262,10 @@ docs-serve:
 
 help:
 	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
+
+.PHONY: install-scripts check-install-scripts
+install-scripts check-install-scripts:
+	GOOS= GOARCH= go tool kennlint install-scripts $(if $(filter check-install-scripts,$@),-check)
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

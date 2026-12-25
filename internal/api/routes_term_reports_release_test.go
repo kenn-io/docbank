@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -33,10 +32,7 @@ func createReleaseReport(t *testing.T, ts *httptest.Server,
 		CoverageMode: "available_only", Terms: []report.Term{{Number: 1,
 			Expression: "alpha", Syntax: "simple",
 			Dates: report.DateRange{Start: "2024-01-01", End: "2024-12-31"}}}}
-	response, body := do(t, ts, http.MethodPost, "/api/v1/search-exports", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var summary report.Summary
-	require.NoError(t, json.Unmarshal([]byte(body), &summary))
+	summary := doJSON[report.Summary](t, ts, http.MethodPost, "/api/v1/search-exports", nil, request, http.StatusOK)
 	return summary
 }
 

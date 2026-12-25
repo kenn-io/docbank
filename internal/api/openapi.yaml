@@ -1,5 +1,39 @@
 components:
   schemas:
+    ArchiveEntry:
+      additionalProperties: false
+      properties:
+        ambiguous:
+          type: boolean
+        directory:
+          type: boolean
+        encrypted:
+          type: boolean
+        modified:
+          format: date-time
+          type: string
+        modified_is_local:
+          type: boolean
+        path:
+          type: string
+        size:
+          format: int64
+          type: integer
+        unsupported:
+          type: boolean
+      required:
+        - path
+        - size
+        - modified
+        - directory
+        - ambiguous
+        - encrypted
+        - unsupported
+      type: object
+      x-go-type: mailbox.ArchiveEntry
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/mailbox
+        name: mailbox
     AssignTagPathRequest:
       additionalProperties: false
       properties:
@@ -801,6 +835,8 @@ components:
         media_type:
           type: string
         provider_metadata_checksum:
+          type: string
+        rereads:
           type: string
         sha256:
           type: string
@@ -15799,6 +15835,11 @@ components:
             $ref: "#/components/schemas/PhotoPersonAssertion"
           maxItems: 1000
           type: array
+        earlier_people:
+          items:
+            $ref: "#/components/schemas/PhotoFacePerson"
+          maxItems: 1000
+          type: array
         faces:
           items:
             $ref: "#/components/schemas/PhotoFace"
@@ -15821,6 +15862,8 @@ components:
     PhotoFacePerson:
       additionalProperties: false
       properties:
+        created_at:
+          type: string
         display_name:
           type: string
         person_id:
@@ -22491,6 +22534,8 @@ components:
           type: string
         id:
           type: string
+        imports_only:
+          type: boolean
         observed_at:
           format: date-time
           type: string
@@ -24754,6 +24799,39 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    ZIPEntryPage:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/ZIPEntryPage.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/ArchiveEntry"
+          type: array
+        limit:
+          format: int64
+          type: integer
+        offset:
+          format: int64
+          type: integer
+        total:
+          format: int64
+          type: integer
+      required:
+        - items
+        - total
+        - limit
+        - offset
+      type: object
+      x-go-type: api.ZIPEntryPage
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
   securitySchemes:
     apiKey:
       description: "The daemon's API key: configured `api_key`, or the ephemeral per-run key published in the runtime record."
@@ -25065,6 +25143,8 @@ paths:
                 vault_id:
                   type: string
                 version_id:
+                  type: string
+                zip_entry:
                   type: string
               required:
                 - node_id
@@ -27816,6 +27896,24 @@ paths:
           description: Mailbox request failed
       summary: Register an application-independent EML archive
   /api/v1/mailbox/containers:
+    get:
+      operationId: listUnfinishedMailboxContainers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/MailboxContainer"
+                type: array
+          description: List owned uploads that can still be finished
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Mailbox request failed
+      summary: List owned uploads that can still be finished
     post:
       operationId: beginMailboxContainer
       requestBody:
@@ -30337,7 +30435,7 @@ paths:
           name: label
           required: true
           schema:
-            maxLength: 256
+            maxLength: 266
             minLength: 1
             type: string
         - explode: false
@@ -30388,7 +30486,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Find every package-scoped candidate for an exact label
+      summary: Find every candidate for an exact label, with or without a package
   /api/v1/packages/preflights:
     post:
       operationId: createPackagePreflight
@@ -37036,6 +37134,98 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read a version's people
+  /api/v1/versions/{version_id}/zip-entries:
+    get:
+      operationId: listZIPEntries
+      parameters:
+        - in: path
+          name: version_id
+          required: true
+          schema:
+            type: string
+        - explode: false
+          in: query
+          name: limit
+          schema:
+            default: 100
+            format: int64
+            maximum: 1000
+            minimum: 1
+            type: integer
+        - explode: false
+          in: query
+          name: offset
+          schema:
+            default: 0
+            format: int64
+            minimum: 0
+            type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ZIPEntryPage"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: List sanitized ZIP entries in central directory order
+  /api/v1/versions/{version_id}/zip-entries/content:
+    get:
+      operationId: getZIPEntryContent
+      parameters:
+        - in: path
+          name: version_id
+          required: true
+          schema:
+            type: string
+        - explode: false
+          in: query
+          name: path
+          required: true
+          schema:
+            minLength: 1
+            type: string
+      responses:
+        "200":
+          content:
+            application/octet-stream:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: Entry bytes with archive identity headers and the verified entry SHA-256 trailer
+          headers:
+            Content-Digest:
+              description: RFC 9530 SHA-256 of bytes actually streamed; delivered as an HTTP trailer
+              schema:
+                type: string
+            X-Docbank-Blob-Hash:
+              description: Catalog SHA-256 identity (lowercase hex)
+              schema:
+                pattern: ^[0-9a-f]{64}$
+                type: string
+            X-Docbank-Blob-Size:
+              description: Catalog raw byte length
+              schema:
+                pattern: ^[0-9]+$
+                type: string
+            X-Docbank-Content-Version:
+              description: Stable content-version UUID
+              schema:
+                format: uuid
+                type: string
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Stream one ZIP entry by its unique sanitized path
   /api/v1/watches:
     get:
       operationId: listWatchedInboxes

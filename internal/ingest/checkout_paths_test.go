@@ -173,8 +173,7 @@ func TestWatcherReleasesEveryRetiredCheckoutOfReusedFolder(t *testing.T) {
 	}
 	first, second, other := retire(reused), retire(reused), retire(unrelated)
 
-	watcher, err := NewWatcher(ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: reused, Destination: "/inbox"}, runTestMutation, nil)
-	require.NoError(t, err)
+	watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{Name: "inbox", Source: reused, Destination: "/inbox"}, runTestMutation, nil)
 	root, err := watcher.openRoot(ctx)
 	require.NoError(t, err)
 	require.NoError(t, root.Close())

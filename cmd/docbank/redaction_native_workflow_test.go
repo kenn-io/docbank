@@ -87,10 +87,8 @@ func importNativeRedaction(t *testing.T, data []byte, name string) nativeRedacti
 	dir := t.TempDir()
 	input := filepath.Join(dir, name)
 	require.NoError(t, os.WriteFile(input, data, 0600))
-	_, err := runCLI(t, "add", input, "--dest", "/redaction")
-	require.NoError(t, err)
-	encoded, err := runCLI(t, "redaction", "prepare", "/redaction/"+name, "--json")
-	require.NoError(t, err)
+	mustCLI(t, "add", input, "--dest", "/redaction")
+	encoded := mustCLI(t, "redaction", "prepare", "/redaction/"+name, "--json")
 	f := nativeRedactionFiles{dir: dir, preparation: filepath.Join(dir, "preparation.json"), masks: filepath.Join(dir, "masks.json"), review: filepath.Join(dir, "review.json")}
 	require.NoError(t, os.WriteFile(f.preparation, []byte(encoded), 0600))
 	require.NoError(t, json.Unmarshal([]byte(encoded), &f.prep))
@@ -102,21 +100,16 @@ func (f nativeRedactionFiles) resolve(t *testing.T, masks []processing.Redaction
 	encoded, err := json.Marshal(masks)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(f.masks, encoded, 0600))
-	output, err := runCLI(t, "redaction", "resolve", f.preparation, f.masks, "--json")
-	require.NoError(t, err, output)
+	output := mustCLI(t, "redaction", "resolve", f.preparation, f.masks, "--json")
 	require.NoError(t, os.WriteFile(f.review, []byte(output), 0600))
-	var review processing.RedactionReview
-	require.NoError(t, json.Unmarshal([]byte(output), &review))
+	review := decodeJSON[processing.RedactionReview](t, output)
 	return review
 }
 
 func (f nativeRedactionFiles) render(t *testing.T, name string) (string, processing.RedactionArchive) {
 	t.Helper()
 	path := filepath.Join(f.dir, name)
-	output, err := runCLI(t, "redaction", "render", f.preparation, f.masks, f.review, path, "--json")
-	require.NoError(t, err, output)
-	var result processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(output), &result))
+	result := cliJSON[processing.RedactionArchive](t, "redaction", "render", f.preparation, f.masks, f.review, path, "--json")
 	entries, receipt := readNativeRedactionZIP(t, path)
 	require.Equal(t, result.Receipt, receipt)
 	archive, err := os.ReadFile(path)
@@ -185,12 +178,10 @@ func qualifyNativeRedactionCLI(t *testing.T) {
 	require.NoError(t, engine.Close())
 	assertRedactionPixels(t, files["redacted.pdf"], raster.Pixels, fixture)
 	for _, args := range [][]string{{"tag", "create", "pending"}, {"tag", "assign", "pending", "/redaction/native.pdf"}, {"mkdir", "/reviewed"}, {"mv", "/redaction/native.pdf", "/reviewed/renamed.pdf"}} {
-		_, err := runCLI(t, args...)
-		require.NoError(t, err)
+		mustCLI(t, args...)
 	}
 	replacement := writeSourceFile(t, "replacement.txt", "new current source")
-	_, err = runCLI(t, "put", replacement, "/reviewed/renamed.pdf")
-	require.NoError(t, err)
+	mustCLI(t, "put", replacement, "/reviewed/renamed.pdf")
 	agent := startWorkflowMCP(t, mcp.ServerOptions{AllowPackageWrites: true})
 	defer agent.stop(t)
 	var vault api.VaultIdentity
@@ -221,13 +212,9 @@ func qualifyNativeRedactionCLI(t *testing.T) {
 	require.Nil(t, after.Numbered)
 	require.Equal(t, "[REDACTED] KEEP SECRET\f", string(oldFiles["redacted.txt"]))
 	require.Equal(t, files["redacted.pdf"], oldFiles["redacted.pdf"])
-	verified, err := runCLI(t, "redaction", "verify", f.preparation, f.masks, f.review, historical, "--json")
-	require.NoError(t, err, verified)
-	var offline processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(verified), &offline))
+	offline := cliJSON[processing.RedactionArchive](t, "redaction", "verify", f.preparation, f.masks, f.review, historical, "--json")
 	require.Equal(t, delivery.SHA256, offline.SHA256)
-	_, err = runCLI(t, "rm", "/reviewed/renamed.pdf")
-	require.NoError(t, err)
+	mustCLI(t, "rm", "/reviewed/renamed.pdf")
 	refused := filepath.Join(f.dir, "refused.zip")
 	args["destination_path"] = refused
 	var failure struct {
@@ -236,10 +223,8 @@ func qualifyNativeRedactionCLI(t *testing.T) {
 	require.NoError(t, json.Unmarshal(agent.call(t, "render_native_pdf", args), &failure))
 	require.Equal(t, "not_found", failure.Code)
 	require.NoFileExists(t, refused)
-	_, err = runCLI(t, "restore", fmt.Sprintf("id:%d", f.prep.Selection.NodeID))
-	require.NoError(t, err)
-	_, err = runCLI(t, "versions", "prune", "/reviewed/renamed.pdf", "--keep-newest", "1", "--run")
-	require.NoError(t, err)
+	mustCLI(t, "restore", fmt.Sprintf("id:%d", f.prep.Selection.NodeID))
+	mustCLI(t, "versions", "prune", "/reviewed/renamed.pdf", "--keep-newest", "1", "--run")
 	_, err = runCLI(t, "redaction", "render", f.preparation, f.masks, f.review, refused)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
 }
@@ -343,8 +328,7 @@ func qualifyNativeExpansion(t *testing.T, f nativeRedactionFiles) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(f.masks, accepted, 0600))
 	review := saveMCPResolution(t, agent, vault.VaultID, f, f.review, "review")
-	cli, err := runCLI(t, "redaction", "resolve", f.preparation, f.masks, "--json")
-	require.NoError(t, err)
+	cli := mustCLI(t, "redaction", "resolve", f.preparation, f.masks, "--json")
 	require.True(t, bytes.Equal([]byte(cli), review), "MCP and CLI must save identical review JSON")
 
 	// The two-pixel padding reaches K across the space, yielding disjoint spans.

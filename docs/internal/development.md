@@ -293,8 +293,10 @@ enforce the rules:
   before a bump.
 - `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
   match every record for its version, so a second record cannot approve a
-  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
-  database and does not need the old ones.
+  changed layout. After the bump, a `schema-nightly-v<version>.sql` file must
+  also have exactly the non-unique indexes recorded for its version, so it
+  cannot be a copy from before `main` added one. A file named for a release is
+  exempt, because its tag can predate an index recorded later for that version.
 - `bash scripts/check-released-schemas.sh` requires each fixture named for a
   release to match that tag's `schema.sql` byte for byte. It reads only the tags
   that fixtures name and needs them in the local clone.
@@ -686,9 +688,11 @@ SQLite retains its released receipt trigger.
 
 The received-package worker also runs against both backends. The worker reads
 verified local files, resumes after a committed record or an interrupted staging
-write, and records missing files when the import accepts gaps. Cancellation
-removes unreceipted documents and supplied text while preserving committed
-representations and bytes shared with other documents.
+write, and records missing files when the import accepts gaps. Supplied text it
+cannot index is kept and recorded as a gap even in a strict import, which still
+refuses a missing file or a rejected record. Cancellation removes unreceipted
+documents and supplied text while preserving committed representations and bytes
+shared with other documents.
 
 The load-file round trip exports a sealed selection, uploads its ZIP and
 imports it into a separate vault. It verifies native bytes, family links,
@@ -1088,11 +1092,13 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1100,8 +1106,19 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
+before indexing it. The query builders fold search terms the same way. Excerpts
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
+
+Both databases store folded text in their indexes. If a dependency update
+changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1287,9 +1304,16 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
+the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
+matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
+
+A `person:` filter looks for the exact case-folded name first. If nobody has it,
+the filter compares whole names after `match_text` on PostgreSQL or
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 
@@ -1642,7 +1666,8 @@ The email and page suites below qualify their own native producers.
 The shared Store discovers selected text versions, deduplicates queued blobs,
 returns bounded ready batches, and defers retryable work behind ready items.
 Terminal failures retire their queue entry. Startup seeding queues missing or
-older results without reviving completed failures or purge-suppressed versions.
+older results and retries failures from the old UTF-8-only check. It skips
+other terminal failures and purge-suppressed versions.
 
 `RecordExtraction` keeps the extractor version, exact UTF-8 text, attempt count
 and outcome together. It rejects version downgrades and same-version failures
@@ -2844,7 +2869,8 @@ that catch integration breakage between separately green PRs:
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
   without FTS5 build tags.
 - `lint` (`golangci-lint`): timing-suppression check and `golangci-lint` for
-  Linux, Windows (`GOOS=windows`), and macOS (`GOOS=darwin`).
+  Linux, Windows, and macOS in one run. On Windows and macOS it lints the
+  packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
 - `report-export-browser` (`Browser reports and original exports`): Chromium
@@ -2857,9 +2883,9 @@ that catch integration breakage between separately green PRs:
   records from the pull-request or merge-group base.
 
 `release-commands` (`Released commands`) runs only on pull requests that change
-public docs, the README, the website, an install script, or the CI workflow. It
-compares the docs with the latest release, so a new release can change its
-result.
+the README, public docs, the website, an install script, or the CI workflow.
+Changelog edits do not start it. It compares the docs with the latest release,
+so a new release can change its result.
 
 Merge groups skip `postgres` (PostgreSQL 16 and 18), `purego` (pure-Go SQLite
 with `CGO_ENABLED=0`), `macos`, and `windows` (all eight amd64 and arm64

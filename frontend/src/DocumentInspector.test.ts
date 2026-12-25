@@ -46,14 +46,6 @@ it.each([
 
 it("opens folder protection from its actions and copies the command", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const onopen = vi.fn();
   const ontrash = vi.fn();
@@ -77,7 +69,17 @@ it("opens folder protection from its actions and copies the command", async () =
   );
   expect(menu.querySelectorAll('[role="menuitem"]')[1]?.textContent).toContain("Move to trash");
   await fireEvent.click(screen.getByRole("menuitem", { name: "Protect permanently…" }));
-  expect(await screen.findByRole("dialog", { name: "Protect permanently" })).toBeTruthy();
+  const dialog = await screen.findByRole("dialog", { name: "Protect permanently" });
+  const text = dialog.textContent?.replace(/\s+/g, " ");
+  expect(text).toContain(
+    "Enabling protection can't be undone, and metadata from the whole vault is kept permanently. Documents outside protected folders can't be added, changed, moved, or removed.",
+  );
+  expect(text).toContain(
+    "Everywhere, including protected folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.",
+  );
+  expect(screen.getByRole("link", { name: "Full list" }).getAttribute("href")).toBe(
+    "https://docbank.ai/docs/usage/audited-history/",
+  );
   await fireEvent.click(screen.getByRole("button", { name: /^Copy protection command:/ }));
   expect(writeText).toHaveBeenCalledWith("docbank audit enable --node-id 42");
 });
@@ -157,14 +159,6 @@ it.each([
   { kind: "file", state: "the view needs a refresh", trashing: false, actionsDisabled: true },
 ] as const)("disables $kind trash while $state", async ({ kind, trashing, actionsDisabled }) => {
   const ontrash = vi.fn();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const props = {
     ...fileProps,
     node: { ...fileProps.node, kind },

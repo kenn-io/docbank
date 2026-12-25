@@ -17,11 +17,11 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	raw := browsePhotoNode(t, s, "pair.raw", browseHash("calendar-raw"), "application/octet-stream")
+	raw := browsePhotoNode(t, s, "pair.raw", browseHash("calendar-raw"), "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "pair.jpg", browseHash("calendar-jpeg"), "image/jpeg")
-	asset, err := s.PhotoAssetForNode(ctx, jpeg.ID)
-	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
+	asset := mustAssetOf(t, s, jpeg.ID)
+	_, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
 	require.NoError(t, err)
 	asset, err = s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
 	require.NoError(t, err)
@@ -47,10 +47,8 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	}
 	_, err = s.CreateSavedQuery(ctx, "Sidecars", "", SavedQueryKindQuery, []byte(`{"filters":{"extensions":["xmp"],"capture_before":"2025-01-01"}}`))
 	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "Calendar")
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, sidecar.ID, sidecar.Revision)
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Calendar")
+	mustAssignTag(t, s, tag.ID, sidecar.ID, sidecar.Revision)
 	album, err := s.CreatePhotoSet(ctx, "Calendar")
 	require.NoError(t, err)
 	_, err = s.ChangePhotoSetMembers(ctx, album.ID, album.Revision, true, PhotoSetSelection{AssetIDs: []string{asset.ID}})
@@ -60,11 +58,9 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	}
 	hidden := browsePhotoNode(t, s, "hidden.jpg", browseHash("calendar-hidden"), "image/jpeg")
 	browsePhotoMetadata(t, s, hidden, "hidden-day", photoMetadataField("created", "image.exif", "DateTimeOriginal", photoTimestamp("2023-03-03T12:00:00", "2023-03-03T12:00:00", document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOmitted, "")))
-	hiddenAsset, err := s.PhotoAssetForNode(ctx, hidden.ID)
-	require.NoError(t, err)
+	hiddenAsset := mustAssetOf(t, s, hidden.ID)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "correct"))
-	_, err = s.SetPhotoAssetHidden(ctx, hiddenAsset.ID, hiddenAsset.Revision, true)
-	require.NoError(t, err)
+	mustHideAsset(t, s, hiddenAsset.ID, hiddenAsset.Revision, true)
 	_, err = s.materializeQuerySnapshot(ctx, SnapshotRequest{Query: snapshotTestQuery(t, `{}`)}, snapshotMaterializeOptions{MaxRows: 1})
 	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
 	outside := snapshotTestQuery(t, `{"syntax":"advanced","text":"saved:Sidecars AND capture_after:2025-01-01 AND capture_before:2025-01-02"}`)
@@ -89,8 +85,7 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Equal(t, map[string]int64{"2026-01-01": 1}, facetCounts(facetByDimension(t, projection, "capture_day")))
-	asset, err = s.PhotoAssetForNode(ctx, jpeg.ID)
-	require.NoError(t, err)
+	asset = mustAssetOf(t, s, jpeg.ID)
 	asset, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
@@ -98,8 +93,7 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
 	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
 	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, jpeg.ID, jpeg.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, jpeg.ID, jpeg.Revision)
 	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
@@ -154,8 +148,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 	t.Helper()
 	s := newTestStore(t)
 	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic first")
-	require.NoError(t, err)
+	first := mustIngestRun(t, s, "cli", "Synthetic first")
 	a, err := s.IngestFileExact(ctx, first, s.RootID(), "a.PDF", testSHA256([]byte("facet-duplicate")), 500,
 		"application/pdf", "/synthetic/a.PDF", "")
 	require.NoError(t, err)
@@ -166,8 +159,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 	_, err = s.SetCollectionLabel(ctx, first.ID(), 1, &firstLabel)
 	require.NoError(t, err)
 
-	second, err := s.BeginIngest(ctx, "cli", "Synthetic second")
-	require.NoError(t, err)
+	second := mustIngestRun(t, s, "cli", "Synthetic second")
 	c, err := s.IngestFileExact(ctx, second, s.RootID(), "c.pdf", a.BlobHash, a.Size,
 		a.MimeType, "/synthetic/c.pdf", "")
 	require.NoError(t, err)
@@ -176,17 +168,12 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 	_, err = s.SetCollectionLabel(ctx, second.ID(), 1, &secondLabel)
 	require.NoError(t, err)
 
-	zip, err := s.CreateFile(ctx, s.RootID(), "d.ZIP", fakeHash("facet-zip"), 20<<20, "application/zip")
-	require.NoError(t, err)
-	mp3, err := s.CreateFile(ctx, s.RootID(), "e.mp3", fakeHash("facet-mp3"), 200<<20, "audio/mpeg")
-	require.NoError(t, err)
-	bin, err := s.CreateFile(ctx, s.RootID(), "f.bin", fakeHash("facet-bin"), 2<<30, "application/octet-stream")
-	require.NoError(t, err)
+	zip := mustFile(t, s, s.RootID(), "d.ZIP", fakeHash("facet-zip"), 20<<20, "application/zip")
+	mp3 := mustFile(t, s, s.RootID(), "e.mp3", fakeHash("facet-mp3"), 200<<20, "audio/mpeg")
+	bin := mustFile(t, s, s.RootID(), "f.bin", fakeHash("facet-bin"), 2<<30, "application/octet-stream")
 
-	red, err := s.CreateTag(ctx, "Red")
-	require.NoError(t, err)
-	blue, err := s.CreateTag(ctx, "Blue")
-	require.NoError(t, err)
+	red := mustTag(t, s, "Red")
+	blue := mustTag(t, s, "Blue")
 	for _, target := range []Node{a, c} {
 		change, assignErr := s.AssignTag(ctx, red.ID, target.ID, target.Revision)
 		require.NoError(t, assignErr)
@@ -196,8 +183,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 			c = change.Node
 		}
 	}
-	change, err := s.AssignTag(ctx, blue.ID, a.ID, a.Revision)
-	require.NoError(t, err)
+	change := mustAssignTag(t, s, blue.ID, a.ID, a.Revision)
 	a = change.Node
 
 	times := map[int64]string{
@@ -206,16 +192,14 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 		mp3.ID: "2026-04-01T00:00:00Z", bin.ID: "",
 	}
 	for id, modified := range times {
-		_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, id)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE nodes SET modified_at=? WHERE id=?`, modified, id)
 	}
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 		BlobHash: a.BlobHash, Extractor: "synthetic-snapshot", ExtractorVersion: 1,
 		Status: ExtractionOK, Text: "synthetic searchable text",
 	}))
 	for _, node := range []Node{a, c} {
-		_, err = s.db.ExecContext(ctx, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `INSERT INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
 	}
 	return snapshotFacetFixture{
 		store: s, selection: CoverageSelection{Configuration: "configured", ProfileFingerprint: testSHA256([]byte("facet-profile"))},
@@ -392,10 +376,8 @@ func TestQuerySnapshotFacetsRetainSelectedModifiedMonth(t *testing.T) {
 func TestQuerySnapshotFacetUnavailableStatesAreExplicit(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("facet-unavailable-a"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(t.Context(), s.RootID(), "b.txt", fakeHash("facet-unavailable-b"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("facet-unavailable-a"), 1, "text/plain")
+	mustFile(t, s, s.RootID(), "b.txt", fakeHash("facet-unavailable-b"), 1, "text/plain")
 	value := snapshotTestQuery(t, `{}`)
 
 	withoutFacets, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: value})
@@ -423,8 +405,7 @@ func TestQuerySnapshotFacetUnavailableStatesAreExplicit(t *testing.T) {
 func TestQuerySnapshotFacetMembershipBudgetBoundsOneMultivalueDocument(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "tagged.txt", fakeHash("facet-membership-budget"), 1, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "tagged.txt", fakeHash("facet-membership-budget"), 1, "text/plain")
 	for _, name := range []string{"one", "two"} {
 		tag, createErr := s.CreateTag(t.Context(), name)
 		require.NoError(t, createErr)
@@ -460,8 +441,7 @@ func TestQuerySnapshotFacetValidationAndParentCancellation(t *testing.T) {
 func TestQuerySnapshotFacetDeadlineKeepsCompletedRows(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("facet-timeout"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("facet-timeout"), 1, "text/plain")
 	projection, err := s.materializeQuerySnapshot(t.Context(), SnapshotRequest{
 		Query: snapshotTestQuery(t, `{}`), Facets: []string{"tags", "size"},
 	}, snapshotMaterializeOptions{FacetTimeout: -time.Nanosecond})
@@ -509,21 +489,17 @@ func TestQuerySnapshotFacetTopFiftyAppendsSelectedValues(t *testing.T) {
 func TestQuerySnapshotRejectsProductionRowOver64KiB(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "bounded.txt", fakeHash("bounded-row"), 1, "text/plain")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), strings.Repeat("x", 66<<10))
-	require.NoError(t, err)
-	_, err = s.AssignTag(t.Context(), tag.ID, node.ID, node.Revision)
-	require.NoError(t, err)
-	_, err = s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
+	node := mustFile(t, s, s.RootID(), "bounded.txt", fakeHash("bounded-row"), 1, "text/plain")
+	tag := mustTag(t, s, strings.Repeat("x", 66<<10))
+	mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+	_, err := s.MaterializeQuerySnapshot(t.Context(), SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
 	require.ErrorIs(t, err, ErrQuerySnapshotTooLarge)
 }
 
 func TestCaptureDayFacetCountsFileModifiedTimeDays(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "wallpapers")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "wallpapers")
 	ingestMtimePhoto(t, s, run, "a.jpg", "2024-03-31T01:30:00Z")
 	ingestMtimePhoto(t, s, run, "b.jpg", "2024-03-31T23:59:59Z")
 	dated := ingestMtimePhoto(t, s, run, "c.jpg", "2020-01-01T00:00:00Z")
@@ -541,14 +517,12 @@ func TestCaptureDayFacetCountsFileModifiedTimeDays(t *testing.T) {
 func TestYearFacetCountsFileModifiedTimeYears(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "wallpapers")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "wallpapers")
 	ingestMtimePhoto(t, s, run, "a.jpg", "2023-03-31T01:30:00Z")
 	ingestMtimePhoto(t, s, run, "b.jpg", "2023-06-01T23:59:59Z")
 	dated := ingestMtimePhoto(t, s, run, "c.jpg", "2020-01-01T00:00:00Z")
 	browsePhotoMetadata(t, s, dated, "c", exifCapture("2025-02-03T04:05:06Z"))
-	page, err := s.ListPhotoAssets(t.Context(), PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"year"}}, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Facets: []string{"year"}}, nil)
 	require.Len(t, page.Facets, 1)
 	require.Equal(t, map[string]int64{"2023": 2, "2025": 1}, facetCounts(page.Facets[0]))
 }

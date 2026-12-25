@@ -35,15 +35,12 @@ func TestReferencedMediaUsesUploadEligibilityAndLimit(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
-			written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(test.content))
-			require.NoError(t, err)
-			node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), test.filename,
+			written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(test.content))
+			node := mustFile(t, fixture.catalog, fixture.catalog.RootID(), test.filename,
 				written.Hash, written.Size, test.retainedType, processingBlobPhysical(t, written))
-			require.NoError(t, err)
-			service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+			service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 				Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), MediaMaxBytes: test.maximum,
 			})
-			require.NoError(t, err)
 			request := SuppliedMediaRequest{
 				OperationID: "00000000-0000-4000-8000-000000000701", Filename: test.filename,
 				MediaType: test.mediaType, SHA256: written.Hash, ByteLength: written.Size,
@@ -58,8 +55,7 @@ func TestReferencedMediaUsesUploadEligibilityAndLimit(t *testing.T) {
 				request.OperationID = "00000000-0000-4000-8000-000000000704"
 				request.ExistingContentVersionID = ""
 				request.Content = bytes.NewReader(test.content)
-				repeated, err := service.SubmitSuppliedMedia(t.Context(), request)
-				require.NoError(t, err)
+				repeated := mustSubmitSuppliedMedia(t, service, request)
 				retained.OperationID = request.OperationID
 				require.Equal(t, retained, repeated)
 			} else {
@@ -80,17 +76,16 @@ func TestMediaRejectsMissingProfileAndConsentBeforeSealing(t *testing.T) {
 	var profile document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(record.CanonicalProfile, &profile))
 	profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"speech": {Profile: profile, RenditionProvider: provider}}})
-	require.NoError(t, err)
 	for _, test := range []struct {
 		profile string
 		want    error
 	}{{"missing", ErrProfileNotConfigured}, {"speech", ErrConsentRequired}} {
 		t.Run(test.profile, func(t *testing.T) {
 			raw := mediatest.WAV()
-			_, err = service.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
+			_, err := service.SubmitSuppliedMedia(t.Context(), SuppliedMediaRequest{
 				OperationID: "00000000-0000-4000-8000-000000000702", Filename: "call.wav",
 				MediaType: "audio/wav", Content: bytes.NewReader(raw), SHA256: processingHash(string(raw)),
 				ByteLength: int64(len(raw)), Occurrence: MediaOccurrenceInput{Ref: "message", Revision: "1"},
@@ -111,16 +106,13 @@ func TestMediaEnqueueRejectsEmbeddingOnlyProfile(t *testing.T) {
 	profile.RetentionDisclosure.RetainProviderMarkdown = false
 	profile.RetentionDisclosure.RetainTypedArtifacts = true
 	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: original.BindingID, descriptor: original.Descriptor}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"direct": {Profile: profile,
 			EmbeddingProviders: map[string]document.EmbeddingProvider{original.BindingID: provider}}}})
-	require.NoError(t, err)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), original.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
-	plan, err := service.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	_, err = service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, store.ProviderOperationAuthorizationRequest{}, "")
+	plan := mustPlan(t, service, selector)
+	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, store.ProviderOperationAuthorizationRequest{}, "")
 	require.ErrorContains(t, err, "rendition")
 }

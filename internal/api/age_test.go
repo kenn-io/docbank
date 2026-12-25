@@ -10,11 +10,7 @@ import (
 
 func TestParseAge(t *testing.T) {
 	t.Parallel()
-	d, err := ParseAge("")
-	require.NoError(t, err)
-	assert.Equal(t, time.Duration(0), d)
-
-	d, err = ParseAge("30d")
+	d, err := ParseAge("30d")
 	require.NoError(t, err)
 	assert.Equal(t, 30*24*time.Hour, d)
 
@@ -22,7 +18,7 @@ func TestParseAge(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 12*time.Hour, d)
 
-	for _, bad := range []string{"-1d", "-12h", "x", "1w"} {
+	for _, bad := range []string{"", "-1d", "-12h", "x", "1w"} {
 		_, err = ParseAge(bad)
 		assert.Error(t, err, "age %q", bad)
 	}

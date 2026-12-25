@@ -24,8 +24,7 @@ func TestFolderWatchSettlesExcludesAndReobservesAfterRestart(t *testing.T) {
 	cfg := config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(30 * time.Second), ScanInterval: config.Duration(5 * time.Second), Exclude: []string{"cache/", ".DS_Store"}}
 	var observed []string
 	processor := func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }
-	scanner, err := NewFolderScanner(cfg, processor, failOnReject(t))
-	require.NoError(t, err)
+	scanner := mustFolderScanner(t, cfg, processor, failOnReject(t))
 	now := time.Now()
 	scanner.watcher.now = func() time.Time { return now }
 	root, err := scanner.openRoot()
@@ -41,8 +40,7 @@ func TestFolderWatchSettlesExcludesAndReobservesAfterRestart(t *testing.T) {
 	assert.Equal(t, []string{"nested/notes.txt", "notes.txt"}, observed)
 	require.NoError(t, scanner.watcher.scan(t.Context(), root))
 	assert.Len(t, observed, 2)
-	restarted, err := NewFolderScanner(cfg, processor, failOnReject(t))
-	require.NoError(t, err)
+	restarted := mustFolderScanner(t, cfg, processor, failOnReject(t))
 	restarted.watcher.now = func() time.Time { return now }
 	restarted.watcher.sourceMount = scanner.watcher.sourceMount
 	require.NoError(t, restarted.watcher.scan(t.Context(), root))
@@ -74,7 +72,7 @@ func TestFolderWatchRechecksDigestsAndSettlesContentChanges(t *testing.T) {
 			before, err := os.Stat(file)
 			require.NoError(t, err)
 			var digests []string
-			scanner, err := NewFolderScanner(config.WatchConfig{
+			scanner := mustFolderScanner(t, config.WatchConfig{
 				Name: "laptop", Source: dir, Destination: "/archive",
 				SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 			}, func(ctx context.Context, file FolderFile) error {
@@ -87,7 +85,6 @@ func TestFolderWatchRechecksDigestsAndSettlesContentChanges(t *testing.T) {
 				}
 				return err
 			}, failOnReject(t))
-			require.NoError(t, err)
 			if test.noChangeTime {
 				scanner.watcher.observeFile = func(source watchSource, _ bool) (watchFileState, error) {
 					return source.observe(false)
@@ -171,21 +168,20 @@ func TestFolderScanSkipsFileThatDisappearsBeforeObservation(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("synthetic"), 0600))
 	}
 	var observed []string
-	scanner, err := NewFolderScanner(config.WatchConfig{Name: "laptop", Source: dir,
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "laptop", Source: dir,
 		Destination: "/archive", SettleTime: config.Duration(time.Second),
 		ScanInterval: config.Duration(time.Second)},
 		func(_ context.Context, file FolderFile) error {
 			observed = append(observed, file.Ref)
 			return nil
 		}, failOnReject(t))
-	require.NoError(t, err)
 	scanner.watcher.beforeObserve = func(ref string) {
 		if ref == "a-disappears.txt" {
 			require.NoError(t, os.Remove(filepath.Join(dir, ref)))
 		}
 	}
 
-	err = scanner.ScanOnce(t.Context(), 1)
+	err := scanner.ScanOnce(t.Context(), 1)
 	require.NoError(t, err, "a transiently missing entry must not abort the one-shot scan")
 	assert.Equal(t, []string{"b-stable.txt"}, observed)
 }
@@ -199,8 +195,7 @@ func TestFolderMinimumAgeAndSourceChanges(t *testing.T) {
 	require.NoError(t, os.Chtimes(file, now, now))
 	cfg := config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(30 * time.Second), MinimumAge: config.Duration(time.Hour), ScanInterval: config.Duration(5 * time.Second)}
 	count := 0
-	scanner, err := NewFolderScanner(cfg, func(_ context.Context, _ FolderFile) error { count++; return nil }, failOnReject(t))
-	require.NoError(t, err)
+	scanner := mustFolderScanner(t, cfg, func(_ context.Context, _ FolderFile) error { count++; return nil }, failOnReject(t))
 	scanner.watcher.now = func() time.Time { return now }
 	root, err := scanner.openRoot()
 	require.NoError(t, err)
@@ -229,7 +224,7 @@ func TestFolderWatchRestartsSettleAfterProcessorFindsChangedSource(t *testing.T)
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second)}
 	now := time.Now()
 	calls := 0
-	scanner, err := NewFolderScanner(cfg, func(_ context.Context, _ FolderFile) error {
+	scanner := mustFolderScanner(t, cfg, func(_ context.Context, _ FolderFile) error {
 		calls++
 		if calls == 1 {
 			require.NoError(t, os.WriteFile(filePath, []byte("changed during upload"), 0600))
@@ -237,7 +232,6 @@ func TestFolderWatchRestartsSettleAfterProcessorFindsChangedSource(t *testing.T)
 		}
 		return nil
 	}, failOnReject(t))
-	require.NoError(t, err)
 	scanner.watcher.now = func() time.Time { return now }
 	root, err := scanner.openRoot()
 	require.NoError(t, err)
@@ -268,8 +262,7 @@ func TestFolderWatchPreservesProcessorErrorWhenSourceIsUnchanged(t *testing.T) {
 	cfg := config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}
 	now := time.Now()
-	scanner, err := NewFolderScanner(cfg, func(_ context.Context, _ FolderFile) error { return remoteErr }, failOnReject(t))
-	require.NoError(t, err)
+	scanner := mustFolderScanner(t, cfg, func(_ context.Context, _ FolderFile) error { return remoteErr }, failOnReject(t))
 	scanner.watcher.now = func() time.Time { return now }
 	root, err := scanner.openRoot()
 	require.NoError(t, err)
@@ -287,7 +280,7 @@ func TestFolderWatchReportsPersistentReadFailuresOnceUntilRecovery(t *testing.T)
 	require.NoError(t, os.WriteFile(path, []byte("first"), 0o600))
 	failReads := true
 	attempts, processed, rejected := 0, 0, 0
-	scanner, err := NewFolderScanner(config.WatchConfig{
+	scanner := mustFolderScanner(t, config.WatchConfig{
 		Name: "laptop", Source: dir, Destination: "/archive",
 		SettleTime: config.Duration(10 * time.Second), ScanInterval: config.Duration(time.Second),
 	}, func(ctx context.Context, file FolderFile) error {
@@ -306,7 +299,6 @@ func TestFolderWatchReportsPersistentReadFailuresOnceUntilRecovery(t *testing.T)
 		rejected++
 		return nil
 	})
-	require.NoError(t, err)
 	scanner.watcher.rejected = make(map[string]struct{})
 	now := time.Now()
 	scanner.watcher.now = func() time.Time { return now }
@@ -363,19 +355,18 @@ func TestFolderScannerScanOnceSourceChangePolicy(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("unstable"), 0o600))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "z.txt"), []byte("stable"), 0o600))
 			var processed []string
-			scanner, err := NewFolderScanner(config.WatchConfig{Name: "checkout-test", Source: dir, Destination: "/", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, file FolderFile) error {
+			scanner := mustFolderScanner(t, config.WatchConfig{Name: "checkout-test", Source: dir, Destination: "/", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, file FolderFile) error {
 				if file.Ref == "a.txt" {
 					return ErrSourceChanged
 				}
 				processed = append(processed, file.Ref)
 				return nil
 			}, failOnReject(t))
-			require.NoError(t, err)
 			var changed []string
 			if continueChanged {
 				scanner.SourceChanged = func(_ context.Context, ref string) error { changed = append(changed, ref); return nil }
 			}
-			err = scanner.ScanOnce(t.Context(), 1)
+			err := scanner.ScanOnce(t.Context(), 1)
 			if continueChanged {
 				require.NoError(t, err)
 				require.Equal(t, []string{"a.txt"}, changed)
@@ -391,9 +382,32 @@ func TestFolderScannerScanOnceSourceChangePolicy(t *testing.T) {
 func TestFolderScannerExcludePatterns(t *testing.T) {
 	source := writeTree(t, map[string]string{"note.md": "real", "nested/x.swp": "swap", "cache-1/data.bin": "cached"})
 	var observed []string
-	scanner, err := NewFolderScanner(config.WatchConfig{Name: "patterns", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), ExcludePatterns: []string{"*.swp", "cache-*"}}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
-	require.NoError(t, err)
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "patterns", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), ExcludePatterns: []string{"*.swp", "cache-*"}}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
 	require.NoError(t, scanner.ScanOnce(t.Context(), 1))
+	assert.Equal(t, []string{"note.md"}, observed)
+}
+
+func TestFolderScannerExcludesAccentedNamesInEitherForm(t *testing.T) {
+	source := writeTree(t, map[string]string{"note.md": "real", "prive\u0301/a.txt": "1", "caf\u00e9/b.txt": "2", "re\u0301sume\u0301.swp": "3"})
+	var observed []string
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "accents", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), Exclude: []string{"priv\u00e9/", "cafe\u0301"}, ExcludePatterns: []string{"r\u00e9sum\u00e9.*"}}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
+	require.NoError(t, scanner.ScanOnce(t.Context(), 1))
+	assert.Equal(t, []string{"note.md"}, observed)
+}
+
+func TestFolderWatchLeavesOutADirectoryCreatedLater(t *testing.T) {
+	source := writeTree(t, map[string]string{"note.md": "real"})
+	var observed []string
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "home", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
+	scanner.SkipDir = filepath.Join(source, "vault")
+	scanner.watcher.immediate = true
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	require.NoError(t, os.Mkdir(scanner.SkipDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(scanner.SkipDir, "config.toml"), []byte("key"), 0o600))
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
 	assert.Equal(t, []string{"note.md"}, observed)
 }
 
@@ -403,7 +417,7 @@ func TestFolderWatchHintDoesNotHashUnrelatedAcceptedFile(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(source, ref), []byte(ref), 0600))
 	}
 	processed := make(map[string]int)
-	scanner, err := NewFolderScanner(config.WatchConfig{
+	scanner := mustFolderScanner(t, config.WatchConfig{
 		Name: "notes", Source: source, Destination: "/archive", CaptureOnChange: true,
 		SettleTime: config.Duration(time.Hour), ScanInterval: config.Duration(time.Hour),
 	}, func(ctx context.Context, file FolderFile) error {
@@ -411,7 +425,6 @@ func TestFolderWatchHintDoesNotHashUnrelatedAcceptedFile(t *testing.T) {
 		_, err := file.Digest(ctx)
 		return err
 	}, failOnReject(t))
-	require.NoError(t, err)
 	scanner.watcher.observeFile = func(source watchSource, withChange bool) (watchFileState, error) {
 		if source.ref == "two.txt" {
 			return source.observe(false)

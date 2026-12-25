@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"context"
-	"encoding/json/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,16 +28,12 @@ func admittedPackageWorkerJob(t *testing.T) (*testStore, api.PackageImportJob) {
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,
 	}))
-	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
-	var preview api.PackagePreflight
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &preview))
+	preview := decodeRecorded[api.PackagePreflight](t, http.StatusOK, response)
 	require.False(t, preview.Blocking)
 	response = srv.call(t, http.MethodPost, "/api/v1/packages/imports", mustPackageJSON(t, api.PackageImportRequest{
 		PreflightID: preview.PreflightID, Into: "/", Name: "synthetic-maintenance", OperationID: uuid.New().String(),
 	}), nil)
-	require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
-	var job api.PackageImportJob
-	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &job))
+	job := decodeRecorded[api.PackageImportJob](t, http.StatusAccepted, response)
 	return catalog, job
 }
 

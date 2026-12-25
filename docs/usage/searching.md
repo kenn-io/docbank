@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -107,14 +107,31 @@ photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
 
+You can ignore case and accents when you type. For example, `muller` finds
+`Müller`, and `MÜLLER` finds `muller`. These letters also match each other:
+
+- `ß` and `ss`, as in `Straße` and `strasse`.
+- `ø` and `o`, `đ` and `d`, and `ł` and `l`.
+- Russian `ё` and `е`. Other Cyrillic letters, such as `й` and `и`, stay
+  different.
+- Full-width letters and digits, such as `Ａ` and `１`, and the usual `A` and `1`.
+
+Accents are optional only on Latin and Greek letters. The same rules apply when
+you search people or photo text, pick a tag, or use Find in document. Saved
+highlight sets ignore case, but their accents must match.
+
+People search matches the start of any word in a name. If you type Chinese,
+Japanese, or Korean, it matches anywhere in the name.
+
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words when content words remain, and every
-remaining word and quoted phrase must match in the same name or text segment.
-Quoted phrases require adjacent words in order.
+`invoice`. Docbank drops common words, and question words such as `when` or
+`what`, when other words remain. Every remaining word and quoted phrase must
+match in the same name or text segment. Quoted phrases require adjacent words in order.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
-Boolean operators. Use balanced quotes to delimit phrases.
+Boolean operators. To search for a phrase, put it between opening and closing
+quotes: `"tax 2026"`, `“tax 2026”`, or `«tax 2026»`.
 
 Name matches appear before content-only matches. Within each group, Docbank
 ranks results with BM25, a text-relevance score, and then breaks ties
@@ -268,8 +285,11 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. Names match exactly after Unicode folding. Duplicate
-names require an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. Type the full name; case doesn't matter.
+Docbank looks for that spelling first. If nobody has it, Docbank
+[ignores accents](#how-do-words-match-in-lexical-search) too, so
+`person:"Anna Muller"` finds Anna Müller. If several people match, use an ID.
+The ID of a merged person finds the person you kept.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match
@@ -501,9 +521,10 @@ highlights, or return result counts. To execute a saved query, use the
 saved-query run endpoint.
 
 After permanent audit history is enabled anywhere in the vault, create, update,
-and delete return `409 audit_mutation_unsupported`, while listing and reading
-still work. Review [Permanent audited history](audited-history.md) before
-enabling it in a vault that needs editable saved definitions.
+and delete return `409 audit_mutation_unsupported`, and running a saved query
+through the API or exporting it is refused too. Listing and reading still work.
+Review [Permanent audited history](audited-history.md) before enabling it in a
+vault that needs to edit, run, or export saved definitions.
 
 ## Run an exact query over HTTP
 
@@ -619,6 +640,7 @@ filename, use `name:(alpha NEAR/0 beta)`.
 | Field | Meaning |
 | --- | --- |
 | `name` | Filename text, including phrases and prefixes |
+| `id` | One live document by node ID without leading zeros (`id:12`) or current lowercase version UUIDv4 (`id:550e8400-e29b-41d4-a716-446655440000`). For several documents, write `id:12 OR id:13`. A previous version fails as an unknown reference. |
 | `path` | Exact case-sensitive virtual path or its descendants; quote paths containing spaces |
 | `tag`, `collection`, `saved` | Exact name or stable UUID; grouped Boolean choices are supported, prefixes and NEAR are not |
 | `mime`, `extension`, `media_family` | Current MIME essence, filename extension, or shared media family |
@@ -627,7 +649,10 @@ filename, use `name:(alpha NEAR/0 beta)`.
 
 Reference names are case-sensitive and Unicode-normalized. A canonical UUID
 selects an ID without falling back to a name, and unknown references fail even
-under `NOT`. A saved reference expands as a grouped expression with its own
+under `NOT`. For example, `path:/cases/acme` fails if the file or folder is missing
+or in the trash. Use `path:/` for the whole tree.
+
+A saved reference expands as a grouped expression with its own
 filters, so `name:budget OR saved:Review` does not apply Review's filters to
 the name branch. Nested field overrides such as `name:(tag:urgent)` are not
 supported.
@@ -642,7 +667,8 @@ constraints, and snapshot execution requires a configured processing profile
 for coverage predicates. Semantic or hybrid mode and relevance ordering return
 errors instead of being ignored.
 
-Expression errors return `422 invalid_query` with `position.offset` and
+Missing references in expressions or filters return `422 unknown_query_reference`.
+Invalid syntax returns `422 invalid_query`. Expression errors include `position.offset` and
 `position.end`, a half-open UTF-8 byte span in the submitted text, while
 database failures remain server errors. Preview limits include 8,192 text code
 points, 512 parsed nodes, 32 levels of syntactic nesting, and 16 nested saved
@@ -652,13 +678,39 @@ snapshot.
 
 ## Text extraction
 
-The daemon's `extract:plain-text` background job indexes UTF-8 content whose
-media type is `text/*`, `application/json`, `application/x-ndjson`,
-`application/jsonl`, `application/yaml`, or `application/x-tex`. This covers
-plain text, Markdown, CSV, JSON, JSONL, YAML, and TeX. The worker reads the
-stored content and verifies its hash, whether Docbank stores it as an
-individual file or inside a pack, and text becomes searchable only after that
-complete read passes verification.
+The daemon's `extract:plain-text` background job indexes files whose media type
+is `text/*`, `application/json`, `application/x-ndjson`, `application/jsonl`,
+`application/yaml`, `application/x-tex`, `application/x-ruby`,
+`application/x-shellscript`, `application/x-sh`, or `application/x-subrip`.
+This covers plain text, Markdown, CSV, JSON, JSONL, YAML, TeX, Ruby files,
+shell scripts, and SubRip (`.srt`) subtitles. The worker reads the stored content and
+verifies its hash, whether Docbank stores it as an individual file or inside a
+pack, and text becomes searchable only after that complete read passes
+verification.
+
+Text can be UTF-8, UTF-16 that starts with a byte-order mark (the two bytes
+Windows writes at the start of a "Unicode" text file), or Windows-1252, the
+Western European encoding Excel can use for CSV files. A file without a mark is
+read as UTF-8 if all of it is valid, and otherwise entirely as Windows-1252.
+Non-English words in other encodings are garbled in the index. When the daemon
+restarts, it retries files recorded as text that earlier releases skipped
+because they weren't UTF-8. If an earlier web upload recorded a text file as
+binary, move it to the trash and upload it again, or replace it with
+`docbank document put <local-file> <path-or-id>` to keep its history.
+
+When Docbank identifies a file as `text/html` and its name ends in `.html` or
+`.htm` or has no extension, search matches the page's text and image
+descriptions. It skips tags, scripts, styles, the page title, and link
+addresses, but still matches text hidden by CSS or the `hidden` attribute. If
+elements nest more than 512 deep or the converted text exceeds 16 MiB, Docbank records a failed extraction and leaves the file without search text.
+
+Files with identical content share one search text. If you store the same bytes
+as both `page.html` and `page.txt`, both match the HTML file's text, even if
+`page.html` is in the trash. If HTML conversion fails, all identical copies
+lose their search text.
+
+Neither upgrading nor renaming a file, such as `page.dat` to `page.html`,
+reindexes HTML that already has search text.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
@@ -669,7 +721,7 @@ match words within the same 4096-character segment, which can split a word.
 Other headers, including `Sender`, alternate bodies, nested messages, and
 attachments stay out of ordinary search. Docbank converts HTML to bounded
 visible text before publication. A message whose body can't be indexed can
-still be found by its sender and subject. Meaning-only search doesn't cover
+still be found by its sender and subject. If HTML elements nest more than 512 deep, Docbank indexes only those headers and can't export the message to PDF. Meaning-only search doesn't cover
 email. Previously imported email is reindexed in the background.
 
 For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
@@ -692,13 +744,15 @@ CSV and other supported text files enter normal text extraction, while other
 formats require a configured processing provider and consent. Attachment text
 matches the child document rather than the parent email's body.
 
-Extraction is capped at 16 MiB per blob. Larger documents, invalid UTF-8, and
-text containing NUL bytes remain stored and readable, but Docbank does not
-body-index them. Newly ingested or replaced content may take a few seconds to
-appear while the daemon job reaches it. A transient open, read, or verification
-error leaves the item queued for retry on a bounded delay instead of becoming a
-permanent extraction failure. In `docbank jobs`, the worker shows as idle while
-it waits for work and running while it processes an item.
+Extraction is capped at 16 MiB per blob, both as stored and after conversion to
+UTF-8. Larger documents, and text that contains NUL characters once decoded,
+remain stored and readable, but Docbank does not body-index them. UTF-16
+without a byte-order mark usually falls in the second group. Newly ingested or
+replaced content may take a few seconds to appear while the daemon job reaches
+it. A transient open, read, or verification error leaves the item queued for
+retry on a bounded delay instead of becoming a permanent extraction failure. In
+`docbank jobs`, the worker shows as idle while it waits for work and running
+while it processes an item.
 
 ## Which text is not searched?
 

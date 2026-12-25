@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -37,9 +38,22 @@ import (
 // runtime.GOOS/GOARCH, and the fake asset must match whatever machine runs
 // the test — including kit's platform conventions of a .zip archive and a
 // "docbank.exe" entry on Windows (tar.gz + "docbank" everywhere else).
-func buildRelease(t *testing.T, version string) (assetName string, archive []byte, sum string) {
+func runnableReleaseBinary(t *testing.T) []byte {
 	t.Helper()
-	content := []byte("#!/bin/sh\necho docbank " + version + "\n")
+	self, err := os.Executable()
+	require.NoError(t, err)
+	content, err := os.ReadFile(self)
+	require.NoError(t, err)
+	return content
+}
+
+func buildRelease(t *testing.T, version, binary string) (assetName string, archive []byte, sum string) {
+	t.Helper()
+	// Install runs the new binary before replacing the installed one.
+	content := []byte(binary)
+	if binary == "" {
+		content = runnableReleaseBinary(t)
+	}
 	var buf bytes.Buffer
 	ext := ".tar.gz"
 	if runtime.GOOS == "windows" {
@@ -71,9 +85,10 @@ func buildRelease(t *testing.T, version string) (assetName string, archive []byt
 // "latest" redirect, the tag landing page it lands on (fetchLatestReleaseFromWeb
 // requires a 200 there), a HEAD+GET download asset, and a SHA256SUMS file.
 // It must be TLS: kit's AllowUnsignedChecksums path requires https base URLs.
-func fakeReleaseServer(t *testing.T, version string) (ts *httptest.Server, checksum string) {
+// An empty binary releases one that runs.
+func fakeReleaseServer(t *testing.T, version, binary string) (ts *httptest.Server, checksum string) {
 	t.Helper()
-	asset, archive, sum := buildRelease(t, version)
+	asset, archive, sum := buildRelease(t, version, binary)
 	tag := "v" + version
 	mux := http.NewServeMux()
 	mux.HandleFunc("/kenn-io/docbank/releases/latest", func(w http.ResponseWriter, r *http.Request) {
@@ -121,7 +136,7 @@ func withoutDaemon(o updateOptions) updateOptions {
 }
 
 func TestUpdateInstallsFromFakeRelease(t *testing.T) {
-	ts, sum := fakeReleaseServer(t, "9.9.9")
+	ts, sum := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -134,7 +149,7 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 	assert.Contains(t, out.String(), "9.9.9")
 	assert.Contains(t, out.String(), sum, "reported checksum must match the release's SHA256SUMS entry")
 }
@@ -150,7 +165,7 @@ func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 
 func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 	root := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -187,7 +202,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 			if !installFails {
 				got, err := os.ReadFile(dest)
 				require.NoError(t, err)
-				require.Contains(t, string(got), "9.9.9", "restart should happen after install")
+				require.Equal(t, runnableReleaseBinary(t), got, "restart should happen after install")
 			}
 			order = append(order, "start")
 			if restartFails {
@@ -209,85 +224,59 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 	assert.Equal(t, []string{"lock", "stop", "start", "unlock"}, order)
 }
 
-func TestUpdateCheckOnly(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
+func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		release      string
+		current      string
+		distribution string
+		options      updateOptions
+		binary       string
+		wantErr      string
+		wantOut      []string
+	}{
+		{name: "new release cannot start", binary: "not a program", options: updateOptions{Yes: true}, wantErr: "new binary failed to run; kept the installed binary"},
+		{name: "check only", options: updateOptions{CheckOnly: true}, wantOut: []string{"9.9.9"}},
+		{name: "up to date", release: "1.0.0", current: "1.0.0", options: updateOptions{Yes: true}, wantOut: []string{"already up to date"}},
+		{name: "dev build without force", current: "dev", options: updateOptions{Yes: true}, wantOut: []string{"pass --force"}},
+		{name: "no confirmation available", wantErr: "confirmation required"},
+		{name: "declined", options: updateOptions{Confirm: func(string) (bool, error) { return false, nil }}, wantOut: []string{"aborted"}},
+		// A Homebrew-managed binary must not replace itself.
+		{name: "package managed", distribution: "homebrew", options: updateOptions{Yes: true, Force: true}, wantErr: "brew upgrade docbank"},
+		{name: "package managed check", distribution: "homebrew", options: updateOptions{CheckOnly: true}, wantOut: []string{"9.9.9", "brew upgrade docbank"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.distribution != "" {
+				packagedBy(t, tc.distribution)
+			}
+			ts, _ := fakeReleaseServer(t, cmp.Or(tc.release, "9.9.9"), tc.binary)
+			c := newFakeClient(t, ts, cmp.Or(tc.current, "0.0.1"))
+			dest := filepath.Join(t.TempDir(), "docbank")
+			require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
+			options := tc.options
+			options.Client, options.Root, options.Destination = &c, t.TempDir(), dest
 
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		CheckOnly: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out.String(), "9.9.9")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got), "check-only must not install")
-}
-
-func TestUpdateAlreadyUpToDate(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "1.0.0")
-	c := newFakeClient(t, ts, "1.0.0")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out.String(), "already up to date")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got), "up-to-date run must not install")
-}
-
-func TestUpdateDevBuildRequiresForce(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "dev")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out.String(), "pass --force")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got), "dev build without --force must not install")
-
-	out.Reset()
-	err = runUpdate(t.Context(), &out, withoutDaemon(updateOptions{
-		Yes: true, Force: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	}))
-	require.NoError(t, err, out.String())
-	got, err = os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9", "dev build with --force must install")
-}
-
-func TestUpdateRequiresConfirmationWithoutYes(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		Client: &c, Root: t.TempDir(), Destination: dest,
-	})
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "confirmation required")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got))
+			var out strings.Builder
+			err := runUpdate(t.Context(), &out, withoutDaemon(options))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err, out.String())
+			}
+			if tc.binary != "" {
+				// The reason text is the OS's own, so match it through the chain.
+				var startErr *os.PathError
+				require.ErrorAs(t, err, &startErr)
+				assert.Contains(t, err.Error(), startErr.Err.Error())
+			}
+			for _, want := range tc.wantOut {
+				assert.Contains(t, out.String(), want)
+			}
+			got, err := os.ReadFile(dest)
+			require.NoError(t, err)
+			assert.Equal(t, "old", string(got), "this run must not install")
+		})
+	}
 }
 
 // TestUpdateForcedDevBuildInstall verifies that --force on a dev build
@@ -295,7 +284,7 @@ func TestUpdateRequiresConfirmationWithoutYes(t *testing.T) {
 // stale check cache is present: kit's Check bypasses the cache under Force,
 // so the primed cache file must not short-circuit the install.
 func TestUpdateForcedDevBuildInstall(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	cacheDir := t.TempDir()
 	cache := struct {
 		CheckedAt time.Time `json:"checked_at"`
@@ -322,26 +311,7 @@ func TestUpdateForcedDevBuildInstall(t *testing.T) {
 	assert.Contains(t, out.String(), "download:", "refetch must repopulate download metadata before install")
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
-}
-
-func TestUpdateDeclinedConfirmation(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		Client: &c, Root: t.TempDir(), Destination: dest,
-		Confirm: func(string) (bool, error) { return false, nil },
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out.String(), "aborted")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got))
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }
 
 // packagedBy stamps the build as owned by a package manager, as the
@@ -353,50 +323,11 @@ func packagedBy(t *testing.T, distribution string) {
 	t.Cleanup(func() { version.Distribution = prev })
 }
 
-func TestUpdateRefusesPackageManagedInstall(t *testing.T) {
-	packagedBy(t, "homebrew")
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, withoutDaemon(updateOptions{
-		Yes: true, Force: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	}))
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "brew upgrade docbank")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got), "a Homebrew-managed binary must not replace itself")
-}
-
-func TestUpdateCheckOnlyGivesPackageManagerGuidance(t *testing.T) {
-	packagedBy(t, "homebrew")
-	ts, _ := fakeReleaseServer(t, "9.9.9")
-	c := newFakeClient(t, ts, "0.0.1")
-
-	dest := filepath.Join(t.TempDir(), "docbank")
-	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
-
-	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
-		CheckOnly: true, Client: &c, Root: t.TempDir(), Destination: dest,
-	})
-	require.NoError(t, err)
-	assert.Contains(t, out.String(), "9.9.9")
-	assert.Contains(t, out.String(), "brew upgrade docbank")
-	got, err := os.ReadFile(dest)
-	require.NoError(t, err)
-	assert.Equal(t, "old", string(got))
-}
-
 // Official direct downloads are stamped "kenn" and must keep updating
 // themselves exactly like an unstamped build.
 func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	packagedBy(t, "kenn")
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -417,5 +348,5 @@ func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }

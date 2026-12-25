@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -17,7 +18,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/mailbox"
 	"go.kenn.io/docbank/internal/store"
@@ -53,8 +54,7 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 			}
 			var other bytes.Buffer
 			require.NoError(t, otherPDF.Output(&other))
-			written, err := env.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(other.Bytes()))
-			require.NoError(t, err)
+			written := mustWriteBlob(t, env.blobs, bytes.NewReader(other.Bytes()))
 			require.NoError(t, env.catalog.RecordBlob(t.Context(), written.Hash, written.Size, processingBlobPhysical(t, written)))
 			if !test.withoutReps {
 				member.Representations = []store.CollectionSnapshotRepresentation{
@@ -118,6 +118,39 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
+	t.Parallel()
+	content := []byte("item,count\napples,3\n")
+	source := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "inventory.CSV", content)
+	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.csv", content)
+}
+
+func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
+	t.Parallel()
+	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil, nil)
+	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
+	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
+	require.NoError(t, err)
+	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.tif", page)
+}
+
+func checkImportedNativeExport(t *testing.T, source *packageImportTestEnv, native string, content []byte) {
+	t.Helper()
+	ctx := t.Context()
+	worker, err := NewPackageImportWorker(source.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg := mustPackage(t, source)
+	var archive bytes.Buffer
+	_, err = WriteLoadFileExport(ctx, source.Catalog, source.Blobs, LoadFileExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1",
+	}, &archive)
+	require.NoError(t, err)
+	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
+	require.Equal(t, content, readLoadFileZIPEntry(t, archive.Bytes(), native))
 }
 
 func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {
@@ -206,10 +239,8 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	verifiedManifestSHA, err := verified.Manifest.SHA256()
 	require.NoError(t, err)
 	require.Equal(t, builtManifestSHA, verifiedManifestSHA)
-	builtCrosswalk, err := canonical.Marshal(built.Crosswalk)
-	require.NoError(t, err)
-	verifiedCrosswalk, err := canonical.Marshal(verified.Crosswalk)
-	require.NoError(t, err)
+	builtCrosswalk := mustCanonical(t, built.Crosswalk)
+	verifiedCrosswalk := mustCanonical(t, verified.Crosswalk)
 	require.JSONEq(t, string(builtCrosswalk), string(verifiedCrosswalk))
 
 	tampered := append([]byte(nil), archive.Bytes()...)
@@ -236,10 +267,8 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 	require.NoError(t, err)
 	require.Equal(t, verified.Receipt.ManifestSHA256, written.Hash)
 	require.NoError(t, freshCatalog.RecordBlob(ctx, written.Hash, written.Size, processingBlobPhysical(t, written)))
-	profileJSON, err := canonical.Marshal(verified.Receipt.Profile)
-	require.NoError(t, err)
-	mappingJSON, err := canonical.Marshal(verified.Receipt.Mapping)
-	require.NoError(t, err)
+	profileJSON := mustCanonical(t, verified.Receipt.Profile)
+	mappingJSON := mustCanonical(t, verified.Receipt.Mapping)
 	owner, preflightID := "fresh-vault", uuid.NewString()
 	container := store.MailboxContainerRequest{
 		ID: uuid.NewString(), Owner: owner, Format: "zip",
@@ -269,9 +298,8 @@ func checkLoadFileExportRoundTripsThroughIndependentFreshVault(t *testing.T, ope
 		volumes[index] = store.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
 			DeclaredRoot: volume.DeclaredRoot, MappedRoot: volume.DeclaredRoot, ResolvedRootSHA256: binding}
 	}
-	jobJSON, err := canonical.Marshal(packageImportWork{IndexSuppliedText: true,
+	jobJSON := mustCanonical(t, packageImportWork{IndexSuppliedText: true,
 		Into: "/", SourceKind: "container", SourceLocator: container.ID, Total: 2})
-	require.NoError(t, err)
 	_, err = freshCatalog.AdmitPackageImport(ctx, run, store.PackageRequest{
 		PackageID: freshPackageID, Direction: "received", PackageName: "fresh-round-trip",
 		ProfileSHA256: verified.Receipt.ProfileSHA256, ProfileJSON: string(profileJSON),
@@ -412,8 +440,7 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	verified, err := VerifyLoadFileExport(ctx, bytes.NewReader(archive.Bytes()), int64(archive.Len()))
 	require.NoError(t, err)
 	require.Equal(t, artifact.BlobSHA256, verified.Crosswalk.CombinedArtifact.SHA256)
-	crosswalkJSON, err := canonical.Marshal(verified.Crosswalk)
-	require.NoError(t, err)
+	crosswalkJSON := mustCanonical(t, verified.Crosswalk)
 	require.NotContains(t, string(crosswalkJSON), person.PersonID, "source-vault person UUIDs are not portable")
 	require.Equal(t, []int{3, 6, 8}, []int{verified.Crosswalk.Members[0].BatesPages[0].SourcePage,
 		verified.Crosswalk.Members[0].BatesPages[1].SourcePage, verified.Crosswalk.Members[0].BatesPages[2].SourcePage})
@@ -428,8 +455,17 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	pages, err := freshCatalog.SnapshotBatesPages(ctx, freshPackage.SnapshotID)
 	require.NoError(t, err)
 	require.Len(t, pages, 3)
-	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, pages), store.ErrBatesSourceUnstampable,
+	err = CheckBatesSources(ctx, freshBlobs, freshCatalog, store.BatesPlanRequest{SnapshotID: freshPackage.SnapshotID, Pages: pages})
+	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable,
 		"imported stamped PDFs keep the parent's refusal to overwrite existing stamps")
+	manifestRecord := verified.Manifest.Records[0]
+	pdfIndex := slices.IndexFunc(manifestRecord.Files, func(file loadfile.FileRef) bool { return file.Role == "produced_pdf" })
+	require.NotEqual(t, -1, pdfIndex)
+	pdf := manifestRecord.Files[pdfIndex]
+	path := pdf.Volume + "/" + pdf.RelPath
+	require.NotEmpty(t, pdf.RelPath)
+	require.NotEqual(t, manifestRecord.DocID, path)
+	require.ErrorContains(t, err, fmt.Sprintf("Cannot Bates-stamp %q: it already has a watermark or stamp", path))
 	var reexportedArchive bytes.Buffer
 	_, err = WriteLoadFileExport(ctx, freshCatalog, freshBlobs, LoadFileExportRequest{
 		SnapshotID: freshPackage.SnapshotID, SourcePackageID: freshPackage.PackageID,
@@ -485,11 +521,9 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(root)) })
 	freshRoot := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(freshRoot, "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(freshRoot, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(freshRoot, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(freshRoot, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	resolver, err := loadfile.NewResolver(ctx, root, nil)
 	require.NoError(t, err)
@@ -498,13 +532,10 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 	require.NoError(t, resolver.Close())
 	var manifestJSON bytes.Buffer
 	require.NoError(t, verified.Manifest.WriteJSONL(&manifestJSON))
-	written, err := blobs.WriteDetailedContext(ctx, bytes.NewReader(manifestJSON.Bytes()))
-	require.NoError(t, err)
+	written := mustWriteBlob(t, blobs, bytes.NewReader(manifestJSON.Bytes()))
 	require.NoError(t, catalog.RecordBlob(ctx, written.Hash, written.Size, processingBlobPhysical(t, written)))
-	profileJSON, err := canonical.Marshal(verified.Receipt.Profile)
-	require.NoError(t, err)
-	mappingJSON, err := canonical.Marshal(verified.Receipt.Mapping)
-	require.NoError(t, err)
+	profileJSON := mustCanonical(t, verified.Receipt.Profile)
+	mappingJSON := mustCanonical(t, verified.Receipt.Mapping)
 	owner, preflightID := "fresh-bates-vault", uuid.NewString()
 	_, err = catalog.PutPackagePreflight(ctx, store.PackagePreflightRecord{PreflightID: preflightID, Owner: owner,
 		SourceKind: "root", SourceRef: rootDigest, SourceLocator: root, ProfileJSON: string(profileJSON),
@@ -522,9 +553,8 @@ func importVerifiedLoadFileArchive(t *testing.T, archive []byte, verified LoadFi
 		volumes[index] = store.PackageVolume{Ordinal: volume.Ordinal, VolumeName: volume.Name,
 			DeclaredRoot: volume.DeclaredRoot, MappedRoot: volume.DeclaredRoot, ResolvedRootSHA256: binding}
 	}
-	jobJSON, err := canonical.Marshal(packageImportWork{IndexSuppliedText: true,
+	jobJSON := mustCanonical(t, packageImportWork{IndexSuppliedText: true,
 		Into: "/", SourceKind: "root", SourceLocator: root, Total: verified.Receipt.RecordCount})
-	require.NoError(t, err)
 	_, err = catalog.AdmitPackageImport(ctx, run, store.PackageRequest{PackageID: packageID, Direction: "received",
 		PackageName: "fresh-bates-round-trip", ProfileSHA256: verified.Receipt.ProfileSHA256,
 		ProfileJSON: string(profileJSON), MappingSHA256: verified.Receipt.MappingSHA256, MappingJSON: string(mappingJSON),

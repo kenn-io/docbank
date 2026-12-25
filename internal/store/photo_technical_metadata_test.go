@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
+	_ "time/tzdata"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -172,12 +174,41 @@ func TestPhotoTechnicalMetadataTimestampIdentity(t *testing.T) {
 	assert.Equal(t, "-07:00", *containerFields.CaptureTimeOffset)
 }
 
+func TestPhotoTechnicalMetadataVideoLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
+	original := time.Local
+	t.Cleanup(func() { time.Local = original })
+	for _, test := range []struct {
+		zone, utc, want, kind, offset string
+	}{
+		{"America/New_York", "2024-07-05T01:30:00Z", "2024-07-04T21:30:00-04:00", "offset", "-04:00"},
+		{"America/New_York", "2025-01-01T02:00:00Z", "2024-12-31T21:00:00-05:00", "offset", "-05:00"},
+		{"UTC", "2024-07-05T01:30:00Z", "2024-07-05T01:30:00Z", "utc", ""},
+		// Liberia was 44m30s behind UTC, and RFC 3339 cannot write the seconds.
+		{"Africa/Monrovia", "1970-07-05T01:30:00Z", "1970-07-05T00:46:00-00:44", "offset", "-00:44"},
+	} {
+		t.Run(test.zone+"/"+test.utc, func(t *testing.T) {
+			loc, err := time.LoadLocation(test.zone)
+			require.NoError(t, err)
+			time.Local = loc
+			field := photoMetadataField("created", "media.container", "mvhd.CreationTime",
+				photoTimestamp(test.utc, test.utc, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))
+			fields := projectPhotoTechnicalMetadata(document.SourceMetadataV1{
+				ContractVersion: document.SourceMetadataContractV1,
+				Fields:          []document.SourceMetadataFieldV1{field},
+			}, nil)
+			assert.Equal(t, &test.want, fields.CaptureTime)
+			assert.Equal(t, &test.utc, fields.CaptureTimeRaw)
+			assert.Equal(t, &test.kind, fields.CaptureTimeTimezone)
+			assert.Equal(t, &test.offset, fields.CaptureTimeOffset)
+		})
+	}
+}
+
 func TestPhotoTechnicalMetadataCaptureKeys(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "capture.jpg", fakeHash("a4"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "capture.jpg", fakeHash("a4"), 1, "image/jpeg")
 	for i, test := range []struct {
 		name, normalized, precision, zone, offset, sortKey, date string
 	}{
@@ -198,8 +229,7 @@ func TestPhotoTechnicalMetadataCaptureKeys(t *testing.T) {
 					photoTimestamp(test.normalized, test.normalized, document.SourceMetadataTimestampPrecision(test.precision),
 						document.SourceMetadataTimezoneKind(test.zone), test.offset)))
 			}
-			_, err := s.PublishSourceMetadata(ctx, node.BlobHash, fmt.Sprintf("%064x", i+1), photoCanonical(t, fields...))
-			require.NoError(t, err)
+			mustPublishMetadata(t, s, node.BlobHash, fmt.Sprintf("%064x", i+1), photoCanonical(t, fields...))
 			var sortKey, date string
 			require.NoError(t, s.db.QueryRowContext(ctx, `SELECT p.capture_sort_key, p.capture_date
 				FROM photo_technical_metadata p JOIN source_metadata_heads h USING(generation_id)
@@ -214,14 +244,12 @@ func TestPhotoTechnicalMetadataFoldedLabels(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "labels.jpg", fakeHash("b4"), 1, "image/jpeg")
-	require.NoError(t, err)
-	generation, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("e4"), photoCanonical(t,
+	node := mustFile(t, s, s.RootID(), "labels.jpg", fakeHash("b4"), 1, "image/jpeg")
+	generation := mustPublishMetadata(t, s, node.BlobHash, fakeHash("e4"), photoCanonical(t,
 		photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Straße")),
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("MODEL")),
 		photoMetadataField("image.exif.lens_make", "image.exif", "LensMake", photoString("Éclair")),
 		photoMetadataField("image.exif.lens_model", "image.exif", "LensModel", photoString("Lens Σ"))))
-	require.NoError(t, err)
 	var cameraMake, cameraModel, lensMake, lensModel string
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT camera_make_folded, camera_model_folded,
 		lens_make_folded, lens_model_folded FROM photo_technical_metadata WHERE generation_id=?`,
@@ -267,15 +295,13 @@ func TestPhotoTechnicalMetadataPublication(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	sourceSHA256 := fakeHash("a5")
-	_, err := s.CreateFile(ctx, s.RootID(), "atomic.jpg", sourceSHA256, 1, "image/jpeg")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "atomic.jpg", sourceSHA256, 1, "image/jpeg")
 	canonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Atomic")),
 	)
-	_, err = s.db.ExecContext(ctx, `CREATE TRIGGER photo_technical_metadata_test_failure
+	mustExec(t, s.db, `CREATE TRIGGER photo_technical_metadata_test_failure
 		BEFORE INSERT ON photo_technical_metadata BEGIN SELECT RAISE(ABORT, 'test projection failure'); END`)
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f5"), canonical)
+	_, err := s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f5"), canonical)
 	require.ErrorContains(t, err, "test projection failure")
 	var generations int
 	require.NoError(t, s.db.QueryRowContext(ctx,
@@ -287,28 +313,22 @@ func checkPhotoTechnicalMetadataRepublication(t *testing.T, open func(*testing.T
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "republication.jpg", fakeHash("ac"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "republication.jpg", fakeHash("ac"), 1, "image/jpeg")
 	canonicalA := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("A")),
 	)
 	canonicalB := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("B")),
 	)
-	generationA, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fc"), canonicalA)
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fd"), canonicalB)
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fc"), canonicalA)
-	require.NoError(t, err)
+	generationA := mustPublishMetadata(t, s, node.BlobHash, fakeHash("fc"), canonicalA)
+	mustPublishMetadata(t, s, node.BlobHash, fakeHash("fd"), canonicalB)
+	mustPublishMetadata(t, s, node.BlobHash, fakeHash("fc"), canonicalA)
 	projection, err := s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, generationA.GenerationID, projection.GenerationID)
 	assert.Equal(t, "A", *projection.Fields.CameraModel)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_technical_metadata WHERE generation_id=$1`, generationA.GenerationID)
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fc"), canonicalA)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM photo_technical_metadata WHERE generation_id=$1`, generationA.GenerationID)
+	mustPublishMetadata(t, s, node.BlobHash, fakeHash("fc"), canonicalA)
 	projection, err = s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, generationA.GenerationID, projection.GenerationID)
@@ -318,24 +338,19 @@ func checkPhotoTechnicalMetadataVersionBinding(t *testing.T, open func(*testing.
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.CreateFile(ctx, s.RootID(), "versioned.jpg", fakeHash("a6"), 1, "image/jpeg")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "versioned.jpg", fakeHash("a6"), 1, "image/jpeg")
 	canonicalA := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("A")),
 	)
 	canonicalB := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("B")),
 	)
-	generationA, err := s.PublishSourceMetadata(ctx, first.BlobHash, fakeHash("f6"), canonicalA)
-	require.NoError(t, err)
-	replaced, second, err := s.ReplaceContent(ctx, first.ID, first.Revision, fakeHash("b6"), 1, "image/jpeg")
-	require.NoError(t, err)
-	generationB, err := s.PublishSourceMetadata(ctx, second.BlobHash, fakeHash("f7"), canonicalB)
-	require.NoError(t, err)
+	generationA := mustPublishMetadata(t, s, first.BlobHash, fakeHash("f6"), canonicalA)
+	replaced, second := mustReplace(t, s, first.ID, first.Revision, fakeHash("b6"), 1, "image/jpeg")
+	generationB := mustPublishMetadata(t, s, second.BlobHash, fakeHash("f7"), canonicalB)
 	reverted, revert, _, err := s.RevertContent(ctx, replaced.ID, replaced.Revision, first.CurrentVersionID)
 	require.NoError(t, err)
-	late, err := s.CreateFile(ctx, s.RootID(), "late-copy.jpg", first.BlobHash, 1, "image/jpeg")
-	require.NoError(t, err)
+	late := mustFile(t, s, s.RootID(), "late-copy.jpg", first.BlobHash, 1, "image/jpeg")
 	checks := []struct {
 		name         string
 		versionID    string
@@ -364,17 +379,12 @@ func TestPhotoTechnicalMetadataSkipsFilesWithoutPhotoFacts(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	node, err := source.CreateFile(ctx, source.RootID(), "report.pdf", fakeHash("b1"), 1, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, source, source.RootID(), "report.pdf", fakeHash("b1"), 1, "application/pdf")
 	canonical := photoCanonical(t, photoMetadataField("title", "xmp", "Title", photoString("Report")))
-	_, err = source.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("e1"), canonical)
-	require.NoError(t, err)
-	_, err = source.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
+	mustPublishMetadata(t, source, node.BlobHash, fakeHash("e1"), canonical)
+	_, err := source.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.ErrorIs(t, err, ErrNotFound)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &exported))
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	target := restoredFromExport(t, source)
 	var rows int
 	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM photo_technical_metadata`).Scan(&rows))
 	assert.Zero(t, rows)
@@ -386,29 +396,22 @@ func TestPhotoTechnicalMetadataRecipeChangeReprojectsOnOpen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "docbank.db")
 	s, err := Open(t.Context(), path)
 	require.NoError(t, err)
-	stale, err := s.CreateFile(ctx, s.RootID(), "stale.jpg", fakeHash("b2"), 1, "image/jpeg")
-	require.NoError(t, err)
-	_, err = s.PublishSourceMetadata(ctx, stale.BlobHash, fakeHash("e2"), photoCanonical(t,
+	stale := mustFile(t, s, s.RootID(), "stale.jpg", fakeHash("b2"), 1, "image/jpeg")
+	mustPublishMetadata(t, s, stale.BlobHash, fakeHash("e2"), photoCanonical(t,
 		photoMetadataField("created", "image.exif", "DateTimeOriginal",
 			photoTimestamp("2024-06-02T00:30:00+02:00", "2024-06-02T00:30:00+02:00",
 				document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneOffset, "+02:00")),
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Current")),
 		photoMetadataField("image.exif.body_serial_number", "image.exif", "BodySerialNumber", photoString("Body-001"))))
-	require.NoError(t, err)
-	gained, err := s.CreateFile(ctx, s.RootID(), "gained.jpg", fakeHash("b3"), 1, "image/jpeg")
-	require.NoError(t, err)
-	gainedGeneration, err := s.PublishSourceMetadata(ctx, gained.BlobHash, fakeHash("e3"), photoCanonical(t,
+	gained := mustFile(t, s, s.RootID(), "gained.jpg", fakeHash("b3"), 1, "image/jpeg")
+	gainedGeneration := mustPublishMetadata(t, s, gained.BlobHash, fakeHash("e3"), photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Gained"))))
-	require.NoError(t, err)
 	// Simulate rows from an older recipe: one stale row and one generation it left without a row.
-	_, err = s.db.ExecContext(ctx, `UPDATE photo_technical_metadata SET camera_model='Stale', body_serial_number=NULL,
+	mustExec(t, s.db, `UPDATE photo_technical_metadata SET camera_model='Stale', body_serial_number=NULL,
 		capture_sort_key='', capture_date='', camera_model_folded=''
 		WHERE generation_id<>?`, gainedGeneration.GenerationID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_technical_metadata WHERE generation_id=?`, gainedGeneration.GenerationID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM photo_technical_metadata WHERE generation_id=?`, gainedGeneration.GenerationID)
+	mustExec(t, s.db, `UPDATE photo_technical_metadata_state SET projection_recipe='photo-technical/v0'`)
 	require.NoError(t, s.Close())
 
 	reopened, err := Open(t.Context(), path)
@@ -439,13 +442,11 @@ func TestPhotoTechnicalMetadataBackupScope(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "backup.jpg", fakeHash("a8"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "backup.jpg", fakeHash("a8"), 1, "image/jpeg")
 	canonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Backup")),
 	)
-	generation, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f9"), canonical)
-	require.NoError(t, err)
+	generation := mustPublishMetadata(t, s, node.BlobHash, fakeHash("f9"), canonical)
 	snapshot, err := s.BeginMetadataSnapshot(ctx)
 	require.NoError(t, err)
 	var exported bytes.Buffer
@@ -466,27 +467,22 @@ func TestPhotoTechnicalMetadataMembershipIndependence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ContentVersionPhotoMetadata(ctx, directory.CurrentVersionID)
 	require.ErrorIs(t, err, ErrNotFound)
-	node, err := s.CreateFile(ctx, s.RootID(), "lifecycle.jpg", fakeHash("aa"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "lifecycle.jpg", fakeHash("aa"), 1, "image/jpeg")
 	canonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Lifecycle")),
 	)
-	generation, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fa"), canonical)
-	require.NoError(t, err)
-	automatic, err := s.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
+	generation := mustPublishMetadata(t, s, node.BlobHash, fakeHash("fa"), canonical)
+	automatic := mustAssetOf(t, s, node.ID)
 	assert.Equal(t, PhotoRoleImage, automatic.Files[0].Role)
 	projection, err := s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, generation.GenerationID, projection.GenerationID)
-	excluded, err := s.SetPhotoAssetExcluded(ctx, automatic.ID, automatic.Revision, true)
-	require.NoError(t, err)
+	excluded := mustExclude(t, s, automatic.ID, automatic.Revision)
 	require.NotNil(t, excluded.ExcludedAt)
 	projection, err = s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, generation.GenerationID, projection.GenerationID)
-	trashed, _, err := s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, node.ID, node.Revision)
 	projection, err = s.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, generation.GenerationID, projection.GenerationID)
@@ -496,68 +492,51 @@ func TestPhotoTechnicalMetadataMembershipIndependence(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Lifecycle", *projection.Fields.CameraModel)
 
-	raw, err := s.CreateFile(ctx, s.RootID(), "lifecycle.cr2", fakeHash("ab"), 1, "application/octet-stream")
-	require.NoError(t, err)
-	group, err := s.PromotePhotoNode(ctx, raw.ID, nil, PhotoRoleRAW, "")
-	require.NoError(t, err)
+	raw := mustFile(t, s, s.RootID(), "lifecycle.cr2", fakeHash("ab"), 1, "application/octet-stream")
+	group := mustPromote(t, s, raw.ID, nil, PhotoRoleRAW, "")
 	assert.Equal(t, PhotoRoleRAW, group.Files[0].Role)
 
-	attached, err := s.CreateFile(ctx, s.RootID(), "attached.jpg", fakeHash("ac"), 1, "image/jpeg")
-	require.NoError(t, err)
+	attached := mustFile(t, s, s.RootID(), "attached.jpg", fakeHash("ac"), 1, "image/jpeg")
 	attachedCanonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Attached")),
 	)
-	_, err = s.PublishSourceMetadata(ctx, attached.BlobHash, fakeHash("fb"), attachedCanonical)
-	require.NoError(t, err)
-	attachedAutomatic, err := s.PhotoAssetForNode(ctx, attached.ID)
-	require.NoError(t, err)
+	mustPublishMetadata(t, s, attached.BlobHash, fakeHash("fb"), attachedCanonical)
+	attachedAutomatic := mustAssetOf(t, s, attached.ID)
 	attachedFileID := attachedAutomatic.Files[0].ID
-	_, err = s.DetachPhotoFile(ctx, attachedAutomatic.ID, attachedAutomatic.Revision, attachedFileID, PhotoDetachOptions{})
-	require.NoError(t, err)
-	group, err = s.AttachPhotoFile(ctx, group.ID, group.Revision, attached.ID, PhotoRoleImage, nil)
-	require.NoError(t, err)
-	attachedMembership, err := s.PhotoAssetForNode(ctx, attached.ID)
-	require.NoError(t, err)
+	mustDetach(t, s, attachedAutomatic.ID, attachedAutomatic.Revision, attachedFileID, PhotoDetachOptions{})
+	group = mustAttach(t, s, group.ID, group.Revision, attached.ID, PhotoRoleImage, nil)
+	attachedMembership := mustAssetOf(t, s, attached.ID)
 	assert.Equal(t, group.ID, attachedMembership.ID)
 
 	preference := "image"
-	settings, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{Preference: &preference})
-	require.NoError(t, err)
+	settings := mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: &preference})
 	assert.Equal(t, int64(2), settings.Revision)
-	group, err = s.PhotoAssetByID(ctx, group.ID)
-	require.NoError(t, err)
+	group = mustAsset(t, s, group.ID)
 	assert.Equal(t, PhotoDisplayVault, group.DisplaySource)
 	assert.Equal(t, PhotoRoleImage, fileByID(group.Files, *group.DisplayFileID).Role)
 	rawFileID := fileByRole(group.Files, PhotoRoleRAW).ID
-	group, err = s.SetPhotoDisplay(ctx, group.ID, group.Revision, &rawFileID)
-	require.NoError(t, err)
+	group = mustSetDisplay(t, s, group.ID, group.Revision, &rawFileID)
 	assert.Equal(t, PhotoDisplayAsset, group.DisplaySource)
 	assert.Equal(t, rawFileID, *group.DisplayOverrideFileID)
-	group, err = s.SetPhotoAssetExcluded(ctx, group.ID, group.Revision, true)
-	require.NoError(t, err)
+	group = mustExclude(t, s, group.ID, group.Revision)
 	require.NotNil(t, group.ExcludedAt)
 	attachedProjection, err := s.ContentVersionPhotoMetadata(ctx, attached.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, "Attached", *attachedProjection.Fields.CameraModel)
 
-	history, err := s.CreateFile(ctx, s.RootID(), "history.jpg", fakeHash("ad"), 1, "image/jpeg")
-	require.NoError(t, err)
+	history := mustFile(t, s, s.RootID(), "history.jpg", fakeHash("ad"), 1, "image/jpeg")
 	historicalVersionID := history.CurrentVersionID
 	historicalCanonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Historical")),
 	)
-	_, err = s.PublishSourceMetadata(ctx, history.BlobHash, fakeHash("fc"), historicalCanonical)
-	require.NoError(t, err)
-	replaced, replacement, err := s.ReplaceContent(ctx, history.ID, history.Revision, fakeHash("ae"), 1, "image/jpeg")
-	require.NoError(t, err)
+	mustPublishMetadata(t, s, history.BlobHash, fakeHash("fc"), historicalCanonical)
+	replaced, replacement := mustReplace(t, s, history.ID, history.Revision, fakeHash("ae"), 1, "image/jpeg")
 	replacementCanonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Replacement")),
 	)
-	_, err = s.PublishSourceMetadata(ctx, replacement.BlobHash, fakeHash("fd"), replacementCanonical)
-	require.NoError(t, err)
-	_, err = s.PruneContentVersions(ctx, replaced.ID, replaced.Revision,
-		VersionPruneSelector{VersionIDs: []string{historicalVersionID}}, true)
-	require.NoError(t, err)
+	mustPublishMetadata(t, s, replacement.BlobHash, fakeHash("fd"), replacementCanonical)
+	mustPrune(t, s, replaced.ID, replaced.Revision,
+		VersionPruneSelector{VersionIDs: []string{historicalVersionID}})
 	_, err = s.ContentVersionPhotoMetadata(ctx, historicalVersionID)
 	require.ErrorIs(t, err, ErrNotFound)
 	replacementProjection, err := s.ContentVersionPhotoMetadata(ctx, replacement.ID)
@@ -569,17 +548,13 @@ func TestPhotoTechnicalMetadataGenerationCascade(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "cascade.jpg", fakeHash("ab"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "cascade.jpg", fakeHash("ab"), 1, "image/jpeg")
 	canonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("DeletedCamera")),
 	)
-	generation, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("fb"), canonical)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, node.BlobHash)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM source_metadata_generations WHERE generation_id=?`, generation.GenerationID)
-	require.NoError(t, err)
+	generation := mustPublishMetadata(t, s, node.BlobHash, fakeHash("fb"), canonical)
+	mustExec(t, s.db, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, node.BlobHash)
+	mustExec(t, s.db, `DELETE FROM source_metadata_generations WHERE generation_id=?`, generation.GenerationID)
 	var projections int
 	require.NoError(t, s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM photo_technical_metadata WHERE generation_id=?`, generation.GenerationID).Scan(&projections))
@@ -598,11 +573,9 @@ func TestPhotoTechnicalMetadataCorruptSource(t *testing.T) {
 	}
 	var sources []published
 	for _, seed := range []string{"a2", "b2"} {
-		node, err := s.CreateFile(ctx, s.RootID(), seed+".jpg", fakeHash(seed), 1, "image/jpeg")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), seed+".jpg", fakeHash(seed), 1, "image/jpeg")
 		canonical := photoCanonical(t, photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString(seed)))
-		generation, err := s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("e"+seed), canonical)
-		require.NoError(t, err)
+		generation := mustPublishMetadata(t, s, node.BlobHash, fakeHash("e"+seed), canonical)
 		sources = append(sources, published{node: node, generation: generation.GenerationID})
 	}
 	// Corrupt the generation the refresh visits first, so a stop there would skip the healthy one.
@@ -610,16 +583,12 @@ func TestPhotoTechnicalMetadataCorruptSource(t *testing.T) {
 		sources[0], sources[1] = sources[1], sources[0]
 	}
 	corrupt, healthy := sources[0], sources[1]
-	_, err := s.db.ExecContext(ctx, `DROP TRIGGER source_metadata_generations_immutable_update`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE source_metadata_generations SET canonical_json=? WHERE generation_id=?`, []byte("{}"), corrupt.generation)
-	require.NoError(t, err)
-	_, err = s.ContentVersionPhotoMetadata(ctx, corrupt.node.CurrentVersionID)
+	mustExec(t, s.db, `DROP TRIGGER source_metadata_generations_immutable_update`)
+	mustExec(t, s.db, `UPDATE source_metadata_generations SET canonical_json=? WHERE generation_id=?`, []byte("{}"), corrupt.generation)
+	_, err := s.ContentVersionPhotoMetadata(ctx, corrupt.node.CurrentVersionID)
 	require.ErrorIs(t, err, ErrSourceMetadataCorrupt)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_technical_metadata`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM photo_technical_metadata_state`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM photo_technical_metadata`)
+	mustExec(t, s.db, `DELETE FROM photo_technical_metadata_state`)
 	tx, err := s.db.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
@@ -642,7 +611,7 @@ func TestPhotoTechnicalProjectionRecipeIsPinnedToMapData(t *testing.T) {
 		"ne_10m_admin_1_states_provinces.geojson",
 		"ne_10m_populated_places.geojson",
 	} {
-		compressed, err := os.ReadFile(filepath.Join("geodata", name+".gz"))
+		compressed, err := os.ReadFile(filepath.Join("..", "geo", "geodata", name+".gz"))
 		require.NoError(t, err)
 		reader, err := gzip.NewReader(bytes.NewReader(compressed))
 		require.NoError(t, err)
@@ -651,7 +620,7 @@ func TestPhotoTechnicalProjectionRecipeIsPinnedToMapData(t *testing.T) {
 		sum := sha256.Sum256(data)
 		sums[name] = hex.EncodeToString(sum[:])
 	}
-	assert.Equal(t, "photo-technical/v3", PhotoTechnicalProjectionRecipe)
+	assert.Equal(t, "photo-technical/v5", PhotoTechnicalProjectionRecipe)
 	assert.Equal(t, map[string]string{
 		"ne_10m_admin_0_countries.geojson":        "27db73de0818a97f9c7beda9590d39a0c39e9ff45e8f2f32fe6c9f284945d572",
 		"ne_10m_admin_1_states_provinces.geojson": "ae0d6d65975daead72e054f3715273eda770e89386df5fc299b4cc198f9f4f20",
@@ -663,8 +632,7 @@ func TestPhotoTechnicalMetadataRestoreRebuildsFromSourceMetadata(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	node, err := source.CreateFile(ctx, source.RootID(), "roundtrip.jpg", fakeHash("a3"), 1, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, source, source.RootID(), "roundtrip.jpg", fakeHash("a3"), 1, "image/jpeg")
 	canonical := photoCanonical(t,
 		photoMetadataField("image.exif.camera_model", "image.exif", "Model", photoString("Roundtrip")),
 		photoMetadataField("created", "image.exif", "DateTimeOriginal",
@@ -673,8 +641,7 @@ func TestPhotoTechnicalMetadataRestoreRebuildsFromSourceMetadata(t *testing.T) {
 		photoMetadataField("image.exif.gps_latitude", "image.exif", "GPSLatitude", photoString("48.8566000")),
 		photoMetadataField("image.exif.gps_longitude", "image.exif", "GPSLongitude", photoString("2.3522000")),
 	)
-	_, err = source.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("e3"), canonical)
-	require.NoError(t, err)
+	mustPublishMetadata(t, source, node.BlobHash, fakeHash("e3"), canonical)
 	var exported bytes.Buffer
 	require.NoError(t, source.ExportMetadata(ctx, &exported))
 	for _, derivedType := range []string{"photo_technical_metadata", "photo_technical_metadata_state"} {

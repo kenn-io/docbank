@@ -13,8 +13,8 @@ var (
 	monthPattern       = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})$`)
 	isoDatePattern     = regexp.MustCompile(`^([0-9]{4})-([0-9]{2})-([0-9]{2})$`)
 	compactDatePattern = regexp.MustCompile(`^([0-9]{4})([0-9]{2})([0-9]{2})$`)
-	slashDatePattern   = regexp.MustCompile(`^([0-9]{2})/([0-9]{2})/([0-9]{4})$`)
-	clockPattern       = regexp.MustCompile(`(?s)^([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?)?(?:(Z|[+-][0-9]{2}:[0-9]{2})| (.+))?$`)
+	slashDatePattern   = regexp.MustCompile(`^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$`)
+	clockPattern       = regexp.MustCompile(`(?s)^([0-9]{1,2})(?::([0-9]{2})(?::([0-9]{2})(?:\.([0-9]+))?)?)?(?: ?([AaPp])[Mm])?(?:(Z|[+-][0-9]{2}:[0-9]{2})| (.+))?$`)
 	offsetPattern      = regexp.MustCompile(`^([+-])([0-9]{2}):([0-9]{2})$`)
 	ianaNamePattern    = regexp.MustCompile(`^[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$`)
 )
@@ -63,28 +63,21 @@ func parseSelfContainedTime(raw string, profile Profile) (civilTime, bool, []Dia
 		return date, ok, diagnostics
 	}
 
-	for _, dateWidth := range []int{10, 8} {
-		if len(raw) <= dateWidth || raw[dateWidth] != 'T' && raw[dateWidth] != ' ' {
-			continue
-		}
-		date, ok, diagnostics := parseDateToken(raw[:dateWidth], profile)
-		if len(diagnostics) > 0 {
-			return civilTime{}, false, diagnostics
-		}
-		if !ok {
-			continue
-		}
-		clock, ok, diagnostics := parseClock(raw[dateWidth+1:])
-		if len(diagnostics) > 0 {
-			return civilTime{}, false, diagnostics
-		}
-		if !ok {
-			continue
-		}
-		clock.year, clock.month, clock.day = date.year, date.month, date.day
-		return clock, true, nil
+	// No supported date holds a space or a T, so the first one starts the time.
+	split := strings.IndexAny(raw, "T ")
+	if split < 0 {
+		return civilTime{}, false, nil
 	}
-	return civilTime{}, false, nil
+	date, ok, diagnostics := parseDateToken(raw[:split], profile)
+	if !ok || len(diagnostics) > 0 {
+		return civilTime{}, false, diagnostics
+	}
+	clock, ok, diagnostics := parseClock(raw[split+1:])
+	if !ok || len(diagnostics) > 0 {
+		return civilTime{}, false, diagnostics
+	}
+	clock.year, clock.month, clock.day = date.year, date.month, date.day
+	return clock, true, nil
 }
 
 func parseDateToken(raw string, profile Profile) (civilTime, bool, []Diagnostic) {
@@ -130,12 +123,22 @@ func parseDateToken(raw string, profile Profile) (civilTime, bool, []Diagnostic)
 
 func parseClock(raw string) (civilTime, bool, []Diagnostic) {
 	match := clockPattern.FindStringSubmatch(raw)
-	if match == nil {
+	// A lone digit is not a time of day without minutes or AM/PM.
+	if match == nil || len(match[1]) == 1 && match[2] == "" && match[5] == "" {
 		return civilTime{}, false, nil
 	}
-	clock := civilTime{hour: decimal(match[1]), zone: match[5]}
-	if match[6] != "" {
-		clock.zone = match[6]
+	clock := civilTime{hour: decimal(match[1]), zone: match[6]}
+	if match[7] != "" {
+		clock.zone = match[7]
+	}
+	if meridiem := strings.ToUpper(match[5]); meridiem != "" {
+		if clock.hour < 1 || clock.hour > 12 {
+			return civilTime{}, false, ambiguousTimeDiagnostic("an AM or PM time needs an hour from 1 to 12")
+		}
+		clock.hour %= 12
+		if meridiem == "P" {
+			clock.hour += 12
+		}
 	}
 	switch {
 	case match[2] == "":
@@ -308,9 +311,9 @@ func blockingTimeDiagnostic(code, detail string) []Diagnostic {
 func declaredDateLayout(format string) string {
 	switch format {
 	case "DD/MM/YYYY":
-		return "02/01/2006"
+		return "2/1/2006"
 	case "MM/DD/YYYY":
-		return "01/02/2006"
+		return "1/2/2006"
 	case "YYYY-MM-DD":
 		return "2006-01-02"
 	case "YYYYMMDD":

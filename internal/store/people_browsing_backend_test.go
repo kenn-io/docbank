@@ -15,15 +15,14 @@ func checkPeopleBrowseUnicode(t *testing.T, newStore func(*testing.T) *Store) {
 	s := newStore(t)
 	ctx := t.Context()
 	for _, name := range []string{"Mary_Jane", "Jo O’Brien", "李·明", "李明", "a\u0301jane", "2Jane", "²Jane", "\u2160Jane", "A\u20ddJane", "Jane", "A [x].*", "A \\path", "𐐀Jane", "𐐀·Jane"} {
-		_, err := s.CreatePerson(ctx, name, "operator")
-		require.NoError(t, err)
+		mustPerson(t, s, name, "operator")
 	}
 	for _, tc := range []struct {
 		prefix string
 		names  []string
 	}{
 		{"jane", []string{"Jane", "Mary_Jane", "𐐀·Jane"}},
-		{"明", []string{"李·明"}},
+		{"明", []string{"李·明", "李明"}},
 		{"brien", []string{"Jo O’Brien"}},
 		{"[x].*", []string{"A [x].*"}},
 		{"\\path", []string{"A \\path"}},
@@ -52,12 +51,10 @@ func checkPeopleBrowseSnapshotPostgres(t *testing.T) {
 	t.Parallel()
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
-	person, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Ada", "operator")
 	asset := albumAsset(t, s, "portrait.jpg")
 	node := requireNodeByID(t, s, asset.Files[0].NodeID)
-	_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
-	require.NoError(t, err)
+	mustMarkPerson(t, s, node.CurrentVersionID, person.PersonID, "")
 	options := PeopleSearchOptions{PhotoSummary: true}
 	before, _, err := s.PeopleByDisplayName(ctx, "", "", "", 10, true, options)
 	require.NoError(t, err)

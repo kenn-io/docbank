@@ -107,30 +107,26 @@ func TestPhotoExportContainerMetadataAndColor(t *testing.T) {
 	late.Write(source[:len(source)-12])
 	writePhotoPNGChunk(&late, "eXIf", syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil))
 	late.Write(source[len(source)-12:])
-	_, receipt, err := renderPhotoExport(t.Context(), late.Bytes(), photoRenderInput(late.Bytes(), "image/png"), bundle.PhotoRenderProfile{Format: "png", Quality: 90, IncludeMetadata: true})
-	require.NoError(t, err)
+	_, receipt := mustPhotoExport(t, late.Bytes(), photoRenderInput(late.Bytes(), "image/png"), bundle.PhotoRenderProfile{Format: "png", Quality: 90, IncludeMetadata: true})
 	assert.Equal(t, 2, receipt.Width)
 	packet := []byte(photoSidecarHeader + ` dc:creator="Embedded credit" dc:rights="Embedded rights" dc:description="Embedded caption" dc:subject="Embedded keyword" xmlns:keep="https://example.org/photo/" keep:Orientation="77"><keep:ImageWidth>12345</keep:ImageWidth>` + photoSidecarFooter)
 	var compressed, tagged bytes.Buffer
 	writer := zlib.NewWriter(&compressed)
-	_, err = writer.Write(packet)
+	_, err := writer.Write(packet)
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
 	tagged.Write(source[:len(source)-12])
 	writePhotoPNGChunk(&tagged, "iTXt", append([]byte(photoXMPPNGKeyword+"\x00\x01\x00\x00\x00"), compressed.Bytes()...))
 	tagged.Write(source[len(source)-12:])
-	compressedPackets, err := photoSourcePackets(t.Context(), tagged.Bytes(), true, true)
-	require.NoError(t, err)
+	compressedPackets := mustPhotoSourcePackets(t, tagged.Bytes())
 	require.Equal(t, packet, compressedPackets.xmp)
 	profile := syntheticPhotoICC()
 
 	jpegSource := syntheticJPEGSegment(t, mediatest.JPEG(3, 2, color.White), 0xe2, append([]byte("ICC_PROFILE\x00\x01\x01"), profile...))
 	var pngICCSource []byte
 	for _, format := range []string{"jpeg", "png"} {
-		out, _, err := renderPhotoExport(t.Context(), jpegSource, photoRenderInput(jpegSource, "image/jpeg"), bundle.PhotoRenderProfile{Format: format, Quality: 90})
-		require.NoError(t, err)
-		packets, err := photoSourcePackets(t.Context(), out, true, true)
-		require.NoError(t, err)
+		out, _ := mustPhotoExport(t, jpegSource, photoRenderInput(jpegSource, "image/jpeg"), bundle.PhotoRenderProfile{Format: format, Quality: 90})
+		packets := mustPhotoSourcePackets(t, out)
 		assert.Equal(t, profile, packets.icc)
 		if format == "png" {
 			pngICCSource = out
@@ -165,10 +161,8 @@ func TestPhotoExportQualifiedRatingPreservesFlag(t *testing.T) {
 					data := syntheticPNGChunk(t, mediatest.PNG(3, 2, color.White), "iTXt", append([]byte(photoXMPPNGKeyword+"\x00\x00\x00\x00\x00"), packet...))
 					input := photoRenderInput(data, "image/png")
 					input.Authored = store.PhotoAuthored{Confirmed: store.PhotoConfirmedRating, Rating: 3}
-					out, _, err := renderPhotoExport(t.Context(), data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true, RemoveGPS: removeGPS})
-					require.NoError(t, err)
-					packets, err := photoSourcePackets(t.Context(), out, true, true)
-					require.NoError(t, err)
+					out, _ := mustPhotoExport(t, data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true, RemoveGPS: removeGPS})
+					packets := mustPhotoSourcePackets(t, out)
 					actual, err := readPhotoSidecarValues(t.Context(), packets.xmp)
 					require.NoError(t, err)
 					assert.Equal(t, 3, actual.Rating)
@@ -215,14 +209,12 @@ func TestPhotoExportNormalizedXMPLiterals(t *testing.T) {
 				packet.WriteString(photoSidecarFooter)
 				data := syntheticPNGChunk(t, mediatest.PNG(4, 2, color.White), "iTXt", append([]byte(photoXMPPNGKeyword+"\x00\x00\x00\x00\x00"), packet.String()...))
 				data = syntheticPNGChunk(t, data, "eXIf", syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil))
-				out, _, err := renderPhotoExport(t.Context(), data, photoRenderInput(data, "image/png"), bundle.PhotoRenderProfile{Format: format, Quality: 90, LongEdge: 2, IncludeMetadata: true})
-				require.NoError(t, err)
+				out, _ := mustPhotoExport(t, data, photoRenderInput(data, "image/png"), bundle.PhotoRenderProfile{Format: format, Quality: 90, LongEdge: 2, IncludeMetadata: true})
 				pixels, _, err := image.DecodeConfig(bytes.NewReader(out))
 				require.NoError(t, err)
 				require.Equal(t, 1, pixels.Width)
 				require.Equal(t, 2, pixels.Height)
-				packets, err := photoSourcePackets(t.Context(), out, true, true)
-				require.NoError(t, err)
+				packets := mustPhotoSourcePackets(t, out)
 				var decoded struct {
 					Description struct {
 						Lens       string `xml:"https://example.org/photo/ Lens,attr"`
@@ -345,8 +337,7 @@ func TestPhotoExportOrientationAndAuthoredRotation(t *testing.T) {
 					require.Equal(t, color.NRGBAModel.Convert(frame.At(sourceIndex%3, sourceIndex/3)), color.NRGBAModel.Convert(decoded.At(index%w, index/w)))
 				}
 				if metadata {
-					packets, err := photoSourcePackets(t.Context(), out, true, true)
-					require.NoError(t, err)
+					packets := mustPhotoSourcePackets(t, out)
 					if tc.property != "" {
 						require.Contains(t, string(packets.xmp), ">1<")
 					} else {
@@ -366,8 +357,7 @@ func TestPhotoExportOrientationAndAuthoredRotation(t *testing.T) {
 				input := photoRenderInput(source.Bytes(), "image/png")
 				input.Authored.Rotation = rotation
 				input.Authored.Confirmed = store.PhotoConfirmedRotation
-				out, receipt, err := renderPhotoExport(t.Context(), source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90})
-				require.NoError(t, err)
+				out, receipt := mustPhotoExport(t, source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90})
 				decoded, err := png.Decode(bytes.NewReader(out))
 				require.NoError(t, err)
 				w, h := 3, 2
@@ -405,8 +395,7 @@ func TestPhotoExportSizeAndQuality(t *testing.T) {
 	require.NoError(t, png.Encode(&source, frame))
 	input := photoRenderInput(source.Bytes(), "image/png")
 	for _, test := range []struct{ edge, want int }{{0, 5000}, {6000, 5000}, {1000, 1000}} {
-		out, receipt, err := renderPhotoExport(t.Context(), source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90, LongEdge: test.edge})
-		require.NoError(t, err)
+		out, receipt := mustPhotoExport(t, source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90, LongEdge: test.edge})
 		assert.Equal(t, test.want, receipt.Width)
 		if test.edge == 0 {
 			rendered, err := png.Decode(bytes.NewReader(out))
@@ -417,9 +406,8 @@ func TestPhotoExportSizeAndQuality(t *testing.T) {
 	}
 	var outputs [][]byte
 	for _, quality := range []int{10, 95} {
-		out, _, err := renderPhotoExport(t.Context(), source.Bytes(), input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: quality})
-		require.NoError(t, err)
-		_, err = jpeg.Decode(bytes.NewReader(out))
+		out, _ := mustPhotoExport(t, source.Bytes(), input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: quality})
+		_, err := jpeg.Decode(bytes.NewReader(out))
 		require.NoError(t, err)
 		outputs = append(outputs, out)
 	}
@@ -503,7 +491,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 		assert.Equal(t, !strip, strings.Contains(string(out), "GPS-PAYLOAD"))
 	}
 	pixels := mediatest.JPEG(3, 2, color.White)
-	render := func(exif, packet []byte, authored store.PhotoAuthored, keywords []string, format string, removeGPS bool) (photoPackets, bundle.PhotoRenderReceipt) {
+	render := func(exif, packet []byte, authored store.PhotoAuthored, keywords []string, format string, removeGPS bool) photoPackets {
 		t.Helper()
 		data := pixels
 		if len(exif) > 0 {
@@ -514,11 +502,8 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 		}
 		in := photoRenderInput(data, "image/jpeg")
 		in.Authored, in.Keywords = authored, keywords
-		out, receipt, err := renderPhotoExport(t.Context(), data, in, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true, RemoveGPS: removeGPS})
-		require.NoError(t, err)
-		packets, err := photoSourcePackets(t.Context(), out, true, true)
-		require.NoError(t, err)
-		return packets, receipt
+		out, _ := mustPhotoExport(t, data, in, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true, RemoveGPS: removeGPS})
+		return mustPhotoSourcePackets(t, out)
 	}
 	nestedPacket := []byte(photoSidecarHeader + ` xmlns:keep="https://example.org/photo/" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" dc:creator="Original photo creator" tiff:Orientation="6"><dc:creator>Original photo creator</dc:creator><keep:History rdf:parseType="Resource" dc:creator="Prior attribute" tiff:Orientation="7" dc:subject="History subject attribute" xmp:Rating="-1" ts:Pick="reject"><dc:creator>Prior editor</dc:creator><tiff:Orientation>8</tiff:Orientation><tiff:ImageWidth>12345</tiff:ImageWidth><dc:subject>History subject element</dc:subject><xmp:Rating>-1</xmp:Rating><ts:Pick>reject</ts:Pick><keep:GPSLatitude>Nested GPS</keep:GPSLatitude></keep:History>` + photoSidecarFooter)
 	for _, bare := range []bool{false, true} {
@@ -528,7 +513,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 			packet = bytes.Replace(packet, []byte(`</x:xmpmeta>`), nil, 1)
 		}
 		for _, format := range []string{"jpeg", "png"} {
-			packets, _ := render(syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil), packet, store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Creator: "Current photo creator", Rating: 3, Flag: "pick"}, []string{"Catalog keyword"}, format, true)
+			packets := render(syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil), packet, store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Creator: "Current photo creator", Rating: 3, Flag: "pick"}, []string{"Catalog keyword"}, format, true)
 			for _, retained := range []string{`dc:creator="Prior attribute"`, ">Prior editor<", `tiff:Orientation="7"`, ">8<", ">12345<", `dc:subject="History subject attribute"`, ">History subject element<", `xmp:Rating="-1"`, ">-1<", `ts:Pick="reject"`, ">reject<"} {
 				require.Contains(t, string(packets.xmp), retained, format)
 			}
@@ -541,10 +526,8 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	}
 	for _, format := range []string{"jpeg", "png"} {
 		data := mediatest.JPEG(3, 2, color.White)
-		out, _, err := renderPhotoExport(t.Context(), data, photoRenderInput(data, "image/jpeg"), bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true})
-		require.NoError(t, err)
-		packets, err := photoSourcePackets(t.Context(), out, true, true)
-		require.NoError(t, err)
+		out, _ := mustPhotoExport(t, data, photoRenderInput(data, "image/jpeg"), bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true})
+		packets := mustPhotoSourcePackets(t, out)
 		require.Empty(t, packets.xmp)
 	}
 	keywordPacket := []byte(photoSidecarHeader + ` dc:subject="Embedded subject attribute" xmlns:ms="http://ns.microsoft.com/photo/1.0" xmlns:msLegacy="http://ns.microsoft.com/photo/1.0/" ms:LastKeywordXMP="Embedded Microsoft XMP" msLegacy:LastKeywordIPTC="Embedded Microsoft IPTC" xmlns:lr="http://ns.adobe.com/lightroom/1.0/" xmlns:pdf="http://ns.adobe.com/pdf/1.3/" lr:hierarchicalSubject="Embedded hierarchy attribute" pdf:Keywords="Embedded PDF attribute"><ms:LastKeywordIPTC_TIFF_IRB>Embedded Microsoft TIFF</ms:LastKeywordIPTC_TIFF_IRB><dc:subject><rdf:Bag><rdf:li>Embedded subject element</rdf:li></rdf:Bag></dc:subject><lr:hierarchicalSubject><rdf:Bag><rdf:li>Embedded hierarchy element</rdf:li></rdf:Bag></lr:hierarchicalSubject><pdf:Keywords>Embedded PDF element</pdf:Keywords><keep:History xmlns:keep="https://example.org/photo/" rdf:parseType="Resource" dc:subject="Nested subject attribute" ms:Rating="99" ms:LastKeywordXMP="Nested Microsoft keyword"><dc:subject>Nested subject element</dc:subject></keep:History>` + photoSidecarFooter)
@@ -718,7 +701,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	}
 	for _, confirmed := range []store.PhotoAuthoredFields{0, store.PhotoConfirmedCaption | store.PhotoConfirmedCreator | store.PhotoConfirmedRating} {
 		for _, format := range []string{"jpeg", "png"} {
-			packets, _ := render(aliasEXIF, nil, store.PhotoAuthored{Confirmed: confirmed}, nil, format, false)
+			packets := render(aliasEXIF, nil, store.PhotoAuthored{Confirmed: confirmed}, nil, format, false)
 			r, ok := newExifReader(packets.exif)
 			require.True(t, ok)
 			root := r.entries(r.u32(4))
@@ -796,8 +779,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 						continue
 					}
 					require.NoError(t, err, "%s/%s", format, alternative)
-					packets, err := photoSourcePackets(t.Context(), out, true, true)
-					require.NoError(t, err)
+					packets := mustPhotoSourcePackets(t, out)
 					switch alternative {
 					case "union":
 						require.Contains(t, string(packets.xmp), ">Embedded keyword<")
@@ -910,13 +892,11 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					require.ErrorIs(t, err, bundle.ErrUnavailable)
 					require.ErrorContains(t, err, "turn image metadata off")
 					profile.IncludeMetadata = false
-					_, _, err = renderPhotoExport(t.Context(), data, input, profile)
-					require.NoError(t, err)
+					mustPhotoExport(t, data, input, profile)
 					return
 				}
 				require.NoError(t, err)
-				packets, err := photoSourcePackets(t.Context(), out, true, true)
-				require.NoError(t, err)
+				packets := mustPhotoSourcePackets(t, out)
 				if len(tc.packet) > 0 {
 					for _, retained := range []string{`dc:subject="Nested subject attribute"`, ">Nested subject element<"} {
 						require.Contains(t, string(packets.xmp), retained)
@@ -959,8 +939,7 @@ func TestPhotoExportOversizedJPEGXMP(t *testing.T) {
 				continue
 			}
 			require.NoError(t, err)
-			packets, err := photoSourcePackets(t.Context(), out, true, true)
-			require.NoError(t, err)
+			packets := mustPhotoSourcePackets(t, out)
 			if !strings.Contains(packet, "History") {
 				require.Contains(t, string(packets.xmp), ">  </keep:Value>")
 			}
@@ -988,8 +967,7 @@ func TestPhotoExportRAWSelectionAndSourceMetadataFailures(t *testing.T) {
 		require.False(t, malformed)
 		require.Len(t, locations, 2)
 		require.True(t, locations[0].previewICC)
-		_, receipt, err := renderPhotoExport(t.Context(), data, photoRenderInput(data, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true})
-		require.NoError(t, err)
+		_, receipt := mustPhotoExport(t, data, photoRenderInput(data, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true})
 		require.True(t, receipt.EmbeddedPreview)
 		require.Equal(t, 3, receipt.Width)
 		require.Equal(t, 2, receipt.Height)
@@ -1009,13 +987,11 @@ func TestPhotoExportRAWSelectionAndSourceMetadataFailures(t *testing.T) {
 	xmp := []byte(photoSidecarHeader + ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6">` + photoSidecarFooter)
 	data := rawData(syntheticTIFFEntry{tag: 700, kind: 1, value: xmp})
 	in := photoRenderInput(data, "image/x-adobe-dng")
-	out, receipt, err := renderPhotoExport(t.Context(), data, in, bundle.PhotoRenderProfile{Format: "png", Quality: 90, IncludeMetadata: true})
-	require.NoError(t, err)
+	out, receipt := mustPhotoExport(t, data, in, bundle.PhotoRenderProfile{Format: "png", Quality: 90, IncludeMetadata: true})
 	assert.True(t, receipt.EmbeddedPreview)
 	assert.Equal(t, 2, receipt.Width)
 	assert.Equal(t, 3, receipt.Height)
-	packets, err := photoSourcePackets(t.Context(), out, true, true)
-	require.NoError(t, err)
+	packets := mustPhotoSourcePackets(t, out)
 	reader, ok := newExifReader(packets.exif)
 	require.True(t, ok)
 	require.Contains(t, string(packets.xmp), `Orientation="1"`)
@@ -1079,10 +1055,8 @@ func TestPhotoExportRAWSelectionAndSourceMetadataFailures(t *testing.T) {
 				t.Run(fmt.Sprintf("%s/%s/metadata=%t", test.name, format, metadata), func(t *testing.T) {
 					input := photoRenderInput(test.data, "image/x-adobe-dng")
 					input.Name = "synthetic-preview.dng"
-					out, _, err := renderPhotoExport(t.Context(), test.data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: metadata})
-					require.NoError(t, err)
-					packets, err := photoSourcePackets(t.Context(), out, true, true)
-					require.NoError(t, err)
+					out, _ := mustPhotoExport(t, test.data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: metadata})
+					packets := mustPhotoSourcePackets(t, out)
 					require.Equal(t, previewICC, packets.icc)
 					if metadata {
 						reader, ok := newExifReader(packets.exif)
@@ -1094,15 +1068,14 @@ func TestPhotoExportRAWSelectionAndSourceMetadataFailures(t *testing.T) {
 		}
 	}
 	missing := mediatest.TIFFWithEmbeddedJPEG(1)
-	_, _, err = renderPhotoExport(t.Context(), missing, photoRenderInput(missing, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
+	_, _, err := renderPhotoExport(t.Context(), missing, photoRenderInput(missing, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	for _, packet := range []string{`<x:xmpmeta xmlns:x="adobe:ns:meta/"><broken>`, photoSidecarHeader + `><xmp:Thumbnails><bad:Credit/></xmp:Thumbnails>` + photoSidecarFooter} {
 		bad := syntheticJPEGSegment(t, preview, 0xe1, append([]byte(photoXMPJPEGPrefix), []byte(packet)...))
 		input := photoRenderInput(bad, "image/jpeg")
 		_, _, err = renderPhotoExport(t.Context(), bad, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true})
 		require.ErrorIs(t, err, bundle.ErrUnavailable)
-		_, _, err = renderPhotoExport(t.Context(), bad, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
-		require.NoError(t, err)
+		mustPhotoExport(t, bad, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
 	}
 	extensionPacket := []byte(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:keep="https://example.org/photo/" keep:Credit="Extension credit"/></rdf:RDF></x:xmpmeta>`)
 	const extensionID = "45A0694DACBE36A91C27BDAFB8FF161B"
@@ -1265,8 +1238,7 @@ func TestPhotoExportPNGPixelChunksDoNotConsumeMetadataBudget(t *testing.T) {
 	}
 	require.Greater(t, chunks, 1024)
 	input := photoRenderInput(source.Bytes(), "image/png")
-	output, receipt, err := renderPhotoExport(t.Context(), source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90})
-	require.NoError(t, err)
+	output, receipt := mustPhotoExport(t, source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90})
 	require.Equal(t, 65, receipt.Width)
 	require.NotEmpty(t, output)
 }
@@ -1287,8 +1259,7 @@ func TestPhotoExportGrayProfileKeepsGrayscaleOutput(t *testing.T) {
 			profileSettings := bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: metadata}
 			out, _, err := renderPhotoExport(t.Context(), source, photoRenderInput(source, "image/jpeg"), profileSettings)
 			require.NoError(t, err, "%s metadata=%t", format, metadata)
-			packets, err := photoSourcePackets(t.Context(), out, true, true)
-			require.NoError(t, err)
+			packets := mustPhotoSourcePackets(t, out)
 			assert.Equal(t, profile, packets.icc)
 			decoded, _, err := image.Decode(bytes.NewReader(out))
 			require.NoError(t, err)
@@ -1299,6 +1270,21 @@ func TestPhotoExportGrayProfileKeepsGrayscaleOutput(t *testing.T) {
 	_, _, err := renderPhotoExport(t.Context(), colored, photoRenderInput(colored, "image/jpeg"), bundle.PhotoRenderProfile{Format: "png"})
 	require.ErrorIs(t, err, bundle.ErrUnavailable)
 	require.ErrorContains(t, err, "gray color profile")
+}
+
+func TestPhotoExportUncalibratedJPEG(t *testing.T) {
+	t.Parallel()
+	pixels := mediatest.JPEG(3, 2, color.White)
+	dated := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2025:07:14 12:00:00"), tiffShort(0xa001, 0xffff)})
+	source := syntheticJPEGSegment(t, pixels, 0xe1, append([]byte("Exif\x00\x00"), dated...))
+	adobe := syntheticJPEGSegment(t, pixels, 0xe1, append([]byte("Exif\x00\x00"), syntheticInteropEXIF(0xffff, "R03")...))
+	for _, metadata := range []bool{false, true} {
+		profile := bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: metadata}
+		mustPhotoExport(t, source, photoRenderInput(source, "image/jpeg"), profile)
+		_, _, err := renderPhotoExport(t.Context(), adobe, photoRenderInput(adobe, "image/jpeg"), profile)
+		require.ErrorIs(t, err, bundle.ErrUnavailable)
+		require.ErrorContains(t, err, "unsupported color profile")
+	}
 }
 
 func TestPhotoExportDropsDNGCalibrationMetadata(t *testing.T) {
@@ -1326,11 +1312,9 @@ func TestPhotoExportDropsDNGCalibrationMetadata(t *testing.T) {
 		}
 	}
 	data = append(data, preview...)
-	out, receipt, err := renderPhotoExport(t.Context(), data, photoRenderInput(data, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true})
-	require.NoError(t, err)
+	out, receipt := mustPhotoExport(t, data, photoRenderInput(data, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true})
 	require.True(t, receipt.EmbeddedPreview)
-	packets, err := photoSourcePackets(t.Context(), out, true, true)
-	require.NoError(t, err)
+	packets := mustPhotoSourcePackets(t, out)
 	reader, ok := newExifReader(packets.exif)
 	require.True(t, ok)
 	root := reader.entries(reader.u32(4))
@@ -1357,16 +1341,14 @@ func TestPhotoExportOversizedRAWTags(t *testing.T) {
 	withMetadata := bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: true}
 
 	stripped := raw(syntheticTIFFEntry{tag: 0xc68c, kind: 7, value: oversized})
-	out, _, err := renderPhotoExport(t.Context(), stripped, photoRenderInput(stripped, "image/x-adobe-dng"), withMetadata)
-	require.NoError(t, err)
-	packets, err := photoSourcePackets(t.Context(), out, true, true)
-	require.NoError(t, err)
+	out, _ := mustPhotoExport(t, stripped, photoRenderInput(stripped, "image/x-adobe-dng"), withMetadata)
+	packets := mustPhotoSourcePackets(t, out)
 	reader, ok := newExifReader(packets.exif)
 	require.True(t, ok)
 	assert.NotContains(t, reader.entries(reader.u32(4)), uint16(0xc68c))
 
 	retained := raw(syntheticTIFFEntry{tag: 0x0131, kind: 2, value: oversized})
-	_, _, err = renderPhotoExport(t.Context(), retained, photoRenderInput(retained, "image/x-adobe-dng"), withMetadata)
+	_, _, err := renderPhotoExport(t.Context(), retained, photoRenderInput(retained, "image/x-adobe-dng"), withMetadata)
 	require.ErrorIs(t, err, bundle.ErrLimit)
 	require.ErrorContains(t, err, "EXIF tag 0x0131 exceeds 1 MiB; turn image metadata off")
 	_, _, err = renderPhotoExport(t.Context(), retained, photoRenderInput(retained, "image/x-adobe-dng"), bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
@@ -1379,8 +1361,7 @@ func TestPhotoExportOversizedRAWTags(t *testing.T) {
 	tagged.Keywords = []string{"catalog"}
 	out, _, err = renderPhotoExport(t.Context(), iptc, tagged, withMetadata)
 	require.NoError(t, err, "catalog tags replace the embedded keywords")
-	packets, err = photoSourcePackets(t.Context(), out, true, true)
-	require.NoError(t, err)
+	packets = mustPhotoSourcePackets(t, out)
 	reader, ok = newExifReader(packets.exif)
 	require.True(t, ok)
 	assert.NotContains(t, reader.entries(reader.u32(4)), uint16(0x83bb))
@@ -1403,8 +1384,7 @@ func TestPhotoExportXMPKeepsThePhotoSubject(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		packets, err := photoSourcePackets(t.Context(), out, true, true)
-		require.NoError(t, err)
+		packets := mustPhotoSourcePackets(t, out)
 		return packets.xmp, nil
 	}
 	for _, subject := range []string{`rdf:about="uuid:photo"`, `rdf:nodeID="photo"`} {
@@ -1452,10 +1432,8 @@ func TestPhotoExportCarriesGIFProfileAndXMP(t *testing.T) {
 	source := append(append(bytes.Clone(plain[:13+tableBytes]), extensions.Bytes()...), plain[13+tableBytes:]...)
 
 	for _, metadata := range []bool{false, true} {
-		out, _, err := renderPhotoExport(t.Context(), source, photoRenderInput(source, "image/gif"), bundle.PhotoRenderProfile{Format: "png", IncludeMetadata: metadata})
-		require.NoError(t, err)
-		packets, err := photoSourcePackets(t.Context(), out, true, true)
-		require.NoError(t, err)
+		out, _ := mustPhotoExport(t, source, photoRenderInput(source, "image/gif"), bundle.PhotoRenderProfile{Format: "png", IncludeMetadata: metadata})
+		packets := mustPhotoSourcePackets(t, out)
 		assert.Equal(t, profile, packets.icc, "metadata=%t", metadata)
 		if !metadata {
 			assert.Empty(t, packets.xmp)
@@ -1493,11 +1471,9 @@ func TestPhotoExportRefusesJPEGBeyondItsDimensionLimit(t *testing.T) {
 	_, _, err := renderPhotoExport(t.Context(), source, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90})
 	require.ErrorIs(t, err, bundle.ErrLimit)
 	require.ErrorContains(t, err, "65,535 pixels")
-	_, receipt, err := renderPhotoExport(t.Context(), source, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, LongEdge: 65535})
-	require.NoError(t, err)
+	_, receipt := mustPhotoExport(t, source, input, bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, LongEdge: 65535})
 	assert.Equal(t, 65535, receipt.Width)
-	_, _, err = renderPhotoExport(t.Context(), source, input, bundle.PhotoRenderProfile{Format: "png"})
-	require.NoError(t, err)
+	mustPhotoExport(t, source, input, bundle.PhotoRenderProfile{Format: "png"})
 }
 
 func TestRenderPhotoExportRejectsJPEGAbovePreviewSourceLimit(t *testing.T) {

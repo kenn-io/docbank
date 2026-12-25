@@ -32,9 +32,8 @@ func putPhotoSuggestion(t *testing.T, s *Store, asset PhotoAsset, description do
 func publishPhotoDescription(t *testing.T, s *Store, asset PhotoAsset, producer string, explicit bool, description document.PhotoDescription) {
 	t.Helper()
 	ctx := t.Context()
-	node, err := s.NodeByID(ctx, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
-	require.NoError(t, err)
-	description, err = normalizePhotoDescription(description)
+	node := mustNode(t, s, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
+	description, err := normalizePhotoDescription(description)
 	require.NoError(t, err)
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return publishPhotoSuggestionTx(ctx, tx, node.CurrentVersionID, producer, explicit, description, time.Now().UTC())
@@ -43,23 +42,20 @@ func publishPhotoDescription(t *testing.T, s *Store, asset PhotoAsset, producer 
 
 func photoSuggestionValues(t *testing.T, s *Store, assetID string) []PhotoSuggestion {
 	t.Helper()
-	prepared, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{assetID}})
-	require.NoError(t, err)
+	prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{assetID}})
 	return prepared.Suggestions
 }
 
 func acceptPhotoSuggestion(t *testing.T, s *Store, proposal PhotoSuggestion, caption bool, tags ...string) PhotoSuggestion {
 	t.Helper()
 	// Refresh the revisions the accepted edit is checked against.
-	prepared, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{proposal.AssetID}})
-	require.NoError(t, err)
+	prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{proposal.AssetID}})
 	for _, current := range prepared.Suggestions {
 		if current.ID == proposal.ID {
 			proposal = current
 		}
 	}
-	result, err := s.RespondPhotoSuggestion(t.Context(), proposal.ID, PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: caption, Tags: tags})
-	require.NoError(t, err)
+	result := mustRespond(t, s, proposal.ID, PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: caption, Tags: tags})
 	return result
 }
 
@@ -77,15 +73,6 @@ func dismissalOf(ctx context.Context, t *testing.T, s *Store, suggestion PhotoSu
 		}
 	}
 	return PhotoSuggestionResponse{AssetID: suggestion.AssetID, AssetRevision: suggestion.AssetRevision, SourceRevision: suggestion.SourceRevision, NodeRevision: suggestion.NodeRevision, Response: "dismissed"}
-}
-
-func restorePhotoSuggestionStore(t *testing.T, s *Store) *Store {
-	t.Helper()
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
-	return restored
 }
 
 func searchCount(t *testing.T, s *Store, text string, sort string) int {
@@ -116,10 +103,8 @@ func TestHandAddedTagsMatchTextSearch(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "hand-tagged.jpg")
-	hand, err := s.CreateTag(ctx, "handtag")
-	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: []PhotoKeywordEdit{{TagID: hand.ID, Assign: true}}})
-	require.NoError(t, err)
+	hand := mustTag(t, s, "handtag")
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Keywords: []PhotoKeywordEdit{{TagID: hand.ID, Assign: true}}})
 	for _, sort := range []string{"name", "relevance"} {
 		require.Equal(t, 1, searchCount(t, s, "handtag", sort), "a tag matches however it was assigned")
 	}
@@ -133,10 +118,8 @@ func TestHandAddedTagsMatchTextSearch(t *testing.T) {
 		require.Equal(t, 1, searchCount(t, s, "shore", sort), "a rename moves the match with the tag")
 	}
 
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("ab"), 10, "image/jpeg")
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("ab"), 10, "image/jpeg")
 	require.Equal(t, 1, searchCount(t, s, "shore", "name"), "replacing the content keeps assigned tags searchable")
 
 	current, err := s.TagByName(ctx, "shore")
@@ -153,14 +136,11 @@ func TestHiddenPhotoSuggestionRequiresUnlock(t *testing.T) {
 	asset := albumAsset(t, s, "hidden.jpg")
 	proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A photo.", Tags: []string{}, VisibleText: "QUAYSIDE"})
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	_, err := s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-	require.NoError(t, err)
+	mustHideAsset(t, s, asset.ID, asset.Revision, true)
 	require.Zero(t, searchCount(t, s, "QUAYSIDE", "relevance"), "hidden photos stay out of ordinary search")
-	_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
+	_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
 	require.ErrorIs(t, err, ErrHiddenLocked)
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
 	page, err := s.ListPhotoAssets(unlocked, PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"text":"QUAYSIDE"}`), Hidden: true}, nil)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1, "an unlocked hidden browse finds suggestion text")
@@ -199,12 +179,10 @@ func checkPhotoSuggestionAcceptsSelectedFieldsAndDismissesTheRest(t *testing.T, 
 		require.ErrorIs(t, err, ErrPhotoSuggestionConflict, revision)
 	}
 
-	accepted, err := s.RespondPhotoSuggestion(ctx, proposal.ID, PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: true, Tags: []string{"coast"}})
-	require.NoError(t, err)
+	accepted := mustRespond(t, s, proposal.ID, PhotoSuggestionResponse{AssetID: proposal.AssetID, AssetRevision: proposal.AssetRevision, SourceRevision: proposal.SourceRevision, NodeRevision: proposal.NodeRevision, Response: "accepted", Caption: true, Tags: []string{"coast"}})
 	require.Equal(t, document.PhotoDescription{Tags: []string{"sunset"}, VisibleText: "QUAYSIDE"}, accepted.Value)
 	require.NotNil(t, accepted.AuthoredReceipt)
-	prepared, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-	require.NoError(t, err)
+	prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.Equal(t, "A harbor.", prepared.Targets[0].Values.Caption)
 	require.Len(t, prepared.Targets[0].Tags, 1)
 	require.Equal(t, accepted.Value, prepared.Suggestions[0].Value, "what remains stays pending")
@@ -213,12 +191,10 @@ func checkPhotoSuggestionAcceptsSelectedFieldsAndDismissesTheRest(t *testing.T, 
 	require.ErrorIs(t, err, ErrPhotoSuggestionConflict, "an accepted field is no longer pending")
 
 	// The revisions the last response returned authorize the next acceptance.
-	next, err := s.RespondPhotoSuggestion(ctx, proposal.ID, PhotoSuggestionResponse{AssetID: accepted.AssetID, AssetRevision: accepted.AssetRevision, SourceRevision: accepted.SourceRevision, NodeRevision: accepted.NodeRevision, Response: "accepted", Tags: []string{"sunset"}})
-	require.NoError(t, err)
+	next := mustRespond(t, s, proposal.ID, PhotoSuggestionResponse{AssetID: accepted.AssetID, AssetRevision: accepted.AssetRevision, SourceRevision: accepted.SourceRevision, NodeRevision: accepted.NodeRevision, Response: "accepted", Tags: []string{"sunset"}})
 	require.Equal(t, document.PhotoDescription{Tags: []string{}, VisibleText: "QUAYSIDE"}, next.Value)
 
-	dismissed, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-	require.NoError(t, err)
+	dismissed := mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
 	require.Empty(t, dismissed.Value.VisibleText)
 	require.Empty(t, photoSuggestionValues(t, s, asset.ID))
 	_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
@@ -251,13 +227,10 @@ func checkPhotoSuggestionResponseChecksTheAssetItWasReviewedUnder(t *testing.T, 
 			target := albumAsset(t, s, "moved-to.jpg")
 			proposal := putPhotoSuggestion(t, s, source, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"coast"}})
 			file := source.Files[0]
-			_, err := s.DetachPhotoFile(ctx, source.ID, source.Revision, file.ID, PhotoDetachOptions{})
-			require.NoError(t, err)
-			_, err = s.AttachPhotoFile(ctx, target.ID, target.Revision, file.NodeID, "", nil)
-			require.NoError(t, err)
+			mustDetach(t, s, source.ID, source.Revision, file.ID, PhotoDetachOptions{})
+			mustAttach(t, s, target.ID, target.Revision, file.NodeID, "", nil)
 
-			prepared, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{target.ID}})
-			require.NoError(t, err)
+			prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{target.ID}})
 			index := slices.IndexFunc(prepared.Targets, func(target PhotoPreparedTarget) bool { return target.NodeID == file.NodeID })
 			require.NotEqual(t, -1, index)
 			current := prepared.Targets[index]
@@ -268,11 +241,10 @@ func checkPhotoSuggestionResponseChecksTheAssetItWasReviewedUnder(t *testing.T, 
 			require.Equal(t, current.AssetRevision, request.AssetRevision)
 			require.Equal(t, current.Revision, request.SourceRevision)
 			require.Equal(t, current.NodeRevision, request.NodeRevision)
-			_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, request)
+			_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, request)
 			require.ErrorIs(t, err, ErrPhotoSuggestionConflict, "the owner reviewed the file under another photo")
 			require.False(t, dismissed(s, proposal), "the pending text stays")
-			prepared, err = s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{target.ID}})
-			require.NoError(t, err)
+			prepared = mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{target.ID}})
 			for _, moved := range prepared.Targets {
 				require.Empty(t, moved.Values.Caption, "the photo that now holds the file gained nothing")
 				require.Empty(t, moved.Tags)
@@ -285,14 +257,12 @@ func checkPhotoSuggestionResponseChecksTheAssetItWasReviewedUnder(t *testing.T, 
 		ctx := t.Context()
 		asset := albumAsset(t, s, "dismiss-stale.jpg")
 		proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor."})
-		_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
 
-		_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissal(proposal))
+		_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissal(proposal))
 		require.ErrorIs(t, err, ErrPhotoSuggestionConflict, "the photo changed since the owner looked")
 		require.False(t, dismissed(s, proposal))
-		prepared, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-		require.NoError(t, err)
+		prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 		require.Len(t, prepared.Suggestions, 1)
 		_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissal(prepared.Suggestions[0]))
 		require.NoError(t, err, "a current suggestion can be dismissed")
@@ -306,17 +276,14 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	ctx := t.Context()
 	authored := albumAsset(t, s, "authored.jpg")
 	machine := albumAsset(t, s, "machine.jpg")
-	_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
 	putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 	// Each needs only part of the AND query from its suggestion, or none of it.
 	split := albumAsset(t, s, "split.jpg")
 	owned := albumAsset(t, s, "owned-both.jpg")
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{split.ID}}), Patch: PhotoAuthoredPatch{Caption: new("quay")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{split.ID}}), Patch: PhotoAuthoredPatch{Caption: new("quay")}})
 	putPhotoSuggestion(t, s, split, document.PhotoDescription{Tags: []string{"boat"}})
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{owned.ID}}), Patch: PhotoAuthoredPatch{Caption: new("We tied the little boat up beside the old stone quay before the storm came in")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{owned.ID}}), Patch: PhotoAuthoredPatch{Caption: new("We tied the little boat up beside the old stone quay before the storm came in")}})
 	putPhotoSuggestion(t, s, owned, document.PhotoDescription{VisibleText: "boat"})
 
 	page := browsePhotoPage(t, s, `{"syntax":"simple","text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)
@@ -365,27 +332,22 @@ func TestPhotoSuggestionCollapsedSharedRAW(t *testing.T) {
 		t.Run(dc.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, dc.driver)
 			s.photoSearchTest = &photoSearchTestHooks{}
-			ctx := t.Context()
-			_, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{Preference: new("image")})
-			require.NoError(t, err)
+
+			mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 			suggested := albumAsset(t, s, "suggested.jpg")
 			plain := albumAsset(t, s, "plain.jpg")
 			hash := browseHash("shared-raw-suggestion")
 			suggestedRAW := browsePhotoNode(t, s, "harbor-suggested.cr2", hash, "application/octet-stream")
 			plainRAW := browsePhotoNode(t, s, "harbor-plain.cr2", hash, "application/octet-stream")
-			suggested, err = s.AttachPhotoFile(ctx, suggested.ID, suggested.Revision, suggestedRAW.ID, PhotoRoleRAW, nil)
-			require.NoError(t, err)
-			_, err = s.AttachPhotoFile(ctx, plain.ID, plain.Revision, plainRAW.ID, PhotoRoleRAW, nil)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, plainRAW.ID)
-			require.NoError(t, err)
+			suggested = mustAttach(t, s, suggested.ID, suggested.Revision, suggestedRAW.ID, PhotoRoleRAW, nil)
+			mustAttach(t, s, plain.ID, plain.Revision, plainRAW.ID, PhotoRoleRAW, nil)
+			mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, plainRAW.ID)
 			putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "harbor"})
 			value := snapshotTestQuery(t, `{"text":"harbor","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value}
 			check := func(t *testing.T) {
 				t.Helper()
-				page, err := s.ListPhotoAssets(ctx, request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				require.Len(t, page.Items, 2)
 				for _, item := range page.Items {
 					require.Equal(t, item.AssetID == suggested.ID, item.MatchedAISuggestion)
@@ -409,14 +371,12 @@ func TestPhotoSuggestionCollapsedPositive(t *testing.T) {
 		t.Run(dc.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, dc.driver)
 			s.photoSearchTest = &photoSearchTestHooks{}
-			ctx := t.Context()
+
 			hash := browseHash("suggestion-collapsed-positive")
 			first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
 			browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
-			_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
-			require.NoError(t, err)
-			asset, err := s.PhotoAssetForNode(ctx, first.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+			asset := mustAssetOf(t, s, first.ID)
 			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
 			for _, text := range []string{"harbor", "harbor AND NOT name:other"} {
 				t.Run(text, func(t *testing.T) {
@@ -424,8 +384,7 @@ func TestPhotoSuggestionCollapsedPositive(t *testing.T) {
 					request := PhotoBrowseRequest{Query: value}
 					check := func(t *testing.T) {
 						t.Helper()
-						page, err := s.ListPhotoAssets(ctx, request, nil)
-						require.NoError(t, err)
+						page := mustBrowse(t, s, request, nil)
 						require.Len(t, page.Items, 1)
 						require.Equal(t, first.ID, page.Items[0].NodeID)
 						require.True(t, page.Items[0].MatchedAISuggestion)
@@ -444,17 +403,14 @@ func TestPhotoSuggestionCollapsedPositive(t *testing.T) {
 			hash = browseHash("suggestion-collapsed-positive-authored")
 			authored := browsePhotoNode(t, s, "authored-a-harbor.jpg", hash, "image/jpeg")
 			browsePhotoNode(t, s, "authored-b-harbor.jpg", hash, "image/jpeg")
-			_, err = s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, authored.ID)
-			require.NoError(t, err)
-			authoredAsset, err := s.PhotoAssetForNode(ctx, authored.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, authored.ID)
+			authoredAsset := mustAssetOf(t, s, authored.ID)
 			putPhotoSuggestion(t, s, authoredAsset, document.PhotoDescription{Caption: "harbor"})
 			value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:authored AND harbor","filters":{"collapse_duplicates":true},"sort":{"field":"relevance","direction":"desc"}}`)
 			request := PhotoBrowseRequest{Query: value}
 			check := func(t *testing.T) {
 				t.Helper()
-				page, err := s.ListPhotoAssets(ctx, request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				require.Len(t, page.Items, 1)
 				require.Equal(t, authored.ID, page.Items[0].NodeID)
 				require.False(t, page.Items[0].MatchedAISuggestion)
@@ -477,19 +433,15 @@ func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 		t.Run(dc.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, dc.driver)
 			s.photoSearchTest = &photoSearchTestHooks{}
-			ctx := t.Context()
+
 			hash := browseHash("suggestion-collapsed-negation")
 			first := browsePhotoNode(t, s, "alpha-harbor.jpg", hash, "image/jpeg")
 			second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
-			_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
-			require.NoError(t, err)
-			asset, err := s.PhotoAssetForNode(ctx, first.ID)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+			asset := mustAssetOf(t, s, first.ID)
 			putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "coast"})
-			_, err = s.CreateSavedQuery(ctx, "Coast", "", SavedQueryKindQuery, []byte(`{"text":"coast"}`))
-			require.NoError(t, err)
-			_, err = s.CreateSavedQuery(ctx, "Harbor without coast", "", SavedQueryKindQuery, []byte(`{"syntax":"advanced","text":"harbor AND NOT coast"}`))
-			require.NoError(t, err)
+			mustSavedQuery(t, s, "Coast", []byte(`{"text":"coast"}`))
+			mustSavedQuery(t, s, "Harbor without coast", []byte(`{"syntax":"advanced","text":"harbor AND NOT coast"}`))
 			searches := 0
 			recordPhotoFTSSearches(t, s, &searches)
 			for _, text := range []string{"harbor AND NOT coast", "harbor AND NOT saved:Coast", `saved:"Harbor without coast"`} {
@@ -498,8 +450,7 @@ func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 					request := PhotoBrowseRequest{Query: value}
 					check := func(t *testing.T) {
 						t.Helper()
-						page, err := s.ListPhotoAssets(ctx, request, nil)
-						require.NoError(t, err)
+						page := mustBrowse(t, s, request, nil)
 						require.Len(t, page.Items, 1)
 						require.Equal(t, second.ID, page.Items[0].NodeID)
 						require.True(t, page.Items[0].MatchedAISuggestion)
@@ -521,18 +472,15 @@ func TestPhotoSuggestionCollapsedNegation(t *testing.T) {
 	}
 	t.Run("saved search with collapse", func(t *testing.T) {
 		s := newTestStore(t)
-		ctx := t.Context()
+
 		hash := browseHash("saved-suggestion-duplicates")
 		first := browsePhotoNode(t, s, "alpha.jpg", hash, "image/jpeg")
 		second := browsePhotoNode(t, s, "bravo-harbor.jpg", hash, "image/jpeg")
 		plain := browsePhotoNode(t, s, "bravo-plain.jpg", browseHash("saved-suggestion-plain"), "image/jpeg")
-		_, err := s.db.ExecContext(ctx, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
-		require.NoError(t, err)
-		asset, err := s.PhotoAssetForNode(ctx, first.ID)
-		require.NoError(t, err)
+		mustExec(t, s.db, `UPDATE nodes SET modified_at='2020-01-01T00:00:00.000000000Z' WHERE id=$1`, first.ID)
+		asset := mustAssetOf(t, s, first.ID)
 		putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
-		_, err = s.CreateSavedQuery(ctx, "Choice", "", SavedQueryKindQuery, []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
-		require.NoError(t, err)
+		mustSavedQuery(t, s, "Choice", []byte(`{"text":"harbor","filters":{"collapse_duplicates":true}}`))
 		for _, tc := range []struct{ name, sort string }{{"first relevance", "relevance"}, {"cached relevance", "relevance"}, {"name", "name"}} {
 			t.Run(tc.name, func(t *testing.T) {
 				page := browsePhotoPage(t, s, fmt.Sprintf(`{"syntax":"advanced","text":"bravo AND NOT saved:Choice","sort":{"field":%q,"direction":"desc"}}`, tc.sort))
@@ -562,12 +510,10 @@ func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 	ctx := t.Context()
 	pair := albumAsset(t, s, "harbor.jpg")
 	raw := browsePhotoNode(t, s, "harbor.cr2", browseHash("paired-harbor-raw"), "application/octet-stream")
-	pair, err := s.AttachPhotoFile(ctx, pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
-	require.NoError(t, err)
+	pair = mustAttach(t, s, pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
 	putPhotoSuggestion(t, s, pair, document.PhotoDescription{Tags: []string{"coast"}})
 	authored := albumAsset(t, s, "other.jpg")
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("lighthouse")}})
-	require.NoError(t, err)
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("lighthouse")}})
 
 	// With suggestions the RAW matches; without them the JPEG matches instead.
 	// The photo still has a filename match, which ranks above an authored caption.
@@ -610,8 +556,7 @@ func TestPhotoSearchDismissalRestoresUnsuggestedRankingAndMarks(t *testing.T) {
 		before[sort] = browsePhotoPage(t, s, fmt.Sprintf(`{"text":"harbor","sort":{"field":%q,"direction":"desc"}}`, sort)).Items
 	}
 	proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "harbor"})
-	_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-	require.NoError(t, err)
+	mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
 
 	for _, sort := range []string{"relevance", "name"} {
 		page := browsePhotoPage(t, s, fmt.Sprintf(`{"text":"harbor","sort":{"field":%q,"direction":"desc"}}`, sort))
@@ -627,8 +572,7 @@ func TestPhotoSnapshotSearchKeepsItsRowsWhenASuggestionIsDecidedBetweenPages(t *
 	authored := make(map[string]bool)
 	for i := range 50 {
 		asset := albumAsset(t, s, fmt.Sprintf("authored-%02d.jpg", i))
-		_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
 		authored[asset.ID] = true
 	}
 	machine := albumAsset(t, s, "machine.jpg")
@@ -645,8 +589,7 @@ func TestPhotoSnapshotSearchKeepsItsRowsWhenASuggestionIsDecidedBetweenPages(t *
 	require.NotEmpty(t, first.NextCursor)
 
 	// The owner dismisses the suggestion after the first page.
-	_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-	require.NoError(t, err)
+	mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
 	next, err := service.Page(ctx, "owner", first.SnapshotID, first.NextCursor)
 	require.NoError(t, err)
 	require.Len(t, next.Rows, 1, "the frozen second page still lists the photo that matched through its suggestion")
@@ -674,10 +617,8 @@ func checkPhotoSuggestionOffersNothingTheOwnerAlreadyHas(t *testing.T, newStore 
 			asset := albumAsset(t, s, "owned.jpg")
 			proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor.", Tags: tc.tags})
 
-			tag, err := s.CreateTag(ctx, tc.owned)
-			require.NoError(t, err)
-			_, err = s.AssignTag(ctx, tag.ID, asset.Files[0].NodeID, UnconditionalRev)
-			require.NoError(t, err)
+			tag := mustTag(t, s, tc.owned)
+			mustAssignTag(t, s, tag.ID, asset.Files[0].NodeID, UnconditionalRev)
 			offered := photoSuggestionValues(t, s, asset.ID)
 			require.Len(t, offered, 1)
 			require.Equal(t, document.PhotoDescription{Caption: "A harbor.", Tags: tc.offered}, offered[0].Value)
@@ -688,15 +629,13 @@ func checkPhotoSuggestionOffersNothingTheOwnerAlreadyHas(t *testing.T, newStore 
 				_, total, err := s.Tags(ctx, 10, 0)
 				require.NoError(t, err)
 				require.Equal(t, 2, total, "the case variant is its own tag")
-				assigned, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-				require.NoError(t, err)
+				assigned := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 				require.Len(t, assigned.Targets[0].Tags, 2)
 				require.Contains(t, assigned.Targets[0].Tags, tag.ID)
 				return
 			}
 
-			_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}})
-			require.NoError(t, err)
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}})
 			offered = photoSuggestionValues(t, s, asset.ID)
 			require.Len(t, offered, 1)
 			require.Equal(t, document.PhotoDescription{Tags: []string{"sunset"}}, offered[0].Value, "a caption typed identically is no longer offered")
@@ -706,8 +645,7 @@ func checkPhotoSuggestionOffersNothingTheOwnerAlreadyHas(t *testing.T, newStore 
 
 			// The same holds when the owner authored the values before the description arrived.
 			early := albumAsset(t, s, "authored-first.jpg")
-			_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{early.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
-			require.NoError(t, err)
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{early.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
 			publishPhotoDescription(t, s, early, producerA, false, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"Coast", "sunset"}})
 			// Reading filters owned values again, so check what publication stored.
 			var caption, tags string
@@ -728,8 +666,7 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"coast", "sunset", "boats"}, VisibleText: "QUAYSIDE"})
 		acceptPhotoSuggestion(t, s, proposal, true, "coast")
 		// The owner rewrites the accepted caption and removes the accepted tag.
-		_, err := s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("My caption.")}})
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("My caption.")}})
 		coast, err := s.TagByName(ctx, "coast")
 		require.NoError(t, err)
 		_, err = s.UnassignTag(ctx, coast.ID, asset.Files[0].NodeID, UnconditionalRev)
@@ -742,7 +679,7 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		}
 		require.Equal(t, 1, strings.Count(backup.String(), `"type":"photo_suggestion"`))
 
-		restored := restorePhotoSuggestionStore(t, s)
+		restored := restoredFromExport(t, s)
 		require.NoError(t, restored.ValidateMetadata(ctx))
 		require.Empty(t, photoSuggestionValues(t, restored, asset.ID), "nothing is shown until the description is regenerated")
 		publishPhotoDescription(t, restored, asset, producerA, false, document.PhotoDescription{Caption: "Regenerated.", Tags: []string{"coast", "sunset", "harbor"}, VisibleText: "NEW TEXT"})
@@ -758,7 +695,7 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"coast", "sunset"}})
 		acceptPhotoSuggestion(t, s, proposal, true)
 
-		restored := restorePhotoSuggestionStore(t, s)
+		restored := restoredFromExport(t, s)
 		publishPhotoDescription(t, restored, asset, producerB, false, document.PhotoDescription{Caption: "Regenerated.", Tags: []string{"coast", "sunset"}})
 		regenerated := photoSuggestionValues(t, restored, asset.ID)
 		require.Len(t, regenerated, 1)
@@ -771,18 +708,16 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		asset := albumAsset(t, s, "replaced.jpg")
 		freshAsset := albumAsset(t, s, "fresh.jpg")
 		first := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "From A."})
-		_, err := s.RespondPhotoSuggestion(ctx, first.ID, dismissalOf(ctx, t, s, first))
-		require.NoError(t, err)
+		mustRespond(t, s, first.ID, dismissalOf(ctx, t, s, first))
 		publishPhotoDescription(t, s, asset, producerB, true, document.PhotoDescription{Caption: "From B.", Tags: []string{"coast", "sunset"}})
 		second := photoSuggestionValues(t, s, asset.ID)
 		require.Len(t, second, 1)
 		acceptPhotoSuggestion(t, s, second[0], true, "coast")
 
-		restored := restorePhotoSuggestionStore(t, s)
+		restored := restoredFromExport(t, s)
 		// Backfill lists the restored photo for B only; the fresh photo wants A.
 		version := func(asset PhotoAsset) string {
-			node, err := restored.NodeByID(ctx, asset.Files[0].NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, restored, asset.Files[0].NodeID)
 			// Building the request publishes the ready grid preview that makes the photo a target.
 			photoDescriptionJobRequest(t, restored, node.CurrentVersionID, producerA, false)
 			return node.CurrentVersionID
@@ -803,7 +738,7 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		require.ElementsMatch(t, []string{restoredVersion, freshVersion}, targets(producerB, false))
 		require.Equal(t, []string{restoredVersion}, targets(producerB, true), "B is offered its restored photo and no fresh one")
 
-		again := restorePhotoSuggestionStore(t, restored)
+		again := restoredFromExport(t, restored)
 		publishPhotoDescription(t, again, asset, producerB, false, document.PhotoDescription{Caption: "Regenerated.", Tags: []string{"coast", "sunset", "boats"}})
 		regenerated := photoSuggestionValues(t, again, asset.ID)
 		require.Len(t, regenerated, 1)
@@ -843,8 +778,7 @@ func TestPhotoSuggestionBackupKeepsCompletion(t *testing.T) {
 		{"dismissed", document.PhotoDescription{Caption: "A harbor."},
 			func(t *testing.T, s *Store, proposal PhotoSuggestion) {
 				t.Helper()
-				_, err := s.RespondPhotoSuggestion(t.Context(), proposal.ID, dismissalOf(t.Context(), t, s, proposal))
-				require.NoError(t, err)
+				mustRespond(t, s, proposal.ID, dismissalOf(t.Context(), t, s, proposal))
 			}, true},
 	}
 	for _, tc := range cases {
@@ -854,8 +788,7 @@ func TestPhotoSuggestionBackupKeepsCompletion(t *testing.T) {
 			ctx := t.Context()
 			asset := albumAsset(t, s, "completion.jpg")
 			publishPhotoDescription(t, s, asset, producerA, false, tc.publish)
-			node, err := s.NodeByID(ctx, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
 			if tc.respond != nil {
 				values := photoSuggestionValues(t, s, asset.ID)
 				require.Len(t, values, 1)
@@ -863,7 +796,7 @@ func TestPhotoSuggestionBackupKeepsCompletion(t *testing.T) {
 			}
 			current := s
 			for restore := 1; restore <= 2; restore++ {
-				current = restorePhotoSuggestionStore(t, current)
+				current = restoredFromExport(t, current)
 				require.NoError(t, current.ValidateMetadata(ctx))
 				settled, err := current.photoDescriptionSettled(ctx, node.CurrentVersionID, producerA, false)
 				require.NoError(t, err)
@@ -888,8 +821,7 @@ func TestPhotoDescriptionPredicates(t *testing.T) {
 	ctx := t.Context()
 	asset := albumAsset(t, s, "predicates.jpg")
 	version := func() string {
-		node, err := s.NodeByID(ctx, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
 		return node.CurrentVersionID
 	}()
 	settled := func(explicitProducer string) bool {
@@ -905,8 +837,7 @@ func TestPhotoDescriptionPredicates(t *testing.T) {
 	require.True(t, settled(producerA), "the current producer needs no refresh")
 	require.False(t, settled(producerB), "A's pending text has no confirmed rotation to settle B's explicit request")
 
-	_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-	require.NoError(t, err)
+	mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
 	require.True(t, settled(""), "a changed default profile never re-describes a dismissal")
 	require.True(t, settled(producerA), "the producer of a dismissal is not asked again")
 	require.False(t, settled(producerB), "B may replace text dismissed from A")
@@ -921,14 +852,12 @@ func TestPhotoDescriptionPredicates(t *testing.T) {
 			if decision == "accepted" {
 				acceptPhotoSuggestion(t, s, proposals[0], true)
 			} else {
-				_, err := s.RespondPhotoSuggestion(ctx, proposals[0].ID, dismissalOf(ctx, t, s, proposals[0]))
-				require.NoError(t, err)
+				mustRespond(t, s, proposals[0].ID, dismissalOf(ctx, t, s, proposals[0]))
 			}
 			proposals = photoSuggestionValues(t, s, asset.ID)
 			require.Len(t, proposals, 1)
 			rotation := proposals[0]
-			_, err := s.RespondPhotoSuggestion(ctx, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "accepted", Rotation: rotation.Rotation})
-			require.NoError(t, err)
+			mustRespond(t, s, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "accepted", Rotation: rotation.Rotation})
 			settled, err := s.photoDescriptionSettled(ctx, rotation.ContentVersionID, producerB, true)
 			require.NoError(t, err)
 			require.Equal(t, decision == "accepted", settled, "confirmed rotation settles accepted text; another producer may replace dismissed text")
@@ -946,8 +875,7 @@ func photoDescriptionJobRequest(t *testing.T, s *Store, versionID, producer stri
 func photoVisionJobRequest(t *testing.T, s *Store, versionID, producer string, explicit bool, provider string) RenditionJobRequest {
 	t.Helper()
 	ctx := t.Context()
-	version, err := s.ContentVersionByID(ctx, versionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, versionID)
 	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
 	preview, err := s.PublishVisualPreviewGeneration(ctx, version.ID, readyVisualPreviewWithRecipe(t, version.BlobHash, fakeHash("c3"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
@@ -980,9 +908,8 @@ func photoDescriptionResult(caption string) *document.RenditionResult {
 // startPhotoDescription enqueues the request and begins its provider call.
 func startPhotoDescription(t *testing.T, s *Store, request RenditionJobRequest, at time.Time) (RenditionJob, RenditionJobWaiter, RenditionJobClaim) {
 	t.Helper()
-	job, waiter, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "description-worker", at, time.Hour)
+	job, waiter := mustEnqueueRendition(t, s, request)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "description-worker", at, time.Hour, nil)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
 	require.NoError(t, err)
@@ -995,8 +922,7 @@ func checkPhotoDescriptionJobPublishesOneSuggestionAndSettles(t *testing.T, newS
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "job.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	grantRenditionJobConsent(t, s, request)
 	at := time.Now().UTC().Add(time.Minute)
@@ -1014,8 +940,7 @@ func checkPhotoDescriptionJobPublishesOneSuggestionAndSettles(t *testing.T, newS
 	require.Equal(t, "A harbor.", photoSuggestionValues(t, s, asset.ID)[0].Value.Caption)
 	checkRetentionMetadata(t, s)
 
-	joined, waiter, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	joined, waiter := mustEnqueueRendition(t, s, request)
 	require.Equal(t, RenditionJobCompleted, joined.State, "a settled version needs no second provider call")
 	require.Equal(t, "published", waiter.State)
 
@@ -1025,14 +950,12 @@ func checkPhotoDescriptionJobPublishesOneSuggestionAndSettles(t *testing.T, newS
 	for _, caption := range []string{"", "Owned"} {
 		// Empty and fully owned answers settle the version without announcing text.
 		empty := albumAsset(t, s, "empty-"+caption+".jpg")
-		emptyNode, err := s.NodeByID(ctx, empty.Files[0].NodeID)
-		require.NoError(t, err)
+		emptyNode := mustNode(t, s, empty.Files[0].NodeID)
 		emptyRequest := photoDescriptionJobRequest(t, s, emptyNode.CurrentVersionID, producerB, false)
 		grantRenditionJobConsent(t, s, emptyRequest)
 		_, _, claim = startPhotoDescription(t, s, emptyRequest, at)
 		if caption == "Owned" {
-			_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{empty.ID}}), Patch: PhotoAuthoredPatch{Caption: new(caption)}})
-			require.NoError(t, err)
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{empty.ID}}), Patch: PhotoAuthoredPatch{Caption: new(caption)}})
 		}
 		_, before, err = s.VaultChanges(ctx, "", 500)
 		require.NoError(t, err)
@@ -1057,12 +980,10 @@ func checkPhotoDescriptionJobIsNeitherDocumentProcessingNorRebuildingCoverage(t 
 	t.Helper()
 	ctx := t.Context()
 	asset := albumAsset(t, s, "described.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	grantRenditionJobConsent(t, s, request)
-	_, _, err = s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	mustEnqueueRendition(t, s, request)
 
 	page, err := s.ListDocuments(ctx, DocumentCatalogQuery{}, nil, DocumentCatalogTraversalNext)
 	require.NoError(t, err)
@@ -1084,8 +1005,7 @@ func checkPhotoDescriptionTargetsReadsOnePageInOrder(t *testing.T, newStore func
 	var versions []string
 	for _, name := range []string{"first.jpg", "second.jpg", "third.jpg"} {
 		asset := albumAsset(t, s, name)
-		node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, asset.Files[0].NodeID)
 		// Building the request publishes the ready grid preview that makes the photo a target.
 		photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 		versions = append(versions, node.CurrentVersionID)
@@ -1114,12 +1034,11 @@ func checkPhotoDescriptionTargetsRespectActiveTaskScope(t *testing.T, postgres b
 	ctx := t.Context()
 	asset := albumAsset(t, s, "overlap.jpg")
 	publishPhotoDescription(t, s, asset, producerB, true, document.PhotoDescription{Caption: "From B.", Tags: []string{"coast"}})
-	restored := restorePhotoSuggestionStore(t, s)
+	restored := restoredFromExport(t, s)
 	if postgres {
 		restored, _ = copyRetentionStore(t, restored)
 	}
-	node, err := restored.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, restored, asset.Files[0].NodeID)
 
 	// Profile A takes the restored photo, and its provider call is still running.
 	requestA := photoDescriptionJobRequest(t, restored, node.CurrentVersionID, producerA, false)
@@ -1145,17 +1064,15 @@ func checkPhotoDescriptionExpiredGrantOverlappedByRenewalPublishesNothing(t *tes
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "renewed.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	expiresAt := time.Now().UTC().Add(time.Minute)
-	_, err = s.GrantConsent(ctx, grantRequestForAuthorization(request.Authorization, &expiresAt))
+	_, err := s.GrantConsent(ctx, grantRequestForAuthorization(request.Authorization, &expiresAt))
 	require.NoError(t, err)
 	job, waiter, claim := startPhotoDescription(t, s, request, time.Now().UTC().Add(10*time.Second))
 
 	grantRenditionJobConsent(t, s, request)
-	joined, renewed, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	joined, renewed := mustEnqueueRendition(t, s, request)
 	require.Equal(t, job.ID, joined.ID)
 	require.NotEqual(t, waiter.ID, renewed.ID)
 
@@ -1163,8 +1080,7 @@ func checkPhotoDescriptionExpiredGrantOverlappedByRenewalPublishesNothing(t *tes
 	require.ErrorIs(t, err, ErrProcessingConsentExpired)
 	require.Empty(t, photoSuggestionValues(t, s, asset.ID))
 	require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, RenditionFailureConsent, expiresAt.Add(time.Second)))
-	requeued, _, err := s.EnqueueRenditionJob(ctx, request)
-	require.NoError(t, err)
+	requeued, _ := mustEnqueueRendition(t, s, request)
 	require.Equal(t, RenditionJobQueued, requeued.State, "the discarded answer is asked for again")
 }
 
@@ -1173,17 +1089,14 @@ func TestPhotoDescriptionAnswerForPhotoHiddenAtPublishIsRefused(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "hide.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	grantRenditionJobConsent(t, s, request)
 	at := time.Now().UTC().Add(time.Minute)
 	_, _, claim := startPhotoDescription(t, s, request, at)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	unlocked := WithPhotoHiddenToken(ctx, token)
-	_, err = s.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, true)
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
+	_, err := s.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, true)
 	require.NoError(t, err)
 
 	_, err = s.PublishPhotoDescription(ctx, claim, photoDescriptionResult("Hidden."), at)
@@ -1202,16 +1115,14 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 			s := newStore(t)
 			ctx := t.Context()
 			asset := albumAsset(t, s, "shared.jpg")
-			node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-			require.NoError(t, err)
+			node := mustNode(t, s, asset.Files[0].NodeID)
 			automatic := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 			grantRenditionJobConsent(t, s, automatic)
 			at := time.Now().UTC().Add(time.Minute)
 			job, _, claim := startPhotoDescription(t, s, automatic, at)
 			// Another profile answers and is dismissed while this job runs.
 			first := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "From A."})
-			_, err = s.RespondPhotoSuggestion(ctx, first.ID, dismissalOf(ctx, t, s, first))
-			require.NoError(t, err)
+			mustRespond(t, s, first.ID, dismissalOf(ctx, t, s, first))
 			if joined {
 				explicit := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, true)
 				sharedJob, _, err := s.EnqueueRenditionJob(ctx, explicit)
@@ -1219,7 +1130,7 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 				require.Equal(t, job.ID, sharedJob.ID, "an explicit request joins the automatic job")
 			}
 
-			_, err = s.PublishPhotoDescription(ctx, claim, photoDescriptionResult("From B."), at)
+			_, err := s.PublishPhotoDescription(ctx, claim, photoDescriptionResult("From B."), at)
 			require.NoError(t, err)
 			published := photoSuggestionValues(t, s, asset.ID)
 			if joined {
@@ -1240,8 +1151,7 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 		grantRenditionJobConsent(t, s, explicit)
 		at := time.Now().UTC().Add(time.Minute)
 
-		_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-		require.NoError(t, err)
+		mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
 		automatic := photoDescriptionJobRequest(t, s, proposal.ContentVersionID, producerB, false)
 		grantRenditionJobConsent(t, s, automatic)
 		_, waiter, err := s.EnqueueRenditionJob(ctx, automatic)
@@ -1256,11 +1166,9 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 		s := newStore(t)
 		ctx := t.Context()
 		asset := albumAsset(t, s, "joined.jpg")
-		node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, asset.Files[0].NodeID)
 		first := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "From A."})
-		_, err = s.RespondPhotoSuggestion(ctx, first.ID, dismissalOf(ctx, t, s, first))
-		require.NoError(t, err)
+		mustRespond(t, s, first.ID, dismissalOf(ctx, t, s, first))
 
 		explicit := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, true)
 		grantRenditionJobConsent(t, s, explicit)
@@ -1273,7 +1181,7 @@ func checkPhotoDescriptionWaitersKeepTheirOwnDismissalRule(t *testing.T, newStor
 		require.Equal(t, job.ID, joined.ID)
 
 		at := time.Now().UTC().Add(time.Minute)
-		claim, err := s.ClaimRenditionJob(ctx, job.ID, "description-worker", at, time.Hour)
+		claim, err := s.ClaimRenditionJob(ctx, job.ID, "description-worker", at, time.Hour, nil)
 		require.NoError(t, err, "the explicit request is still waiting for its description")
 		_, err = s.BeginRenditionProvider(ctx, claim, waiter.ID, at, renditionJobTestSnapshot(explicit))
 		require.NoError(t, err)
@@ -1291,14 +1199,13 @@ func checkPhotoDescriptionLeaseExpiryRetriesInsteadOfQuarantining(t *testing.T, 
 	s := newStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "lease.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	grantRenditionJobConsent(t, s, request)
 	at := time.Now().UTC().Add(time.Minute)
 	job, _, _ := startPhotoDescription(t, s, request, at)
 	// The daemon stops mid call and the lease runs out. A description has no side effects, so the next claim just runs it again.
-	_, err = s.ClaimRenditionJob(ctx, job.ID, "restarted-worker", at.Add(2*time.Hour), time.Hour)
+	_, err := s.ClaimRenditionJob(ctx, job.ID, "restarted-worker", at.Add(2*time.Hour), time.Hour, nil)
 	require.NoError(t, err)
 	retried, err := s.RenditionJobByID(ctx, job.ID)
 	require.NoError(t, err)
@@ -1317,12 +1224,9 @@ func TestDerivativePurgeLeavesPhotoSuggestionsButVersionPurgeRemovesThem(t *test
 	require.NoError(t, err)
 	require.Len(t, photoSuggestionValues(t, s, asset.ID), 1, "dismissal is how a description is removed")
 
-	_, err = s.RespondPhotoSuggestion(ctx, proposal.ID, dismissalOf(ctx, t, s, proposal))
-	require.NoError(t, err)
-	asset, err = s.PhotoAssetByID(ctx, asset.ID)
-	require.NoError(t, err)
-	_, err = s.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
-	require.NoError(t, err)
+	mustRespond(t, s, proposal.ID, dismissalOf(ctx, t, s, proposal))
+	asset = mustAsset(t, s, asset.ID)
+	mustTrashAsset(t, s, asset.ID, asset.Revision)
 	_, err = s.TrashEmpty(ctx, 0, true)
 	require.NoError(t, err)
 	require.NoError(t, s.ValidateMetadata(ctx))
@@ -1343,16 +1247,13 @@ func checkPhotoRotationResponses(t *testing.T, newStore func(*testing.T) *Store)
 			require.Len(t, proposals, 2)
 			rotation := proposals[1]
 			require.Equal(t, new(90), rotation.Rotation)
-			prepared, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{asset.ID}})
-			require.NoError(t, err)
+			prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			require.Zero(t, prepared.Targets[0].Values.Rotation, "a suggestion leaves the preview unchanged")
 			// Fresh evidence changes the live answer without changing authored revisions.
 			publishPhotoDescription(t, s, asset, producerA, false, document.PhotoDescription{Rotation: new(270)})
-			got, err := s.RespondPhotoSuggestion(t.Context(), rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: response, Rotation: rotation.Rotation})
-			require.NoError(t, err)
+			got := mustRespond(t, s, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: response, Rotation: rotation.Rotation})
 			require.NotNil(t, got.AuthoredReceipt)
-			prepared, err = s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{asset.ID}})
-			require.NoError(t, err)
+			prepared = mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			want := 0
 			if response == "accepted" {
 				want = 90
@@ -1361,10 +1262,8 @@ func checkPhotoRotationResponses(t *testing.T, newStore func(*testing.T) *Store)
 			require.NotZero(t, prepared.Targets[0].Values.Confirmed&PhotoConfirmedRotation)
 			require.Len(t, prepared.Suggestions, 1)
 			require.Equal(t, "A harbor.", prepared.Suggestions[0].Value.Caption)
-			_, err = s.UndoPhotoAuthored(t.Context(), got.AuthoredReceipt.ReceiptID)
-			require.NoError(t, err)
-			prepared, err = s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{asset.ID}})
-			require.NoError(t, err)
+			mustUndoAuthored(t, s, got.AuthoredReceipt.ReceiptID)
+			prepared = mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			require.Zero(t, prepared.Targets[0].Values.Confirmed&PhotoConfirmedRotation, "undo clears the confirmed bit")
 		})
 	}
@@ -1374,8 +1273,7 @@ func TestPhotoRotationCurrentFaces(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	asset := albumAsset(t, s, "group.jpg")
-	node, err := s.NodeByID(t.Context(), fileByID(asset.Files, *asset.DisplayFileID).NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.publishFaceDetectionTx(t.Context(), tx, node.CurrentVersionID, producerA, document.FaceDetection{Faces: []document.FaceObservation{
 			{Box: document.FaceBox{X: .1, Y: .1, Width: .2, Height: .2}, Roll: new(1.5707963267948966)},
@@ -1426,8 +1324,7 @@ func checkPhotoRotationResetsOnRepublish(t *testing.T, newStore func(*testing.T)
 			asset := albumAsset(t, s, "harbor.jpg")
 			publishPhotoDescription(t, s, asset, producerA, false, document.PhotoDescription{Rotation: new(90)})
 			// Only the older dismissed answer holds rotation; publication overwrites the newest row.
-			_, err := s.db.ExecContext(t.Context(), `UPDATE photo_suggestions SET rotation=NULL WHERE producer_fingerprint=$1`, producerA)
-			require.NoError(t, err)
+			mustExec(t, s.db, `UPDATE photo_suggestions SET rotation=NULL WHERE producer_fingerprint=$1`, producerA)
 			result, err := s.db.ExecContext(t.Context(), `INSERT INTO photo_suggestions(suggestion_id,content_version_id,producer_fingerprint,rotation,dismissed,created_at) SELECT '00000000-0000-4000-8000-000000000001',content_version_id,$1,90,1,'2000-01-01T00:00:00Z' FROM photo_suggestions WHERE producer_fingerprint=$2`, producerB, producerA)
 			require.NoError(t, err)
 			inserted, err := result.RowsAffected()
@@ -1458,7 +1355,7 @@ func TestPhotoRotationRestoreKeepsAcceptedTextSettled(t *testing.T) {
 			require.Len(t, pending, 1)
 			require.Equal(t, new(90), pending[0].Rotation)
 
-			restored := restorePhotoSuggestionStore(t, s)
+			restored := restoredFromExport(t, s)
 			require.Empty(t, photoSuggestionValues(t, restored, asset.ID))
 			publishPhotoDescription(t, restored, asset, tc.producer, tc.explicit, document.PhotoDescription{Caption: "A forest.", Tags: []string{"forest"}, VisibleText: "NEW TEXT", Rotation: tc.rotation})
 			suggestions := photoSuggestionValues(t, restored, asset.ID)
@@ -1479,8 +1376,7 @@ func TestPhotoRotationBackup(t *testing.T) {
 	t.Parallel()
 	dismissCaption := func(t *testing.T, s *Store, proposal PhotoSuggestion) {
 		t.Helper()
-		_, err := s.RespondPhotoSuggestion(t.Context(), proposal.ID, dismissalOf(t.Context(), t, s, proposal))
-		require.NoError(t, err)
+		mustRespond(t, s, proposal.ID, dismissalOf(t.Context(), t, s, proposal))
 	}
 	replaceDismissal := func(t *testing.T, s *Store, asset PhotoAsset, version string) {
 		t.Helper()
@@ -1508,8 +1404,7 @@ func TestPhotoRotationBackup(t *testing.T) {
 				t.Helper()
 				acceptPhotoSuggestion(t, s, proposal, true)
 				rotation := photoSuggestionValues(t, s, proposal.AssetID)[0]
-				_, err := s.RespondPhotoSuggestion(t.Context(), rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "dismissed", Rotation: rotation.Rotation})
-				require.NoError(t, err)
+				mustRespond(t, s, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "dismissed", Rotation: rotation.Rotation})
 			},
 			awaiting: `"awaiting":false`,
 		},
@@ -1540,8 +1435,7 @@ func TestPhotoRotationBackup(t *testing.T) {
 				require.False(t, settled, "the restored rotation is still pending")
 				rotation := photoSuggestionValues(t, s, asset.ID)[0]
 				require.Equal(t, "faces", rotation.RotationSource)
-				_, err = s.RespondPhotoSuggestion(ctx, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "accepted", Rotation: rotation.Rotation})
-				require.NoError(t, err)
+				mustRespond(t, s, rotation.ID, PhotoSuggestionResponse{AssetID: rotation.AssetID, AssetRevision: rotation.AssetRevision, SourceRevision: rotation.SourceRevision, NodeRevision: rotation.NodeRevision, Response: "accepted", Rotation: rotation.Rotation})
 				settled, err = s.photoDescriptionSettled(ctx, version, producerB, false)
 				require.NoError(t, err)
 				require.True(t, settled, "dismissed text and a confirmed rotation leave nothing to ask for")
@@ -1579,15 +1473,12 @@ func checkPhotoRotationResponseRequiresCurrentProposal(t *testing.T, newStore fu
 	t.Parallel()
 	s := newStore(t)
 	asset := albumAsset(t, s, "sideways.jpg")
-	node, err := s.NodeByID(t.Context(), asset.Files[0].NodeID)
-	require.NoError(t, err)
-	prepared, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{asset.ID}})
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
+	prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	target := prepared.Targets[0]
-	_, err = s.RespondPhotoSuggestion(t.Context(), node.CurrentVersionID, PhotoSuggestionResponse{AssetID: asset.ID, AssetRevision: target.AssetRevision, SourceRevision: target.Revision, NodeRevision: target.NodeRevision, Response: "accepted", Rotation: new(90)})
+	_, err := s.RespondPhotoSuggestion(t.Context(), node.CurrentVersionID, PhotoSuggestionResponse{AssetID: asset.ID, AssetRevision: target.AssetRevision, SourceRevision: target.Revision, NodeRevision: target.NodeRevision, Response: "accepted", Rotation: new(90)})
 	require.ErrorIs(t, err, ErrPhotoSuggestionConflict)
-	got, err := s.PreparePhotoAuthored(t.Context(), PhotoSetSelection{AssetIDs: []string{asset.ID}})
-	require.NoError(t, err)
+	got := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.Zero(t, got.Targets[0].Values.Confirmed&PhotoConfirmedRotation)
 }
 
@@ -1610,8 +1501,7 @@ func checkPhotoDescriptionExplicitRefreshKeepsTextDecisions(t *testing.T, newSto
 			result := &document.RenditionResult{Artifacts: []document.RenditionArtifact{{Role: document.EvidenceArtifactStructured, Payload: []byte(`{"caption":"Replacement.","tags":["new"],"visible_text":"NEW","rotation":90}`)}}}
 			_, err := s.PublishPhotoDescription(ctx, claim, result, at)
 			require.NoError(t, err)
-			prepared, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-			require.NoError(t, err)
+			prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
 			require.Equal(t, new(90), prepared.Suggestions[len(prepared.Suggestions)-1].Rotation)
 			switch decision {
 			case "pending":
