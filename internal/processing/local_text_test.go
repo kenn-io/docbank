@@ -1489,6 +1489,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.Descriptor()).CanonicalProfile, &embeddings))
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
 	newService := func() (*Service, error) {
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
@@ -1504,9 +1505,16 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 	service, err := newService()
 	require.NoError(t, err)
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
+	extension, mediaType := ".pdf", "application/pdf"
+	first, second := mediatest.PDF(), append(mediatest.PDF(), "\n%second file\n"...)
+	if provider.Descriptor().SupportedFormats[0].MediaFamily == "audio" {
+		extension, mediaType = ".wav", "audio/wav"
+		first, second = mediatest.WAV(), mediatest.WAV()
+		second[len(second)-1] ^= 1
+	}
 	nodes := []store.Node{
-		importWatched(t, fixture, "inbox", "/", "first.pdf", mediatest.PDF()),
-		importWatched(t, fixture, "inbox", "/", "second.pdf", append(mediatest.PDF(), "\n%second file\n"...)),
+		importWatched(t, fixture, "inbox", "/", "first"+extension, first, mediaType),
+		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
 	}
 	setup := &LocalTextSetup{Service: service, Selected: "pdf",
 		Candidate: func(string, string) (*Service, error) { return newService() },

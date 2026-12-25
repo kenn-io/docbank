@@ -930,8 +930,8 @@ and a missing secret fails that attempt without sending the document. The
 endpoint must be an absolute root origin, and the client refuses redirects and
 ambient proxies.
 
-For document conversion, `total_timeout` and `max_poll_attempts` limit one wait,
-not the whole conversion. Docbank
+For document conversion and audio or video transcription, `total_timeout` and
+`max_poll_attempts` limit one wait, not the whole conversion. Docbank
 [keeps checking an unfinished task](usage/document-processing.md#ocr).
 
 HTTP requires `trust_boundary = "operator_network"`. At that boundary, every
@@ -1244,8 +1244,9 @@ about 4/3 of the PNG's size. Size `max_response_bytes` for approximately
 1080p/4K frame sizes depend on content and need deployment qualification. A
 response beyond the bound fails without retaining a partial transcript.
 Set `max_document_bytes` for the largest movie (default 64 MiB, at most 1 GiB);
-the client buffers uploads in memory. Set `total_timeout` and
-`max_poll_attempts × poll_interval` for the full transcription. Recognition
+the client buffers uploads in memory. A transcription that outlasts
+`total_timeout` or `max_poll_attempts` is
+[checked again](usage/document-processing.md#ocr) until it finishes. Recognition
 accuracy depends on the deployment. Qualify it with synthetic speech before
 authorizing real recordings.
 
@@ -1401,7 +1402,7 @@ transport policy, or environment binding, restart the daemon.
 | Runtime field | Meaning |
 | --- | --- |
 | `endpoint` | Absolute root Docling Serve origin. |
-| `request_timeout`, `total_timeout` | Per-request and complete operation limits, each positive and at most 24 hours. |
+| `request_timeout`, `total_timeout` | Limits for one request and for one wait, not the whole conversion or transcription, each positive and at most 24 hours. |
 | `poll_interval`, `max_poll_attempts` | Delay and count bounds for polling. The interval cannot exceed `total_timeout`, and attempts range from 1 to 10,000. |
 | `allowed_cidrs`, `proxy_mode` | Non-empty IP network allowlist and `proxy_mode = "disabled"`. At `operator_network`, only loopback, private, or shared prefixes are allowed. |
 | `spki_sha256` | Optional lowercase SHA-256 SPKI pins for the provider certificate; requires HTTPS. |

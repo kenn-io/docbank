@@ -15,6 +15,12 @@ import (
 	"go.kenn.io/docbank/internal/recordtime"
 )
 
+// The longest audio each path accepts.
+const (
+	maxNativeAudio = 24 * time.Hour
+	maxWorkerAudio = time.Hour
+)
+
 // WorkerDocumentDescriptor declares the durable operator-network document pilot.
 func WorkerDocumentDescriptor() (document.RenditionDescriptor, error) {
 	return workerDocumentDescriptor()
@@ -136,7 +142,7 @@ func (client *WorkerASRClient) RenderResumable(ctx context.Context, upload docum
 		if err != nil {
 			return document.RenditionResult{}, err
 		}
-		if duration > time.Hour.Milliseconds() {
+		if duration > maxWorkerAudio.Milliseconds() {
 			return document.RenditionResult{}, provider.Classified(document.RenditionErrorUnsupportedInput, "worker audio exceeds one hour", nil)
 		}
 	}
@@ -192,7 +198,11 @@ func parseTaskResume(value string, worker bool) (workerResume, error) {
 		}
 		numbers[i] = n
 	}
-	if numbers[0] <= 0 || numbers[1] < numbers[0] || numbers[2] > time.Hour.Milliseconds() {
+	longest := maxNativeAudio
+	if worker {
+		longest = maxWorkerAudio
+	}
+	if numbers[0] <= 0 || numbers[1] < numbers[0] || numbers[2] > longest.Milliseconds() {
 		return workerResume{}, errors.New("worker handle acceptance facts are invalid")
 	}
 	saved := workerResume{id: parts[1], authorization: parts[2], started: time.Unix(0, numbers[0]).UTC(), accepted: time.Unix(0, numbers[1]).UTC(), filenameSHA256: parts[5], durationMS: numbers[2]}
@@ -231,8 +241,8 @@ func (client *Client) resumeRendering(ctx context.Context, upload document.Autho
 	}
 	start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
 	expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
-	audio := authorization.MediaFamily == mediaFamilyAudio
-	if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
+	timed := authorization.MediaFamily == mediaFamilyAudio || authorization.MediaFamily == mediaFamilyVideo
+	if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || timed != (saved.durationMS > 0) {
 		return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
 	}
 	// These are the original adapter's acceptance facts, not a reconstructed capability.
