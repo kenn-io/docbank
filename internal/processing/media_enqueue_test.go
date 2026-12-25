@@ -731,25 +731,13 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	_ = f.run(t, failingJob.ID)
 	require.Equal(t, "failed/unavailable", derive(f.service, receipt(failingJob.ID, "queued")), "rendition failed")
 
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
 	waiter, err := f.catalog.RenditionJobWaiterByID(ctx, savedTaskJob.ID)
 	require.NoError(t, err)
-	now := time.Now().UTC()
-	claim, err := f.catalog.ClaimRenditionJob(ctx, waiter.JobID, "media-state-worker", now, time.Minute)
+	resumable := f.worker(t)
+	resumable.runtime = resumableWorkerRuntime{provider: &resumableWorkerProvider{workerProvider: f.provider.workerProvider}}
+	_, err = resumable.RunJob(ctx, waiter.JobID)
 	require.NoError(t, err)
-	work, err := f.catalog.RenditionJobWorkByClaim(ctx, claim, now)
-	require.NoError(t, err)
-	execution, err := f.service.renditions.Prepare(ctx, work, now)
-	require.NoError(t, err)
-	defer func() { require.NoError(t, execution.Upload.Close()) }()
-	// Prepare issues the authorization on the service clock, after the claim.
-	now = time.Now().UTC()
-	snapshot, err := document.SealRenditionExecutionAt(now, execution.Provider, execution.Upload,
-		execution.Authorization, execution.EvidencePolicy, execution.RenditionPolicy)
-	require.NoError(t, err)
-	_, err = f.catalog.BeginRenditionProvider(ctx, claim, waiter.ID, now, snapshot)
-	require.NoError(t, err)
-	require.NoError(t, f.catalog.CheckpointRenditionProvider(ctx, claim, "retained-handle", now))
-	require.NoError(t, f.catalog.MarkRenditionJobRetry(ctx, claim, store.RenditionFailureAmbiguous, now, now.Add(time.Hour)))
 	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider holds the recording")
 
 	f.provider.renderErr = workerProviderError(t, document.RenditionErrorTransient)

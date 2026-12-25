@@ -2486,10 +2486,11 @@ queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
 restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
-`operation_state` is `queued` until the provider takes the recording, `running`
-while the work is in progress, and then `succeeded` or `failed`. A job that
-Docbank has given up on reads `failed`, and `docbank processing status JOB_ID`
-gives the reason. To wait for a retry, match its operation ID and wait until
+`operation_state` is `queued` while the recording waits to be sent to the
+provider, `running` from when Docbank starts sending it, and then `succeeded` or
+`failed`. It returns to `queued` if a send fails before the provider takes the
+recording and Docbank will try again. A job that Docbank has given up on reads
+`failed`, and `docbank processing status JOB_ID` gives the reason. To wait for a retry, match its operation ID and wait until
 its operation state becomes `succeeded` or `failed`. The separate
 `coverage_state` keeps the last successful transcript's coverage while a retry
 is pending or fails, and revoking that transcript's occurrence makes its
