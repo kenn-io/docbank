@@ -320,3 +320,25 @@ func TestMailboxImportRefusesRepeatStartedDuringUpload(t *testing.T) {
 	require.ErrorContains(t, err, "job other")
 	require.ErrorContains(t, err, "pass a new --job-id")
 }
+
+func TestMailboxInterruptedUploadSuggestsJobIDOnlyWhenPassed(t *testing.T) {
+	setupVaultHome(t)
+	source := writeSourceFile(t, "synthetic.mbox", syntheticMbox)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	hash := sha256.Sum256([]byte(syntheticMbox))
+	size := int64(len(syntheticMbox))
+	_, err = c.BeginMailboxContainer(t.Context(), store.MailboxContainerRequest{ID: "source", SHA256: hex.EncodeToString(hash[:]), Size: size, Format: "mbox"})
+	require.NoError(t, err)
+
+	// A saved chunk that differs from the source stops the upload.
+	saved := []byte(strings.Repeat("x", len(syntheticMbox)))
+	savedHash := sha256.Sum256(saved)
+	require.NoError(t, c.UploadMailboxChunk(t.Context(), "source", 0, hex.EncodeToString(savedHash[:]), size, bytes.NewReader(saved)))
+
+	// A suggested --job-id would skip the repeat check.
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source")
+	require.ErrorContains(t, err, "retry with --id source: ")
+	_, err = runCLI(t, "email", "mailbox", "import", source, "--id", "source", "--job-id", "second")
+	require.ErrorContains(t, err, "retry with --id source --job-id second: ")
+}

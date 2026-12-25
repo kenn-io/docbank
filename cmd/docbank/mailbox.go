@@ -91,7 +91,7 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 				return err
 			}
 			if err = uploadMailboxChunks(cmd.Context(), c, file, container, cmd.ErrOrStderr()); err != nil {
-				return fmt.Errorf("upload interrupted; retry with --id %s --job-id %s: %w", id, importID, err)
+				return fmt.Errorf("upload interrupted; retry with %s: %w", mailboxRetryFlags(id, jobID), err)
 			}
 			if _, err = c.SealMailboxContainer(cmd.Context(), id); err != nil {
 				return err
@@ -237,6 +237,14 @@ func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source i
 		_, _ = fmt.Fprintf(progress, "Uploaded %d of %d bytes\n", offset+size, container.Size)
 	}
 	return nil
+}
+
+// mailboxRetryFlags omits a --job-id the user did not pass, since it skips the repeat check.
+func mailboxRetryFlags(id, jobID string) string {
+	if jobID == "" {
+		return "--id " + id
+	}
+	return "--id " + id + " --job-id " + jobID
 }
 
 // startMailboxImport looks for a repeat again, since one can start during a long upload.
