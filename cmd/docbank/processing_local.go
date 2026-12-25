@@ -156,11 +156,20 @@ func writeLocalTextResult(w io.Writer, result string, skipped []processing.Local
 		return fmt.Errorf("write text indexing result: %w", err)
 	}
 	for _, file := range skipped {
-		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, strings.ReplaceAll(file.Code, "_", " ")); err != nil {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, skippedReason(file.Code)); err != nil {
 			return fmt.Errorf("write text indexing result: %w", err)
 		}
 	}
 	return nil
+}
+
+// skippedReason words a setup skip code, adding what to do when the code alone
+// doesn't say.
+func skippedReason(code string) string {
+	if code == "operator_required" {
+		return "the result never arrived, so Docbank won't send this file again; add a re-exported copy to convert it"
+	}
+	return strings.ReplaceAll(code, "_", " ")
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {

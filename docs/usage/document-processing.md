@@ -990,8 +990,9 @@ indexing doesn't.
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars`. Text search setup
-finishes without a file that fails and lists it, including a job you must
-resolve. A rejected API key stops setup instead: correct the key, restart
+finishes without a file that fails and lists it. If a result never arrived,
+Docbank won't send that file again, so add a re-exported copy to convert it.
+A rejected API key stops setup instead: correct the key, restart
 Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 
 A finished result must download within `request_timeout`. If it takes longer,

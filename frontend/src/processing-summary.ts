@@ -176,6 +176,11 @@ export function ineligibleSentence(reason: string): string {
 }
 
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
+  // The skipped-file list shows only `what`, so it names the next step too.
+  operator_required: {
+    what: "The result never arrived, so Docbank won't send this file again. Add a re-exported copy to convert it.",
+    remedy: "",
+  },
   provider_authentication: {
     what: "The provider rejected the API key.",
     remedy: "Correct the key, restart Docbank, then try again.",

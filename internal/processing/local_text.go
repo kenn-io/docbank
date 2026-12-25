@@ -1151,12 +1151,21 @@ func (setup *LocalTextSetup) unconverted(ctx context.Context) map[string]LocalTe
 	return setup.failures
 }
 
+// unresolvedCode names a conversion that waits for an operator, which has no
+// job failure code of its own.
+func unresolvedCode(err error) store.RenditionFailureCode {
+	if errors.Is(err, ErrRenditionOperatorRequired) {
+		return "operator_required"
+	}
+	return ""
+}
+
 // recordFailure keeps a failed file, named by where it is now, for the list
 // setup returns, and returns its cause.
 func (setup *LocalTextSetup) recordFailure(
 	ctx context.Context, item store.DocumentSummary, err error,
 ) (store.RenditionFailureCode, error) {
-	var code store.RenditionFailureCode
+	code := unresolvedCode(err)
 	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
 		code = failed.Code
 	}

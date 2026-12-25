@@ -324,7 +324,8 @@ func (provider *failsFirstProvider) Render(
 }
 
 // A conversion whose result is unknown waits for an operator. Setup lists the
-// file and finishes, on the first run and every later one.
+// file and finishes, on the first run and every later one. A changed copy is a
+// new conversion.
 func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -341,8 +342,16 @@ func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 			applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
 			require.NoError(t, err, run)
 			require.Contains(t, applied.Skipped,
-				LocalTextSkipped{Path: "/" + file.Name, Code: "rendition_failed"}, run)
+				LocalTextSkipped{Path: "/" + file.Name, Code: "operator_required"}, run)
 		}
+		renderer.renderErr, renderer.textForSource = nil, true
+		storeFile(t, fixture.catalog, fixture.blobs, "exported-again.pdf",
+			append(mediatest.PDF(), []byte("\n% exported again")...), "application/pdf")
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+		require.NoError(t, err)
+		require.Equal(t, []LocalTextSkipped{{Path: "/" + file.Name, Code: "operator_required"}}, applied.Skipped)
 	})
 }
 

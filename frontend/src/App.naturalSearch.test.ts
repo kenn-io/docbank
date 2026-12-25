@@ -1367,7 +1367,10 @@ it.each([false, true])(
       status: () => status,
       apply: () => {
         status = localSaved;
-        const skipped = [{ path: "/Reports/scan.pdf", code: "document_chars_exceeded" }];
+        const skipped = [
+          { path: "/Reports/scan.pdf", code: "document_chars_exceeded" },
+          { path: "/Reports/lost.pdf", code: "operator_required" },
+        ];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
@@ -1381,6 +1384,12 @@ it.each([false, true])(
     expect(
       within(hint).getByText(
         "/Reports/scan.pdf: The text is longer than this profile's max_document_chars.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/lost.pdf: The result never arrived, so Docbank won't send this file again. " +
+          "Add a re-exported copy to convert it.",
       ),
     ).toBeTruthy();
     expect(harness.localSetups).toHaveLength(1);
