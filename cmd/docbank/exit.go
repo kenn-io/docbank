@@ -238,8 +238,13 @@ func mediaConsentHint(cmd *cobra.Command, profile string) string {
 	if cmd == mediaSubmitCmd {
 		find = `submit without --processing-profile, then ` + find
 	}
+	retry := profile
+	if mediaInputID != "" {
+		// Without it the retry would use the newest supplied input.
+		retry += " --supplied-input-id " + mediaInputID
+	}
 	return fmt.Sprintf(`hint: %s; run "docbank processing plan <path-or-id> --profile %s", then "docbank processing build <path-or-id> --profile %s --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
-		find, profile, profile, profile)
+		find, profile, profile, retry)
 }
 
 func exitCodeName(code int) string {
