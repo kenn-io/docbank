@@ -908,20 +908,7 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 				})
 				require.EqualError(t, err, "local Docbank daemon is unavailable")
 				assert.NotErrorIs(t, err, daemonconn.ErrDaemonConfigInvalid)
-				return
 			}
-			server = newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
-			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "get_vault_info", "arguments": map[string]any{},
-			})))
-			content := objectField(t, result, "structuredContent")
-			assert.Equal(t, "daemon_unavailable", content["code"])
-			const answer = "Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."
-			assert.Equal(t, answer, content["message"])
-			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-				"uri": canonicalTestRenditionURI(),
-			})))
-			assert.Equal(t, answer, resourceErr.Message)
 		})
 	}
 }

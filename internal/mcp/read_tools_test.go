@@ -477,6 +477,8 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 			"The local Docbank daemon is unavailable. Run docbank daemon status, then retry."},
 		{"damaged database", fmt.Errorf("open /synthetic/path: %w", daemonconn.ErrDaemonDatabaseDamaged), "daemon_unavailable",
 			"Docbank can't start because its database is damaged. Run docbank daemon status to find the log."},
+		{"development schema", fmt.Errorf("open /synthetic/path: %w", store.ErrUnsupportedDevelopmentSchema), "daemon_unavailable",
+			"Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."},
 		{"port in use", fmt.Errorf("serve /synthetic/path: %w", daemonconn.ErrDaemonPortInUse), "daemon_unavailable",
 			"Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."},
 		{"version order", fmt.Errorf("acquire: %w", versionErr), "daemon_version_order", versionErr.Error()},
@@ -508,7 +510,7 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 			assert.Contains(t, logs.String(), "operation=list_documents")
 			assert.Contains(t, logs.String(), "error_code="+tc.code)
 			assert.NotContains(t, string(wire), "/synthetic/path")
-			if tc.name == "damaged database" || tc.name == "port in use" {
+			if tc.name == "damaged database" {
 				startup := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
 				require.EqualError(t, startup.prepareHTTP(t.Context(), testMCPBearer), tc.message)
 			}

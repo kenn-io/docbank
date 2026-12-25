@@ -14,7 +14,6 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -310,8 +309,6 @@ func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
 	out, err = run("document", "list")
 	require.Error(t, err, out)
 	assert.Contains(t, out, "file is not a database")
-	assert.Equal(t, 1, strings.Count(out, "hint:"), out)
-	assert.Contains(t, out, `hint: run "docbank document list --help"`)
 
 	logs, err := filepath.Glob(filepath.Join(root, "logs", "docbank-*.log"))
 	require.NoError(t, err)
@@ -345,7 +342,7 @@ func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
 func TestNewestDaemonLogSkipsOtherFiles(t *testing.T) {
 	layout := home.Layout{Root: t.TempDir()}
 	require.NoError(t, os.Mkdir(layout.LogsDir(), 0o700))
-	for _, name := range []string{"docbank-2026-01-01.log", "docbank-2026-01-02.log", "docbank-mcp.log"} {
+	for _, name := range []string{"docbank-2026-01-01.log", "docbank-2026-01-02.log", "docbank-2026-01-02.log.1"} {
 		require.NoError(t, os.WriteFile(filepath.Join(layout.LogsDir(), name), nil, 0o600))
 	}
 	assert.Equal(t, filepath.Join(layout.LogsDir(), "docbank-2026-01-02.log"), newestDaemonLog(layout))

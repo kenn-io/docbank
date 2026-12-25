@@ -1007,6 +1007,8 @@ func logOperationError(logger *slog.Logger, operation string, err error) {
 			code = "daemon_credential_reuse"
 		case versionOrder:
 			code = "daemon_version_order"
+		case daemonStartMessage(err) != "":
+			code = "daemon_unavailable"
 		}
 	}
 	logger.Error("MCP operation failed", "operation", operation, "error_code", code)
