@@ -1160,37 +1160,8 @@ func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
 }
 
-// checkPhotoImportJoiningRAWKeepsDecisions rates a JPEG, then imports its
-// card folder holding the same JPEG and the RAW.
-func checkPhotoImportJoiningRAWKeepsDecisions(t *testing.T, open func(*testing.T) *Store) {
-	t.Helper()
-	t.Parallel()
-	s := open(t)
-	ctx := t.Context()
-	root := filepath.Join(t.TempDir(), "camera")
-	run, err := s.BeginIngest(ctx, "photo-import", root)
-	require.NoError(t, err)
-	jpg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("join-jpg"), "image/jpeg")
-	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.DNG"), PhotoRoleRAW, fakeHash("join-raw"), "image/x-adobe-dng")
-	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg))
-	require.NoError(t, err)
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: first.Asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{
-		Rating: new(5), Flag: new("pick"), Label: new("red"), Caption: new("Harbor"), Creator: new("Ada"), Copyright: new("2026 Ada"), Rotation: new(90),
-	}}})
-	require.NoError(t, err)
-	rated := fileByRole(mustAsset(t, s, first.Asset.ID).Files, PhotoRoleImage).Authored()
-
-	joined, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg, raw))
-	require.NoError(t, err)
-	shown := fileByRole(joined.Asset.Files, PhotoRoleRAW)
-	require.Equal(t, shown.ID, *joined.Asset.DisplayFileID)
-	require.Equal(t, rated, shown.Authored())
-	for _, filter := range []string{`{"filters":{"rating_min":5}}`, `{"filters":{"flags":["pick"]}}`, `{"filters":{"labels":["red"]}}`} {
-		require.Len(t, browsePhotoPage(t, s, filter).Items, 1, filter)
-	}
-	checkRetentionMetadata(t, s)
-}
-
+// checkPhotoJoiningFileFillsOnlyMissingDecisions joins a RAW to a rated JPEG by
+// import, by hand, and into a locked hidden photo.
 func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -1205,14 +1176,38 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 		_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: patch}})
 		require.NoError(t, err)
 	}
-	jpg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("fill-jpg"), "image/jpeg")
-	first, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg))
-	require.NoError(t, err)
-	id := first.Asset.ID
+	importJPEG := func(name string) (PhotoImportMember, string) {
+		t.Helper()
+		member := photoImportTestMember(filepath.Join(root, name+".JPG"), PhotoRoleImage, fakeHash(name+"-jpg"), "image/jpeg")
+		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
+		require.NoError(t, err)
+		return member, result.Asset.ID
+	}
+	importWithRAW := func(name string, jpg PhotoImportMember) PhotoAsset {
+		t.Helper()
+		raw := photoImportTestMember(filepath.Join(root, name+".DNG"), PhotoRoleRAW, fakeHash(name+"-raw"), "image/x-adobe-dng")
+		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg, raw))
+		require.NoError(t, err)
+		return result.Asset
+	}
+
+	// Importing the card folder shows the RAW with every decision.
+	jpg, id := importJPEG("IMG_0001")
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
+		Caption: new("Harbor"), Creator: new("Ada"), Copyright: new("2026 Ada"), Rotation: new(90)})
+	rated := fileByRole(mustAsset(t, s, id).Files, PhotoRoleImage).Authored()
+	joined := importWithRAW("IMG_0001", jpg)
+	shown := fileByRole(joined.Files, PhotoRoleRAW)
+	require.Equal(t, shown.ID, *joined.DisplayFileID)
+	require.Equal(t, rated, shown.Authored())
+	for _, filter := range []string{`{"filters":{"rating_min":5}}`, `{"filters":{"flags":["pick"]}}`, `{"filters":{"labels":["red"]}}`} {
+		require.Len(t, browsePhotoPage(t, s, filter).Items, 1, filter)
+	}
+
+	_, id = importJPEG("IMG_0002")
 	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5)})
 	raw := mustFile(t, s, s.RootID(), "attached.cr2", fakeHash("fill-raw"), 4, "image/x-canon-cr2")
 	detachEnrolledImage(t, s, raw)
-
 	attached := mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
 	assert.Equal(t, 5, fileByRole(attached.Files, PhotoRoleRAW).Rating)
 
@@ -1227,15 +1222,10 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	assert.Equal(t, "red", reattached.Label)
 
 	// An import reaches a locked hidden photo.
-	other := photoImportTestMember(filepath.Join(root, "IMG_0002.JPG"), PhotoRoleImage, fakeHash("hidden-jpg"), "image/jpeg")
-	second, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(other))
-	require.NoError(t, err)
-	edit(second.Asset.ID, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(4)})
+	jpg, id = importJPEG("IMG_0003")
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(4)})
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
-	mustHideAsset(t, s, second.Asset.ID, mustAsset(t, s, second.Asset.ID).Revision, true)
-	late := photoImportTestMember(filepath.Join(root, "IMG_0002.DNG"), PhotoRoleRAW, fakeHash("hidden-late-raw"), "image/x-adobe-dng")
-	joined, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(other, late))
-	require.NoError(t, err)
-	assert.Equal(t, 4, fileByRole(joined.Asset.Files, PhotoRoleRAW).Rating)
+	mustHideAsset(t, s, id, mustAsset(t, s, id).Revision, true)
+	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, PhotoRoleRAW).Rating)
 	checkRetentionMetadata(t, s)
 }
