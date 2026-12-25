@@ -212,7 +212,11 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, err
 	}
 	if !res.Success() {
-		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, nil)
+		var cause error
+		if res.Status == http.StatusServiceUnavailable {
+			cause = errReaderUnavailable
+		}
+		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, cause)
 	}
 	raw := res.Body
 	var decoded response

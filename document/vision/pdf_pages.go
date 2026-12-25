@@ -22,6 +22,9 @@ const PDFPageLimit = 20
 // errPageUnreadable marks a reply that fails for its own page, not for the reader.
 var errPageUnreadable = errors.New("reader reply is unusable")
 
+// errReaderUnavailable marks an HTTP 503: the reader declined the request.
+var errReaderUnavailable = errors.New("reader is unavailable")
+
 func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (result document.RenditionResult, renderErr error) {
 	meta := upload.Metadata()
 	if meta.ByteLength < 1 || meta.ByteLength > 500<<20 {
@@ -119,9 +122,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
 	var raw []byte
-	// A sent page may be charged, so later dial failures must keep the retry limit.
-	possiblySent := usage.Requests > 0
-	// A new job attempt pays again for replies this one already got.
+	// A sent page may be charged, and a new job attempt would pay for it again.
 	billed := usage.Requests > 0
 	// readerErr is a failed try that says nothing about the page itself.
 	var readerErr error
@@ -135,8 +136,9 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			break
 		}
 		classified, ok := errors.AsType[*document.RenditionProviderError](err)
-		possiblySent = possiblySent || !ok || classified.Code() != document.RenditionErrorCapacity
-		billed = billed || !ok || classified.Code() != document.RenditionErrorCapacity && classified.Code() != document.RenditionErrorRateLimited
+		// A refused connection, a 503, and a rate limit cost nothing.
+		billed = billed || !errors.Is(err, errReaderUnavailable) && (!ok ||
+			classified.Code() != document.RenditionErrorCapacity && classified.Code() != document.RenditionErrorRateLimited)
 		if ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
 				err = cause
@@ -144,7 +146,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
 			limited := classified.Code() == document.RenditionErrorRateLimited
-			if possiblySent && !limited {
+			if billed && !limited {
 				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
 			}
 			delay := classified.RetryAfter()

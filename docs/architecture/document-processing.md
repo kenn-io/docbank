@@ -267,10 +267,11 @@ ambiguous, and so does any failed Reducto parse request, even when its
 connection was refused. Scanned PDF pages are the exception: Docbank retries a
 lost reply, a 408, or any 5xx, waiting at least one minute per counted attempt.
 If such an error ends the job's third or a later counted attempt, the job ends as
-`failed` with no operator step. Attempts that never connected count toward that
-limit. A rate-limited attempt with no charged reply doesn't. Once an attempt has
-a charged reply, a 429 or refused connection that outlasts the page's tries
-counts. A scan whose replies are all cut off fails after one attempt. A scan that
+`failed` with no operator step. A refused connection or a 503 costs nothing:
+while the attempt has no charged reply, neither ends the job, though such
+attempts count toward that limit. A rate-limited attempt with no charged reply
+doesn't count. Once an attempt has a charged reply, a 429, 503, or refused
+connection that outlasts the page's tries counts and can end the job. A scan whose replies are all cut off fails after one attempt. A scan that
 outlasts its authorization also ends as `failed`. A build that a person asks
 for, unlike a restart or the background scan, reopens a failed scanned PDF job
 with its attempt count cleared.
