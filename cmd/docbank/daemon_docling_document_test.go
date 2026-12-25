@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/ingest"
 )
 
 func doclingDocumentProcessingConfig(t *testing.T, endpoint string) (config.Config, document.RenditionDescriptor) {
@@ -92,7 +93,12 @@ func doclingTestZIP(t *testing.T, entries []doclingTestZIPEntry) []byte {
 	var data bytes.Buffer
 	archive := zip.NewWriter(&data)
 	for _, entry := range entries {
-		file, err := archive.Create(entry.name)
+		method := zip.Deflate
+		if entry.name == "mimetype" {
+			// ODF puts the uncompressed type first so ingest can sniff it on any host.
+			method = zip.Store
+		}
+		file, err := archive.CreateHeader(&zip.FileHeader{Name: entry.name, Method: method})
 		require.NoError(t, err)
 		_, err = file.Write([]byte(entry.body))
 		require.NoError(t, err)
@@ -286,11 +292,14 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		})
 	}
 	odf := func(kind, body string) []byte {
-		return doclingTestZIP(t, []doclingTestZIPEntry{
+		data := doclingTestZIP(t, []doclingTestZIPEntry{
 			{"mimetype", "application/vnd.oasis.opendocument." + kind},
 			{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
 			{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><office:body>` + body + `</office:body></office:document-content>`},
 		})
+		// Sniff without an extension so the host MIME registry cannot mask a bad fixture.
+		require.Equal(t, "application/vnd.oasis.opendocument."+kind, ingest.DetectMIME("", data[:min(len(data), ingest.MIMESniffBytes(""))]))
+		return data
 	}
 	for _, test := range []struct {
 		name                 string
@@ -373,6 +382,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 					assert.Equal(t, source, uploaded)
 					if test.disclose {
 						assert.Equal(t, filename, header.Filename)
+					} else if ext := filepath.Ext(filename); ext == ".odt" || ext == ".ods" {
+						assert.Equal(t, "document"+ext, header.Filename)
 					} else {
 						assert.NotEqual(t, filename, header.Filename)
 					}

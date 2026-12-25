@@ -418,8 +418,16 @@ func (client *Client) submit(run *rendering, fields [][2]string) (taskResponse, 
 	filename := run.metadata.Filename
 	if filename == "" {
 		filename = "document"
-		if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
-			filename += extensions[0]
+		// Windows may have no OpenDocument entries in its MIME registry.
+		switch run.metadata.MediaType {
+		case "application/vnd.oasis.opendocument.text":
+			filename += ".odt"
+		case "application/vnd.oasis.opendocument.spreadsheet":
+			filename += ".ods"
+		default:
+			if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
+				filename += extensions[0]
+			}
 		}
 	}
 	if strings.ContainsAny(filename, "\r\n") {
