@@ -56,7 +56,7 @@ func TestPhotoXMPReceiptDropsSpentCopy(t *testing.T) {
 	require.NotContains(t, receipt(), `"inherited"`)
 }
 
-// A file whose sync history nearly fills its receipt can still rejoin a photo.
+// A file whose sync history nearly fills its receipt can still rejoin a photo and sync.
 func TestPhotoXMPFullReceiptStillAttaches(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -77,10 +77,16 @@ func TestPhotoXMPFullReceiptStillAttaches(t *testing.T) {
 	settle(1)
 	var size int
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT length(after_json) FROM photo_change_receipts WHERE operation='xmp_sync'`).Scan(&size))
-	settle(1 + photoXMPReceiptLimit(photoXMPReceipt{}) - len("null") - size - 20)
+	full := 1 + photoXMPReceiptLimit(photoXMPReceipt{}) - len("null") - size - 20
+	settle(full)
 
 	mustDetach(t, s, asset.ID, mustAsset(t, s, asset.ID).Revision, id, PhotoDetachOptions{})
 	ratePhotoRole(t, s, asset.ID, PhotoRoleImage, 5)
 	asset = mustAttach(t, s, asset.ID, mustAsset(t, s, asset.ID).Revision, raw.ID, PhotoRoleRAW, nil)
 	require.Equal(t, 5, fileByRole(asset.Files, PhotoRoleRAW).Rating)
+
+	// Syncing it again drops the copy, which no longer fits beside the conflict.
+	require.NotZero(t, photoXMPWorkOf(t, s, id).inherited)
+	settle(full)
+	require.Zero(t, photoXMPWorkOf(t, s, id).inherited)
 }

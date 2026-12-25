@@ -168,6 +168,7 @@ func (s PhotoXMPStep) Path() string {
 // packet needs written; only the last step's packet is the sidecar's.
 func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuthoredFields, choice string) PhotoAuthoredFields {
 	w, incoming, catalog, keywords := p.Work, s.Packet.withBlankKeywords(p.Keywords), p.Values, p.Keywords
+	original := w.Original.Authored()
 	base := PhotoXMPSnapshot{Packet: PhotoXMPPacket{Keywords: []string{}}, Keywords: []string{}}
 	known := s.base != nil
 	if known {
@@ -185,7 +186,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 		}
 		first := !known || base.Packet.Ignored&field.bit != 0
 		// A copied value gives way to the first XMP, even a default; cameras always write orientation.
-		inherited := first && w.inherited.Confirmed&field.bit != 0 && field.sameState(&catalog, &w.inherited)
+		inherited := first && w.inherited&field.bit != 0 && field.sameState(&catalog, &original)
 		chosen := 0
 		var accounted bool
 		if managed {

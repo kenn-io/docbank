@@ -98,7 +98,7 @@ func (r *photoXMPReceipt) keepInherited(latest *photoXMPReceipt, revision int64)
 	}
 	data, err := json.Marshal(*r, json.Deterministic(true))
 	// The receipt's before state is "null".
-	if r.yielding(revision).Confirmed == 0 || err != nil || len("null")+len(data) > photoXMPReceiptLimit(*r) {
+	if r.yielding(revision) == 0 || err != nil || len("null")+len(data) > photoXMPReceiptLimit(*r) {
 		r.Inherited = nil
 	}
 }
@@ -166,17 +166,17 @@ type photoXMPReceipt struct {
 
 type photoXMPInherited struct {
 	// Revision is the one the copy left the file at.
-	Revision int64         `json:"revision"`
-	Values   PhotoAuthored `json:"values"`
+	Revision int64               `json:"revision"`
+	Fields   PhotoAuthoredFields `json:"fields"`
 }
 
-// yielding returns the copied decisions the file's first outside XMP may
+// yielding returns the copied fields the file's first outside XMP may
 // replace: none once the file has changed or an outside XMP has been compared.
-func (r *photoXMPReceipt) yielding(revision int64) PhotoAuthored {
+func (r *photoXMPReceipt) yielding(revision int64) PhotoAuthoredFields {
 	if r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
-		return PhotoAuthored{}
+		return 0
 	}
-	return r.Inherited.Values
+	return r.Inherited.Fields
 }
 
 // unmarshalPhotoXMPReceipt decodes a receipt and refuses versions this build
@@ -213,9 +213,6 @@ func validatePhotoXMPReceipt(r photoXMPReceipt) error {
 		return err
 	}
 	if r.Removed != nil && (ValidatePhotoAuthored(r.Removed.Catalog) != nil || validateCatalogSHA256(r.Removed.KeywordFingerprint, "removed keyword fingerprint") != nil) {
-		return ErrInvalidPhotoAsset
-	}
-	if r.Inherited != nil && ValidatePhotoAuthored(r.Inherited.Values) != nil {
 		return ErrInvalidPhotoAsset
 	}
 	if r.Sync != nil {
@@ -468,7 +465,7 @@ type PhotoXMPWork struct {
 	// oldest observation first.
 	Heads []PhotoXMPHead
 
-	inherited PhotoAuthored
+	inherited PhotoAuthoredFields
 	// fold is what the copies before the open conflict left, while its inputs are unchanged.
 	fold                         *photoXMPFold
 	token                        string
@@ -848,13 +845,13 @@ func (s *Store) recordPhotoXMPDetachedTx(ctx context.Context, tx *sql.Tx, fileID
 	return s.settlePhotoXMPTx(ctx, tx, w, outcome)
 }
 
-// recordPhotoXMPInheritedTx remembers the fields of source that the file took.
-func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, fileID string, source PhotoAuthored, mask PhotoAuthoredFields) error {
+// recordPhotoXMPInheritedTx remembers the fields the file copied.
+func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, fileID string, fields PhotoAuthoredFields) error {
 	w, err := s.loadPhotoXMPWorkTx(ctx, tx, fileID)
 	if err != nil || w.receiptErr {
 		return err
 	}
-	copied := &photoXMPInherited{Revision: w.Original.Revision, Values: PhotoXMPOverlay(PhotoAuthored{}, source, mask)}
+	copied := &photoXMPInherited{Revision: w.Original.Revision, Fields: fields}
 	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: copied})
 }
 

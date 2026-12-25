@@ -746,11 +746,18 @@ func (s *Store) mutatePhotoAsset(ctx context.Context, assetID string, revision i
 	return result, nil
 }
 
-// inheritPhotoDecisionsOnJoinTx copies the shown file's decisions to each RAW
-// or image that just joined.
-func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, shown PhotoFile, before, after []PhotoFile) error {
+// inheritPhotoDecisionsOnJoinTx copies the decisions of the file shown before
+// to each RAW or image that just joined.
+func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, before PhotoAsset, after []PhotoFile) error {
+	if before.DisplayFileID == nil {
+		return nil
+	}
+	shown, ok := photoFileByID(after, *before.DisplayFileID)
+	if !ok {
+		return nil
+	}
 	for _, file := range after {
-		if _, ok := photoFileByID(before, file.ID); ok || !photoSidecarTargetRole(file.Role) {
+		if _, ok := photoFileByID(before.Files, file.ID); ok || !photoSidecarTargetRole(file.Role) {
 			continue
 		}
 		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file); err != nil {
@@ -768,12 +775,8 @@ func (s *Store) commitPhotoAssetTx(ctx context.Context, tx *sql.Tx, before, asse
 	if err != nil {
 		return PhotoAsset{}, err
 	}
-	if before.DisplayFileID != nil {
-		if shown, ok := photoFileByID(files, *before.DisplayFileID); ok {
-			if err := s.inheritPhotoDecisionsOnJoinTx(ctx, tx, shown, before.Files, files); err != nil {
-				return PhotoAsset{}, err
-			}
-		}
+	if err := s.inheritPhotoDecisionsOnJoinTx(ctx, tx, before, files); err != nil {
+		return PhotoAsset{}, err
 	}
 	asset.Files = files
 	asset.Agreement = photoAgreement(files)

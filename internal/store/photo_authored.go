@@ -597,7 +597,7 @@ func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source, 
 		photoAuthoredApply{loaded: map[string]photoAuthoredLoaded{target.ID: {target, node}}}); err != nil {
 		return err
 	}
-	return s.recordPhotoXMPInheritedTx(ctx, tx, target.ID, source.Authored(), missing)
+	return s.recordPhotoXMPInheritedTx(ctx, tx, target.ID, missing)
 }
 
 // photoAuthoredAccessTx keeps a person's edits and undo of hidden photos behind the unlock session.
