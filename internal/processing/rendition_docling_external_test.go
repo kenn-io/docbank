@@ -149,7 +149,7 @@ func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 			return err
 		}
 
-		require.ErrorContains(t, apply(), "is waiting to retry")
+		require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
 		require.Equal(t, 2, server.uploads)
 		require.Equal(t, 1, indexed())
 
