@@ -747,11 +747,10 @@ func (s *Store) mutatePhotoAsset(ctx context.Context, assetID string, revision i
 }
 
 // inheritPhotoDecisionsOnJoinTx copies the shown file's decisions to each RAW
-// or image that just joined. One with a sidecar waits until its XMP is read.
+// or image that just joined.
 func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, shown PhotoFile, before, after []PhotoFile) error {
 	for _, file := range after {
-		if _, ok := photoFileByID(before, file.ID); ok || !photoSidecarTargetRole(file.Role) ||
-			slices.ContainsFunc(after, func(f PhotoFile) bool { return f.SidecarOfID != nil && *f.SidecarOfID == file.ID }) {
+		if _, ok := photoFileByID(before, file.ID); ok || !photoSidecarTargetRole(file.Role) {
 			continue
 		}
 		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file.ID); err != nil {

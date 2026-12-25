@@ -184,6 +184,8 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 			continue
 		}
 		first := !known || base.Packet.Ignored&field.bit != 0
+		// A value taken on joining, and unedited since, gives way to the file's own XMP.
+		inherited := first && w.inherited.Confirmed&field.bit != 0 && field.sameState(&catalog, &w.inherited)
 		chosen := 0
 		var accounted bool
 		if managed {
@@ -192,7 +194,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 			chosen, accounted = mergePhotoXMPValue(photoXMPComparison{
 				equal:       field.equal(&catalog, &incoming.PhotoAuthored),
 				samePacket:  !first && field.samePacket(incoming, base.Packet),
-				sameCatalog: (known || catalog.Confirmed&field.bit == 0) && field.sameState(&catalog, &base.Catalog),
+				sameCatalog: inherited || (known || catalog.Confirmed&field.bit == 0) && field.sameState(&catalog, &base.Catalog),
 				absent:      first && (incoming.Present&field.bit == 0 || !field.nonDefault(&incoming.PhotoAuthored)),
 				sticky:      conflicts&field.bit != 0,
 				choice:      choice,

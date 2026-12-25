@@ -585,6 +585,9 @@ func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source P
 		return err
 	}
 	missing := source.Confirmed &^ target.Confirmed
+	if missing == 0 {
+		return nil
+	}
 	values := PhotoXMPOverlay(target.Authored(), source.Authored(), missing)
 	if missing&PhotoConfirmedFlag != 0 {
 		values.FlagOwner = source.flagOwner
@@ -594,9 +597,11 @@ func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source P
 		return err
 	}
 	// Supplying the file as loaded lets an import into a locked hidden photo through.
-	_, err = s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: target.ID, Revision: target.Revision, restore: &values}},
-		photoAuthoredApply{loaded: map[string]photoAuthoredLoaded{target.ID: {target, node}}})
-	return err
+	if _, err := s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: target.ID, Revision: target.Revision, restore: &values}},
+		photoAuthoredApply{loaded: map[string]photoAuthoredLoaded{target.ID: {target, node}}}); err != nil {
+		return err
+	}
+	return s.recordPhotoXMPInheritedTx(ctx, tx, target.ID, source.Authored(), missing)
 }
 
 // photoAuthoredAccessTx keeps a person's edits and undo of hidden photos behind the unlock session.

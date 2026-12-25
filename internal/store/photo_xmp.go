@@ -144,6 +144,9 @@ type photoXMPReceipt struct {
 	Fold           *photoXMPFold    `json:"fold,omitzero"`
 	Sync           *photoXMPSync    `json:"sync,omitzero"`
 	Removed        *PhotoXMPRemoval `json:"removed,omitzero"`
+	// Inherited holds the decisions the file took when it joined a photo; a
+	// sidecar source seen for the first time replaces the ones left unedited.
+	Inherited *PhotoAuthored `json:"inherited,omitzero"`
 }
 
 // unmarshalPhotoXMPReceipt decodes a receipt and refuses versions this build
@@ -180,6 +183,9 @@ func validatePhotoXMPReceipt(r photoXMPReceipt) error {
 		return err
 	}
 	if r.Removed != nil && (ValidatePhotoAuthored(r.Removed.Catalog) != nil || validateCatalogSHA256(r.Removed.KeywordFingerprint, "removed keyword fingerprint") != nil) {
+		return ErrInvalidPhotoAsset
+	}
+	if r.Inherited != nil && ValidatePhotoAuthored(*r.Inherited) != nil {
 		return ErrInvalidPhotoAsset
 	}
 	if r.Sync != nil {
@@ -432,6 +438,7 @@ type PhotoXMPWork struct {
 	// oldest observation first.
 	Heads []PhotoXMPHead
 
+	inherited PhotoAuthored
 	// fold is what the copies before the open conflict left, while its inputs are unchanged.
 	fold                         *photoXMPFold
 	token                        string
@@ -505,6 +512,9 @@ func (s *Store) loadPhotoXMPWorkTx(ctx context.Context, tx metadataQuerier, id s
 	}
 	if w.receipt != nil {
 		w.Removal = w.receipt.Removed
+		if in := w.receipt.Inherited; in != nil {
+			w.inherited = *in
+		}
 		w = w.openConflict()
 		if w.receipt.Sync != nil && (w.Sidecar == nil || w.receipt.Sync.Sidecar.FileID == w.Sidecar.FileID) {
 			w.History = w.receipt.Sync
@@ -683,6 +693,9 @@ func (s *Store) settlePhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 		if outcome.Sync == nil {
 			outcome.Sync = latest.Sync
 		}
+		if outcome.Inherited == nil {
+			outcome.Inherited = latest.Inherited
+		}
 		if outcome.Removed == nil && outcome.State != PhotoXMPStateSynced {
 			outcome.Removed = latest.Removed
 		}
@@ -806,6 +819,15 @@ func (s *Store) recordPhotoXMPDetachedTx(ctx context.Context, tx *sql.Tx, fileID
 	}
 	outcome := photoXMPReceipt{State: state, Removed: &PhotoXMPRemoval{Catalog: w.Original.Authored(), KeywordFingerprint: w.KeywordFingerprint}}
 	return s.settlePhotoXMPTx(ctx, tx, w, outcome)
+}
+
+// recordPhotoXMPInheritedTx remembers the fields of source that the file took.
+func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, fileID string, source PhotoAuthored, mask PhotoAuthoredFields) error {
+	w, err := s.loadPhotoXMPWorkTx(ctx, tx, fileID)
+	if err != nil || w.receiptErr {
+		return err
+	}
+	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: new(PhotoXMPOverlay(w.inherited, source, mask))})
 }
 
 // PhotoXMPConflictRows derives display values; receipts retain semantic keys only.
