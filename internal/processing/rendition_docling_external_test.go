@@ -120,6 +120,40 @@ func TestLocalTextBackfillMovesPastUnfinishedDoclingConversion(t *testing.T) {
 	})
 }
 
+func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{}
+		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+		apply := func() error {
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() {
+				_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+				done <- err
+			}()
+			time.Sleep(30 * time.Minute)
+			synctest.Wait()
+			select {
+			case err = <-done:
+			default:
+				require.FailNow(t, "setup is still waiting")
+			}
+			return err
+		}
+
+		require.ErrorContains(t, apply(), "is waiting to retry")
+		require.Equal(t, 2, server.uploads)
+		require.Equal(t, 1, indexed())
+
+		server.finished = true
+		require.NoError(t, apply())
+		require.Equal(t, 2, indexed())
+		require.Equal(t, 2, server.uploads)
+	})
+}
+
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
 	t.Parallel()
 	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })

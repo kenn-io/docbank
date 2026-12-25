@@ -137,7 +137,7 @@ delete the same file and restart the daemon. Any documents added or changed
 while local indexing was selected need processing under the configured
 profile.
 
-Moving a recipe processes the previewed document count before setup returns, and
+Moving a recipe processes the previewed document count before setup succeeds, and
 restarting resumes background indexing for each saved profile. Revoking
 processing consent stops provider calls.
 
@@ -963,8 +963,12 @@ whichever is shorter, after Docling accepted it. If the conversion takes longer,
 the job shows `retry_wait`. Docbank then checks about every 30 seconds until
 Docling finishes, fails, or no longer has the task. `processing build` stays
 open until the job ends, which can take hours. Background indexing moves on to
-other files and comes back to this one. Local text search setup for that Docling
-profile waits for each unfinished conversion before it sends later files.
+other files and comes back to this one.
+
+Local text search setup for that Docling profile waits for the same limit. If a
+file is still converting, setup sends the other files and then stops with an
+error. Your previous choice stays active. Run setup again later. It doesn't
+send that file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected

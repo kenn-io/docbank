@@ -1478,8 +1478,8 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 	})
 }
 
-// TwoFileLocalText returns a consented background indexer over two new PDFs
-// rendered by provider, and counts the files it has queued for embedding.
+// TwoFileLocalText returns a consented indexer over two new PDFs rendered by
+// provider, and counts the files it has queued for embedding.
 func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*LocalTextSetup, func() int) {
 	t.Helper()
 	fixture := newPublicationFixture(t)
@@ -1489,20 +1489,31 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.Descriptor()).CanonicalProfile, &embeddings))
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
-		Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
-			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
-			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
-			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-		}}})
+	newService := func() (*Service, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+				RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+				EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+				Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+			}}})
+		if err == nil {
+			t.Cleanup(service.Stop)
+		}
+		return service, err
+	}
+	service, err := newService()
 	require.NoError(t, err)
-	t.Cleanup(service.Stop)
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
 	nodes := []store.Node{
 		importWatched(t, fixture, "inbox", "/", "first.pdf", mediatest.PDF()),
 		importWatched(t, fixture, "inbox", "/", "second.pdf", append(mediatest.PDF(), "\n%second file\n"...)),
 	}
-	return &LocalTextSetup{Service: service, Selected: "pdf"}, func() (count int) {
+	setup := &LocalTextSetup{Service: service, Selected: "pdf",
+		Candidate: func(string, string) (*Service, error) { return newService() },
+		Startup:   func(context.Context, bool, string) error { return nil },
+		Save:      func(string, string) error { return nil },
+	}
+	return setup, func() (count int) {
 		for _, node := range nodes {
 			queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
 				service.profiles["pdf"].record.Fingerprint)

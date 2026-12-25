@@ -111,7 +111,6 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
-	noRetryWait      bool // background indexing comes back to a waiting rendition
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -947,8 +946,7 @@ func (setup *LocalTextSetup) missingPage(ctx context.Context, fingerprint, after
 func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSummary) error {
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
-	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true,
-		noRetryWait: setup.noRetryWait}
+	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noRetryWait: true}
 	var jobIDs []string
 	var err error
 	directOnly := false
@@ -1130,7 +1128,6 @@ func (setup *LocalTextSetup) publicationPending(ctx context.Context) (bool, erro
 
 func (setup *LocalTextSetup) Backfill(ctx context.Context, logger *slog.Logger) error {
 	setup.logger = logger
-	setup.noRetryWait = true
 	holding := false
 	release := func() {
 		if holding {
