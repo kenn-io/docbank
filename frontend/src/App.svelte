@@ -1974,11 +1974,23 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
+  // Rows with search evidence or validity are always replaced, so neither goes stale.
   function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
     return nextRows.map((row) => {
       const old = listed.get(row.node.id);
-      return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
+      return old &&
+        old.node.revision === row.node.revision &&
+        old.path === row.path &&
+        old.match === row.match &&
+        old.excerpt === row.excerpt &&
+        old.naturalMode === row.naturalMode &&
+        !old.evidence &&
+        !row.evidence &&
+        !old.validity &&
+        !row.validity
+        ? old
+        : row;
     });
   }
 
@@ -3353,7 +3365,7 @@
       ? selectedID
       : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
         preferredSelectedID);
-    replaceRows(nextRows, refreshing);
+    replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
       query,
@@ -3882,7 +3894,7 @@
       if (selectedMissing && tagFilterID === selectedTagID) {
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
         // The next load must not count as a reload and keep the deleted tag's rows.
-        if (leaveTagBrowse) replaceRows([], false);
+        if (activeTagID === selectedTagID) replaceRows([], false);
         else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";

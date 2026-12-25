@@ -4176,27 +4176,59 @@ it.each(["folder", "tag", "search"])(
   },
 );
 
-it("keeps the other rows while Trash and Undo reload the list", async () => {
-  prepareKeyboardApp();
-  const backend = installOutsideAddBackend();
+it.each(["folder", "tag", "search"])(
+  "does not reread the selected file's history when Refresh reloads the %s list",
+  async (open) => {
+    prepareKeyboardApp();
+    installOutsideAddBackend();
+    await openList(open);
+    const name = open === "folder" ? "alpha.txt" : "/alpha.txt";
+    const historyReads = () =>
+      vi
+        .mocked(globalThis.fetch)
+        .mock.calls.filter(([url]) => /\/nodes\/30\/(versions|provenance)\?/.test(String(url)))
+        .length;
+    await fireEvent.click(screen.getByRole("cell", { name }));
+    await screen.findByLabelText("Document details for alpha.txt");
+    await waitFor(() => {
+      // Opening alpha.txt reads its versions and provenance twice.
+      expect(historyReads()).toBe(4);
+      expect(screen.queryByText("Loading history…")).toBeNull();
+    });
+    const before = historyReads();
+    const load = holdFirstResponse(listRequest(open));
+
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+    await waitFor(() => expect(load.requested()).toBe(true));
+    load.release();
+    await waitFor(() => expect(load.consumed()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(historyReads()).toBe(before);
+  },
+);
+
+// Trashes and restores alpha.txt in the outside-add backend.
+function serveAlphaTrash(backend: ReturnType<typeof installOutsideAddBackend>) {
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
     const url = String(input);
-    const node = async () => ({
-      ...(await (await original("/api/v1/nodes/30")).json()),
+    const trash = url === "/api/v1/nodes/30/trash";
+    if (!trash && url !== "/api/v1/nodes/30/restore") return original(input, init);
+    backend.removeAlpha = trash;
+    const node = await (await original("/api/v1/nodes/30")).json();
+    return Response.json({
+      ...node,
       path: "/alpha.txt",
+      ...(trash ? { revision: 6, trashed_at: "2026-09-09T00:01:00Z" } : { revision: 7 }),
     });
-    if (url === "/api/v1/nodes/30/trash") {
-      backend.removeAlpha = true;
-      return Response.json({ ...(await node()), revision: 6, trashed_at: "2026-09-09T00:01:00Z" });
-    }
-    if (url === "/api/v1/nodes/30/restore") {
-      backend.removeAlpha = false;
-      return Response.json({ ...(await node()), revision: 7 });
-    }
-    return original(input, init);
   });
+}
+
+it("keeps the other rows while Trash and Undo reload the list", async () => {
+  prepareKeyboardApp();
+  serveAlphaTrash(installOutsideAddBackend());
   render(App);
   await fireEvent.click(await screen.findByRole("cell", { name: "alpha.txt" }));
   await screen.findByLabelText("Document details for alpha.txt");
@@ -4254,15 +4286,7 @@ it("keeps a row clicked while Trash reloads the list", async () => {
   prepareKeyboardApp();
   const backend = installOutsideAddBackend();
   backend.added = true;
-  const fetchMock = vi.mocked(globalThis.fetch);
-  const original = fetchMock.getMockImplementation()!;
-  fetchMock.mockImplementation(async (input, init) => {
-    if (String(input) !== "/api/v1/nodes/30/trash") return original(input, init);
-    backend.removeAlpha = true;
-    const node = await (await original("/api/v1/nodes/30")).json();
-    const trashed = { ...node, path: "/alpha.txt", trashed_at: "2026-09-09T00:01:00Z" };
-    return Response.json({ ...trashed, revision: 6 });
-  });
+  serveAlphaTrash(backend);
   render(App);
   await fireEvent.click(await screen.findByRole("cell", { name: "alpha.txt" }));
   await screen.findByLabelText("Document details for alpha.txt");
@@ -4339,5 +4363,54 @@ it.each(["in the tag catalog", "outside"])(
     expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull();
     load.release();
     expect(await screen.findByRole("cell", { name: "zeta.txt" })).toBeTruthy();
+  },
+);
+
+it.each([200, 500])(
+  "drops a filtered search's rows when its tag is deleted outside and the rerun returns %i",
+  async (status) => {
+    prepareKeyboardApp();
+    installOutsideAddBackend();
+    const fetchMock = vi.mocked(globalThis.fetch);
+    const original = fetchMock.getMockImplementation()!;
+    let deleted = false;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let requested = false;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (deleted && url === "/api/v1/tags?limit=1000&offset=0")
+        return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+      if (!url.startsWith("/api/v1/search?")) return original(input, init);
+      const tagID = new URL(url, "http://vault").searchParams.get("tag_id");
+      if (deleted && !tagID) {
+        requested = true;
+        await held;
+        if (status !== 200) return Response.json({ detail: "synthetic failure" }, { status });
+      }
+      const node = await (await original("/api/v1/nodes/30")).json();
+      const hits = [{ node, path: "/alpha.txt", match: "name" }];
+      return Response.json({ hits, limit: 1000, truncated: false, tag_id: tagID ?? undefined });
+    });
+    render(App);
+    await screen.findByRole("cell", { name: "alpha.txt" });
+    await openTaxTag();
+    await searchFor("txt");
+    await screen.findByRole("cell", { name: "/alpha.txt" });
+
+    deleted = true;
+    await fireEvent.click(screen.getByRole("button", { name: "Refresh current view" }));
+    await waitFor(() => expect(requested).toBe(true));
+
+    expect(loadingVault()).toBeTruthy();
+    expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull();
+    release();
+    if (status === 200) {
+      expect(await screen.findByRole("cell", { name: "/alpha.txt" })).toBeTruthy();
+    } else {
+      expect(await screen.findByText("Can't load documents")).toBeTruthy();
+      expect(screen.queryByRole("cell", { name: "/alpha.txt" })).toBeNull();
+    }
+    expect(loadingVault()).toBeNull();
   },
 );
