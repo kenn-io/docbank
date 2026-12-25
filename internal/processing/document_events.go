@@ -183,6 +183,7 @@ func metadataAdapter(input DocumentEventInput) (
 		}
 		actors = append(actors, fieldActors...)
 	}
+	resolveListSenders(actors, input.Metadata.Fields)
 	return events, actors, source, diagnostics, nil
 }
 

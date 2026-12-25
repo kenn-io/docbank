@@ -28,6 +28,72 @@ func TestCalendarOrganizerParametersKeepActor(t *testing.T) {
 	}
 }
 
+// The Date line ends in a comment, and most To lines are not valid as a whole.
+func TestEmailKeepsSentDateAndRecipientsWithClearAddresses(t *testing.T) {
+	t.Parallel()
+	both := []string{"Ada ada@x.test", "Bea bea@y.test"}
+	for _, testCase := range []struct {
+		to   string
+		want []string
+	}{
+		{"Ada <ada@x.test>, Bea <bea@y.test>", both},
+		{"ada@x.test <ada@x.test>, Bea <bea@y.test>", []string{"ada@x.test ada@x.test", "Bea bea@y.test"}},
+		{"Lovelace, Ada <ada@x.test>, Bea <bea@y.test>", both},
+		{"Ada <ada@x.test>; Bea <bea@y.test>", both},
+		{`"Lee; <no@x.test>" junk; Carl (was <no@x.test>); Dee dee@x.test; bea@y.test`, []string{" bea@y.test"}},
+		{`"Lee \"L; <no@x.test>" junk; Dee :) dee@x.test; Bea <bea@y.test>`, []string{"Bea bea@y.test"}},
+		// A quote or comment that never closes leaves no entry to trust.
+		{`"Lee; <no@x.test>; Co" junk; Ada "The <ada@x.test>; Bea <bea@y.test>`, nil},
+		{`Carl (was <no@x.test>; Bea <bea@y.test>`, nil},
+	} {
+		t.Run(testCase.to, func(t *testing.T) {
+			payload := []byte("From: Zoe <zoe@x.test>\r\nTo: " + testCase.to +
+				"\r\nDate: Thu, 29 Feb 2024 00:02:05 +0100(CET)\r\n\r\nbody")
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			require.NoError(t, err)
+			record, _, err := DeriveDocumentEvents(documentEventInput("message/rfc822", metadata.Fields))
+			require.NoError(t, err)
+			var recipients []string
+			for _, actor := range requireEventKind(t, record.Events, "sent").Actors {
+				if actor.Role == "recipient" {
+					recipients = append(recipients, actor.DisplayName+" "+actor.Address)
+				}
+			}
+			require.ElementsMatch(t, testCase.want, recipients)
+		})
+	}
+}
+
+// A list that rewrites From puts its own address there for every author.
+func TestEmailSenderBehindMailingList(t *testing.T) {
+	t.Parallel()
+	const viaTeam = "'Ada Lovelace' via Team <team@lists.test>"
+	for _, testCase := range []struct{ name, from, original, key, address, display string }{
+		{"original address", viaTeam, "ada@x.test", "email:ada@x.test", "ada@x.test", "Ada Lovelace"},
+		{"name only", viaTeam, "", "name_alias:ada lovelace", "", "Ada Lovelace"},
+		{"original is the list", viaTeam, "Team@lists.test", "name_alias:ada lovelace", "", "Ada Lovelace"},
+		{"in brackets", `"Ada (via Docs)" <docs@x.test>`, "", "name_alias:ada", "", "Ada"},
+		{"direct mail", "Ada <ada@x.test>", "relay@x.test", "email:ada@x.test", "ada@x.test", "Ada"},
+		{"name with via", "Olivia Via <via@x.test>", "", "email:via@x.test", "via@x.test", "Olivia Via"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			payload := "From: " + testCase.from + "\r\nDate: Tue, 2 Jan 2024 03:04:05 +0000\r\n"
+			if testCase.original != "" {
+				payload += "X-Original-Sender: " + testCase.original + "\r\n"
+			}
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload+"\r\nbody"))
+			require.NoError(t, err)
+			record, _, err := DeriveDocumentEvents(documentEventInput("message/rfc822", metadata.Fields))
+			require.NoError(t, err)
+			actors := requireEventKind(t, record.Events, "sent").Actors
+			require.Len(t, actors, 1)
+			require.Equal(t, document.EventRole("sender"), actors[0].Role)
+			require.Equal(t, []string{testCase.key, testCase.address, testCase.display},
+				[]string{actors[0].ActorKey, actors[0].Address, actors[0].DisplayName})
+		})
+	}
+}
+
 func TestF10ActorsKeepEvidenceWithoutInventingDates(t *testing.T) {
 	t.Parallel()
 	creator := document.SourceMetadataFieldV1{
