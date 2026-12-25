@@ -7368,6 +7368,7 @@ export interface PhotoFaceDecisionResult {
 }
 
 export interface PhotoFacePerson {
+  created_at?: string;
   display_name: string;
   person_id: string;
   state: string;
@@ -7378,6 +7379,8 @@ export interface PhotoFacePage {
   readonly $schema?: string;
   /** @maxItems 1000 */
   assertions: PhotoPersonAssertion[];
+  /** @maxItems 1000 */
+  earlier_people?: PhotoFacePerson[];
   /** @maxItems 1000 */
   faces: PhotoFace[];
   /** @maxItems 1000 */

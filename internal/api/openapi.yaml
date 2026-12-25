@@ -15833,6 +15833,11 @@ components:
             $ref: "#/components/schemas/PhotoPersonAssertion"
           maxItems: 1000
           type: array
+        earlier_people:
+          items:
+            $ref: "#/components/schemas/PhotoFacePerson"
+          maxItems: 1000
+          type: array
         faces:
           items:
             $ref: "#/components/schemas/PhotoFace"
@@ -15855,6 +15860,8 @@ components:
     PhotoFacePerson:
       additionalProperties: false
       properties:
+        created_at:
+          type: string
         display_name:
           type: string
         person_id:
