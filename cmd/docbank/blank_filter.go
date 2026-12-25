@@ -28,6 +28,11 @@ func keepBlankRepeats(flags *pflag.FlagSet, names ...string) {
 		flag := flags.Lookup(name)
 		if slice, ok := flag.Value.(pflag.SliceValue); ok {
 			flag.Value = keepBlankSlice{Value: flag.Value, SliceValue: slice}
+			// pflag only knows its own list types' empty default, so --help
+			// would show "(default [])" for this one.
+			if flag.DefValue == "[]" {
+				flag.DefValue = ""
+			}
 		}
 	}
 }

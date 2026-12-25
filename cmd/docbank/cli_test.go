@@ -149,7 +149,7 @@ func runCLI(t *testing.T, args ...string) (string, error) {
 func resetFlags(c *cobra.Command) {
 	c.Flags().VisitAll(func(f *pflag.Flag) {
 		if f.Changed {
-			if values, ok := f.Value.(pflag.SliceValue); ok && f.DefValue == "[]" {
+			if values, ok := f.Value.(pflag.SliceValue); ok && (f.DefValue == "[]" || f.DefValue == "") {
 				_ = values.Replace(nil)
 			} else {
 				_ = f.Value.Set(f.DefValue)

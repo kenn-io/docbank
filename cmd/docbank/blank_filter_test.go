@@ -55,5 +55,9 @@ func TestBlankFilterRefused(t *testing.T) {
 			require.ErrorContains(t, err, "invalid --"+flag+": blank value", command)
 			assert.Equal(t, exitUsage, commandExitCode(err, true), command)
 		}
+
+		out, err := runCLI(t, append(strings.Fields(command), "--help")...)
+		require.NoError(t, err, command)
+		assert.NotContains(t, out, "(default []", command)
 	}
 }
