@@ -5920,7 +5920,7 @@ export interface WorkspaceQueryCoverage {
   configuration: WorkspaceQueryCoverageConfiguration;
   /** @pattern ^[0-9a-f]{64}$ */
   profile_fingerprint?: string;
-  /** Text read with no named profile does not use this coverage, so do not send it as the observed rendition */
+  /** Text read with no named profile uses another profile, so do not send this coverage as the observed rendition */
   text_default_differs?: boolean;
 }
 

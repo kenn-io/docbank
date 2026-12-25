@@ -8,7 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
@@ -116,8 +115,9 @@ func TestCollectionQualityKeepsAutomaticPDFProfileUnconfigured(t *testing.T) {
 
 //nolint:paralleltest // PDFium uses process-wide resources.
 func TestCollectionQualityDoesNotMeasureDocumentsAgainstPhotoReader(t *testing.T) {
+	var runner *processing.PDFTextRunner
 	ts, _ := newTestServer(t, func(d *api.Deps) {
-		configureAutomaticPDFText(t, d)
+		runner = configureAutomaticPDFText(t, d)
 		withReader, err := d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
 		d.Cfg, err = withReader.WithPDFReader(config.ImageReaderProfile)
@@ -140,12 +140,41 @@ func TestCollectionQualityDoesNotMeasureDocumentsAgainstPhotoReader(t *testing.T
 	require.Equal(t, config.ImageReaderProfile, quality("?profile="+config.ImageReaderProfile).Profile)
 
 	// The Text coverage filter measures with the built-in PDF reader.
-	_, builtin, err := processing.NewPDFTextProfile()
-	require.NoError(t, err)
-	_, fingerprints, err := document.CanonicalProfile(builtin.Profile)
-	require.NoError(t, err)
+	builtin := runner.Service.Profiles()
+	require.Len(t, builtin, 1)
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{"query": map[string]any{}})
 	snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
-	require.Equal(t, fingerprints.Profile, snapshot.Coverage.ProfileFingerprint)
+	require.Equal(t, builtin[0].Fingerprint, snapshot.Coverage.ProfileFingerprint)
 	require.True(t, snapshot.Coverage.TextDefaultDiffers)
+}
+
+func TestCollectionQualityKeepsCustomTextProfileBesidePhotoReader(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		var err error
+		d.Cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		cfg = d.Cfg
+	})
+	node := createStoredFile(t, s, s.RootID(), "notes.txt", "synthetic notes", "text/plain")
+	publishRenditionTextFixture(t, s, cfg, node)
+
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{"query": map[string]any{}})
+	snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
+	require.Len(t, snapshot.Rows, 1)
+	row := snapshot.Rows[0]
+	require.Equal(t, "complete", row.CoverageState)
+	require.False(t, snapshot.Coverage.TextDefaultDiffers)
+
+	// The Text tab, sending the list's observation, shows the text the list counted.
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
+		"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID,
+		"blob_hash": node.BlobHash, "size": node.Size,
+		"observed": map[string]any{"configuration": snapshot.Coverage.Configuration,
+			"profile_fingerprint": snapshot.Coverage.ProfileFingerprint, "coverage_state": row.CoverageState,
+			"attachment_id": row.CoverageAttachmentID, "build_id": row.CoverageBuildID}})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.Contains(t, body, `"state":"ready"`)
 }

@@ -81,14 +81,15 @@ func registerWorkspaceQueryRoutes(api huma.API, d Deps, service *store.QuerySnap
 }
 
 // workspaceResponse also tells a reader when the Text tab, naming no profile, reads
-// with another one than the list measured coverage with.
+// with another one than the list measured coverage with. A tab that would have to
+// ask for a profile keeps the list's.
 func workspaceResponse(d Deps, page store.SnapshotPage) (WorkspaceQueryResponse, error) {
 	response, err := fromStoreWorkspacePage(page)
 	if err != nil || page.Coverage.Configuration == "unconfigured" {
 		return response, err
 	}
 	text, err := selectCollectionProfile(d, "", true)
-	response.Coverage.TextDefaultDiffers = text.Coverage != page.Coverage
+	response.Coverage.TextDefaultDiffers = text.Coverage.ProfileFingerprint != "" && text.Coverage != page.Coverage
 	return response, err
 }
 
