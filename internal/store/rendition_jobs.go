@@ -109,8 +109,7 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks a photo description requested by an explicit start,
-	// which may replace another profile's dismissed suggestion.
+	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
 }
 
@@ -279,14 +278,14 @@ func (s *Store) EnqueueRenditionJob(
  FROM rendition_jobs j
  WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
  AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$5 AND state<>'failed')
  AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
-   WHERE h.content_version_id=$6 AND a.build_id=j.job_id)
+   WHERE h.content_version_id=$5 AND a.build_id=j.job_id)
   OR j.state IN ('queued','running','retry_wait')
-   AND j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL)
+   AND j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6 AND state<>'failed'))
  ORDER BY held,j.job_id`,
 					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,
-					policyFingerprint, jobID, request.ContentVersionID)
+					policyFingerprint, request.ContentVersionID, jobID)
 				if err != nil {
 					return err
 				}
@@ -303,6 +302,7 @@ func (s *Store) EnqueueRenditionJob(
 					}
 					stored.Upload.CapabilityRecordChecksum, stored.Upload.ProviderMetadataChecksum = request.ExecutionIdentity.Upload.CapabilityRecordChecksum, request.ExecutionIdentity.Upload.ProviderMetadataChecksum
 					stored.Authorization.CapabilityRecordChecksum, stored.Authorization.ProviderMetadataChecksum = request.ExecutionIdentity.Authorization.CapabilityRecordChecksum, request.ExecutionIdentity.Authorization.ProviderMetadataChecksum
+					stored.Upload.Rereads = "" // a reread of the head's build must not match it
 					_, matchingFingerprint, err := document.CanonicalRenditionExecutionIdentityV1(stored)
 					if err != nil {
 						return err
@@ -401,6 +401,12 @@ func (s *Store) EnqueueRenditionJob(
 			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing retained worker task: %w", err)
 		}
+		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase='provider' AND failure_code='terminal'`, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
+			}
+		}
 		var state RenditionJobState
 		if err := tx.QueryRowContext(ctx,
 			`SELECT state FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state); err != nil {
@@ -439,7 +445,7 @@ func (s *Store) EnqueueRenditionJob(
 		if err != nil {
 			return fmt.Errorf("joining rendition job: %w", err)
 		}
-		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
+		if derived && request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO photo_description_explicit_waiters(waiter_id) VALUES($1) ON CONFLICT DO NOTHING`, waiterID); err != nil {
 				return fmt.Errorf("recording explicit start: %w", err)
 			}

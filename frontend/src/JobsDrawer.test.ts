@@ -480,6 +480,28 @@ describe("background jobs drawer", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
+  it("shows a watch's tag error once when its job error names it", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      jobsResponse([
+        {
+          name: "watch:inbox",
+          lane: "watch:inbox",
+          status: "running",
+          busy: false,
+          started_at: "2026-07-23T11:00:00Z",
+          error: 'New files are held: tag "receipts" is unavailable.',
+          tags: ["receipts"],
+          tag_error: 'tag "receipts" is unavailable',
+        },
+      ]),
+    );
+
+    render(JobsDrawer, { session: "short-lived", onclose: vi.fn(), onauthfailure: vi.fn() });
+
+    expect(await screen.findByText(/Tags: receipts/)).toBeTruthy();
+    expect(screen.getAllByText(/tag "receipts" is unavailable/)).toHaveLength(1);
+  });
+
   it("shows a watch reading its folder as checking, even beside a warning", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       jobsResponse([

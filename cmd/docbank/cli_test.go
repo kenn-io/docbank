@@ -791,6 +791,10 @@ func TestTagCLIOrganizesNodesByNameOrStableID(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &shown))
 	assert.Equal(t, nameShadow.ID, shown.ID)
 	assert.Equal(t, identityTarget.ID, shown.Name)
+
+	// A Japanese name takes two screen cells a character; its row stays lined up.
+	mustCLI(t, "tag", "create", "請求書の控え請求書の控え請求書の控え") // as wide as the UUID-named tag
+	assert.Contains(t, mustCLI(t, "tag", "list"), "控え  1 ")
 }
 
 func TestRefsFindsCurrentHistoricalAndTrashedContent(t *testing.T) {

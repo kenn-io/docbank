@@ -45,6 +45,8 @@ type PhotoFacePage struct {
 	People     []PhotoFacePerson      `json:"people" maxItems:"1000"`
 	Faces      []PhotoFace            `json:"faces" maxItems:"1000"`
 	Assertions []PhotoPersonAssertion `json:"assertions" maxItems:"1000"`
+	// EarlierPeople were marked only on an earlier version of the photo's files.
+	EarlierPeople []PhotoFacePerson `json:"earlier_people,omitzero" maxItems:"1000"`
 }
 
 func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
@@ -65,11 +67,11 @@ func registerPhotoFaceRoutes(api huma.API, d Deps, g *gate) {
 	huma.Register(api, huma.Operation{OperationID: "listPhotoFaces", Method: http.MethodGet, Path: "/api/v1/photos/versions/{content_version_id}/faces", Summary: "Read face boxes and people on one photo version"}, func(ctx context.Context, in *struct {
 		ContentVersionID string `path:"content_version_id" format:"uuid"`
 	}) (*struct{ Body PhotoFacePage }, error) {
-		faces, assertions, people, err := d.Store.PhotoFacePersonNames(ctx, in.ContentVersionID)
+		faces, assertions, people, earlier, err := d.Store.PhotoFacePeople(ctx, in.ContentVersionID)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		page := PhotoFacePage{Faces: faces, People: people, Assertions: make([]PhotoPersonAssertion, 0, len(assertions))}
+		page := PhotoFacePage{Faces: faces, People: people, EarlierPeople: earlier, Assertions: make([]PhotoPersonAssertion, 0, len(assertions))}
 		for _, assertion := range assertions {
 			page.Assertions = append(page.Assertions, photoAssertion(assertion))
 		}

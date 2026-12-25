@@ -2413,6 +2413,13 @@ CREATE INDEX IF NOT EXISTS photo_assets_representative ON photo_assets(represent
 CREATE INDEX IF NOT EXISTS photo_files_sidecar ON photo_files(sidecar_of_file_id);
 CREATE INDEX IF NOT EXISTS photo_files_sidecar_nodes ON photo_files(node_id) WHERE role='sidecar';
 
+-- The date a Google Takeout .json file gave for a picture. It's keyed by the
+-- picture's bytes so it follows them through replacement and revert.
+CREATE TABLE IF NOT EXISTS photo_sidecar_dates (
+    blob_sha256  TEXT PRIMARY KEY REFERENCES blobs(hash) ON DELETE CASCADE,
+    capture_time TEXT NOT NULL
+);
+
 -- Where each non-sidecar photo file sits on the timeline: the displayed
 -- version's EXIF capture key and day when it has them, else the recorded
 -- modified time of the same bytes, so sort, grouping, counts, and date filters
@@ -2486,11 +2493,14 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     FROM displayed x LEFT JOIN folders f ON f.file_id = x.file_id AND f.position = 1;
     INSERT INTO photo_timeline(file_id, sort_key, day, modified_time, folder_key)
     SELECT f.file_id,
-        COALESCE(NULLIF(t.capture_sort_key, ''), substr(c.original_mtime, 1, 19) || '.' || substr(
+        COALESCE(NULLIF(t.capture_sort_key, ''),
+            -- strftime converts the stored offset to UTC.
+            strftime('%Y-%m-%dT%H:%M:%S', d.capture_time) || '.000000000',
+            substr(c.original_mtime, 1, 19) || '.' || substr(
             CASE WHEN substr(c.original_mtime, 20, 1) = '.' THEN substr(c.original_mtime, 21, length(c.original_mtime) - 21) ELSE '' END
             || '000000000', 1, 9)),
-        COALESCE(NULLIF(t.capture_date, ''), substr(c.original_mtime, 1, 10)),
-        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL THEN c.original_mtime END,
+        COALESCE(NULLIF(t.capture_date, ''), substr(d.capture_time, 1, 10), substr(c.original_mtime, 1, 10)),
+        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL AND d.capture_time IS NULL THEN c.original_mtime END,
         CASE WHEN NULLIF(t.capture_sort_key, '') IS NOT NULL AND t.capture_time_precision IN ('second', 'fraction')
             THEN CASE WHEN t.capture_time_timezone IN ('utc', 'offset') THEN 'z' ELSE 'f' END || c.folder_key END
     FROM photo_files f JOIN nodes n ON n.id = f.node_id
@@ -2498,8 +2508,10 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     JOIN photo_source_claims c ON c.file_id = f.file_id
     LEFT JOIN source_metadata_heads h ON h.source_sha256 = v.blob_hash
     LEFT JOIN photo_technical_metadata t ON t.generation_id = h.generation_id
+    LEFT JOIN photo_sidecar_dates d ON d.blob_sha256 = v.blob_hash
     WHERE f.node_id = NEW.node_id AND f.role <> 'sidecar'
-        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR c.original_mtime IS NOT NULL);
+        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR d.capture_time IS NOT NULL
+            OR c.original_mtime IS NOT NULL);
     DELETE FROM photo_timeline_pending WHERE node_id = NEW.node_id;
 END;
 
@@ -2509,6 +2521,12 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS photo_timeline_role_change AFTER UPDATE OF role ON photo_files BEGIN
     INSERT OR REPLACE INTO photo_timeline_pending(node_id) VALUES(NEW.node_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS photo_timeline_sidecar_date_insert AFTER INSERT ON photo_sidecar_dates BEGIN
+    INSERT OR REPLACE INTO photo_timeline_pending(node_id)
+    SELECT DISTINCT f.node_id FROM content_versions v JOIN photo_files f ON f.node_id = v.node_id
+    WHERE v.blob_hash = NEW.blob_sha256;
 END;
 
 CREATE TRIGGER IF NOT EXISTS photo_timeline_version_delete AFTER DELETE ON content_versions BEGIN

@@ -1,14 +1,17 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,6 +24,8 @@ import (
 type PhotoImportCandidate struct {
 	Path string
 	Kind store.PhotoSourceKind
+	// CaptureTime is this picture's date from its Google Takeout .json file.
+	CaptureTime string
 }
 
 type PhotoImportGroup struct {
@@ -86,7 +91,8 @@ func (report *PhotoImportReport) addFailure(path string, err error) {
 }
 
 // discoverPhotoCandidatesChecked returns the supported camera files under
-// root and how many other regular files it skipped.
+// root, with their Takeout date files, and how many other regular files it
+// skipped.
 func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, check func() error) ([]PhotoImportCandidate, int64, error) {
 	if root == "" {
 		return nil, 0, errors.New("photo import root is empty")
@@ -107,6 +113,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
+	photos, jsonDates := []string(nil), map[string]string{}
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -127,7 +134,11 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
+			keepTakeoutDate(jsonDates, path)
 			return nil
+		}
+		if source.Kind != store.PhotoSourceSidecar {
+			photos = append(photos, path)
 		}
 		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind})
 		return nil
@@ -135,6 +146,11 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
+	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
+	for i := range candidates {
+		candidates[i].CaptureTime = jsonDates[cmp.Or(dates[candidates[i].Path]...)]
+	}
+	unsupported -= int64(len(dates))
 	return candidates, unsupported, nil
 }
 
@@ -210,6 +226,7 @@ func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoI
 		Name: filepath.Base(candidate.Path), Role: source.Role,
 		BlobHash: content.hash, Size: content.size, MediaType: source.MediaType,
 		OriginalPath: candidate.Path, OriginalMtime: content.mtime, Physical: content.physical,
+		CaptureTime: candidate.CaptureTime,
 	}, nil
 }
 
@@ -603,12 +620,14 @@ func (r PhotoImportRunner) Run(ctx context.Context, operationID string) error {
 // PhotoGroupCommit describes where a browser photo group lands and where its
 // members came from. Paths are resolved browser provenance paths. Paths and Mtimes are aligned by index with the prepared
 // uploads; each Mtimes entry is a canonical UTC RFC3339Nano original modified
-// time, empty when the browser didn't report one.
+// time, empty when the browser didn't report one. CaptureTimes aligns too and
+// holds the date from each member's Takeout .json file, or "".
 type PhotoGroupCommit struct {
-	Run         store.IngestRun
-	Destination *store.IngestDirectoryPlan
-	Paths       []string
-	Mtimes      []string
+	Run          store.IngestRun
+	Destination  *store.IngestDirectoryPlan
+	Paths        []string
+	Mtimes       []string
+	CaptureTimes []string
 }
 
 // CommitPhotoGroup grants authority to verified browser members in one
@@ -630,6 +649,9 @@ func (ing *Ingester) CommitPhotoGroup(
 			Physical:      upload.result.physical,
 			OriginalPath:  commit.Paths[i],
 			OriginalMtime: commit.Mtimes[i],
+		}
+		if i < len(commit.CaptureTimes) {
+			members[i].CaptureTime = commit.CaptureTimes[i]
 		}
 	}
 	return ing.Store.IngestPhotoGroup(ctx, commit.Run, store.PhotoImportGroup{
