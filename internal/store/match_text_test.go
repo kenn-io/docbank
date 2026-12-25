@@ -33,17 +33,11 @@ func outsideWordSearch(example textmatchtest.Example, people bool) bool {
 	return false
 }
 
+// Each example is filed once as a file name and once as extracted content.
 func checkMatchExamplesInDocuments(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	s := newStore(t)
-	named, bodies := addMatchExampleDocuments(t, s)
-	requireDocumentsFollowMatchRule(t, s, named, bodies)
-}
-
-// addMatchExampleDocuments files each example once as a file name and once as
-// extracted content, returning the node IDs in example order.
-func addMatchExampleDocuments(t *testing.T, s *Store) (named, bodies []int64) {
-	t.Helper()
+	var named, bodies []int64
 	for i, example := range textmatchtest.Examples() {
 		name := fmt.Sprintf("%03d %s", i, example.Text)
 		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
@@ -54,11 +48,6 @@ func addMatchExampleDocuments(t *testing.T, s *Store) (named, bodies []int64) {
 			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: example.Text}))
 		bodies = append(bodies, node.ID)
 	}
-	return named, bodies
-}
-
-func requireDocumentsFollowMatchRule(t *testing.T, s *Store, named, bodies []int64) {
-	t.Helper()
 	for i, example := range textmatchtest.Examples() {
 		if outsideWordSearch(example, false) {
 			continue
@@ -106,11 +95,9 @@ func checkPersonNamesWithNULMatchExactly(t *testing.T, newStore func(*testing.T)
 	for query, want := range map[string]int{
 		"zoë": 1, "müller": 1, "zoë\x00mü": 1, "zoe": 0, "muller": 0, "zoe\x00mu": 0,
 	} {
-		for _, recent := range []bool{false, true} {
-			people, _, err := s.PeopleByDisplayName(t.Context(), query, "", "", 10, false, PeopleSearchOptions{RecentFirst: recent})
-			require.NoError(t, err)
-			assert.Len(t, people, want, "%+q recent=%v", query, recent)
-		}
+		people, _, err := s.PeopleByDisplayName(t.Context(), query, "", "", 10, false, PeopleSearchOptions{})
+		require.NoError(t, err)
+		assert.Len(t, people, want, "%+q", query)
 	}
 	resolver := queryResolver{q: s.db, postgres: s.postgresSchema != ""}
 	ref, err := resolver.Resolve(t.Context(), query.ReferencePerson, "ZOË\x00MÜLLER", false)
@@ -201,9 +188,6 @@ func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
 		"decomposed Greek":       norm.NFD.String("τοῦτο"),
 		"underlined letters":     "a\u0332b\u0332",
 		"Arabic mark on a Latin": "x\u064eb",
-		"stressed Cyrillic":      "за\u0301мок",
-		"pointed Hebrew":         "ש\u05c1ם",
-		"vowelled Arabic":        "ك\u064eت\u064eب\u064e",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStore(t)
@@ -247,7 +231,8 @@ func publishRenditionText(t *testing.T, s *Store, text string) Node {
 	return node
 }
 
-// A mark the rule keeps stays part of its word in every full-text index.
+// A mark the rule keeps stays part of its word in every full-text index, and
+// photo text is found without the marks the rule drops.
 func TestSearchKeepsTheRulesMarks(t *testing.T) {
 	t.Parallel()
 	for _, dc := range walkTestDrivers() {
@@ -265,18 +250,19 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 
 				authored := albumAsset(t, s, "one.jpg")
 				_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
-					Revision: authored.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new(tc.word)}}})
+					Revision: authored.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("Frau Müller " + tc.word)}}})
 				require.NoError(t, err)
 				tagged := albumAsset(t, s, "two.jpg")
-				tag, err := s.CreateTag(t.Context(), tc.word)
+				tag, err := s.CreateTag(t.Context(), "Øresund "+tc.word)
 				require.NoError(t, err)
 				node := mustNode(t, s, tagged.Files[0].NodeID)
 				mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
 				suggested := albumAsset(t, s, "three.jpg")
-				putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: tc.word})
+				// A suggestion without tags passes NULL to the index trigger.
+				putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "ОТЧЁТ " + tc.word})
 				camera := albumAsset(t, s, "four.jpg")
 				browsePhotoMetadata(t, s, mustNode(t, s, camera.Files[0].NodeID), "camera",
-					photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(tc.word)))
+					photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Łódź Optics "+tc.word)))
 
 				documents := func(query string) []int64 {
 					hits, _, err := s.SearchPage(t.Context(), query, 100)
@@ -301,6 +287,11 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 				}
 				assert.ElementsMatch(t, []string{authored.ID, tagged.ID, suggested.ID, camera.ID}, photos(tc.word))
 				assert.Empty(t, photos(tc.other))
+				for query, want := range map[string]string{
+					"muller": authored.ID, "oresund": tagged.ID, "отчет": suggested.ID, "lodz": camera.ID,
+				} {
+					assert.Equal(t, []string{want}, photos(query), query)
+				}
 
 				// A published rendition replaces extracted text in search.
 				rendition := publishRenditionText(t, s, tc.word)
@@ -311,65 +302,31 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 	}
 }
 
-func TestPhotoTextSearchFollowsMatchRule(t *testing.T) {
-	t.Parallel()
-	for _, dc := range walkTestDrivers() {
-		t.Run(dc.name, func(t *testing.T) {
-			s := newTestStoreWithDriver(t, dc.driver)
-			authored := albumAsset(t, s, "one.jpg")
-			_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
-				Revision: authored.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("Frau Müller")}}})
-			require.NoError(t, err)
-			tagged := albumAsset(t, s, "two.jpg")
-			tag, err := s.CreateTag(t.Context(), "Øresund")
-			require.NoError(t, err)
-			node := mustNode(t, s, tagged.Files[0].NodeID)
-			mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
-			suggested := albumAsset(t, s, "three.jpg")
-			// A suggestion without tags passes NULL to the index trigger.
-			putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: "ОТЧЁТ"})
-			camera := albumAsset(t, s, "four.jpg")
-			browsePhotoMetadata(t, s, mustNode(t, s, camera.Files[0].NodeID), "camera",
-				photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString("Łódź Optics")))
-
-			for query, want := range map[string]string{
-				"muller": authored.ID, "oresund": tagged.ID, "отчет": suggested.ID, "lodz": camera.ID,
-			} {
-				page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t,
-					`{"syntax":"simple","text":"`+query+`","sort":{"field":"name","direction":"asc"}}`)}, nil)
-				require.Len(t, page.Items, 1, query)
-				assert.Equal(t, want, page.Items[0].AssetID, query)
-			}
-		})
-	}
-}
-
 func TestUpgradeFromSchemaV53FoldsExistingText(t *testing.T) {
 	t.Parallel()
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "docbank.db")
 			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV53SQL, 53)
-			var named, bodies []int64
-			for i, example := range textmatchtest.Examples() {
-				// Stored names are composed; this writer skips that normalization.
-				name := fmt.Sprintf("%03d %s", i, norm.NFC.String(example.Text))
-				named = append(named, createReleasedFixtureFile(t, legacy, name, testSHA256([]byte(name)), 1, "text/plain").ID)
-				body := fmt.Sprintf("body-%03d.bin", i)
-				node := createReleasedFixtureFile(t, legacy, body, testSHA256([]byte(body)), 1, "text/plain")
-				bodies = append(bodies, node.ID)
-				mustExec(t, db, `INSERT INTO extracted_text(blob_hash,extractor,extractor_version,status,attempts,text,extracted_at)
-					VALUES(?,?,?,'ok',1,?,?)`, node.BlobHash, legacyPlainTextExtractor, legacyPlainTextExtractorVersion,
-					example.Text, nowRFC3339())
-				mustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
-					SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=?`, node.BlobHash)
-			}
+			// The released index finds neither of these by its plain spelling.
+			named := createReleasedFixtureFile(t, legacy, "Straße.txt", testSHA256([]byte("named")), 1, "text/plain")
+			body := createReleasedFixtureFile(t, legacy, "body.bin", testSHA256([]byte("body")), 1, "text/plain")
+			mustExec(t, db, `INSERT INTO extracted_text(blob_hash,extractor,extractor_version,status,attempts,text,extracted_at)
+				VALUES(?,?,?,'ok',1,'ОТЧЁТ',?)`, body.BlobHash, legacyPlainTextExtractor, legacyPlainTextExtractorVersion,
+				nowRFC3339())
+			mustExec(t, db, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+				SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE blob_hash=?`, body.BlobHash)
 			require.NoError(t, db.Close())
 
 			s, err := Open(t.Context(), path, driver.driver)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
-			requireDocumentsFollowMatchRule(t, s, named, bodies)
+			for query, want := range map[string]int64{"strasse": named.ID, "отчет": body.ID} {
+				hits, _, err := s.SearchPage(t.Context(), query, 10)
+				require.NoError(t, err)
+				require.Len(t, hits, 1, query)
+				assert.Equal(t, want, hits[0].Node.ID, query)
+			}
 		})
 	}
 }

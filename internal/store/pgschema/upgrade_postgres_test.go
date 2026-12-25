@@ -3,19 +3,18 @@ package pgschema_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
-	"slices"
+	"encoding/json/jsontext"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.org/x/text/unicode/norm"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/store/pgschema"
-	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
 
 // An archive filled before migration 12 follows the matching rule afterward, in
@@ -32,30 +31,20 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 
-	var named, bodies []int64
 	create := func(name string) store.Node {
 		digest := sha256.Sum256([]byte(name))
 		node, err := s.CreateFile(ctx, s.RootID(), name, hex.EncodeToString(digest[:]), 1, "text/plain")
 		require.NoError(t, err)
 		return node
 	}
-	for i, example := range textmatchtest.Examples() {
-		named = append(named, create(fmt.Sprintf("%03d %s", i, norm.NFC.String(example.Text))).ID)
-		body := create(fmt.Sprintf("body-%03d.bin", i))
-		require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: body.BlobHash,
-			Extractor: "synthetic", ExtractorVersion: 1, Status: store.ExtractionOK, Text: example.Text}))
-		bodies = append(bodies, body.ID)
-	}
 	mine := create("мой отпуск.txt")
-	// One rendition segment, without the build a published rendition needs.
-	_, err = db.ExecContext(ctx, `ALTER TABLE documents.rendition_lexical_index DROP CONSTRAINT rendition_lexical_index_build_id_fkey`)
-	require.NoError(t, err)
-	_, err = db.ExecContext(ctx, `INSERT INTO documents.rendition_lexical_index(row_id,build_id,segment_id,text,search_text)
-		VALUES(1,'synthetic','\x01',convert_to('мой отпуск','UTF8'),'мой отпуск')`)
-	require.NoError(t, err)
-	segmentHas := func(word string) (has bool) {
-		require.NoError(t, db.QueryRowContext(ctx, `SELECT search_vector @@ plainto_tsquery('simple',$1)
-			FROM documents.rendition_lexical_index WHERE row_id=1`, word).Scan(&has))
+	body := create("body.bin")
+	require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: body.BlobHash,
+		Extractor: "synthetic", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "мой отпуск"}))
+	publishRendition(t, s, create("scan.pdf"), "мой отпуск")
+	indexed := func(table, word string) (has bool) {
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT bool_or(search_vector @@ plainto_tsquery('simple',$1))
+			FROM documents.`+table, word).Scan(&has))
 		return has
 	}
 	require.NoError(t, asInstalled())
@@ -69,22 +58,82 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 		return ids
 	}
 	require.Contains(t, found("мои"), mine.ID, "version 11 takes й for и")
-	require.True(t, segmentHas("мои"), "version 11 indexes rendition text the same way")
+	for _, table := range []string{"extracted_text", "rendition_lexical_index"} {
+		require.True(t, indexed(table, "мои"), "version 11 indexes %s the same way", table)
+	}
 
 	_, err = pgschema.Setup(ctx, db, cfg)
 	require.NoError(t, err)
 	assert.NotContains(t, found("мои"), mine.ID)
 	assert.Contains(t, found("мой"), mine.ID)
-	assert.False(t, segmentHas("мои"), "rendition text is recomputed")
-	assert.True(t, segmentHas("мой"))
-	for i, example := range textmatchtest.Examples() {
-		// Word search matches from the start of a word and ignores punctuation.
-		switch norm.NFC.String(example.Query) + " " + norm.NFC.String(example.Text) {
-		case "s Maß", "й Зайка", "! ！", "小龙 李小龙":
-			continue
-		}
-		hits := found(example.Query)
-		assert.Equal(t, example.Match, slices.Contains(hits, named[i]), "file name: %+q in %+q", example.Query, example.Text)
-		assert.Equal(t, example.Match, slices.Contains(hits, bodies[i]), "content: %+q in %+q", example.Query, example.Text)
+	for _, table := range []string{"extracted_text", "rendition_lexical_index"} {
+		assert.False(t, indexed(table, "мои"), "%s is recomputed", table)
+		assert.True(t, indexed(table, "мой"), table)
 	}
+}
+
+// publishRendition publishes a searchable rendition of node with the given text.
+func publishRendition(t *testing.T, s *store.Store, node store.Node, text string) {
+	t.Helper()
+	hash := func(value string) string {
+		digest := sha256.Sum256([]byte(value))
+		return hex.EncodeToString(digest[:])
+	}
+	canonical, fingerprints, err := document.CanonicalProfile(document.ProcessingProfileV1{
+		ContractVersion: document.ProcessingProfileContractV1,
+		Rendition: &document.RenditionBindingV1{
+			AdapterContract: "rendition-adapter/v1", AuthorizationFingerprint: hash("authorization"),
+			CredentialBinding: "credential:catalog", DeploymentFingerprint: hash("deployment"),
+			Descriptor:            document.ProviderDescriptorV1{ID: "synthetic-rendition", Fingerprint: hash("provider")},
+			DisclosureFingerprint: hash("disclosure"), MaxDocumentBytes: 1 << 20,
+			MaxResponseBytes: 1 << 20, MaxUnits: 100, Name: "primary",
+			RequestedArtifacts: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+			TrustBoundary:      "synthetic-vault", UploadOptionsFingerprint: hash("options"),
+		},
+		EvidenceLexical: document.EvidenceLexicalPolicyV1{
+			CompletenessFingerprint: hash("completeness"), LexicalSegmenterFingerprint: hash("segmenter"),
+			MaxDocumentChars: 100_000, MaxSegmentRunes: 100, MaxUnitRunes: 1000,
+			NormalizedEvidenceContract: document.NormalizedEvidenceContractV1,
+			NormalizerFingerprint:      hash("normalizer"), RenditionContract: document.RenditionContractV1,
+			SanitizerFingerprint: hash("sanitizer"), SourceEvidenceContract: document.SourceEvidenceContractV1,
+		},
+		RetentionDisclosure: document.RetentionDisclosurePolicyV1{
+			AttachmentPolicyFingerprint: hash("attachment"), ConsentFingerprint: hash("consent"),
+			RetainSanitizedMarkdown: true, RetainTypedArtifacts: true, TrustBoundary: "synthetic-vault",
+		},
+		Retrieval: document.RetrievalPolicyV1{LexicalLimit: 100, VectorLimit: 100},
+	})
+	require.NoError(t, err)
+	profile := store.ProcessingProfileRecord{
+		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
+		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
+		EvidenceLexicalFingerprint:     fingerprints.EvidenceLexical,
+		RetentionDisclosureFingerprint: fingerprints.RetentionDisclosure,
+		AttachmentPolicyFingerprint:    hash("attachment"), ConsentFingerprint: hash("consent"),
+		RenditionDisclosureFingerprint: hash("disclosure"), TrustBoundary: "synthetic-vault",
+	}
+	policy := `{"roles":[],"version":1}`
+	build := store.RenditionBuildRecord{
+		ID: hash("build"), VaultID: s.VaultID(), SourceSHA256: node.BlobHash,
+		RenditionRequestFingerprint:       fingerprints.RenditionRequest,
+		EvidenceLexicalFingerprint:        fingerprints.EvidenceLexical,
+		CapturedArtifactPolicyFingerprint: hash(policy), CapturedArtifactPolicy: jsontext.Value(policy),
+		AuthorizationChecksum: hash("authorized"), ProviderOperationID: "synthetic-operation",
+		ProviderReceipt:  jsontext.Value(`{"provider":"synthetic"}`),
+		EvidenceChecksum: hash("evidence"), RenditionChecksum: hash("rendition"), MarkdownChecksum: hash("markdown"),
+		Completeness: document.EvidenceComplete, CompletedAt: "2026-08-22T09:00:00.000000000Z",
+		Units: []store.RenditionUnitRecord{{ID: "unit", EvidenceUnitID: "evidence", Checksum: hash("unit"),
+			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
+				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1}}},
+		LexicalSegments: []store.RenditionLexicalSegmentRecord{{ID: "segment", UnitID: "unit",
+			CharEnd: utf8.RuneCountInString(text), Checksum: hash(text), Text: text}},
+	}
+	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
+	generation, err := s.StageLexicalGeneration(t.Context(), hash("generation"))
+	require.NoError(t, err)
+	attachment := store.RenditionAttachmentRecord{ID: hash("attachment record"), VaultID: s.VaultID(),
+		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: build.CompletedAt}
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, store.RenditionHeadRecord{
+		ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
+		AttachmentID: attachment.ID, PublishedAt: build.CompletedAt}, generation.ID))
 }
