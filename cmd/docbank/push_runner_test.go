@@ -332,6 +332,25 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 	}
 }
 
+func TestPushLeavesOutTheLocalVault(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	t.Setenv("DOCBANK_HOME", vault)
+	require.NoError(t, os.MkdirAll(filepath.Join(vault, "logs"), 0700))
+	for _, ref := range []string{"notes.txt", "vault/config.toml", "vault/logs/daemon.log"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ref), []byte(ref), 0600))
+	}
+	report, err := executePush(t.Context(), f.connection, options(dir))
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	_, err = f.store.NodeByPath(t.Context(), "/archive/vault")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	t.Chdir(filepath.Join(vault, "logs"))
+	_, err = executePush(t.Context(), f.connection, options("."))
+	require.ErrorContains(t, err, "inside the local vault")
+}
+
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)

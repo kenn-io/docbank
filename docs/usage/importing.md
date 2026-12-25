@@ -321,6 +321,9 @@ continue with the rest of the tree, and never alter the source.
 
 ### Choose files with include and exclude rules
 
+An import never includes the vault itself. If the vault is inside the folder
+you import, Docbank leaves it out and counts it as excluded.
+
 Use include rules to select files and exclude rules to skip files or whole
 subtrees. Exclusions win, and include rules leave directories open for
 traversal.
@@ -329,7 +332,8 @@ traversal.
 |------|---------|
 | `*.pdf` | A basename at any depth |
 | `reports/*.pdf` | A path relative to each source root |
-| `cache` in `--exclude` | Entries named `cache`, including entire matching directory subtrees |
+| `cache` in `--exclude` | Entries named `cache` at any depth, including entire matching directory subtrees |
+| `cache/` in `--exclude` | Only the `cache` folder at the top of each source |
 | `report[[]1].txt` | The literal filename `report[1].txt` |
 
 Rules use Go's `path.Match` grammar, where `*` and `?` do not cross `/` and

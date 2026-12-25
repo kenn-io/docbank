@@ -201,14 +201,17 @@ docbank push ~/documents \
   --api-key-file ~/.config/docbank/archive.key \
   --name laptop-documents --dest /documents \
   --watch --settle-time 30s --scan-interval 5s \
-  --minimum-age 0s --exclude cache/ --exclude .DS_Store
+  --minimum-age 0s --exclude cache --exclude .DS_Store
 ```
 
 Watch mode follows the same stability rules as a
 [daemon-owned watched inbox](importing.md#continuously-ingest-a-local-inbox),
 except that push does not apply the watch default exclusions. Use repeated
 `--exclude` flags to skip specific literal basenames or source-relative paths;
-push does not accept the glob patterns that watch defaults use. By default,
+push does not accept the glob patterns that watch defaults use. `cache` skips
+every entry with that name, while `cache/` skips only the folder at the top of
+the source. Push always leaves out a vault that this computer keeps inside the
+folder. By default,
 watch mode uses a 30-second settle window, a 5-second scan interval, and no
 minimum age. For files that may pause for a long time between writes, set
 `--minimum-age 168h`. In settled mode, every restart requires a fresh full
@@ -254,7 +257,8 @@ digest checks described above, with the same change-time limits.
 
 Repeat `--exclude` to add literal rules, which are not glob patterns. A basename
 matches anywhere, while a relative path excludes that entry and its descendants
-from the source root. The scanner skips symlink entries, nonregular files, and
+from the source root. A rule matches an accented name in either Unicode form.
+The scanner skips symlink entries, nonregular files, and
 other filesystem mounts. It pins the root and stops if that root is replaced. If
 the initial folder itself is a symlink, push resolves it once before pinning.
 
