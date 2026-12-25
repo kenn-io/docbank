@@ -2596,6 +2596,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t, newPostgresQueryStore)
 		}},
+		{"EnqueueRenditionJobReopensFailedScannedPDF", func(t *testing.T) { t.Helper(); checkEnqueueRenditionJobReopensFailedScannedPDF(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobReopensFailedScannedPDF(t, newPostgresQueryStore)
+		}},
 		{"EnqueueRenditionJobRejectsUnauthorizedWaiter", func(t *testing.T) { t.Helper(); checkEnqueueRenditionJobRejectsUnauthorizedWaiter(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkEnqueueRenditionJobRejectsUnauthorizedWaiter(t, newPostgresQueryStore)

@@ -241,6 +241,10 @@ tries of a page fail and any of them lost its reply or got an HTTP 503, even if
 the last try couldn't connect. Earlier attempts that couldn't connect count toward that
 limit.
 
+Run `processing build` again to retry a failed scanned PDF, for example after you
+fix a rejected token. Restarts and the background scan leave it failed, because
+reading it again can bill you again.
+
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact
 disclosure, and track the attempt with `media status`. After a transient or
@@ -944,6 +948,12 @@ OCR can read text from pages with fewer than 20 readable characters or any image
 scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
+
+Docbank skips a scanned page if the reader filters it, answers outside the
+requested format or with more than 16 KiB, or cuts its answer off on all three
+tries. The other pages become searchable. Running `processing build` again reads
+all the scanned pages again and keeps the current text until it succeeds. The job
+fails only if no scanned page gets a usable answer.
 
 Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a

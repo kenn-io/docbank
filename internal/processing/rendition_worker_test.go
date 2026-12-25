@@ -761,6 +761,32 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	assert.Equal(t, 2, current.ProviderAttempts)
 }
 
+func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		descriptor := provider.descriptor
+		descriptor.ID = document.PDFPagesProviderID
+		provider.descriptor = mustRenditionDescriptor(t, descriptor)
+		release := make(chan struct{})
+		provider.renderRelease = release
+		go func() {
+			time.Sleep(time.Hour)
+			close(release)
+		}()
+		profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+			p.Rendition.AdapterContract = document.PDFPagesAdapterContract
+		})
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
+		require.True(t, mustRunRendition(t, worker))
+		assert.Equal(t, store.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+	})
+}
+
 // Each runtime below hands the worker an execution that must never reach the provider.
 func TestRenditionWorkerRefusesUnsealableExecutionBeforeEgress(t *testing.T) {
 	t.Parallel()
