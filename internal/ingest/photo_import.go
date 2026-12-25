@@ -116,7 +116,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	photos, jsonDates := []string(nil), map[string]string{}
+	var photos, others []string
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -137,19 +137,27 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
-			keepTakeoutDate(jsonDates, path)
+			others = append(others, path)
 			return nil
 		}
 		if source.Kind != store.PhotoSourceSidecar {
 			photos = append(photos, path)
 		}
 		// A file that can't be opened now fails or changes when it's observed.
-		scanned, _ := observeLocalFileFingerprint(path)
+		scanned, _ := observeScannedPhoto(path)
 		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned})
 		return nil
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
+	}
+	// Dates are read only now, after every picture's identity is recorded.
+	jsonDates := map[string]string{}
+	for _, file := range others {
+		if err := check(); err != nil {
+			return nil, 0, err
+		}
+		keepTakeoutDate(jsonDates, file)
 	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
@@ -164,6 +172,12 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	report.Receipt.DateFiles = int64(len(matched))
 	unsupported -= report.Receipt.DateFiles
 	return candidates, unsupported, nil
+}
+
+// observeScannedPhoto includes the change time, which moves even when a rewrite
+// keeps a file's size and restores its modification time.
+func observeScannedPhoto(path string) (localFileFingerprint, error) {
+	return observeLocalFileFingerprintWith(func() (*os.File, error) { return blob.OpenNoFollow(path) }, true)
 }
 
 type photoImportObservation struct {
@@ -364,7 +378,7 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 			continue
 		}
 		observations[candidate.Path] = observation
-		if !observation.fingerprint.matches(candidate.scanned) {
+		if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) {
 			observeErrors[candidate.Path] = ErrSourceChanged
 		}
 	}
