@@ -186,7 +186,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		targets, err := s.MissingProcessingTargetsAfter(t.Context(), fingerprint, "", 1, 100)
 		require.NoError(t, err)
 		require.NotEmpty(t, targets)
-		claim, err := s.ClaimRenditionJob(t.Context(), id, "worker\x00owner", time.Now().Add(time.Second), time.Minute)
+		claim, err := s.ClaimRenditionJob(t.Context(), id, "worker\x00owner", time.Now().Add(time.Second), time.Minute, nil)
 		require.NoError(t, err)
 		require.Equal(t, "worker\x00owner", claim.Owner)
 		require.NoError(t, s.ValidateMetadata(t.Context()))

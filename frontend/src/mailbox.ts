@@ -1,4 +1,6 @@
 import { sessionJSON } from "./api-transport.js";
+import { randomUUID } from "./crypto.js";
+import { listUnfinishedMailboxContainers } from "./generated/docbank.js";
 import { hashFile, type TransferProgress } from "./upload.js";
 
 export interface MailboxChunk {
@@ -75,11 +77,19 @@ export async function uploadMailboxArchive(
   id: string,
   signal: AbortSignal,
   onprogress: (stage: string, progress: TransferProgress) => void,
+  onsource: (id: string) => void = () => {},
 ): Promise<MailboxContainer> {
   if (file.size < 1 || file.size > 256 * 1024 ** 3)
     throw new Error("Select a nonempty archive up to 256 GiB.");
   const hash = await hashFile(file, signal, (p) => onprogress("Verifying source", p));
   const format = file.name.toLowerCase().endsWith(".zip") ? "zip" : "mbox";
+  if (!id) {
+    const unfinished = await listUnfinishedMailboxContainers({ session, signal });
+    id =
+      unfinished.find((u) => u.sha256 === hash && u.size === file.size && u.format === format)
+        ?.id ?? randomUUID();
+  }
+  onsource(id);
   const c = await mailboxJSON<MailboxContainer>(
     session,
     "/containers",

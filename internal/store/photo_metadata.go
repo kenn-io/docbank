@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
+
+	"go.kenn.io/kit/packstore"
 )
 
 type metadataPhotoAsset struct {
@@ -249,6 +252,31 @@ const photoHiddenStorageSchemaVersion = 30
 
 const photoAuthoredStorageSchemaVersion = 32
 
+// photoSidecarDateStorageSchemaVersion is the first schema with dates from
+// Takeout .json files.
+const photoSidecarDateStorageSchemaVersion = 55
+
+type metadataPhotoSidecarDate struct {
+	Type        string `json:"type"`
+	BlobSHA256  string `json:"blob_sha256" db:"blob_sha256"`
+	CaptureTime string `json:"capture_time" db:"capture_time"`
+}
+
+// A backup holds only the bytes a content version still names.
+var photoSidecarDateMetadata = newMetadataTable(metadataTable[metadataPhotoSidecarDate]{record: metadataPhotoSidecarDate{Type: "photo_sidecar_date"}, table: "photo_sidecar_dates",
+	suffix:   "WHERE EXISTS (SELECT 1 FROM content_versions v WHERE v.blob_hash=photo_sidecar_dates.blob_sha256) ORDER BY blob_sha256",
+	validate: validatePhotoSidecarDateRecord, checkExport: true})
+
+func validatePhotoSidecarDateRecord(v metadataPhotoSidecarDate) error {
+	if _, err := packstore.ParseHash(v.BlobSHA256); err != nil {
+		return fmt.Errorf("invalid photo sidecar date hash: %w", err)
+	}
+	if _, err := time.Parse(time.RFC3339, v.CaptureTime); err != nil {
+		return fmt.Errorf("invalid photo sidecar capture time: %w", err)
+	}
+	return nil
+}
+
 func validatePhotoAssetMetadataRecord(v metadataPhotoAsset) error {
 	if v.Type != metadataPhotoAssetType || validateUUIDv4(v.AssetID) != nil || !photoKindValid(v.Kind) || v.Revision < 1 || v.RepresentativeRank != nil && *v.RepresentativeRank < 1 {
 		return errors.New("invalid photo asset metadata")
@@ -390,7 +418,7 @@ func validatePhotoReceiptMetadataRecord(v metadataPhotoReceipt) error {
 
 func validatePhotoMetadataState(ctx context.Context, tx metadataQuerier, version int, postgres bool) error {
 	j := metadataJSONDialect{postgres: postgres}
-	if err := validatePhotoGraph(ctx, tx); err != nil {
+	if err := validatePhotoGraph(ctx, tx, version); err != nil {
 		return err
 	}
 	if version >= photoCheckoutsStorageSchemaVersion {
@@ -600,6 +628,9 @@ func photoMetadataTablesForSchema(version int) []metadataRecordCodec {
 	}
 	if version >= photoSuggestionsStorageSchemaVersion {
 		tables = append(tables, photoSuggestionMetadata)
+	}
+	if version >= photoSidecarDateStorageSchemaVersion {
+		tables = append(tables, photoSidecarDateMetadata)
 	}
 	if version >= photoHiddenStorageSchemaVersion {
 		return append(tables, photoHiddenMetadataTables...)

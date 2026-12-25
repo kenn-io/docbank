@@ -14,7 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -103,7 +103,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}) (*storagePackOutput, error) {
 		out := &storagePackOutput{}
 		err := g.maintainContext(ctx, func() error {
-			report, err := processing.Pack(ctx, d.Store, d.Blobs, in.Body.MaxBytes)
+			report, err := maintenance.Pack(ctx, d.Store, d.Blobs, in.Body.MaxBytes)
 			if err != nil {
 				return FromMaintenanceError(err)
 			}
@@ -125,9 +125,9 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 			return nil, err
 		}
 		opts := ingest.Options{Include: in.Body.Include, Exclude: in.Body.Exclude}
-		selection, err := ingest.CompileSelection(opts)
+		selection, err := ingestSelection(d, opts)
 		if err != nil {
-			return nil, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+			return nil, err
 		}
 		report, err := ingest.PreflightWithSelection(ctx, in.Body.Paths, selection)
 		if err != nil {
@@ -142,7 +142,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}, func(ctx context.Context, in *struct {
 		Body IngestRequest
 	}) (*ingestOutput, error) {
-		dest, opts, selection, err := ingestParams(in.Body)
+		dest, opts, selection, err := ingestParams(d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -168,7 +168,7 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	}, func(_ context.Context, in *struct {
 		Body IngestRequest
 	}) (*huma.StreamResponse, error) {
-		dest, opts, selection, err := ingestParams(in.Body)
+		dest, opts, selection, err := ingestParams(d, in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -351,7 +351,20 @@ func registerOpsRoutes(api huma.API, d Deps, g *gate) {
 	})
 }
 
-func ingestParams(body IngestRequest) (string, ingest.Options, ingest.Selection, error) {
+// ingestSelection compiles the request's rules and leaves out the vault itself.
+func ingestSelection(d Deps, opts ingest.Options) (ingest.Selection, error) {
+	selection, err := ingest.CompileSelection(opts)
+	if err != nil {
+		return selection, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+	}
+	selection, err = selection.KeepOut(d.VaultRoot)
+	if err != nil {
+		return selection, FromStoreError(err)
+	}
+	return selection, nil
+}
+
+func ingestParams(d Deps, body IngestRequest) (string, ingest.Options, ingest.Selection, error) {
 	if err := validateIngestPaths(body.Paths); err != nil {
 		return "", ingest.Options{}, ingest.Selection{}, err
 	}
@@ -359,9 +372,9 @@ func ingestParams(body IngestRequest) (string, ingest.Options, ingest.Selection,
 		Include: body.Include, Exclude: body.Exclude, Replace: body.Replace,
 		CollectionLabel: body.CollectionLabel,
 	}
-	selection, err := ingest.CompileSelection(opts)
+	selection, err := ingestSelection(d, opts)
 	if err != nil {
-		return "", ingest.Options{}, ingest.Selection{}, NewError(http.StatusUnprocessableEntity, "validation", err.Error())
+		return "", ingest.Options{}, ingest.Selection{}, err
 	}
 	// The schema default covers an absent dest, not an explicit ""
 	// (which MkdirAll would treat as the vault root).
@@ -460,7 +473,7 @@ func ingestSizeClass(class ingest.SizeClass) IngestSizeClass {
 	return IngestSizeClass{Files: class.Files, Bytes: class.Bytes}
 }
 
-func storagePackReport(report processing.PackReport) StoragePackReport {
+func storagePackReport(report maintenance.PackReport) StoragePackReport {
 	stats := report.Stats
 	return StoragePackReport{
 		PacksSealed: stats.PacksSealed, BlobsPacked: stats.BlobsPacked, BytesPacked: stats.BytesPacked,
@@ -477,7 +490,7 @@ func storagePackReport(report processing.PackReport) StoragePackReport {
 	}
 }
 
-func storageRepackReport(stats processing.RepackReport) StorageRepackReport {
+func storageRepackReport(stats maintenance.RepackReport) StorageRepackReport {
 	return StorageRepackReport{
 		MappingsPruned: stats.MappingsPruned, PacksSelected: stats.PacksSelected,
 		PacksRewritten: stats.PacksRewritten, PacksSealed: stats.PacksSealed,
@@ -489,12 +502,12 @@ func storageRepackReport(stats processing.RepackReport) StorageRepackReport {
 
 func runRepack(
 	ctx context.Context, d Deps, maxBytes int64, minAge time.Duration, minDeadBytes int64,
-) (processing.RepackReport, error) {
-	var total processing.RepackReport
+) (maintenance.RepackReport, error) {
+	var total maintenance.RepackReport
 	var cursor string
 	repackPage := d.RepackPage
 	if repackPage == nil {
-		repackPage = processing.Repack
+		repackPage = maintenance.Repack
 	}
 	for {
 		remainingBytes := maxBytes
@@ -506,9 +519,9 @@ func runRepack(
 			}
 		}
 		page, err := repackPage(ctx, d.Store, d.Blobs,
-			processing.RepackOptions{
-				Budget: processing.MaintenanceBudget{
-					MaxObjects: processing.DefaultMaintenanceMaxObjects,
+			maintenance.RepackOptions{
+				Budget: maintenance.MaintenanceBudget{
+					MaxObjects: maintenance.DefaultMaintenanceMaxObjects,
 					MaxBytes:   remainingBytes,
 					Cursor:     cursor,
 				},
@@ -531,7 +544,7 @@ func runRepack(
 	}
 }
 
-func addRepackReport(total *processing.RepackReport, page processing.RepackReport) {
+func addRepackReport(total *maintenance.RepackReport, page maintenance.RepackReport) {
 	total.MappingsPruned += page.MappingsPruned
 	total.PacksSelected += page.PacksSelected
 	total.PacksRewritten += page.PacksRewritten
@@ -627,10 +640,10 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 	}
 	var cursor string
 	for {
-		page, err := processing.GarbageCollect(ctx, d.Store, d.Blobs,
-			processing.GCOptions{
-				Budget: processing.MaintenanceBudget{
-					MaxObjects: processing.DefaultMaintenanceMaxObjects, Cursor: cursor,
+		page, err := maintenance.GarbageCollect(ctx, d.Store, d.Blobs,
+			maintenance.GCOptions{
+				Budget: maintenance.MaintenanceBudget{
+					MaxObjects: maintenance.DefaultMaintenanceMaxObjects, Cursor: cursor,
 				},
 				DryRun: !run,
 			})
@@ -708,13 +721,13 @@ func runVerify(ctx context.Context, d Deps) (VerifyReport, error) {
 	}
 	verifyPage := d.VerifyPage
 	if verifyPage == nil {
-		verifyPage = processing.Verify
+		verifyPage = maintenance.Verify
 	}
 	var cursor string
 	for {
 		page, err := verifyPage(ctx, d.Store, d.Blobs,
-			processing.VerifyOptions{Budget: processing.MaintenanceBudget{
-				MaxObjects: processing.DefaultMaintenanceMaxObjects, Cursor: cursor,
+			maintenance.VerifyOptions{Budget: maintenance.MaintenanceBudget{
+				MaxObjects: maintenance.DefaultMaintenanceMaxObjects, Cursor: cursor,
 			}})
 		if err != nil {
 			if ctx.Err() != nil {

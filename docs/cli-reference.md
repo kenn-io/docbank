@@ -155,6 +155,17 @@ same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
 
+Not in the latest release yet
+
+```text
+docbank email mailbox discard <upload-id>
+```
+
+`discard` deletes an unfinished upload, including its progress, and prints
+nothing. The upload ID is the `--id` you passed, or the `Mailbox source` ID that
+`import` printed to stderr. Once an upload is complete and sealed, `discard`
+refuses it.
+
 See [Mailbox archives](usage/importing.md#mailbox-archives) for retention,
 limits, explicit continuation, and the EML transfer retry contract.
 
@@ -211,6 +222,18 @@ finishes as `partial` when it commits at least one record and reports gaps. Pass
 file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
 The import then finishes as `partial`, even without `--accept-partial`, and
 `status` names the file and reason as a gap.
+
+An original PDF that needs a password to open doesn't block an import. If its
+file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
+file as sent, finishes as `partial`, even without `--accept-partial`, and
+`status` lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`.
+Under any other file name, the PDF is imported without a warning or gap.
+`export-dat-pdf-v1` needs a page count for every PDF, so it refuses a document
+whose only PDF is locked with `package_incomplete` and names the document. Bates
+numbering a package that includes such a document fails with
+`bates_page_count_mismatch`, which doesn't name the document. To extract the
+PDF's text after the import, see
+[Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
 
 `cancel` stops a queued or running job. It keeps records already committed with
 receipts and removes staged document entries that have no receipt, while shared
@@ -467,7 +490,8 @@ file nodes.
 
 `photos import` queues a background import of a folder on the daemon host and
 prints the operation ID. It creates one photo per same-folder, same-name group
-discovered in the scan. Run `docbank jobs show <operation-id> --json` to read
+discovered in the scan, or one per date when the group's Google Takeout dates
+differ. Run `docbank jobs show <operation-id> --json` to read
 its progress and receipt, including every group the run left unpaired and the
 number of unsupported files it skipped, or run
 `docbank jobs cancel <operation-id>` to stop it. Current duplicate owners
@@ -737,15 +761,19 @@ Commands that need the local vault, including `docbank web`, `docbank document l
 | `--json` | false | Emit only the terminal preflight or ingest report as JSON; suppress progress |
 | `--progress` | `auto` | Human ingest progress: `auto`, `bar`, or durable `plain` lines |
 | `--allow-http` | false | Permit HTTP for a URL download and its redirects |
-| `--max-bytes` | `100000000` | URL download byte cap; positive and at most the ingest limit |
+| `--max-bytes` | `100000000` | Byte cap for both the URL download, as sent, and the saved file; positive and at most the ingest limit |
 
 URL imports accept one HTTP(S) URL and require HTTPS unless you pass
 `--allow-http`. The same rule applies to every redirect, up to a ten-redirect
 ceiling. Downloads have no total timeout and honor cancellation, and responses
-must return HTTP 200 and fit within the cap before import. Filters,
-`--preflight`, and `--replace` apply only to local imports. See
-[URL imports](usage/importing.md#import-from-a-url) for naming, skips, and
-fetch provenance.
+must return HTTP 200 and fit within the cap before import. Docbank decompresses
+gzip responses, but saves files named `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`,
+`.emz`, `.wmz`, or `.vgz` as sent. It accepts a `Content-Encoding` of `br` only
+for `.br` files and `zstd` only for `.zst` files, also saved as sent, and
+rejects any other encoding. Filters, `--preflight`, and `--replace` apply only
+to local imports. See
+[URL imports](usage/importing.md#import-from-a-url) for compressed responses,
+naming, skips, and fetch provenance.
 
 - A directory argument imports recursively: its basename becomes a directory
   under `--dest` and its relative structure is preserved.
@@ -2295,6 +2323,10 @@ docbank daemon stop
 schedule can't be read and no other reason is known, they print
 `Idle exit unknown`.
 
+When no daemon is running, `daemon status` prints `daemon not running`. If a
+service log exists, it also prints `log: <path>` with the newest one, and
+`status --json` reports that path as `log`.
+
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
 launch intent is recorded, and `idle_timeout` as the effective duration string
@@ -2454,14 +2486,18 @@ and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
 restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
-`supplied_input_id` describe the newest processing attempt. To wait for a
-retry, match its operation ID and wait until its operation state becomes
-`succeeded` or `failed`. The separate `coverage_state` keeps the last
-successful transcript's coverage while a retry is pending or fails, and
-revoking that transcript's occurrence makes its coverage `stale`. Before any
-successful processing, coverage describes the current attempt. Media processing
-requires a profile with a rendition provider; profiles that only produce
-embeddings are rejected.
+`supplied_input_id` describe the newest processing attempt. Its
+`operation_state` is `queued` while the recording waits to be sent to the
+provider, `running` from when Docbank starts sending it, and then `succeeded`
+or `failed`. A job that Docbank has given up on reads `failed`. When the result
+has a `job_id`, `docbank processing status JOB_ID` shows what that job
+recorded, which may not explain the failure. To wait for a retry, match its
+operation ID and wait until its operation state becomes `succeeded` or
+`failed`. The separate `coverage_state` keeps the last successful transcript's
+coverage while a retry is pending or fails, and revoking that transcript's
+occurrence makes its coverage `stale`. Before any successful processing,
+coverage describes the current attempt. Media processing requires a profile
+with a rendition provider; profiles that only produce embeddings are rejected.
 
 `media transcript` reads one retained transcript through the daemon. Both
 version flags are required so a newer recording cannot be accepted by accident.
@@ -2520,9 +2556,12 @@ docbank update [--check] [--yes] [--force]
 ```
 
 Check GitHub for a newer release and install it unless `--check` is set. During
-installation, `update` stops a running daemon, replaces the binary, and
-restarts from the new executable. If installation fails, it restarts the old
-daemon.
+installation, `update` stops a running daemon and runs the new binary with
+`--help` to confirm that it starts on this computer. It then replaces the
+installed binary and restarts the daemon from the new one. If the new binary
+does not run, `update` reports the reason and keeps the installed version. If
+installation fails for any reason, `update` tries to restart the daemon it
+stopped.
 
 - `--check` prints the current and latest versions without installing.
 - `--yes` skips confirmation and is required for noninteractive installation.

@@ -33,7 +33,10 @@ Docbank derives a stable fingerprint from the canonical recipe bytes. If you
 change any of these choices, Docbank creates a new immutable generation instead
 of rewriting an earlier result. The processor fingerprint is a maintained
 descriptor that does not depend on the Go runtime, and changing a
-byte-producing implementation or policy requires a descriptor revision.
+byte-producing implementation or policy requires a descriptor revision. The
+Canon CR2 preview fix is an exception: once per vault, Docbank retries every
+CR2 preview, clears the affected quality scores and face scans for recomputation,
+and keeps AI descriptions.
 
 Upgrading Go alone does not invalidate existing previews. If a standard-library
 decoder or encoder change alters preview output, maintainers must revise the

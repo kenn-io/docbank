@@ -579,11 +579,11 @@ CREATE INDEX IF NOT EXISTS photo_technical_metadata_location
 -- Generation terms give delete triggers an indexed lookup.
 CREATE VIRTUAL TABLE IF NOT EXISTS photo_metadata_fts USING fts5(
     generation_id, text,
-    tokenize='unicode61'
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 CREATE TRIGGER IF NOT EXISTS photo_metadata_fts_insert AFTER INSERT ON photo_technical_metadata BEGIN
     INSERT INTO photo_metadata_fts(generation_id,text) VALUES(new.generation_id,
-        trim(COALESCE(new.camera_make,'') || ' ' || COALESCE(new.camera_model,'') || ' ' || COALESCE(new.lens_make,'') || ' ' || COALESCE(new.lens_model,'') || ' ' || COALESCE(new.location_label,'')));
+        docbank_match_text_v1(trim(COALESCE(new.camera_make,'') || ' ' || COALESCE(new.camera_model,'') || ' ' || COALESCE(new.lens_make,'') || ' ' || COALESCE(new.lens_model,'') || ' ' || COALESCE(new.location_label,''))));
 END;
 CREATE TRIGGER IF NOT EXISTS photo_metadata_fts_delete AFTER DELETE ON photo_technical_metadata BEGIN
     DELETE FROM photo_metadata_fts WHERE photo_metadata_fts MATCH ('generation_id : "' || old.generation_id || '"');
@@ -1675,19 +1675,20 @@ CREATE VIRTUAL TABLE IF NOT EXISTS rendition_lexical_fts USING fts5(
     segment_id    UNINDEXED,
     text,
     content='rendition_lexical_index',
-    content_rowid='row_id'
+    content_rowid='row_id',
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS rendition_lexical_index_insert
 AFTER INSERT ON rendition_lexical_index BEGIN
     INSERT INTO rendition_lexical_fts(rowid, build_id, segment_id, text)
-    VALUES (NEW.row_id, NEW.build_id, NEW.segment_id, NEW.text);
+    VALUES (NEW.row_id, NEW.build_id, NEW.segment_id, docbank_match_text_v1(NEW.text));
 END;
 
 CREATE TRIGGER IF NOT EXISTS rendition_lexical_index_delete
 AFTER DELETE ON rendition_lexical_index BEGIN
     INSERT INTO rendition_lexical_fts(rendition_lexical_fts, rowid, build_id, segment_id, text)
-    VALUES ('delete', OLD.row_id, OLD.build_id, OLD.segment_id, OLD.text);
+    VALUES ('delete', OLD.row_id, OLD.build_id, OLD.segment_id, docbank_match_text_v1(OLD.text));
 END;
 
 CREATE TABLE IF NOT EXISTS rendition_lexical_generations (
@@ -2238,33 +2239,60 @@ CREATE TABLE IF NOT EXISTS text_searchable_versions (
     version_id TEXT PRIMARY KEY REFERENCES content_versions(version_id) ON DELETE CASCADE
 );
 
--- Derived full-text cache. This table is rebuilt from extracted_text during
--- portable import and is never part of document or audit authority.
+-- Derived full-text cache. These rows are rebuilt from extracted_text during
+-- portable import and are never part of document or audit authority.
+CREATE TABLE IF NOT EXISTS content_index (
+    row_id    INTEGER PRIMARY KEY,
+    blob_hash TEXT NOT NULL,
+    extractor TEXT NOT NULL,
+    text      TEXT NOT NULL
+);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(
     blob_hash UNINDEXED,
     extractor UNINDEXED,
-    text
+    text,
+    content='content_index',
+    content_rowid='row_id',
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
+
+-- Full-text triggers index docbank_match_text_v1 of the text, so case and
+-- accents don't matter; external-content tables keep the original for excerpts.
+-- Every full-text table counts marks as letters and leaves dropping them to the
+-- rule: snippet() must split the original text into the words the index holds.
+CREATE TRIGGER IF NOT EXISTS content_index_insert
+AFTER INSERT ON content_index BEGIN
+    INSERT INTO content_fts(rowid, blob_hash, extractor, text)
+    VALUES (NEW.row_id, NEW.blob_hash, NEW.extractor, docbank_match_text_v1(NEW.text));
+END;
+
+CREATE TRIGGER IF NOT EXISTS content_index_delete
+AFTER DELETE ON content_index BEGIN
+    INSERT INTO content_fts(content_fts, rowid, blob_hash, extractor, text)
+    VALUES ('delete', OLD.row_id, OLD.blob_hash, OLD.extractor, docbank_match_text_v1(OLD.text));
+END;
 
 -- FTS over live node names. External-content table kept in sync by triggers;
 -- trashed nodes are filtered at query time (the row stays indexed).
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     name,
     content='nodes',
-    content_rowid='id'
+    content_rowid='id',
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_insert AFTER INSERT ON nodes BEGIN
-    INSERT INTO nodes_fts(rowid, name) VALUES (new.id, new.name);
+    INSERT INTO nodes_fts(rowid, name) VALUES (new.id, docbank_match_text_v1(new.name));
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_delete AFTER DELETE ON nodes BEGIN
-    INSERT INTO nodes_fts(nodes_fts, rowid, name) VALUES ('delete', old.id, old.name);
+    INSERT INTO nodes_fts(nodes_fts, rowid, name) VALUES ('delete', old.id, docbank_match_text_v1(old.name));
 END;
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_update AFTER UPDATE OF name ON nodes BEGIN
-    INSERT INTO nodes_fts(nodes_fts, rowid, name) VALUES ('delete', old.id, old.name);
-    INSERT INTO nodes_fts(rowid, name) VALUES (new.id, new.name);
+    INSERT INTO nodes_fts(nodes_fts, rowid, name) VALUES ('delete', old.id, docbank_match_text_v1(old.name));
+    INSERT INTO nodes_fts(rowid, name) VALUES (new.id, docbank_match_text_v1(new.name));
 END;
 
 CREATE TABLE IF NOT EXISTS email_generations (
@@ -2385,6 +2413,13 @@ CREATE INDEX IF NOT EXISTS photo_assets_representative ON photo_assets(represent
 CREATE INDEX IF NOT EXISTS photo_files_sidecar ON photo_files(sidecar_of_file_id);
 CREATE INDEX IF NOT EXISTS photo_files_sidecar_nodes ON photo_files(node_id) WHERE role='sidecar';
 
+-- The date a Google Takeout .json file gave for a picture. It's keyed by the
+-- picture's bytes so it follows them through replacement and revert.
+CREATE TABLE IF NOT EXISTS photo_sidecar_dates (
+    blob_sha256  TEXT PRIMARY KEY REFERENCES blobs(hash) ON DELETE CASCADE,
+    capture_time TEXT NOT NULL
+);
+
 -- Where each non-sidecar photo file sits on the timeline: the displayed
 -- version's EXIF capture key and day when it has them, else the recorded
 -- modified time of the same bytes, so sort, grouping, counts, and date filters
@@ -2458,11 +2493,14 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     FROM displayed x LEFT JOIN folders f ON f.file_id = x.file_id AND f.position = 1;
     INSERT INTO photo_timeline(file_id, sort_key, day, modified_time, folder_key)
     SELECT f.file_id,
-        COALESCE(NULLIF(t.capture_sort_key, ''), substr(c.original_mtime, 1, 19) || '.' || substr(
+        COALESCE(NULLIF(t.capture_sort_key, ''),
+            -- strftime converts the stored offset to UTC.
+            strftime('%Y-%m-%dT%H:%M:%S', d.capture_time) || '.000000000',
+            substr(c.original_mtime, 1, 19) || '.' || substr(
             CASE WHEN substr(c.original_mtime, 20, 1) = '.' THEN substr(c.original_mtime, 21, length(c.original_mtime) - 21) ELSE '' END
             || '000000000', 1, 9)),
-        COALESCE(NULLIF(t.capture_date, ''), substr(c.original_mtime, 1, 10)),
-        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL THEN c.original_mtime END,
+        COALESCE(NULLIF(t.capture_date, ''), substr(d.capture_time, 1, 10), substr(c.original_mtime, 1, 10)),
+        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL AND d.capture_time IS NULL THEN c.original_mtime END,
         CASE WHEN NULLIF(t.capture_sort_key, '') IS NOT NULL AND t.capture_time_precision IN ('second', 'fraction')
             THEN CASE WHEN t.capture_time_timezone IN ('utc', 'offset') THEN 'z' ELSE 'f' END || c.folder_key END
     FROM photo_files f JOIN nodes n ON n.id = f.node_id
@@ -2470,8 +2508,10 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     JOIN photo_source_claims c ON c.file_id = f.file_id
     LEFT JOIN source_metadata_heads h ON h.source_sha256 = v.blob_hash
     LEFT JOIN photo_technical_metadata t ON t.generation_id = h.generation_id
+    LEFT JOIN photo_sidecar_dates d ON d.blob_sha256 = v.blob_hash
     WHERE f.node_id = NEW.node_id AND f.role <> 'sidecar'
-        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR c.original_mtime IS NOT NULL);
+        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR d.capture_time IS NOT NULL
+            OR c.original_mtime IS NOT NULL);
     DELETE FROM photo_timeline_pending WHERE node_id = NEW.node_id;
 END;
 
@@ -2481,6 +2521,12 @@ END;
 
 CREATE TRIGGER IF NOT EXISTS photo_timeline_role_change AFTER UPDATE OF role ON photo_files BEGIN
     INSERT OR REPLACE INTO photo_timeline_pending(node_id) VALUES(NEW.node_id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS photo_timeline_sidecar_date_insert AFTER INSERT ON photo_sidecar_dates BEGIN
+    INSERT OR REPLACE INTO photo_timeline_pending(node_id)
+    SELECT DISTINCT f.node_id FROM content_versions v JOIN photo_files f ON f.node_id = v.node_id
+    WHERE v.blob_hash = NEW.blob_sha256;
 END;
 
 CREATE TRIGGER IF NOT EXISTS photo_timeline_version_delete AFTER DELETE ON content_versions BEGIN
@@ -2537,15 +2583,15 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_head_update AFTER UPDATE ON source_m
     WHERE v.blob_hash = NEW.source_sha256;
 END;
 
-CREATE VIRTUAL TABLE IF NOT EXISTS photo_authored_fts USING fts5(caption, creator, copyright, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS photo_authored_fts_insert AFTER INSERT ON photo_files
 WHEN new.role<>'sidecar' AND (new.caption<>'' OR new.creator<>'' OR new.copyright<>'') BEGIN
-    INSERT INTO photo_authored_fts(rowid,caption,creator,copyright) VALUES(new.node_id,new.caption,new.creator,new.copyright);
+    INSERT INTO photo_authored_fts(rowid,caption,creator,copyright) VALUES(new.node_id,docbank_match_text_v1(new.caption),docbank_match_text_v1(new.creator),docbank_match_text_v1(new.copyright));
 END;
 CREATE TRIGGER IF NOT EXISTS photo_authored_fts_update AFTER UPDATE OF caption,creator,copyright,node_id,role ON photo_files
 WHEN old.caption IS NOT new.caption OR old.creator IS NOT new.creator OR old.copyright IS NOT new.copyright OR old.node_id IS NOT new.node_id OR old.role IS NOT new.role BEGIN
     DELETE FROM photo_authored_fts WHERE rowid=old.node_id;
-    INSERT INTO photo_authored_fts(rowid,caption,creator,copyright) SELECT new.node_id,new.caption,new.creator,new.copyright WHERE new.role<>'sidecar' AND (new.caption<>'' OR new.creator<>'' OR new.copyright<>'');
+    INSERT INTO photo_authored_fts(rowid,caption,creator,copyright) SELECT new.node_id,docbank_match_text_v1(new.caption),docbank_match_text_v1(new.creator),docbank_match_text_v1(new.copyright) WHERE new.role<>'sidecar' AND (new.caption<>'' OR new.creator<>'' OR new.copyright<>'');
 END;
 CREATE TRIGGER IF NOT EXISTS photo_authored_fts_delete AFTER DELETE ON photo_files BEGIN
     DELETE FROM photo_authored_fts WHERE rowid=old.node_id;
@@ -3192,16 +3238,16 @@ CREATE TABLE IF NOT EXISTS photo_suggestions (
 
 -- Pending text only. Tags join with a private-use token (char(57344)) so a
 -- phrase cannot span two tags.
-CREATE VIRTUAL TABLE IF NOT EXISTS photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS photo_suggestion_fts_insert AFTER INSERT ON photo_suggestions
 WHEN new.caption<>'' OR new.tags_json<>'[]' OR new.visible_text<>'' BEGIN
     INSERT INTO photo_suggestion_fts(rowid,caption,tags,visible_text)
-    VALUES(new.id,new.caption,(SELECT group_concat(value,' '||char(57344)||' ') FROM json_each(new.tags_json)),new.visible_text);
+    VALUES(new.id,docbank_match_text_v1(new.caption),docbank_match_text_v1((SELECT group_concat(value,' '||char(57344)||' ') FROM json_each(new.tags_json))),docbank_match_text_v1(new.visible_text));
 END;
 CREATE TRIGGER IF NOT EXISTS photo_suggestion_fts_update AFTER UPDATE OF caption,tags_json,visible_text ON photo_suggestions BEGIN
     DELETE FROM photo_suggestion_fts WHERE rowid=old.id;
     INSERT INTO photo_suggestion_fts(rowid,caption,tags,visible_text)
-    SELECT new.id,new.caption,(SELECT group_concat(value,' '||char(57344)||' ') FROM json_each(new.tags_json)),new.visible_text
+    SELECT new.id,docbank_match_text_v1(new.caption),docbank_match_text_v1((SELECT group_concat(value,' '||char(57344)||' ') FROM json_each(new.tags_json))),docbank_match_text_v1(new.visible_text)
     WHERE new.caption<>'' OR new.tags_json<>'[]' OR new.visible_text<>'';
 END;
 CREATE TRIGGER IF NOT EXISTS photo_suggestion_fts_delete AFTER DELETE ON photo_suggestions BEGIN
@@ -3211,13 +3257,13 @@ END;
 -- Tag names, so a photo matches text search by any tag assigned to it. Rows
 -- key on the tag ID because SQLite does not guarantee the implicit rowid of tags
 -- stays stable across VACUUM.
-CREATE VIRTUAL TABLE IF NOT EXISTS tag_fts USING fts5(name, tag_id UNINDEXED, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS tag_fts_insert AFTER INSERT ON tags BEGIN
-    INSERT INTO tag_fts(name,tag_id) VALUES(new.name,new.id);
+    INSERT INTO tag_fts(name,tag_id) VALUES(docbank_match_text_v1(new.name),new.id);
 END;
 CREATE TRIGGER IF NOT EXISTS tag_fts_update AFTER UPDATE OF name ON tags BEGIN
     DELETE FROM tag_fts WHERE tag_id=old.id;
-    INSERT INTO tag_fts(name,tag_id) VALUES(new.name,new.id);
+    INSERT INTO tag_fts(name,tag_id) VALUES(docbank_match_text_v1(new.name),new.id);
 END;
 CREATE TRIGGER IF NOT EXISTS tag_fts_delete AFTER DELETE ON tags BEGIN
     DELETE FROM tag_fts WHERE tag_id=old.id;

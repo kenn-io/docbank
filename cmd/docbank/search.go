@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const (
@@ -633,13 +635,19 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		}
 	}
 	if len(report.Results) > 0 {
-		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
+		rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "PATH", "EXCERPT"}}
 		for _, result := range report.Results {
-			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
+			// An excerpt keeps its own tabs and lines; no other value may add a column.
+			excerpt := strings.Split(strings.ReplaceAll(result.Excerpt, "\f", "\n"), "\n")
+			rows = append(rows, append([]string{
+				strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID),
+				result.ContentVersionID, result.Path + documentValidityReason(result),
+			}, strings.Split(excerpt[0], "\t")...))
+			for _, line := range excerpt[1:] {
+				rows = append(rows, strings.Split(line, "\t"))
+			}
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(out, rows); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
 		}
 	}

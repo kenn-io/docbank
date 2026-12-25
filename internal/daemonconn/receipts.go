@@ -230,9 +230,10 @@ func ProblemCode(err error) (string, bool) {
 
 // ProblemFacts is the safe, stable subset of a decoded daemon problem.
 // MappedError is the client's problem-code map entry: a package sentinel,
-// possibly wrapped with fixed client-side guidance. Detailed server text and
-// the original error are never returned.
+// possibly wrapped with fixed client-side guidance. Only BatesRefusal carries server
+// detail intended for display.
 type ProblemFacts struct {
+	BatesRefusal       string
 	Code               string
 	MappedError        error
 	ObservedScopeCount int
@@ -240,17 +241,20 @@ type ProblemFacts struct {
 	ApprovalURL string
 }
 
-// ExtractProblemFacts copies stable problem metadata without exposing the
-// daemon's detailed error text to longer-lived protocol boundaries.
+// ExtractProblemFacts copies stable problem metadata and displayable Bates refusals.
 func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	var problem *problemError
 	if !errors.As(err, &problem) || !validProblemCode(problem.code) {
 		return ProblemFacts{}, false
 	}
-	return ProblemFacts{
+	facts := ProblemFacts{
 		Code: problem.code, MappedError: codeToTypedErr[problem.code],
 		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
-	}, true
+	}
+	if problem.code == "bates_source_unstampable" {
+		facts.BatesRefusal = problem.detail
+	}
+	return facts, true
 }
 
 // validHostedApprovalURL accepts a bounded https URL without userinfo or a
@@ -573,6 +577,9 @@ func apiProblemError(e api.Error) error {
 		cause = errors.Join(cause, e.Redaction)
 	}
 	problem := &problemError{code: e.Code, observedScopeCount: observedScopeCount, detail: detail, err: cause}
+	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity && strings.HasPrefix(e.Detail, "Cannot Bates-stamp ") {
+		problem.detail = e.Detail
+	}
 	if e.BackupForget != nil || e.BackupPrune != nil {
 		return &BackupCleanupError{Forget: e.BackupForget, Prune: e.BackupPrune, err: problem}
 	}
