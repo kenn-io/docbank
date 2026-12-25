@@ -1,4 +1,4 @@
-package main
+package daemonconn
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 func TestDuplicateUploadWaitIsCancelableAndLeavesOtherContentFree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		p := &pusher{}
+		p := &PushUploads{}
 		first, err := p.beginUpload(t.Context(), strings.Repeat("a1", 32))
 		require.NoError(t, err)
 		defer first()
