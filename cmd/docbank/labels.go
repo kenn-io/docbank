@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -35,9 +34,6 @@ var labelsLookupCmd = &cobra.Command{
 	Short:   "Find every scoped match for an exact Bates label",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := cliflag.RejectBlank(cmd, "package", "label-set", "provenance"); err != nil {
-			return usageError(err)
-		}
 		if labelLookupPackage != "" {
 			if _, err := uuid.Parse(labelLookupPackage); err != nil {
 				return usageError(errors.New("--package must be a UUID"))

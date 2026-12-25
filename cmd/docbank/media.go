@@ -14,7 +14,6 @@ import (
 	"uuid"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -235,9 +234,6 @@ var mediaOccurrencesListCmd = &cobra.Command{
 	Short:   "List caller-visible occurrences",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if err := cliflag.RejectBlank(cmd, "source-id"); err != nil {
-			return usageError(err)
-		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err

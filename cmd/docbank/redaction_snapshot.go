@@ -1,4 +1,4 @@
-package daemonconn
+package main
 
 import (
 	"context"
@@ -10,24 +10,21 @@ import (
 	"os"
 	"path/filepath"
 
+	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 )
 
-// RedactionArchiveSnapshot is a private read-only copy of a redaction archive,
-// so later changes to the source file cannot change what is verified.
-type RedactionArchiveSnapshot struct {
-	File   *os.File
-	Size   int64
-	SHA256 string
+type redactionArchiveSnapshot struct {
+	file   *os.File
 	dir    string
+	size   int64
+	sha256 string
 }
 
-// SnapshotRedactionArchive copies exactly size bytes of input into a private
-// temporary directory, which Close removes.
-func SnapshotRedactionArchive(ctx context.Context, input io.Reader, size int64,
-) (snapshot *RedactionArchiveSnapshot, resultErr error) {
+func snapshotRedactionArchive(ctx context.Context, input io.Reader, size int64,
+) (snapshot *redactionArchiveSnapshot, resultErr error) {
 	if size < 1 || size > processing.MaxRedactionArchiveBytes {
-		return nil, fmt.Errorf("%w: redaction archive size exceeds bounds", ErrIntegrity)
+		return nil, fmt.Errorf("%w: redaction archive size exceeds bounds", daemonconn.ErrIntegrity)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -56,7 +53,7 @@ func SnapshotRedactionArchive(ctx context.Context, input io.Reader, size int64,
 	if err != nil {
 		return nil, err
 	}
-	return &RedactionArchiveSnapshot{File: file, dir: dir, Size: size, SHA256: hex.EncodeToString(hash.Sum(nil))}, nil
+	return &redactionArchiveSnapshot{file: file, dir: dir, size: size, sha256: hex.EncodeToString(hash.Sum(nil))}, nil
 }
 
 func copyRedactionArchive(ctx context.Context, output io.Writer, input io.Reader, size int64) error {
@@ -70,7 +67,7 @@ func copyRedactionArchive(ctx context.Context, output io.Writer, input io.Reader
 		n, err := input.Read(buffer[:])
 		copied += int64(n)
 		if copied > size {
-			return fmt.Errorf("%w: archive grew during capture", ErrIntegrity)
+			return fmt.Errorf("%w: archive grew during capture", daemonconn.ErrIntegrity)
 		}
 		if n > 0 {
 			if _, writeErr := output.Write(buffer[:n]); writeErr != nil {
@@ -88,11 +85,11 @@ func copyRedactionArchive(ctx context.Context, output io.Writer, input io.Reader
 		return err
 	}
 	if copied != size {
-		return fmt.Errorf("%w: archive ended before its stated size", ErrIntegrity)
+		return fmt.Errorf("%w: archive ended before its stated size", daemonconn.ErrIntegrity)
 	}
 	return nil
 }
 
-func (s *RedactionArchiveSnapshot) Close() error {
-	return errors.Join(s.File.Close(), os.RemoveAll(s.dir))
+func (s *redactionArchiveSnapshot) Close() error {
+	return errors.Join(s.file.Close(), os.RemoveAll(s.dir))
 }

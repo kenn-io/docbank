@@ -11,7 +11,6 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/kit/cliflag"
 )
 
 var (
@@ -37,9 +36,6 @@ var cardsCheckCmd = &cobra.Command{
 	Args:    cobra.NoArgs,
 	Example: "  docbank cards check --root /answer-cards --json",
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		if err := cliflag.RejectBlank(cmd, "root"); err != nil {
-			return usageError(err)
-		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err
@@ -83,9 +79,6 @@ var cardsApproveCmd = &cobra.Command{
 	Args:    cobra.ExactArgs(1),
 	Example: "  docbank cards approve /answer-cards/policy.md",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := cliflag.RejectBlank(cmd, "root"); err != nil {
-			return usageError(err)
-		}
 		selector, err := parseNodeSelector(args[0])
 		if err != nil {
 			return err
@@ -152,9 +145,6 @@ var cardsMatchCmd = &cobra.Command{
 	Args:    cobra.MinimumNArgs(1),
 	Example: "  docbank cards match when does the policy renew --json",
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := cliflag.RejectBlank(cmd, "root"); err != nil {
-			return usageError(err)
-		}
 		if cardsMatchLimit < 1 || cardsMatchLimit > 10 {
 			return usageError(errors.New("limit must be between 1 and 10"))
 		}

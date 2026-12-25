@@ -4,7 +4,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -49,9 +48,6 @@ Output: show and relations print JSON; release prints a text confirmation.`,
 		Short:   "Read one page of exact parent or child relationships as JSON",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := cliflag.RejectBlank(cmd, "parent-version", "child-version"); err != nil {
-				return usageError(err)
-			}
 			if _, err := document.NormalizeEmailDocumentRelationQuery(query); err != nil {
 				return usageError(err)
 			}

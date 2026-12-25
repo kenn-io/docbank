@@ -49,7 +49,7 @@ Exit 1 if any file failed (each failure is listed).`,
 	Short:   "Import files, folders, or a URL into the vault",
 	Args:    cobra.MinimumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		if err := cliflag.RejectBlank(cmd, "include", "exclude"); err != nil {
+		if err := cliflag.RejectBlank(cmd, "exclude"); err != nil {
 			return usageError(err)
 		}
 		urlMode := false

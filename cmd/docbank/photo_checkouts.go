@@ -11,7 +11,6 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/store"
-	"go.kenn.io/kit/cliflag"
 )
 
 func checkoutSelection(cmd *cobra.Command) (store.PhotoCheckoutSelection, error) {
@@ -51,9 +50,6 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 			use, short, args = "create <destination>", "Copy selected photos to an empty daemon-host folder", cobra.ExactArgs(1)
 		}
 		child := &cobra.Command{Use: use, Short: short, Example: example, Args: args, RunE: func(cmd *cobra.Command, args []string) error {
-			if err := cliflag.RejectBlank(cmd, "asset", "album", "years"); err != nil {
-				return usageError(err)
-			}
 			selection, err := checkoutSelection(cmd)
 			if err != nil {
 				return usageError(err)
@@ -91,7 +87,6 @@ Use retire to release source holds.`, Args: cobra.NoArgs, Annotations: map[strin
 		child.Flags().StringSlice("album", nil, "album IDs")
 		child.Flags().String("years", "", "capture year or inclusive YYYY:YYYY range")
 		child.Flags().Bool("all", false, "select the full visible library")
-		keepBlankRepeats(child.Flags(), "asset", "album")
 		if create {
 			child.Flags().Int64("byte-limit", 0, "maximum copied bytes; required with --all")
 		}

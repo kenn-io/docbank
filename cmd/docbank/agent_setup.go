@@ -56,7 +56,6 @@ func newAgentSetupCommand() *cobra.Command {
 	}
 	cmd.Flags().Lookup("agent").Usage = "claude (or claude-code), codex or another supported MCP client (repeatable)"
 	cmd.Flags().Lookup("json").Usage = "print JSON to stdout"
-	keepBlankRepeats(cmd.Flags(), "agent")
 	clisearch.SetKeywords(cmd, "connect Claude Code and Codex to docbank")
 	cmd.Example = "  docbank agent setup\n  docbank agent setup --agent codex --check"
 	return cmd
