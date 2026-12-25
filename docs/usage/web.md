@@ -896,7 +896,10 @@ retained page images without loading the whole PDF or starting a browser PDF
 engine. A PDF with no retained page images, on a Docbank without the
 [optional local page runtime](../architecture/page-images.md), instead loads the
 verified original (up to 64 MiB) and shows it in the PDF reader in the
-inspector. Open the reader to load the verified original of any other PDF. PNGs
+inspector. Open the full reader to load the verified original of any other PDF.
+Use **Previous** and **Next** in the full reader to move through PDFs and Markdown
+files in list order, skipping other files and stopping at either end. In live
+folders, the reader moves only through files already loaded in the list. PNGs
 with retained page geometry also use the retained-page preview. Choose
 **Render page** when an image is missing; this needs the page runtime. Other
 PNGs use the verified original-image preview, including when that runtime is
@@ -922,7 +925,7 @@ no longer matches the accepted snapshot. **Find** and saved highlight sets
 share bounded, non-overlapping marks and previous/next match controls. All
 content stays inert.
 
-Previous and next document controls move through the accepted frozen snapshot,
+The inspector's **Previous** and **Next** move through the accepted frozen snapshot,
 including across its existing page cursors. They stop at the snapshot boundary
 and do not replace an expired snapshot with live results. **Duplicates** lists
 at most 16 live documents with the selected content hash. Opening one creates a
