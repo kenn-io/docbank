@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/nofollow"
 )
 
 // VisualPreviewGeneration is one immutable result for an exact content
@@ -577,7 +579,7 @@ func (s *Store) RefreshCR2Previews(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if refreshed, err := s.cr2RefreshMarked(ctx, incarnation.ID); err != nil || refreshed {
+	if refreshed, err := s.cr2RefreshMarked(incarnation.ID); err != nil || refreshed {
 		return err
 	}
 	postgres := s.postgresSchema != ""
@@ -604,9 +606,18 @@ func (s *Store) RefreshCR2Previews(ctx context.Context) error {
 	return atomicfile.WriteFile(filepath.Join(s.vaultDir, cr2RefreshFile), []byte(incarnation.ID))
 }
 
-func (s *Store) cr2RefreshMarked(ctx context.Context, incarnation string) (bool, error) {
-	marker, err := readRefreshMarker(ctx, filepath.Join(s.vaultDir, cr2RefreshFile))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+func (s *Store) cr2RefreshMarked(incarnation string) (bool, error) {
+	// On Windows, os.ReadFile fails while another opener is replacing the marker.
+	file, err := nofollow.Open(filepath.Join(s.vaultDir, cr2RefreshFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading CR2 refresh marker: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	marker, err := io.ReadAll(file)
+	if err != nil {
 		return false, fmt.Errorf("reading CR2 refresh marker: %w", err)
 	}
 	return string(marker) == incarnation, nil

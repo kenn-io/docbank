@@ -1,6 +1,6 @@
 //go:build windows
 
-package blob
+package nofollow
 
 import (
 	"fmt"
@@ -10,11 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// OpenNoFollow opens a regular file without traversing a final-component
+// Open opens a regular file without traversing a final-component
 // reparse point. Sharing deletion is important for verified readers: an active
 // stream retains its handle while pack maintenance or cleanup retires the
 // directory entry.
-func OpenNoFollow(path string) (*os.File, error) {
+func Open(path string) (*os.File, error) {
 	extended, err := winsecurity.ExtendedLengthPath(path)
 	if err != nil {
 		return nil, fmt.Errorf("resolving source path: %w", err)
