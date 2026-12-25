@@ -1,13 +1,21 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"cmp"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,15 +27,91 @@ import (
 	"go.kenn.io/kit/selfupdate"
 
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/releasetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/version"
 )
 
-// fakeReleaseServer serves a 9.9.9 release whose binary starts.
-func fakeReleaseServer(t *testing.T) (ts *httptest.Server, checksum string) {
+// buildRelease returns an archive containing a fake docbank binary and its
+// sha256, using kit's DefaultAssetName so naming matches production. The
+// asset targets the test's own runtime.GOOS/GOARCH: Options exposes no
+// CheckOptions override, so Check() always resolves the platform from
+// runtime.GOOS/GOARCH, and the fake asset must match whatever machine runs
+// the test — including kit's platform conventions of a .zip archive and a
+// "docbank.exe" entry on Windows (tar.gz + "docbank" everywhere else).
+func runnableReleaseBinary(t *testing.T) []byte {
 	t.Helper()
-	return releasetest.Serve(t, "9.9.9", releasetest.Binary(t, "9.9.9"))
+	self, err := os.Executable()
+	require.NoError(t, err)
+	content, err := os.ReadFile(self)
+	require.NoError(t, err)
+	return content
+}
+
+func buildRelease(t *testing.T, version string, content []byte) (assetName string, archive []byte, sum string) {
+	t.Helper()
+	var buf bytes.Buffer
+	ext := ".tar.gz"
+	if runtime.GOOS == "windows" {
+		ext = ".zip"
+		zw := zip.NewWriter(&buf)
+		f, err := zw.Create("docbank.exe")
+		require.NoError(t, err)
+		_, err = f.Write(content)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+	} else {
+		gz := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gz)
+		require.NoError(t, tw.WriteHeader(&tar.Header{Name: "docbank", Mode: 0o755, Size: int64(len(content))}))
+		_, err := tw.Write(content)
+		require.NoError(t, err)
+		require.NoError(t, tw.Close())
+		require.NoError(t, gz.Close())
+	}
+	name := selfupdate.DefaultAssetName(selfupdate.AssetRequest{
+		BinaryName: "docbank", Version: version, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, Extension: ext,
+	})
+	h := sha256.Sum256(buf.Bytes())
+	return name, buf.Bytes(), hex.EncodeToString(h[:])
+}
+
+// fakeReleaseServer serves a single kenn-io/docbank release at the given
+// version over the exact URL shapes kit's selfupdate client requests: the
+// "latest" redirect, the tag landing page it lands on (fetchLatestReleaseFromWeb
+// requires a 200 there), a HEAD+GET download asset, and a SHA256SUMS file.
+// It must be TLS: kit's AllowUnsignedChecksums path requires https base URLs.
+func fakeReleaseServer(t *testing.T, version string) (ts *httptest.Server, checksum string) {
+	t.Helper()
+	// Install runs the new binary before replacing the installed one.
+	return serveRelease(t, version, runnableReleaseBinary(t))
+}
+
+// serveRelease is fakeReleaseServer with content as the release's binary.
+func serveRelease(t *testing.T, version string, content []byte) (ts *httptest.Server, checksum string) {
+	t.Helper()
+	asset, archive, sum := buildRelease(t, version, content)
+	tag := "v" + version
+	mux := http.NewServeMux()
+	mux.HandleFunc("/kenn-io/docbank/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/kenn-io/docbank/releases/tag/"+tag, http.StatusFound)
+	})
+	mux.HandleFunc("/kenn-io/docbank/releases/tag/"+tag, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/kenn-io/docbank/releases/download/"+tag+"/"+asset, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(archive)))
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(archive)
+	})
+	mux.HandleFunc("/kenn-io/docbank/releases/download/"+tag+"/SHA256SUMS",
+		func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, "%s  %s\n", sum, asset)
+		})
+	ts = httptest.NewTLSServer(mux)
+	t.Cleanup(ts.Close)
+	return ts, sum
 }
 
 func newFakeClient(t *testing.T, ts *httptest.Server, currentVersion string) selfupdate.Client {
@@ -53,7 +137,7 @@ func withoutDaemon(o updateOptions) updateOptions {
 }
 
 func TestUpdateInstallsFromFakeRelease(t *testing.T) {
-	ts, sum := fakeReleaseServer(t)
+	ts, sum := fakeReleaseServer(t, "9.9.9")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -66,7 +150,7 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 	assert.Contains(t, out.String(), "9.9.9")
 	assert.Contains(t, out.String(), sum, "reported checksum must match the release's SHA256SUMS entry")
 }
@@ -82,7 +166,7 @@ func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 
 func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
-	ts, _ := fakeReleaseServer(t)
+	ts, _ := fakeReleaseServer(t, "9.9.9")
 	c := newFakeClient(t, ts, "0.0.1")
 	root := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -119,7 +203,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 			if !installFails {
 				got, err := os.ReadFile(dest)
 				require.NoError(t, err)
-				require.Contains(t, string(got), "9.9.9", "restart should happen after install")
+				require.Equal(t, runnableReleaseBinary(t), got, "restart should happen after install")
 			}
 			order = append(order, "start")
 			if restartFails {
@@ -167,11 +251,12 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 				packagedBy(t, tc.distribution)
 			}
 			release := cmp.Or(tc.release, "9.9.9")
-			binary := releasetest.Binary(t, release)
+			var ts *httptest.Server
 			if tc.binary != "" {
-				binary = []byte(tc.binary)
+				ts, _ = serveRelease(t, release, []byte(tc.binary))
+			} else {
+				ts, _ = fakeReleaseServer(t, release)
 			}
-			ts, _ := releasetest.Serve(t, release, binary)
 			c := newFakeClient(t, ts, cmp.Or(tc.current, "0.0.1"))
 			dest := filepath.Join(t.TempDir(), "docbank")
 			require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
@@ -206,7 +291,7 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 // stale check cache is present: kit's Check bypasses the cache under Force,
 // so the primed cache file must not short-circuit the install.
 func TestUpdateForcedDevBuildInstall(t *testing.T) {
-	ts, _ := fakeReleaseServer(t)
+	ts, _ := fakeReleaseServer(t, "9.9.9")
 	cacheDir := t.TempDir()
 	cache := struct {
 		CheckedAt time.Time `json:"checked_at"`
@@ -233,7 +318,7 @@ func TestUpdateForcedDevBuildInstall(t *testing.T) {
 	assert.Contains(t, out.String(), "download:", "refetch must repopulate download metadata before install")
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }
 
 // packagedBy stamps the build as owned by a package manager, as the
@@ -249,7 +334,7 @@ func packagedBy(t *testing.T, distribution string) {
 // themselves exactly like an unstamped build.
 func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	packagedBy(t, "kenn")
-	ts, _ := fakeReleaseServer(t)
+	ts, _ := fakeReleaseServer(t, "9.9.9")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -270,5 +355,5 @@ func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }
