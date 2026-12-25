@@ -314,7 +314,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		target := targets[0]
 		derived, err := service.mediaOperationState(t.Context(), target)
 		require.NoError(t, err)
-		require.Equal(t, "queued", derived.OperationState, "a published rendition still awaits its embeddings")
+		require.Equal(t, "running", derived.OperationState, "a published rendition still awaits its embeddings")
 		cancelled, cancel := context.WithCancel(t.Context())
 		cancel()
 		require.ErrorIs(t, service.ContinueMediaProcessing(cancelled, target), context.Canceled)
@@ -385,7 +385,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		require.True(t, claimed)
 		require.NoError(t, catalog.AbandonEmbeddingWork(t.Context(), claim, at))
 		abandoned := mustMediaStatus(t, service, receipt.SourceID)
-		require.Equal(t, "queued", abandoned.OperationState, "an abandoned embedding job can still finish")
+		require.Equal(t, "running", abandoned.OperationState, "an abandoned embedding job can still finish")
 		resumeContext, stopResume := context.WithTimeout(t.Context(), 10*time.Second)
 		defer stopResume()
 		require.NoError(t, service.ContinueMediaProcessing(resumeContext, target))
@@ -676,6 +676,15 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	failingRaw[len(failingRaw)-1]++
 	_, failingSelector := f.addWAV(t, "failing.wav", failingRaw)
 	failingJob := f.enqueue(t, failingSelector)
+	wav := func(delta byte) []byte {
+		raw := mediatest.WAV()
+		raw[len(raw)-1] += delta
+		return raw
+	}
+	_, savedTaskSelector := f.addWAV(t, "saved-task.wav", wav(2))
+	savedTaskJob := f.enqueue(t, savedTaskSelector)
+	_, unreachableSelector := f.addWAV(t, "unreachable.wav", wav(3))
+	unreachableJob := f.enqueue(t, unreachableSelector)
 	coverage := map[string]string{"queued": "pending", "succeeded": "transcribed", "failed": "unavailable"}
 	receipt := func(jobID, state string) store.MediaPublicationReceipt {
 		return store.MediaPublicationReceipt{OperationID: "00000000-0000-4000-8000-000000000901", JobID: jobID,
@@ -721,6 +730,45 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	f.provider.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
 	_ = f.run(t, failingJob.ID)
 	require.Equal(t, "failed/unavailable", derive(f.service, receipt(failingJob.ID, "queued")), "rendition failed")
+
+	waiter, err := f.catalog.RenditionJobWaiterByID(ctx, savedTaskJob.ID)
+	require.NoError(t, err)
+	now := time.Now().UTC()
+	claim, err := f.catalog.ClaimRenditionJob(ctx, waiter.JobID, "media-state-worker", now, time.Minute)
+	require.NoError(t, err)
+	work, err := f.catalog.RenditionJobWorkByClaim(ctx, claim, now)
+	require.NoError(t, err)
+	execution, err := f.service.renditions.Prepare(ctx, work, now)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, execution.Upload.Close()) }()
+	// Prepare issues the authorization on the service clock, after the claim.
+	now = time.Now().UTC()
+	snapshot, err := document.SealRenditionExecutionAt(now, execution.Provider, execution.Upload,
+		execution.Authorization, execution.EvidencePolicy, execution.RenditionPolicy)
+	require.NoError(t, err)
+	_, err = f.catalog.BeginRenditionProvider(ctx, claim, waiter.ID, now, snapshot)
+	require.NoError(t, err)
+	require.NoError(t, f.catalog.CheckpointRenditionProvider(ctx, claim, "retained-handle", now))
+	require.NoError(t, f.catalog.MarkRenditionJobRetry(ctx, claim, store.RenditionFailureAmbiguous, now, now.Add(time.Hour)))
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider holds the recording")
+
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorTransient)
+	_ = f.run(t, unreachableJob.ID)
+	require.Equal(t, "queued/pending", derive(f.service, receipt(unreachableJob.ID, "queued")), "provider never took the recording")
+
+	f.version, _ = f.addWAV(t, "given-up.wav", wav(4))
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000902", &MediaProcessingRequest{Profile: "speech"})
+	request.Filename = "given-up.wav"
+	submitted := mustSubmitSuppliedMedia(t, f.service, request)
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+	_ = f.run(t, submitted.JobID)
+	status := mustMediaStatus(t, f.service, submitted.SourceID)
+	require.Equal(t, "failed/unavailable", status.OperationState+"/"+status.CoverageState, "given up")
+	targets := mustMediaTargets(t, f.service)
+	require.Len(t, targets, 1)
+	require.NoError(t, f.service.ContinueMediaProcessing(ctx, targets[0]))
+	require.Empty(t, mustMediaTargets(t, f.service), "a given-up job ends its receipt")
+	require.Equal(t, "failed", mustSubmitSuppliedMedia(t, f.service, request).OperationState)
 }
 
 // Cancel after the actual store commit, before request-owned planning/enqueue.
