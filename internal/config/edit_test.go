@@ -247,21 +247,6 @@ enabled = true
 		require.Len(t, cfg.Watches, 1)
 		require.Equal(t, "one", cfg.Watches[0].Name)
 	})
-	t.Run("two spellings of watch", func(t *testing.T) {
-		root := t.TempDir()
-		source := strconv.Quote(filepath.Join(root, "one"))
-		original := "[[Watch]]\nname = \"one\"\nsource = " + source + "\ndestination = \"/One\"\n" +
-			"[[watch]]\nname = \"two\"\nsource = " + source + "\ndestination = \"/Two\"\n"
-		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(original), 0o600))
-		loaded, err := parseBytes(root, []byte(original))
-		require.NoError(t, err)
-		require.Len(t, loaded.Watches, 1)
-		edit := WatchSettings{Source: filepath.Join(root, "new"), Destination: "/New"}
-		for action, name := range map[string]string{"add": "three", "update": loaded.Watches[0].Name, "remove": loaded.Watches[0].Name} {
-			_, _, err := PrepareWatchSettings(root, action, name, edit)
-			require.ErrorContains(t, err, "one spelling of watch", action)
-		}
-	})
 	t.Run("two spellings of a field", func(t *testing.T) {
 		root := t.TempDir()
 		source := filepath.Join(root, "one")

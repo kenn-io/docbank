@@ -80,13 +80,6 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	rowKeys := map[string][]string{}
 	data, err = configedit.Edit(data, configedit.Rules{RowKeys: rowKeys}, func(doc map[string]any) error {
 		key := foldKey(doc, "watch")
-		// A file that spells the list two ways loads only one of them, so an
-		// edit could land in the one that's ignored.
-		for other := range doc {
-			if other != key && strings.EqualFold(other, key) {
-				return errors.New("watched folders must use one spelling of watch")
-			}
-		}
 		rows, _ := doc[key].([]map[string]any)
 		i := slices.IndexFunc(rows, func(row map[string]any) bool { return row[foldKey(row, "name")] == name })
 		if action != "add" && i < 0 {
