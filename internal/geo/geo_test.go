@@ -1,4 +1,4 @@
-package store
+package geo
 
 import (
 	"crypto/sha256"

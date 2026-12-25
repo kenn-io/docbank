@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -64,7 +65,7 @@ func packageReport(t *testing.T, env *packageImportTestEnv, req report.Request) 
 	ctx := t.Context()
 	budget := report.NewBudget(32 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := store.ReportService{Source: env.Catalog, Budget: budget, Text: store.CapturedReportTextReader{Open: env.Blobs.OpenStreamContext}}
+	svc := reporting.ReportService{Source: env.Catalog, Budget: budget, Text: reporting.CapturedReportTextReader{Open: env.Blobs.OpenStreamContext}}
 	frame, err := svc.Prepare(ctx, req)
 	require.NoError(t, err)
 	result, err := svc.Finalize(ctx, frame, nil)
