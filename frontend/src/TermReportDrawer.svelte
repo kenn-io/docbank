@@ -565,18 +565,21 @@
     const observed = `${rangeText(active.terms)} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
-    const unexplained = selected.find((choice) => !choice.reason.trim());
+    const entries = Object.entries(choices);
+    const unexplained = entries.find(([, choice]) => !choice.reason.trim());
     const unfinished =
       unexplained ??
-      selected.find(
-        (choice) =>
+      entries.find(
+        ([, choice]) =>
           choice.action === "interpret" &&
           (!choice.reviewed_date?.trim() || !choice.reviewed_timezone?.trim()),
       );
     if (unfinished) {
-      const node = unfinished.document.node_id;
+      // The date can come from an attachment, so name the document on the card.
+      const [key] = unfinished;
+      const node = key.split(":")[0];
       // Review dates reloads only the first page, but keeps choices made on later ones.
-      const listed = review.some((member) => member.document.node_id === node);
+      const listed = review.some((member) => documentKey(member) === key);
       error = `${unexplained ? "Give a reason" : "Enter a reviewed date and source timezone"} for document ${node}.${
         listed ? "" : " Select Load more dates to show it."
       }`;
