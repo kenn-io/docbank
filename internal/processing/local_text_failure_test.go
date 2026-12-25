@@ -355,6 +355,18 @@ func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 	})
 }
 
+func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	require.NoError(t, WriteLocalTextResult(&output, "Switched to the embedding server.",
+		[]LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"},
+			{Path: "/docs/scan.pdf", Code: "operator_required"},
+			{Path: "/docs/long.pdf", Code: "document_chars_exceeded"}}))
+	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
+		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it)\n"+
+		"Not converted: /docs/long.pdf (the text is longer than this profile's max_document_chars; raise it, restart Docbank, then run setup again)\n", output.String())
+}
+
 // docbank#2497: a file that failed under a wrong key converts once the key is
 // fixed and someone builds it again.
 func TestFailedConversionRunsAgainOnRequest(t *testing.T) {

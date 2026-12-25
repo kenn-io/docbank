@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -57,6 +58,30 @@ type LocalTextRetained struct {
 type LocalTextSkipped struct {
 	Path string `json:"path"`
 	Code string `json:"code"`
+}
+
+// WriteLocalTextResult prints the outcome, then each file setup left unconverted.
+func WriteLocalTextResult(w io.Writer, result string, skipped []LocalTextSkipped) error {
+	if _, err := fmt.Fprintln(w, result); err != nil {
+		return fmt.Errorf("write text indexing result: %w", err)
+	}
+	for _, file := range skipped {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, file.Reason()); err != nil {
+			return fmt.Errorf("write text indexing result: %w", err)
+		}
+	}
+	return nil
+}
+
+// Reason words a setup skip code, adding what to do when the code alone doesn't say.
+func (s LocalTextSkipped) Reason() string {
+	switch s.Code {
+	case "operator_required":
+		return "Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it"
+	case "document_chars_exceeded":
+		return "the text is longer than this profile's max_document_chars; raise it, restart Docbank, then run setup again"
+	}
+	return strings.ReplaceAll(s.Code, "_", " ")
 }
 
 type LocalTextLane struct {

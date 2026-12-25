@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -93,7 +92,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			return writeLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
+			return processing.WriteLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
 		}}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
@@ -148,33 +147,6 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result api.Loc
 		return result, err
 	}
 	return *applied, nil
-}
-
-// writeLocalTextResult prints the outcome, then each file setup left unconverted.
-func writeLocalTextResult(w io.Writer, result string, skipped []processing.LocalTextSkipped) error {
-	if _, err := fmt.Fprintln(w, result); err != nil {
-		return fmt.Errorf("write text indexing result: %w", err)
-	}
-	for _, file := range skipped {
-		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, skippedReason(file.Code)); err != nil {
-			return fmt.Errorf("write text indexing result: %w", err)
-		}
-	}
-	return nil
-}
-
-// skippedReason words a setup skip code, adding what to do when the code alone
-// doesn't say.
-func skippedReason(code string) string {
-	switch code {
-	case "operator_required":
-		return "Docbank couldn't finish converting this file and won't send it again; " +
-			"check the daemon log, then add a re-exported copy to convert it"
-	case "document_chars_exceeded":
-		return "the text is longer than this profile's max_document_chars; " +
-			"raise it, restart Docbank, then run setup again"
-	}
-	return strings.ReplaceAll(code, "_", " ")
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
