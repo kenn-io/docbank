@@ -52,6 +52,14 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 
 		retry := request
 		retry.RetryFailed = true
+		// A job that failed during this run is not sent again.
+		retry.RetryFailedBefore = at
+		_, _, err = s.EnqueueRenditionJob(t.Context(), retry)
+		var failed *RenditionJobFailedError
+		require.ErrorAs(t, err, &failed)
+		require.Equal(t, code, failed.Code)
+
+		retry.RetryFailedBefore = at.Add(time.Nanosecond)
 		retried, _ := mustEnqueueRendition(t, s, retry)
 		require.Equal(t, job.ID, retried.ID)
 		require.Equal(t, RenditionJobQueued, retried.State, code)

@@ -92,7 +92,8 @@ func validateSourceEvidenceV1(source SourceEvidenceV1, maxDocumentChars int) ([]
 			unit.Text, collectSourceRangeOffsets(unit, documentRangeOffsets[index]), remainingChars,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("source evidence unit %d exceeds policy character limit: %w", index, err)
+			return nil, fmt.Errorf("source evidence unit %d exceeds policy character limit: %d characters, limit %d: %w",
+				index, canonicalRunes(source.Units), maxDocumentChars, err)
 		}
 		textMaps[index] = textMap
 		if remainingChars >= 0 {
@@ -1869,6 +1870,19 @@ func partitionSourceOmissionRangeOffsets(omissions []SourceEvidenceOmissionV1, u
 		}
 	}
 	return result
+}
+
+// canonicalRunes counts the characters a document over its limit would keep.
+func canonicalRunes(units []SourceEvidenceUnitV1) int {
+	total := 0
+	for _, unit := range units {
+		textMap, err := newEvidenceTextMap(unit.Text, nil, -1)
+		if err != nil {
+			continue
+		}
+		total += textMap.normalizedRunes
+	}
+	return total
 }
 
 func newEvidenceTextMap(source string, offsets []int, maxRunes int) (evidenceTextMap, error) {

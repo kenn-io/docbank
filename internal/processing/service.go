@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"mime"
@@ -124,6 +125,8 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
+	// Logger receives conversion failures; nil uses slog.Default().
+	Logger *slog.Logger
 }
 
 type configuredProfile struct {
@@ -153,6 +156,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
@@ -302,7 +306,10 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
+type processingRunOptions struct {
+	retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool
+	retryFailedBefore                                                              time.Time
+}
 
 type pdfPasswordKey struct{}
 
@@ -483,7 +490,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
-		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
+		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
 		photoSetupStatus: config.PhotoSetupStatus,
@@ -1398,15 +1405,6 @@ func processingConsentGrants(requests []store.ProviderOperationAuthorizationRequ
 
 type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID string }
 
-// renditionFailedError is ErrRenditionFailed with the job's stored cause.
-type renditionFailedError struct{ code store.RenditionFailureCode }
-
-func (e *renditionFailedError) Error() string {
-	return fmt.Sprintf("%s: %s", ErrRenditionFailed, e.code)
-}
-
-func (e *renditionFailedError) Unwrap() error { return ErrRenditionFailed }
-
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 	options processingRunOptions,
@@ -1456,7 +1454,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		// Background setup always sets run options; a person's start sets none.
 		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
 		// A build someone asked for, or an explicit setup, not a background lane.
-		!options.noTaskWait || options.retryUnavailable, prepared)
+		!options.noTaskWait || options.retryUnavailable, options.retryFailedBefore, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1481,7 +1479,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		return service.renditionResult(ctx, waiterID)
 	}
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: service.catalog, Blobs: service.blobs,
-		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker",
+		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker", Logger: service.logger,
 		LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 	if err != nil {
 		return renditionRun{}, err
@@ -1500,7 +1498,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			if current.FailureCode == store.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, &renditionFailedError{code: current.FailureCode}
+			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode}
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}

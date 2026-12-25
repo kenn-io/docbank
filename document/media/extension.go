@@ -2,7 +2,6 @@ package media
 
 import (
 	"mime"
-	"slices"
 )
 
 const extensionEPUB = ".epub"
@@ -30,6 +29,5 @@ func ExtensionForMediaType(value string) string {
 	if len(extensions) == 0 {
 		return ""
 	}
-	slices.Sort(extensions)
 	return extensions[0]
 }

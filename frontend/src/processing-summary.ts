@@ -175,6 +175,21 @@ export function ineligibleSentence(reason: string): string {
   );
 }
 
+export const conversionFailures: Record<string, { what: string; remedy: string }> = {
+  provider_authentication: {
+    what: "The provider rejected the API key.",
+    remedy: "Correct the key, then try again.",
+  },
+  unsupported_input: {
+    what: "The provider doesn't accept this file type.",
+    remedy: "Rename or convert the file, then try again.",
+  },
+  document_chars_exceeded: {
+    what: "The text is longer than this profile's max_document_chars.",
+    remedy: "Raise it, then try again.",
+  },
+};
+
 const classWords: Record<string, string> = {
   original_file: "Original file",
   original_file_automatic: "Eligible MP4 originals throughout this vault, sent automatically",

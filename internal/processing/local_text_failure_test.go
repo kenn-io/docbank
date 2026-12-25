@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -189,6 +190,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					require.ErrorIs(t, err, ErrRenditionFailed)
 					require.ErrorIs(t, err, ErrConversionKeyRejected)
 					require.False(t, saved)
+					require.Equal(t, 1, renderer.calls, "a rejected key is not sent again")
 					// With the key corrected, the same setup converts the file.
 					renderer.renderErr = nil
 					plan, err = setup.PlanTarget(t.Context(), target)
@@ -225,7 +227,9 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				fixture, original := newLocalTextBackfillFixture(t, renderer,
 					localTextEmbeddingProvider{descriptor: descriptor})
 				source := original.Service
-				refused := storeFile(t, fixture.catalog, fixture.blobs, "refused.pdf", mediatest.PDF(), "application/pdf")
+				content := append(mediatest.PDF(), []byte("\n% refused")...)
+				refused := storeFile(t, fixture.catalog, fixture.blobs, "refused.pdf", content, "application/pdf")
+				copied := storeFile(t, fixture.catalog, fixture.blobs, "copy.pdf", content, "application/pdf")
 				saved := "previous-profile"
 				setup := newLocalTextMoveSetup(t, source, &saved)
 				var applied LocalTextPlan
@@ -253,6 +257,10 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				require.NotEqual(t, "previous-profile", saved)
 				require.Contains(t, applied.Skipped,
 					LocalTextSkipped{Path: "/" + refused.Name, Code: "unsupported_input"})
+				require.Contains(t, applied.Skipped,
+					LocalTextSkipped{Path: "/" + copied.Name, Code: "unsupported_input"})
+				// The fixture's own file and the shared content of the two copies.
+				require.Equal(t, 2, renderer.calls, "identical files are sent once")
 			})
 		})
 	}
@@ -268,6 +276,8 @@ func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
 		fixture, original := newLocalTextBackfillFixture(t, renderer,
 			&localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
 		source := original.Service
+		var logged bytes.Buffer
+		source.logger = slog.New(slog.NewTextHandler(&logged, nil))
 		node := storeFile(t, fixture.catalog, fixture.blobs, "wrongkey.pdf", mediatest.PDF(), "application/pdf")
 		selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 		request := StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, source, selector).Fingerprint, Consent: true}
@@ -275,6 +285,7 @@ func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
 		require.ErrorIs(t, err, ErrRenditionFailed)
 		require.ErrorContains(t, err, string(store.RenditionFailureProviderAuthentication))
 		require.Equal(t, 1, renderer.calls)
+		require.Contains(t, logged.String(), "document conversion failed")
 		renderer.renderErr = nil
 
 		background := request

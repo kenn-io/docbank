@@ -12,6 +12,7 @@
   import * as generated from "./generated/docbank.js";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
   import RestartDocbank from "./RestartDocbank.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsBackups from "./SettingsBackups.svelte";
   import SettingsDefaults from "./SettingsDefaults.svelte";
   import { planPDFReader, applyPDFReader } from "./generated/docbank.js";
@@ -185,6 +186,9 @@
       {/if}
       {#if searchByMeaning.error}
         <p class="error" role="alert">{searchByMeaning.error}</p>
+      {/if}
+      {#if searchByMeaning.skipped?.length}
+        <SkippedFiles files={searchByMeaning.skipped} />
       {/if}
       {#if searchByMeaning.readError}
         <p class="error" role="alert">{searchByMeaning.readError}</p>

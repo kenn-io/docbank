@@ -340,6 +340,47 @@ describe("processing dialog", () => {
     ).toBeTruthy();
   });
 
+  it.each([
+    [
+      "provider_authentication",
+      "Failed: The provider rejected the API key.",
+      "Correct the key, then try again.",
+    ],
+    [
+      "unsupported_input",
+      "Failed: The provider doesn't accept this file type.",
+      "Rename or convert the file, then try again.",
+    ],
+    [
+      "document_chars_exceeded",
+      "Failed: The text is longer than this profile's max_document_chars.",
+      "Raise it, then try again.",
+    ],
+  ])("says how to fix %s", async (code, what, remedy) => {
+    setup(
+      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
+      async () =>
+        new Response(
+          `${JSON.stringify({ sequence: 1, type: "job", job })}\n${JSON.stringify({
+            sequence: 2,
+            type: "status",
+            status: {
+              job_id: job.id,
+              state: "failed",
+              phase: "failed",
+              failure_code: code,
+              embedding_job_ids: [],
+              completed_bindings: 0,
+            },
+            terminal: true,
+          })}\n`,
+          { headers: { "Content-Type": "application/x-ndjson" } },
+        ),
+    );
+    await fireEvent.click(await enabledRun());
+    expect(await screen.findByText(what)).toBeTruthy();
+    expect(screen.getByText(remedy)).toBeTruthy();
+  });
   it("keeps the job after a truncated status stream", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({

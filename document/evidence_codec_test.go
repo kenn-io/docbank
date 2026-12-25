@@ -877,7 +877,7 @@ func TestNormalizeEvidenceV1StopsAtCharacterLimit(t *testing.T) {
 	policy := mustEvidencePolicy(t, 1)
 
 	_, err := document.NormalizeEvidenceV1(source, policy)
-	require.ErrorContains(t, err, "policy character limit")
+	require.ErrorContains(t, err, "policy character limit: 9 characters, limit 1")
 }
 
 func TestEvidenceV1RejectsExcessGeometry(t *testing.T) {

@@ -1367,7 +1367,8 @@ it.each([false, true])(
       status: () => status,
       apply: () => {
         status = localSaved;
-        return Promise.resolve(Response.json(localPlan));
+        const skipped = [{ path: "/Reports/scan.pdf", code: "unsupported_input" }];
+        return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
     render(App);
@@ -1377,6 +1378,9 @@ it.each([false, true])(
 
     await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restart required");
+    expect(
+      within(hint).getByText("/Reports/scan.pdf: The provider doesn't accept this file type."),
+    ).toBeTruthy();
     expect(harness.localSetups).toHaveLength(1);
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
 
