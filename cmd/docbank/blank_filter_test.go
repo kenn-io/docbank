@@ -10,7 +10,9 @@ import (
 
 // An unset shell variable must not widen a command to everything.
 func TestBlankFilterRefused(t *testing.T) {
-	t.Setenv("DOCBANK_HOME", t.TempDir()) // Validation must precede daemon startup.
+	// A file as the vault root makes a command that skips refusal fail at once;
+	// with a directory it would spawn this test binary as a daemon and hang.
+	t.Setenv("DOCBANK_HOME", writeSourceFile(t, "not-a-vault", ""))
 	for command, flags := range map[string]string{
 		"search invoice":                         "tag mime-type under modified-since modified-before pdf-filter as-of source-version",
 		"document validity id:1":                 "as-of",
