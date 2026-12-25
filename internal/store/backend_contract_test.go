@@ -1879,7 +1879,12 @@ var backendSuites = []backendSuite{
 			checkPhotoCheckoutScanOrCommitRequiresReservation(t, newPostgresQueryStore)
 		}},
 	}},
-	{name: "photo-import", postgres: "native operations", scope: "Grouped RAW/JPEG/sidecar ingestion, source replay, explicit pairing, browser continuation and import progress; excludes authored editing and XMP publication.", scenarios: []backendScenario{
+	{name: "photo-import", postgres: "native operations", scope: "Grouped RAW/JPEG/sidecar ingestion, source replay, explicit pairing, decisions carried to a joining file, browser continuation and import progress; excludes authored editing and XMP publication.", scenarios: []backendScenario{
+		{"PhotoImportJoiningRAWKeepsDecisions", func(t *testing.T) { t.Helper(); checkPhotoImportJoiningRAWKeepsDecisions(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoImportJoiningRAWKeepsDecisions(t, newPostgresQueryStore) }},
+		{"PhotoJoiningFileFillsOnlyMissingDecisions", func(t *testing.T) { t.Helper(); checkPhotoJoiningFileFillsOnlyMissingDecisions(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoJoiningFileFillsOnlyMissingDecisions(t, newPostgresQueryStore)
+		}},
 		{"BrowserPhotoRecovery", func(t *testing.T) { t.Helper(); checkBrowserPhotoRecovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkBrowserPhotoRecovery(t, newPostgresQueryStore) }},
 		{"PhotoImportRollback", nil, checkPhotoImportRollbackPostgres},
 		{"PhotoImportAcceptedSidecar", nil, checkPhotoImportAcceptedSidecarPostgres},

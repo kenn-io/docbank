@@ -2459,3 +2459,42 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 		})
 	})
 }
+
+// A RAW that joins a rated JPEG keeps what its own XMP says and takes the rest.
+func TestPhotoXMPJoiningRAWKeepsSidecarValues(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attrs string
+		rating      int
+	}{
+		{"sidecar rating wins", ` xmp:Rating="3"`, 3},
+		{"sidecar without rating", "", 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+				e.assetID = e.importFiles(jpg).Asset.ID
+				e.extract()
+				image, asset := e.member(store.PhotoRoleImage), e.asset()
+				_, err := e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: image.ID, Revision: image.Revision, NodeRevision: e.node(image.NodeID).Revision}}, Patch: store.PhotoAuthoredPatch{Rating: new(5), Label: new("red")}})
+				require.NoError(t, err)
+				e.drain()
+
+				// A name that carries the extension binds the XMP to the RAW.
+				sidecar := xmpSidecar(tc.attrs, "")
+				sidecar.name = xmpRaw + ".xmp"
+				e.importFiles(jpg, photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}, sidecar)
+				e.extract()
+				e.drain()
+
+				e.state("synced")
+				assert.Equal(t, tc.rating, e.raw().Rating)
+				assert.Equal(t, "red", e.raw().Label)
+				_, _, packet := e.packet()
+				assert.Equal(t, tc.rating, packet.Rating)
+				assert.Equal(t, "red", packet.Label)
+			})
+		})
+	}
+}

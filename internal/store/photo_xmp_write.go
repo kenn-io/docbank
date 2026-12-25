@@ -147,7 +147,39 @@ func (s *Store) publishPhotoXMPTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	if len(ignored) > 0 {
 		reason = "Unsupported XMP values left unchanged: " + strings.Join(ignored, ", ") + ". Edit these fields in Metadata to replace them."
 	}
-	return imported, s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStateSynced, Reason: reason, Sync: &r})
+	if err := s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStateSynced, Reason: reason, Sync: &r}); err != nil {
+		return nil, err
+	}
+	// A file that joined with its own XMP takes the other decisions only now, so
+	// the XMP wins. The change queues another sync that writes them out.
+	if sc != nil && w.History == nil {
+		if err := s.inheritPhotoAuthoredAfterXMPTx(ctx, tx, w.Original); err != nil {
+			return nil, err
+		}
+	}
+	return imported, nil
+}
+
+// inheritPhotoAuthoredAfterXMPTx copies from the file that would be shown among
+// the other RAW and image files that have decisions.
+func (s *Store) inheritPhotoAuthoredAfterXMPTx(ctx context.Context, tx *sql.Tx, original PhotoFile) error {
+	asset, err := photoAssetByIDQuery(ctx, tx, original.AssetID)
+	if err != nil {
+		return err
+	}
+	decided := slices.DeleteFunc(slices.Clone(asset.Files), func(f PhotoFile) bool {
+		return f.ID == original.ID || !photoSidecarTargetRole(f.Role) || f.Confirmed == 0
+	})
+	settings, err := photoSettingsTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	choice := selectPhotoDisplay(decided, settings.Preference, asset.DisplayOverrideFileID)
+	if choice.FileID == nil {
+		return nil
+	}
+	source, _ := photoFileByID(decided, *choice.FileID)
+	return s.inheritPhotoAuthoredTx(ctx, tx, source, original.ID)
 }
 
 // keepReadable gives each field this packet could not read the value of the last
