@@ -300,7 +300,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noRetryWait bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
 
@@ -1493,7 +1493,8 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		if err != nil {
 			return renditionRun{}, err
 		}
-		if options.noRetryWait && current.State == store.RenditionJobRetryWait {
+		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous {
 			return renditionRun{}, fmt.Errorf("document rendition job %s is waiting to retry", jobID)
 		}
 		// Shared work and provider retries must finish before building embeddings.

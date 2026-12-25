@@ -26,6 +26,7 @@ import (
 type doclingServer struct {
 	uploads, polls int
 	accepted       time.Time
+	busy           bool               // the next upload is refused
 	forgotten      bool               // task routes answer 404
 	finished       bool               // the task succeeded and has a result
 	stop           context.CancelFunc // stops the daemon at the next poll
@@ -33,6 +34,7 @@ type doclingServer struct {
 
 func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, error) {
 	status := http.StatusOK
+	header := http.Header{"Content-Type": {"application/json"}}
 	task, state := path.Base(request.URL.Path), "started"
 	body := ""
 	switch {
@@ -44,6 +46,10 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 			return nil, err
 		}
 		task = "task-" + strconv.Itoa(server.uploads)
+		if server.busy {
+			server.busy, status = false, http.StatusTooManyRequests
+			header.Set("Retry-After", "30")
+		}
 	case server.stop != nil:
 		server.stop()
 	default:
@@ -62,7 +68,7 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		body = `{"task_id":"` + task + `","task_type":"convert","task_status":"` + state + `"}`
 	}
 	return &http.Response{
-		StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
+		StatusCode: status, Header: header,
 		Body: io.NopCloser(strings.NewReader(body)),
 	}, nil
 }
@@ -151,6 +157,22 @@ func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 		require.NoError(t, apply())
 		require.Equal(t, 2, indexed())
 		require.Equal(t, 2, server.uploads)
+	})
+}
+
+func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{busy: true, finished: true}
+		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+
+		_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+
+		require.NoError(t, err)
+		assert.Equal(t, 2, indexed())
+		assert.Equal(t, 3, server.uploads)
 	})
 }
 

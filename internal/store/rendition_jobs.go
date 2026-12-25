@@ -1166,13 +1166,14 @@ func (s *Store) RequeueRenditionJob(ctx context.Context, claim RenditionJobClaim
 	})
 }
 
-// MarkRenditionJobRetry releases a claim after a definitive transient result.
+// MarkRenditionJobRetry releases a claim to be tried again, after a transient
+// failure or while a saved provider task's outcome is still unknown (ambiguous).
 func (s *Store) MarkRenditionJobRetry(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
-	if code != RenditionFailureTransient {
-		return errors.New("rendition retry requires the transient failure class")
+	if code != RenditionFailureTransient && code != RenditionFailureAmbiguous {
+		return errors.New("rendition retry requires the transient or ambiguous failure class")
 	}
 	if availableAt.Before(at) {
 		return errors.New("rendition retry availability precedes failure")
