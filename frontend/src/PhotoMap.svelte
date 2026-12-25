@@ -74,7 +74,8 @@
     onvisible(inView);
   }
   function fit() {
-    if (!map || !unfitted) return;
+    // A hidden map has no size to fit into; the resize observer retries when it is shown.
+    if (!map || !unfitted || !container.clientWidth || !container.clientHeight) return;
     const located = items.flatMap((row): L.LatLngTuple[] =>
       row.latitude == null || row.longitude == null ? [] : [[row.latitude, row.longitude]],
     );
@@ -295,7 +296,12 @@
       onview?.({ lat: center.lat, lng: center.lng, zoom: map.getZoom() });
     });
     const observer = new ResizeObserver(() => {
-      if (container.clientWidth && container.clientHeight) map?.invalidateSize();
+      if (!container.clientWidth || !container.clientHeight) return;
+      // Resizing can pan the map back inside the world, which is not the user moving it.
+      const waiting = unfitted;
+      map?.invalidateSize();
+      unfitted = waiting;
+      fit();
     });
     observer.observe(container);
     return () => {

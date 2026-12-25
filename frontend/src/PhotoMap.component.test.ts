@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, render, screen, waitFor } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { mapPhoto } from "./photo-test-fixtures.js";
@@ -96,6 +96,10 @@ import PhotoMap from "./PhotoMap.svelte";
 import PhotosWorkspace from "./PhotosWorkspace.svelte";
 import { Photos, photoQuery } from "./photos.svelte.js";
 import type { PhotoPreviewCache } from "./photoPreviewCache.js";
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
+});
 afterEach(() => {
   cleanup();
   mocks.frames.clear();
@@ -236,6 +240,31 @@ it("keeps a map the user moved before the photos arrived", async () => {
   mocks.map.once.mock.calls.find(([name]) => name === "movestart")![1]();
   await view.rerender({ ...props, items: [mapPhoto(1)] });
   expect(mocks.map.fitBounds).not.toHaveBeenCalled();
+});
+it("fits a map that mounted hidden once it is shown", () => {
+  let resized!: () => void;
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resized = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(0);
+  setup();
+  resized();
+  expect(mocks.map.fitBounds).not.toHaveBeenCalled();
+  width.mockReturnValue(390);
+  // Leaflet can pan while taking the new size.
+  mocks.map.invalidateSize.mockImplementationOnce(() =>
+    mocks.map.once.mock.calls.find(([name]) => name === "movestart")![1](),
+  );
+  resized();
+  resized();
+  expect(mocks.map.fitBounds).toHaveBeenCalledOnce();
 });
 it("restores focus to a visible parent or the map without moving it", () => {
   const second = { ...mapPhoto(2), latitude: 2, longitude: 2 };
@@ -466,8 +495,6 @@ it("keeps unfinished marker batches when another page appends", async () => {
 it.each(["append", "hide", "trash"])(
   "shows page one before page two resolves and recomputes after %s",
   async (action) => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1000);
-    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(800);
     const first = mapPhoto(1),
       second = mapPhoto(2),
       third = mapPhoto(3);
