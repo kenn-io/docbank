@@ -277,13 +277,13 @@ func (s *Store) PhotoFacePeople(ctx context.Context, versionID string) ([]PhotoF
 func (s *Store) earlierPhotoPeopleTx(ctx context.Context, tx *sql.Tx, versionID string) ([]PhotoFacePerson, error) {
 	join := s.peopleJoin()
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.person_id,p.display_name,p.state,p.display_name_folded FROM content_versions shown
- `+join+` photo_files member ON member.node_id=shown.node_id `+join+` photo_files held ON held.asset_id=member.asset_id AND held.role IN ('image','raw')
- `+join+` nodes n ON n.id=held.node_id AND n.trashed_at IS NULL
- `+join+` content_versions earlier ON earlier.node_id=n.id AND earlier.version_id<>n.current_version_id AND (n.id<>shown.node_id OR earlier.node_revision<shown.node_revision)
+ `+join+` nodes viewed ON viewed.id=shown.node_id AND viewed.current_version_id=shown.version_id `+join+` photo_files member ON member.node_id=viewed.id `+join+` photo_files held ON held.asset_id=member.asset_id AND held.role IN ('image','raw')
+ `+join+` nodes n ON n.id=held.node_id AND n.trashed_at IS NULL `+join+` content_versions earlier ON earlier.node_id=n.id AND earlier.version_id<>n.current_version_id
  `+join+` person_document_assertions a ON a.content_version_id=earlier.version_id AND a.role='depicted' AND a.action='assert' `+join+` persons p ON p.person_id=a.person_id AND p.state<>$1
  WHERE shown.version_id=$2 AND NOT EXISTS(SELECT 1 FROM content_versions later
   `+join+` person_document_assertions decided ON decided.content_version_id=later.version_id AND decided.person_id=a.person_id AND decided.role='depicted'
-  WHERE later.version_id=shown.version_id OR later.node_id=earlier.node_id AND later.node_revision>earlier.node_revision AND (n.id<>shown.node_id OR later.node_revision<=shown.node_revision))
+  WHERE later.version_id=shown.version_id OR later.node_id=earlier.node_id AND later.node_revision>earlier.node_revision
+  OR decided.action<>'assert' AND decided.recorded_at>=a.recorded_at AND later.node_id IN (SELECT node_id FROM photo_files WHERE asset_id=held.asset_id AND role IN ('image','raw')))
  ORDER BY p.display_name_folded,p.person_id LIMIT $3`, personStateRetired, versionID, document.MaxPhotoRecordsPerVersion)
 	if err != nil {
 		return nil, err

@@ -358,6 +358,34 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	require.Empty(t, earlier())
 	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
 	require.Empty(t, earlier())
+
+	// Lin, marked on the RAW, is added on the JPEG from the offer and cleared there.
+	lin := mustPerson(t, s, "Lin", "operator")
+	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated"}
+	mustMarkPerson(t, s, current, lin.PersonID, "")
+	raw.BlobHash = fakeHash("raw-v3")
+	edited = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	require.Equal(t, []PhotoFacePerson{offeredLin}, earlier())
+	marked = mustMarkPerson(t, s, shown, lin.PersonID, "")
+	mustDecideFace(t, s, shown, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+	superseded := shown
+	jpeg.BlobHash = fakeHash("jpg-v2")
+	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	require.Equal(t, []PhotoFacePerson{offeredGrace}, earlier())
+
+	// A mark made after the clear is offered when its file is replaced.
+	mustMarkPerson(t, s, edited.Nodes[0].CurrentVersionID, lin.PersonID, "")
+	raw.BlobHash = fakeHash("raw-v4")
+	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin}, earlier())
+
+	// A superseded version cannot take a mark, so it offers nobody.
+	mia := mustPerson(t, s, "Mia", "operator")
+	raw.BlobHash = fakeHash("raw-v5")
+	mustMarkPerson(t, s, mustNode(t, s, rawNode.ID).CurrentVersionID, mia.PersonID, "")
+	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	shown = superseded
+	require.Empty(t, earlier())
 }
 
 func checkPhotoFaceMergeRetargetsDuplicateAssertions(t *testing.T, newStore func(*testing.T) *Store) {
