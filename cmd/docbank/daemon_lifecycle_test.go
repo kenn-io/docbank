@@ -330,6 +330,16 @@ func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
 	logged, err := os.ReadFile(named[1])
 	require.NoError(t, err)
 	assert.Contains(t, string(logged), "file is not a database")
+
+	out, err = run("daemon", "status", "--json")
+	require.NoError(t, err, out)
+	var status struct {
+		Running bool   `json:"running"`
+		Log     string `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &status), out)
+	assert.False(t, status.Running)
+	assert.Equal(t, named[1], status.Log)
 }
 
 func TestNewestDaemonLogSkipsOtherFiles(t *testing.T) {

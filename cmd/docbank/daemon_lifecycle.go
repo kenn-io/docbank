@@ -112,6 +112,11 @@ var daemonStatusCmd = &cobra.Command{
 			if ok || live {
 				out["search_by_meaning"] = meaning
 			}
+			if !ok && !live {
+				if path := newestDaemonLog(layout); path != "" {
+					out["log"] = path
+				}
+			}
 		}
 		switch {
 		case err != nil:
