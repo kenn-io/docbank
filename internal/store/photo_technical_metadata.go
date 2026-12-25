@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/cases"
 
@@ -21,7 +22,7 @@ import (
 // gazetteer data used to derive projection rows. Changing it re-projects every
 // retained source generation the next time a store opens, and repairs stored
 // photo display pointers, so also change it when display selection changes.
-const PhotoTechnicalProjectionRecipe = "photo-technical/v4"
+const PhotoTechnicalProjectionRecipe = "photo-technical/v5"
 
 // PhotoTechnicalFields are typed facts projected from one source-metadata
 // generation. Nil values mean that the source did not provide a valid fact.
@@ -254,6 +255,17 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 	stamp := field.Value.Timestamp
 	normalized, raw := stamp.Normalized, stamp.Raw
 	precision, timezone, offset := string(stamp.Precision), string(stamp.Timezone), stamp.Offset
+	// Movie headers record an instant in UTC without the camera's local date.
+	if field.Namespace == "media.container" && stamp.Timezone == document.SourceMetadataTimezoneUTC {
+		if instant, err := time.Parse(time.RFC3339, normalized); err == nil {
+			_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
+			if local := instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339); !strings.HasSuffix(local, "Z") {
+				normalized = local
+				timezone = string(document.SourceMetadataTimezoneOffset)
+				offset = local[len(local)-6:]
+			}
+		}
+	}
 	return &normalized, &raw, &precision, &timezone, &offset
 }
 
