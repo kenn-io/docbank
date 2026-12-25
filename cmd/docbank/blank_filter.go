@@ -1,6 +1,10 @@
 package main
 
-import "github.com/spf13/pflag"
+import (
+	"fmt"
+
+	"github.com/spf13/pflag"
+)
 
 // keepBlankSlice is a StringSlice option that keeps an empty repeat, which pflag
 // drops, so cliflag.RejectBlank sees `--asset <id> --asset ""`.
@@ -13,7 +17,10 @@ func (s keepBlankSlice) Set(value string) error {
 	if value == "" {
 		value = `""` // one empty CSV field
 	}
-	return s.Value.Set(value)
+	if err := s.Value.Set(value); err != nil {
+		return fmt.Errorf("parsing list value: %w", err)
+	}
+	return nil
 }
 
 func keepBlankRepeats(flags *pflag.FlagSet, names ...string) {

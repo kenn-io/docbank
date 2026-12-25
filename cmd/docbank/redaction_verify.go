@@ -72,19 +72,19 @@ func verifyRedactionFile(ctx context.Context, path string,
 	if !info.Mode().IsRegular() {
 		return result, usageError(errors.New("archive must be a regular file"))
 	}
-	snapshot, err := snapshotRedactionArchive(ctx, file, info.Size())
+	snapshot, err := daemonconn.SnapshotRedactionArchive(ctx, file, info.Size())
 	if err != nil {
 		return result, err
 	}
 	defer func() { retErr = errors.Join(retErr, snapshot.Close()) }()
-	contents, err := daemonconn.VerifyRedactionArchive(ctx, snapshot.file, snapshot.size, review)
+	contents, err := daemonconn.VerifyRedactionArchive(ctx, snapshot.File, snapshot.Size, review)
 	if err != nil {
 		return result, err
 	}
 	if err := pdfproduction.VerifySaved(ctx, contents.PDF, contents.PDF.Size(), review.Resolved, review.Recipe, contents.Presentation); err != nil {
 		return result, err
 	}
-	return processing.RedactionArchive{Receipt: contents.Receipt, Size: snapshot.size, SHA256: snapshot.sha256}, ctx.Err()
+	return processing.RedactionArchive{Receipt: contents.Receipt, Size: snapshot.Size, SHA256: snapshot.SHA256}, ctx.Err()
 }
 
 func writeRedactionVerification(output io.Writer, result processing.RedactionArchive) error {

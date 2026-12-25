@@ -88,12 +88,12 @@ func verifyRecipientPackageFile(ctx context.Context, path, selectionPath string)
 	if info.Size() < 1 || info.Size() > processing.MaxRecipientPackageBytes {
 		return result, processing.ErrRecipientPackageLimit
 	}
-	snapshot, err := snapshotRedactionArchive(ctx, file, info.Size())
+	snapshot, err := daemonconn.SnapshotRedactionArchive(ctx, file, info.Size())
 	if err != nil {
 		return result, err
 	}
 	defer func() { retErr = errors.Join(retErr, snapshot.Close()) }()
-	verified, err := daemonconn.VerifyRecipientPackageArchive(ctx, snapshot.file, snapshot.size)
+	verified, err := daemonconn.VerifyRecipientPackageArchive(ctx, snapshot.File, snapshot.Size)
 	if err != nil {
 		return result, err
 	}
@@ -105,8 +105,8 @@ func verifyRecipientPackageFile(ctx context.Context, path, selectionPath string)
 		scope = "masks_text_and_numbers"
 	}
 	return recipientPackageVerification{
-		Size:          snapshot.size,
-		SHA256:        snapshot.sha256,
+		Size:          snapshot.Size,
+		SHA256:        snapshot.SHA256,
 		ReceiptSHA256: verified.ReceiptSHA256,
 		Verification:  scope,
 		Receipt:       verified.Receipt,
