@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -63,15 +64,16 @@ type renditionTextArtifact struct {
 }
 
 type renditionTextReceipt struct {
-	State            string                 `json:"state" enum:"ready,verified_empty,failed,unprocessed,unconfigured,profile_required,historical_unavailable"`
-	Source           renditionTextSource    `json:"source"`
-	Profile          renditionTextProfile   `json:"profile"`
-	GenerationID     string                 `json:"generation_id"`
-	AttachmentID     string                 `json:"attachment_id"`
-	BuildID          string                 `json:"build_id"`
-	Artifact         *renditionTextArtifact `json:"artifact,omitempty"`
-	PagesWithoutText []int                  `json:"pages_without_text,omitzero"`
-	PageCoverage     string                 `json:"page_coverage,omitempty" enum:"unavailable"`
+	State              string                 `json:"state" enum:"ready,verified_empty,failed,unprocessed,unconfigured,profile_required,historical_unavailable"`
+	PDFTextSubstituted bool                   `json:"pdf_text_substituted,omitzero" doc:"The answer is PDF text in place of the saved result's profile"`
+	Source             renditionTextSource    `json:"source"`
+	Profile            renditionTextProfile   `json:"profile"`
+	GenerationID       string                 `json:"generation_id"`
+	AttachmentID       string                 `json:"attachment_id"`
+	BuildID            string                 `json:"build_id"`
+	Artifact           *renditionTextArtifact `json:"artifact,omitempty"`
+	PagesWithoutText   []int                  `json:"pages_without_text,omitzero"`
+	PageCoverage       string                 `json:"page_coverage,omitempty" enum:"unavailable"`
 }
 
 func exactRenditionTextSource(ctx context.Context, d Deps, request renditionTextRequest) (store.ContentVersionView, error) {
@@ -135,7 +137,9 @@ func absentRenditionState(coverage string) string {
 // built-in PDF text or the scanned PDF reader's. A saved result that recorded no rendition under the
 // same default gets the built-in or scanned text.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	if request.Profile != "" || version.MimeType != "application/pdf" {
+	// An unparsable type gives an empty media type, which is not PDF.
+	mediaType, _, _ := mime.ParseMediaType(version.MimeType)
+	if request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, nil
 	}
 	if observed := request.Observed; observed != nil && (observed.AttachmentID != "" || observed.BuildID != "" ||
@@ -185,6 +189,10 @@ func combinedPDFText(ctx context.Context, d Deps, version store.ContentVersion, 
 		return nil, nil, nil
 	}
 	data, err := d.Processing.CombinedPDFText(ctx, version, build)
+	if errors.Is(err, processing.ErrCombinedPDFTextTooLarge) {
+		return nil, nil, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
+			"The typed and scanned text together exceed the text limit.")
+	}
 	if err != nil {
 		return nil, nil, NewError(http.StatusInternalServerError, "rendition_text_unavailable",
 			"Cannot combine the saved PDF text.")
@@ -245,6 +253,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, err
 	}
 	var selection collectionProfileSelection
+	substituted := false
 	if request.ExactRendition {
 		if request.Profile != "" || request.Observed == nil || request.Observed.Configuration != "configured" ||
 			request.Observed.ProfileFingerprint == "" || request.Observed.AttachmentID == "" || request.Observed.BuildID == "" {
@@ -257,10 +266,12 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 			return renditionTextReceipt{}, err
 		}
 		if d.Processing != nil {
+			saved := request.Observed != nil
 			request, selection, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
+			substituted = saved && request.Observed == nil
 			request, selection, err = recordingTextSelection(ctx, d, request, selection)
 			if err != nil {
 				return renditionTextReceipt{}, err
@@ -275,7 +286,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		Revision: sourceView.Node.Revision, VersionID: sourceView.Version.ID,
 		BlobHash: sourceView.Version.BlobHash, Size: sourceView.Version.Size,
 		MediaType: sourceView.Version.MimeType}, Profile: profile,
-		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID}
+		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID,
+		PDFTextSubstituted: substituted}
 	if d.Processing != nil {
 		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID)
 		if coverageErr == nil {
@@ -317,7 +329,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	receipt.AttachmentID = view.Rendition.Attachment.ID
 	receipt.BuildID = view.Rendition.Build.ID
 	var artifact *renditionTextArtifact
-	if !request.ExactRendition {
+	// A request that names a profile gets only what that profile saved.
+	if !request.ExactRendition && request.Profile == "" {
 		_, artifact, err = combinedPDFText(ctx, d, sourceView.Version, profile.Fingerprint, view.Rendition.Build)
 		if err != nil {
 			return renditionTextReceipt{}, err

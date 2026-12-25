@@ -35201,9 +35201,12 @@ type RenditionTextReceipt struct {
 	GenerationID     string                            `json:"generation_id"`
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
-	Profile          RenditionTextProfile              `json:"profile"`
-	Source           RenditionTextSource               `json:"source"`
-	State            RenditionTextReceiptState         `json:"state"`
+
+	// PdfTextSubstituted The answer is PDF text in place of the saved result's profile
+	PdfTextSubstituted *bool                     `json:"pdf_text_substituted,omitempty"`
+	Profile            RenditionTextProfile      `json:"profile"`
+	Source             RenditionTextSource       `json:"source"`
+	State              RenditionTextReceiptState `json:"state"`
 }
 
 type RenditionTextRequest struct {

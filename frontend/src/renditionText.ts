@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import * as generated from "./generated/docbank.js";
 import { readExactBody, digestHeaderMatches } from "./download.js";
+import { parseMediaType } from "./query.js";
 import { parseRenditionMarkdown } from "./receipts.js";
 import type { SelectedSource } from "./selectedSource.js";
 
@@ -120,17 +121,14 @@ function string(value: unknown, field: string): string {
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
 // The daemon may answer a saved result that recorded no rendition with supplied recording text,
-// or, for a PDF that named no profile, with the built-in or scanned PDF text.
+// or, for a PDF that named no profile, with PDF text, which it marks as substituted.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   answeredProfile: string,
-  unnamedPDF: boolean,
+  substituted: boolean,
 ): RenditionObservation | undefined {
   const recorded = observed?.attachmentID || observed?.buildID;
-  const pdfText = answeredProfile === "docbank-pdf-text" || answeredProfile.endsWith("-pdf-pages");
-  return !recorded && (suppliedProfiles.has(answeredProfile) || (unnamedPDF && pdfText))
-    ? undefined
-    : observed;
+  return !recorded && (suppliedProfiles.has(answeredProfile) || substituted) ? undefined : observed;
 }
 
 function changedProfile(
@@ -184,7 +182,7 @@ export async function resolveRenditionText(
   exactKeys(
     raw,
     ["state", "source", "profile", "generation_id", "attachment_id", "build_id"],
-    ["$schema", "artifact", "pages_without_text", "page_coverage"],
+    ["$schema", "artifact", "pages_without_text", "page_coverage", "pdf_text_substituted"],
     "receipt",
   );
   if (raw.$schema !== undefined && string(raw.$schema, "receipt.$schema").length === 0) {
@@ -219,8 +217,10 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  const unnamedPDF = !profileName && source.mimeType === "application/pdf";
-  const pinned = pinnedObservation(observed, name, unnamedPDF);
+  if (raw.pdf_text_substituted !== undefined && typeof raw.pdf_text_substituted !== "boolean")
+    malformed("pdf_text_substituted is invalid");
+  const unnamedPDF = !profileName && parseMediaType(source.mimeType) === "application/pdf";
+  const pinned = pinnedObservation(observed, name, unnamedPDF && raw.pdf_text_substituted === true);
   if (
     !configurations.has(configuration) ||
     (profileName && name !== profileName && !suppliedProfiles.has(name)) ||

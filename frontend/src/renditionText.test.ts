@@ -101,8 +101,9 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
 });
 
 it("accepts PDF text for a saved result that recorded no rendition", async () => {
-  const pdf = { ...source, mimeType: "application/pdf" };
+  const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
   const reply = receipt({
+    pdf_text_substituted: true,
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
     profile: { name: "docbank-pdf-text", configuration: "configured", fingerprint: "9".repeat(64) },
   });
@@ -120,7 +121,9 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
   await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
     "profile does not match",
   );
-  reply.profile = { name: "archive", configuration: "configured", fingerprint: "9".repeat(64) };
+  // A profile's name alone doesn't make it the PDF text.
+  delete reply.pdf_text_substituted;
+  reply.profile = { name: "notes-pdf-pages", configuration: "configured", fingerprint: "9".repeat(64) };
   await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
     "profile does not match",
   );

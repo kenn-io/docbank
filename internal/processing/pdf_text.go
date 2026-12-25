@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"mime"
 	"os"
 	"slices"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
@@ -137,6 +139,9 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 	return pages, nil
 }
 
+// ErrCombinedPDFTextTooLarge means the typed and scanned pages together exceed the text limit.
+var ErrCombinedPDFTextTooLarge = errors.New("combined PDF text exceeds the text limit")
+
 // CombinedPDFText renders a scanned PDF reading with the text-layer pages the reader did not read,
 // from the two saved renditions. It returns nil when the reading has every page the text layer has.
 func (service *Service) CombinedPDFText(ctx context.Context, version store.ContentVersion, reading store.RenditionBuildRecord) ([]byte, error) {
@@ -169,6 +174,13 @@ func (service *Service) CombinedPDFText(ctx context.Context, version store.Conte
 			units = append(units, unit)
 		}
 	}
+	chars := 0
+	for _, unit := range units {
+		chars += utf8.RuneCountInString(unit.Text)
+	}
+	if chars > profile.portable.EvidenceLexical.MaxDocumentChars {
+		return nil, ErrCombinedPDFTextTooLarge
+	}
 	slices.SortStableFunc(units, func(a, b document.NormalizedEvidenceUnitV1) int { return cmp.Compare(a.Locator.Start, b.Locator.Start) })
 	source := document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Family: "pdf",
 		UnitKind: document.EvidenceUnitPage, Completeness: document.EvidenceComplete}
@@ -200,8 +212,13 @@ func (service *Service) CombinedPDFText(ctx context.Context, version store.Conte
 	if err != nil {
 		return nil, fmt.Errorf("combining PDF text: %w", err)
 	}
+	// The source may declare parameters; the frontmatter names the bare type.
+	mediaType, _, err := mime.ParseMediaType(version.MimeType)
+	if err != nil {
+		return nil, fmt.Errorf("combining PDF text: %w", err)
+	}
 	rendition, _, err = document.EnvelopeRenditionV1(rendition, document.RenditionEnvelopeV1{
-		BuildID: reading.ID, SourceSHA256: reading.SourceSHA256, SourceFormat: "pdf", SourceMediaType: version.MimeType,
+		BuildID: reading.ID, SourceSHA256: reading.SourceSHA256, SourceFormat: "pdf", SourceMediaType: mediaType,
 		RenditionRequestFingerprint: reading.RenditionRequestFingerprint,
 		EvidenceLexicalFingerprint:  reading.EvidenceLexicalFingerprint,
 		NormalizedEvidenceContract:  document.NormalizedEvidenceContractV1, UnitKind: document.EvidenceUnitPage,

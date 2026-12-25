@@ -8616,6 +8616,8 @@ export interface RenditionTextReceipt {
   generation_id: string;
   page_coverage?: RenditionTextReceiptPageCoverage;
   pages_without_text?: number[];
+  /** The answer is PDF text in place of the saved result's profile */
+  pdf_text_substituted?: boolean;
   profile: RenditionTextProfile;
   source: RenditionTextSource;
   state: RenditionTextReceiptState;

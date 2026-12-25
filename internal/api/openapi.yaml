@@ -19871,6 +19871,9 @@ components:
             format: int64
             type: integer
           type: array
+        pdf_text_substituted:
+          description: The answer is PDF text in place of the saved result's profile
+          type: boolean
         profile:
           $ref: "#/components/schemas/RenditionTextProfile"
         source:
