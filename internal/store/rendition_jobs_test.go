@@ -128,6 +128,51 @@ func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open f
 	}
 }
 
+// A profile change alone moves the capability checksum. Its request must not
+// join a job the provider still holds, which only the first profile can run.
+func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	versions := seedRenditionCatalogVersions(t, s)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	first, firstWaiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, first.ID, "worker:first-profile")
+	beginRendition(t, s, claim, firstWaiter.ID, request, now)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
+	moved := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
+	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
+	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
+
+	_, _, err := s.EnqueueRenditionJob(t.Context(), moved)
+	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	job, _ := queueRendition(t, s, request)
+	assert.Equal(t, first.ID, job.ID)
+}
+
+// Reopening a failed job uploads again, so it must also find a job the
+// provider still holds under another profile.
+func checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	versions := seedRenditionCatalogVersions(t, s)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	failed, _ := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, failed.ID, "worker:first-profile")
+	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureConsent, now.Add(time.Second)))
+	moved := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
+	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
+	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
+	sent, sentWaiter := queueRendition(t, s, moved)
+	claim, now = claimRendition(t, s, sent.ID, "worker:second-profile")
+	beginRendition(t, s, claim, sentWaiter.ID, moved, now)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
+
+	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+}
+
 func checkRenditionJobsUseCapturedPolicyToSeparateRetentionOutputs(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

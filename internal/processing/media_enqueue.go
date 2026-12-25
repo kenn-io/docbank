@@ -164,7 +164,16 @@ func (service *Service) enqueuePreparedRendition(
 		})
 		return enqueueErr
 	})
-	return job, waiter, err
+	return job, waiter, stillConverting(err)
+}
+
+// stillConverting reports another profile's unfinished conversion as the
+// provider not being ready, which callers retry.
+func stillConverting(err error) error {
+	if errors.Is(err, store.ErrRenditionJobUnfinished) {
+		return runtimeUnavailable(store.ErrRenditionJobUnfinished)
+	}
+	return err
 }
 
 func (service *Service) resolveMediaInputBinding(
@@ -401,7 +410,8 @@ func (service *Service) recordMediaProcessingJob(
 }
 
 func (service *Service) mediaProcessingRetryable(err error) bool {
-	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, ErrEmbeddingPersistence) || errors.Is(err, ErrEmbeddingAuthorizationHeld)
+	return service.catalog.RenditionJobErrorRetryable(err) || errors.Is(err, store.ErrRenditionJobUnfinished) ||
+		errors.Is(err, ErrEmbeddingPersistence) || errors.Is(err, ErrEmbeddingAuthorizationHeld)
 }
 
 func (service *Service) failMediaProcessing(
