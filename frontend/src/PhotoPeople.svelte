@@ -3,6 +3,7 @@
   import {
     type PhotoFace,
     type PersonSummary,
+    type PhotoFacePerson,
     type PhotoPersonAssertion,
   } from "./generated/docbank.js";
   import type { PhotoFaces } from "./photoFaces.svelte.js";
@@ -128,6 +129,18 @@
     ) {
       if (faces.version === version) await faces.clearMark(captured);
     }
+  }
+  // Earlier people who share a name are told apart before one is marked.
+  async function chooseEarlier(namesakes: PhotoFacePerson[]) {
+    const name = namesakes[0]!.display_name;
+    await search("mark", name);
+    const { query, status, error } = searchState;
+    if (query !== name || status === "loading") return;
+    const people = searchState.people.filter((found) =>
+      namesakes.some((person) => person.person_id === found.person_id),
+    );
+    if (people.length) duplicate = { name, newName: name, people };
+    else faces.error = error || `People search can't list ${name} here.`;
   }
   $effect(() => {
     void faces.version;
@@ -306,14 +319,17 @@
     </div>
   {/each}
   {#if faces.earlier.length}<h3>Marked on an earlier version</h3>{/if}
-  {#each faces.earlier as person (person.person_id)}
+  {#each new Set(faces.earlier.map((person) => person.display_name)) as name (name)}
+    {@const namesakes = faces.earlier.filter((person) => person.display_name === name)}
     <div class="person-row earlier">
-      <span>{person.display_name}</span>
+      <span>{name}{namesakes.length > 1 ? ` · ${namesakes.length} people` : ""}</span>
       <Button
         size="sm"
-        ariaLabel={`Add whole-photo mark for ${person.display_name}`}
+        ariaLabel={`Add whole-photo mark for ${name}`}
         disabled={choosing || faces.busy || faces.loading}
-        onclick={() => faces.mark(person.person_id)}>Add whole-photo mark</Button
+        onclick={() =>
+          namesakes.length > 1 ? chooseEarlier(namesakes) : faces.mark(namesakes[0]!.person_id)}
+        >Add whole-photo mark</Button
       >
     </div>
   {/each}

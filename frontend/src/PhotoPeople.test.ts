@@ -103,6 +103,32 @@ it("marks existing people and creates a new person in the whole photo", async ()
   );
   faces.dispose();
 });
+it("asks which namesake before adding an earlier version's mark", async () => {
+  const namesakes = ["a", "b"].map((id) =>
+    personSummary(`person-${id}`, { display_name: "Alex", display_name_folded: "alex" }),
+  );
+  vi.spyOn(api, "listPhotoFaces").mockResolvedValue(
+    photoFacePage({ faces: [], assertions: [], people: [], earlier_people: namesakes }),
+  );
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: namesakes });
+  const write = vi.spyOn(api, "createPhotoFace").mockResolvedValue({});
+  const faces = new PhotoFaces("session", vi.fn());
+  await faces.load("version-a");
+  render(PhotoPeople, { faces, session: "session" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Alex" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Choose Alex" }));
+  expect(write).not.toHaveBeenCalled();
+  await fireEvent.click(dialog.getByRole("radio", { name: /person-b/ }));
+  await fireEvent.click(dialog.getByRole("button", { name: "Mark person in photo" }));
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "version-a",
+      { person_id: "person-b" },
+      expect.anything(),
+    ),
+  );
+  faces.dispose();
+});
 it("names the face selected by its numbered picker title", async () => {
   const second = photoFace({
     face_id: "face-second",
