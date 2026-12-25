@@ -116,9 +116,11 @@ type PurgeRequest struct {
 	AttachmentIDs     []string
 	BuildIDs          []string
 	All               bool
-	// KeepStaged leaves bytes that a running job has written but not yet
-	// published. Only an otherwise empty request uses it.
-	KeepStaged bool
+	// Operator marks the collection that "vault gc --run" asks for. It leaves
+	// bytes that a running job has written but not yet published, and drops a
+	// saved search that still holds the text of a deleted document. Only an
+	// otherwise empty request uses it.
+	Operator bool
 }
 
 // IsGC distinguishes ordinary unreachable collection from an explicit purge.
@@ -566,6 +568,10 @@ func (s *Store) PurgeDerivatives(
 		}
 
 		pinned := s.beginLexicalCollection(tx, collectGarbage)
+		read := pinned
+		if request.Operator {
+			read = s.beginLexicalCollection(tx, false)
+		}
 		for _, generation := range generations {
 			if !collectGarbage && !generation.targetsExcluded {
 				continue
@@ -580,7 +586,11 @@ func (s *Store) PurgeDerivatives(
 			if generation.id == replacementGenerationID || generation.headed {
 				continue
 			}
-			if _, live := pinned[generation.id]; generation.typedRooted || live {
+			holds := pinned
+			if generation.targetsExcluded {
+				holds = read
+			}
+			if _, live := holds[generation.id]; generation.typedRooted || live {
 				report.RetainedLexicalGenerations = append(
 					report.RetainedLexicalGenerations, generation.id)
 				for _, buildID := range generationBuilds[generation.id] {
@@ -611,7 +621,7 @@ func (s *Store) PurgeDerivatives(
 		for _, hash := range embeddingPayloads {
 			artifactBlobs[hash] = struct{}{}
 		}
-		if collectGarbage && !request.KeepStaged {
+		if collectGarbage && !request.Operator {
 			if err := func() (retErr error) {
 				stagedRows, err := tx.QueryContext(ctx,
 					`SELECT blob_hash FROM rendition_blob_staging ORDER BY blob_hash`)

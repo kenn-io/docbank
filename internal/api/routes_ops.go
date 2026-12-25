@@ -558,24 +558,29 @@ func addRepackReport(total *maintenance.RepackReport, page maintenance.RepackRep
 
 // collectUnattachedTexts counts, and with run removes, extracted text that no
 // document uses any more. It returns the number found and the files it removed.
-func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, processing.GCReport, error) {
+func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, maintenance.GCReport, error) {
 	if !run {
 		count, err := d.Store.UnattachedRenditionBuilds(ctx)
 		if err != nil {
-			return 0, processing.GCReport{}, FromStoreError(err)
+			return 0, maintenance.GCReport{}, FromStoreError(err)
 		}
-		return count, processing.GCReport{}, nil
+		return count, maintenance.GCReport{}, nil
 	}
-	report, err := processing.PurgeDerivatives(ctx, d.Store, d.Blobs, store.PurgeRequest{KeepStaged: true})
+	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, store.PurgeRequest{Operator: true})
 	if err != nil {
 		if !report.CatalogCommitted || ctx.Err() != nil {
-			return 0, processing.GCReport{}, FromStoreError(err)
+			return 0, maintenance.GCReport{}, FromStoreError(err)
 		}
 		// The texts are gone from the catalog. Their own files can wait, for
 		// example while a reader or a second store still holds a pack.
 		d.Logger.WarnContext(ctx, "some files of removed texts remain for a later gc", "error", err)
 	}
-	return report.Purge.RemovedBuilds, report.Physical, nil
+	removed := report.Physical
+	if err == nil {
+		// The packs that held the texts are already rewritten.
+		removed.PendingPackedBlobs, removed.PendingPackedBytes = 0, 0
+	}
+	return report.Purge.RemovedBuilds, removed, nil
 }
 
 // runGC ports cmd/gc.go's semantics: candidates from row reachability,

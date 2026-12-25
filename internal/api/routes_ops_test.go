@@ -945,8 +945,12 @@ func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 	require.NoError(t, s.RecordRenditionBlob(t.Context(), staged, size,
 		store.BlobPhysical{Encoding: "raw", StoredBytes: size, Created: true}))
 
+	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey},
+		`{"query":{"syntax":"advanced","text":"deleted"},"page_size":50}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.NotEmpty(t, s.LeasedLexicalGenerationRoots(), "the search holds the index with the text")
 	_, etag := etagOf(t, ts, deleted.node.ID)
-	resp, body := do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/trash", deleted.node.ID),
+	resp, body = do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/trash", deleted.node.ID),
 		map[string]string{"If-Match": etag}, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	gc := func(run bool) api.GCReport {
@@ -965,7 +969,7 @@ func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 	exists, err := s.HasBlob(t.Context(), deleted.node.BlobHash)
 	require.NoError(t, err)
 	require.True(t, exists, "a dry run removes nothing")
-	require.Equal(t, 1, gc(true).UnattachedTexts)
+	require.Equal(t, 1, gc(true).UnattachedTexts, "a search made before the deletion must not keep the text")
 	require.Zero(t, gc(true).UnattachedTexts)
 
 	markdown := func(f renditionTextFixture) string { return testHash(string(f.markdown)) }

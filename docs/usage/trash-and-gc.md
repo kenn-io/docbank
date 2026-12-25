@@ -150,7 +150,8 @@ blob remains *reachable*, and GC keeps it, while any of these reference it:
 Text extracted from a document goes with it. After you permanently delete the
 document, `vault gc --run` removes the text first, and then the document's bytes
 if nothing else uses them. A dry run counts such texts, but the bytes they hold
-aren't in the reclaimable total yet.
+aren't in the reclaimable total yet. If a search from the last half hour could
+still show such a text, that search ends, and you have to run it again.
 
 Preview-first [version pruning](../architecture/editing-and-versions.md#choosing-retention)
 can release a prior version's reference without deleting the current file.
