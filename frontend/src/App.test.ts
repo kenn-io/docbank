@@ -4116,12 +4116,12 @@ it("asks before a reload or a link to another view would stop a running upload",
 });
 
 // Opens the keyboard root, its tax tag, or a search that lists alpha.txt and zeta.txt.
-async function openList(open: string) {
+async function openList(open: string, hitIDs = () => [10, 30]) {
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => {
     if (!String(input).startsWith("/api/v1/search?")) return original(input, init);
-    const hits = [10, 30].map(async (id) => {
+    const hits = hitIDs().map(async (id) => {
       const node = await (await original(`/api/v1/nodes/${id}`)).json();
       return { node, path: `/${node.name}`, match: "name" };
     });
@@ -4236,7 +4236,7 @@ it.each([
   ["folder", "Refresh", "alpha.txt", "march.txt"],
   ["tag", "Refresh", "/alpha.txt", "/march.txt"],
   ["search", "Refresh", "/alpha.txt", "/zeta.txt"],
-  // Trash clears the selection before it reloads.
+  // Trash moves the selection to the next row before it reloads.
   ["folder", "Trash", "alpha.txt", "zeta.txt"],
 ])("keeps a %s row clicked while %s reloads the list", async (open, action, before, clicked) => {
   prepareKeyboardApp();
@@ -4257,6 +4257,63 @@ it.each([
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(isSelected(clicked)).toBe("true");
+});
+
+it.each(
+  ["folder", "tag", "search"].flatMap((open) => [
+    [open, "march.txt", "zeta.txt"],
+    [open, "zeta.txt", "march.txt"],
+  ]),
+)("selects the neighbouring %s row after trashing %s", async (open, trashed, next) => {
+  prepareKeyboardApp();
+  installOutsideAddBackend();
+  const files = [
+    selectionNode(30, "alpha.txt", "file", 1, 5),
+    selectionNode(40, "march.txt", "file", 1),
+    selectionNode(10, "zeta.txt", "file", 1, 3),
+  ];
+  const gone = new Set<number>();
+  const listed = () => files.filter((node) => !gone.has(node.id));
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const trashID = Number(/^\/api\/v1\/nodes\/(\d+)\/trash$/.exec(url)?.[1]);
+    if (trashID) {
+      gone.add(trashID);
+      const node = files.find((file) => file.id === trashID)!;
+      return Response.json({
+        ...node,
+        path: `/${node.name}`,
+        revision: node.revision + 1,
+        trashed_at: "2026-09-09T00:01:00Z",
+      });
+    }
+    if (url === "/api/v1/nodes/40") return Response.json(files[1]);
+    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
+      const page = await (await original(input, init)).json();
+      return Response.json({ ...page, items: listed(), total: listed().length });
+    }
+    if (url.startsWith(`/api/v1/tags/${keyboardTagID}/nodes?`)) {
+      const items = listed().map((node) => ({ node, path: `/${node.name}` }));
+      return Response.json({ items, total: items.length, limit: 1000, offset: 0 });
+    }
+    return original(input, init);
+  });
+  await openList(open, () => listed().map((node) => node.id));
+  const prefix = open === "folder" ? "" : "/";
+  await fireEvent.click(screen.getByRole("cell", { name: `${prefix}${trashed}` }));
+  await screen.findByLabelText(`Document details for ${trashed}`);
+  const load = holdFirstResponse(listRequest(open));
+
+  await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+  await waitFor(() => expect(load.requested()).toBe(true));
+  expect(isSelected(`${prefix}${next}`)).toBe("true");
+  load.release();
+  await waitFor(() => expect(load.consumed()).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(isSelected(`${prefix}${next}`)).toBe("true");
 });
 
 it.each(["opening another folder", "submitting the search already shown"])(

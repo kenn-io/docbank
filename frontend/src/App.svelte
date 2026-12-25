@@ -4423,10 +4423,10 @@
       ) {
         handleTrashed({ ...target.node, path: target.path });
       } else {
-        selectNode(undefined);
-        replaceRows(
+        const at = sortedRows.findIndex((row) => row.node.id === target.node.id);
+        updateRows(
           rows.filter((row) => row.node.id !== target.node.id),
-          true,
+          (sortedRows[at + 1] ?? sortedRows[at - 1])?.node.id,
         );
         reloadAfterChange();
       }
