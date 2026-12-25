@@ -166,9 +166,13 @@ func writeLocalTextResult(w io.Writer, result string, skipped []processing.Local
 // skippedReason words a setup skip code, adding what to do when the code alone
 // doesn't say.
 func skippedReason(code string) string {
-	if code == "operator_required" {
+	switch code {
+	case "operator_required":
 		return "Docbank couldn't finish converting this file and won't send it again; " +
 			"check the daemon log, then add a re-exported copy to convert it"
+	case "document_chars_exceeded":
+		return "the text is longer than this profile's max_document_chars; " +
+			"raise it, restart Docbank, then run setup again"
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }

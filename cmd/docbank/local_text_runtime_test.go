@@ -792,10 +792,13 @@ func TestLocalTextResultNamesUnconvertedFiles(t *testing.T) {
 	var output bytes.Buffer
 	require.NoError(t, writeLocalTextResult(&output, "Switched to the embedding server.",
 		[]processing.LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"},
-			{Path: "/docs/scan.pdf", Code: "operator_required"}}))
+			{Path: "/docs/scan.pdf", Code: "operator_required"},
+			{Path: "/docs/long.pdf", Code: "document_chars_exceeded"}}))
 	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
 		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; "+
-		"check the daemon log, then add a re-exported copy to convert it)\n", output.String())
+		"check the daemon log, then add a re-exported copy to convert it)\n"+
+		"Not converted: /docs/long.pdf (the text is longer than this profile's max_document_chars; "+
+		"raise it, restart Docbank, then run setup again)\n", output.String())
 }
 
 func TestLocalPlanPrintsScope(t *testing.T) {
