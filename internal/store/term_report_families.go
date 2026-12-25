@@ -352,7 +352,8 @@ func (g *termRelationGroups) addPackageFamilies(ctx context.Context, budget repo
 			continue
 		}
 		parent := representatives[key{r.snapshot, r.member.ParentOccurrenceID}]
-		if parent.NodeID == 0 {
+		shared := parent.NodeID == 0
+		if shared {
 			parent = head
 		}
 		if parent == child {
@@ -365,7 +366,7 @@ func (g *termRelationGroups) addPackageFamilies(ctx context.Context, budget repo
 		if _, err := budget.Reserve(ctx, 512); err != nil {
 			return err
 		}
-		frame.Relations = append(frame.Relations, report.Relation{Parent: parent, Child: child, EvidenceID: r.snapshot + "#" + r.member.OccurrenceID, EvidenceSHA256: r.checksum})
+		frame.Relations = append(frame.Relations, report.Relation{Parent: parent, Child: child, EvidenceID: r.snapshot + "#" + r.member.OccurrenceID, EvidenceSHA256: r.checksum, SharedFamily: shared})
 		g.join(parent.VersionID, child.VersionID)
 	}
 	return nil

@@ -331,6 +331,10 @@ rows, text bindings, or date evidence. Unrelated relationship groups and their
 warnings are left out, and documents outside the selected scope never
 contribute to counts.
 
+In `families.jsonl`, `"shared_family": true` means the two documents are in one
+family and neither is the other's parent, despite the `parent` and `child` field
+names. Docbank versions without this field reject a ZIP that contains it.
+
 A trashed attachment cannot connect a family in a fresh report, and its
 published parent has incomplete family coverage. If both the parent and
 attachment versions are still current, restoring the attachment from trash
