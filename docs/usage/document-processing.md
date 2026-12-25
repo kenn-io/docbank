@@ -251,7 +251,6 @@ of tries, the job waits and reads the PDF again from the first page.
   aren't billed for the same pages without end.
 - If every scanned page's reply is cut off, the job ends as `failed` after one
   attempt.
-- A rejected token ends the job at once.
 - A scan that takes longer than its 10-minute authorization ends as `failed`.
 
 Run `processing build` again to retry a failed scanned PDF, for example after you

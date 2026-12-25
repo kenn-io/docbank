@@ -156,8 +156,8 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 				}
 			}
 			// A wait past the authorization would lose the reader's answer, so the job waits instead.
-			deadline, bounded := ctx.Deadline()
-			if attempt < 2 && (!bounded || delay < time.Until(deadline)) {
+			deadline, _ := ctx.Deadline()
+			if attempt < 2 && delay < time.Until(deadline) {
 				if !errors.Is(err, errPageUnreadable) {
 					readerErr = err
 				}
