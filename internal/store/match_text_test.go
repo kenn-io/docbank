@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -165,6 +166,50 @@ func TestSearchExcerptsShowOriginalLetters(t *testing.T) {
 	for _, table := range []string{"content_fts", "nodes_fts", "rendition_lexical_fts"} {
 		// rank=0 checks the index against itself; the stored text keeps its accents.
 		mustExec(t, s.db, `INSERT INTO `+table+`(`+table+`,rank) VALUES('integrity-check',0)`)
+	}
+}
+
+// Folding drops these marks, but the excerpt is cut from the original text, so
+// the index and snippet() must split both into the same words.
+func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
+	t.Parallel()
+	for name, word := range map[string]string{
+		"decomposed Greek":       norm.NFD.String("τοῦτο"),
+		"underlined letters":     "a\u0332b\u0332",
+		"Arabic mark on a Latin": "x\u064eb",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTestStore(t)
+			text := strings.Repeat(word+" ", 40) + "zebra" + strings.Repeat(" filler", 40)
+			excerpt := func() string {
+				hits, _, err := s.SearchExplainedLexicalCandidates(t.Context(), "zebra", 10, SearchOptions{}, true)
+				require.NoError(t, err)
+				require.Len(t, hits, 1)
+				return hits[0].Excerpt
+			}
+
+			node := mustFile(t, s, s.RootID(), "extracted.txt", testSHA256([]byte("extracted")), 1, "text/plain")
+			require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
+				Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
+			assert.Contains(t, excerpt(), "zebra", "extracted text")
+
+			// A published rendition replaces extracted text in search.
+			s = newTestStore(t)
+			seedRenditionCatalogVersions(t, s)
+			node, err := s.CreateFile(t.Context(), s.RootID(), "rendition.pdf", catalogSourceHash, 20, "application/pdf")
+			require.NoError(t, err)
+			profile := catalogProcessingProfile(t, false)
+			build := lexicalSearchBuild(s, profile, catalogBuildID, text)
+			require.NoError(t, s.StageRenditionBuild(t.Context(), build))
+			generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("marked-letters"))
+			require.NoError(t, err)
+			attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+				ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+			require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+				ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
+				AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
+			assert.Contains(t, excerpt(), "zebra", "rendition text")
+		})
 	}
 }
 

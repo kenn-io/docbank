@@ -1675,7 +1675,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS rendition_lexical_fts USING fts5(
     segment_id    UNINDEXED,
     text,
     content='rendition_lexical_index',
-    content_rowid='row_id'
+    content_rowid='row_id',
+    tokenize="unicode61 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS rendition_lexical_index_insert
@@ -2252,11 +2253,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(
     extractor UNINDEXED,
     text,
     content='content_index',
-    content_rowid='row_id'
+    content_rowid='row_id',
+    tokenize="unicode61 categories 'L* N* Co M*'"
 );
 
 -- Full-text triggers index docbank_match_text_v1 of the text, so case and
 -- accents don't matter; external-content tables keep the original for excerpts.
+-- content_fts and rendition_lexical_fts count marks as letters: snippet() splits
+-- the original text and must find the same words the index holds.
 CREATE TRIGGER IF NOT EXISTS content_index_insert
 AFTER INSERT ON content_index BEGIN
     INSERT INTO content_fts(rowid, blob_hash, extractor, text)
