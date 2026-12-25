@@ -824,6 +824,18 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 	return result
 }
 
+// processingDetail adds what err knows about its cause to a fixed detail.
+func processingDetail(err error, detail string) string {
+	if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
+		return detail + ": " + failure.Cause.Error()
+	}
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
+		return fmt.Sprintf("the text is %d characters and this profile's max_document_chars is %d; "+
+			"raise it, restart Docbank, then try again", failed.Characters, failed.CharacterLimit)
+	}
+	return detail
+}
+
 func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
@@ -891,11 +903,7 @@ func fromProcessingError(err error) error {
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, http.StatusUnprocessableEntity, "similar_search_too_large", "similar search scope exceeds the scoring budget; narrow the source scope"},
 	} {
 		if errors.Is(err, item.target) {
-			detail := item.detail
-			if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
-				detail += ": " + failure.Cause.Error()
-			}
-			return NewError(item.status, item.code, detailPrefix+detail)
+			return NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail))
 		}
 	}
 	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {

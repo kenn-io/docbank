@@ -69,6 +69,8 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 			_, _, err = s.EnqueueRenditionJob(t.Context(), retry)
 			require.ErrorAs(t, err, &failed)
 			require.Equal(t, code, failed.Code)
+			require.Equal(t, 131_900, failed.Characters)
+			require.Equal(t, 100_000, failed.CharacterLimit)
 			continue
 		}
 		retried, _ := mustEnqueueRendition(t, s, retry)

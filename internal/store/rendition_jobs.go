@@ -79,7 +79,11 @@ var (
 )
 
 // RenditionJobFailedError is ErrRenditionJobTerminal with the job's stored cause.
-type RenditionJobFailedError struct{ Code RenditionFailureCode }
+type RenditionJobFailedError struct {
+	Code RenditionFailureCode
+	// Both are zero unless Code is RenditionFailureDocumentCharsExceeded.
+	Characters, CharacterLimit int
+}
 
 func (e *RenditionJobFailedError) Error() string {
 	return fmt.Sprintf("%s: %s", ErrRenditionJobTerminal, e.Code)
@@ -427,16 +431,17 @@ func (s *Store) EnqueueRenditionJob(
 			}
 		}
 		var state RenditionJobState
-		var failure sql.NullString
-		if err := tx.QueryRowContext(ctx,
-			`SELECT state,failure_code FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state, &failure); err != nil {
+		var failed RenditionJobFailedError
+		if err := tx.QueryRowContext(ctx, `SELECT state,COALESCE(failure_code,''),COALESCE(failure_characters,0),
+			COALESCE(failure_character_limit,0) FROM rendition_jobs WHERE job_id=$1`,
+			jobID).Scan(&state, &failed.Code, &failed.Characters, &failed.CharacterLimit); err != nil {
 			return fmt.Errorf("checking rendition job join state: %w", err)
 		}
 		switch state {
 		case RenditionJobOperatorRequired:
 			return ErrRenditionJobOperatorRequired
 		case RenditionJobFailed:
-			return &RenditionJobFailedError{Code: RenditionFailureCode(failure.String)}
+			return &failed
 		case RenditionJobQueued, RenditionJobRunning, RenditionJobRetryWait,
 			RenditionJobCompleted:
 		}

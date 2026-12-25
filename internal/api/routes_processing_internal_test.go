@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/retrieval"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestProcessingSourceIneligibleDetails(t *testing.T) {
@@ -116,6 +117,18 @@ func TestProcessingTerminalEventSeparatesStatusReadFailure(t *testing.T) {
 		require.NotNil(t, event.Status)
 		assert.Equal(t, want, event.Status.FailureCode, jobCode)
 	}
+}
+
+// A refused restart has no job status, so the refusal states the sizes.
+func TestFromProcessingErrorReportsAnOverLimitRefusal(t *testing.T) {
+	t.Parallel()
+	err := fromProcessingError(&store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
+		Characters: 131_900, CharacterLimit: 100_000})
+	problem, ok := errors.AsType[*Error](err)
+	require.True(t, ok)
+	assert.Equal(t, "rendition_failed", problem.Code)
+	assert.Equal(t, "the text is 131900 characters and this profile's max_document_chars is 100000; "+
+		"raise it, restart Docbank, then try again", problem.Detail)
 }
 
 func TestFromProcessingCoveragePreservesPartialAndUnavailable(t *testing.T) {
