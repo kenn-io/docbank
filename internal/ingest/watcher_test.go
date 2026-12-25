@@ -1632,6 +1632,73 @@ func TestWatcherTagsImportedFiles(t *testing.T) {
 	require.Zero(t, total)
 }
 
+func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts", "tax"},
+			SettleTime: config.Duration(1500 * time.Millisecond),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		next, logs := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		require.Empty(t, next().Error)
+		require.Empty(t, next().Error)
+		const unavailable = `tag "receipts" is unavailable`
+		const summary = `New files are held: tag "receipts" is unavailable.`
+		held := next()
+		require.Equal(t, unavailable, held.Error)
+		require.Equal(t, summary, held.ErrorSummary)
+		// Renaming the held file restarts its settling, not the hold.
+		renamed := filepath.Join(source, "renamed.txt")
+		require.NoError(t, os.Rename(filepath.Join(source, "scan.txt"), renamed))
+		require.Equal(t, unavailable, next().Error)
+		// Windows and root ignore the mode, so the file stays readable there.
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			require.NoError(t, os.Chmod(renamed, 0))
+			t.Cleanup(func() { _ = os.Chmod(renamed, 0o600) })
+			// The unreadable file's summary doesn't hide the tag.
+			unreadable := next()
+			require.Contains(t, unreadable.Error, unavailable)
+			require.Equal(t, summary+" "+watchBlockedFilesSummary, unreadable.ErrorSummary)
+			require.NoError(t, os.Chmod(renamed, 0o600))
+		}
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, unavailable, next().Error)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err := ing.Store.CreateTag(t.Context(), "receipts")
+		require.NoError(t, err)
+		// A file that is settling again isn't retried, yet the error moves on
+		// to the tag that is still missing.
+		require.NoError(t, os.Rename(renamed, filepath.Join(source, "settling.txt")))
+		stillHeld := next()
+		require.Equal(t, `tag "tax" is unavailable`, stillHeld.Error)
+		require.Equal(t, `New files are held: tag "tax" is unavailable.`, stillHeld.ErrorSummary)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err = ing.Store.CreateTag(t.Context(), "tax")
+		require.NoError(t, err)
+		require.Empty(t, next().Error)
+		next()
+		mustNodeAt(t, ing.Store, "/archive/settling.txt")
+	})
+}
+
+func TestWatcherTagHoldKeepsOtherFailuresInSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			CaptureOnChange: true,
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		step, _ := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		const held = `New files are held: tag "receipts" is unavailable.`
+		require.Equal(t, held, step().ErrorSummary)
+		watcher.notificationErr = errors.New("synthetic notification failure")
+		require.Equal(t, held+" Another watch error occurred; inspect with the Docbank CLI for details.",
+			step().ErrorSummary)
+	})
+}
+
 func TestOnlyHeldWatchErrorsKeepsJoinedFailures(t *testing.T) {
 	missing := &store.TagResolutionError{Name: "receipts", Err: store.ErrNotFound}
 	cleanup := errors.New("cleaning loose blob abc: permission denied")

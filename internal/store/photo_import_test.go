@@ -1229,3 +1229,93 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, PhotoRoleRAW).Rating)
 	checkRetentionMetadata(t, s)
 }
+
+func TestPhotoImportCaptureTime(t *testing.T) {
+	t.Parallel()
+	checkPhotoImportCaptureTime(t, newTestStore)
+}
+
+func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	run, err := s.BeginIngest(t.Context(), "photo-import", "takeout")
+	require.NoError(t, err)
+	member := func(path, hash, captured string) PhotoImportMember {
+		m := photoImportTestMember(path, PhotoRoleImage, browseHash(hash), "image/jpeg")
+		m.OriginalMtime, m.CaptureTime = "2026-12-20T12:00:00Z", captured
+		return m
+	}
+	item := func(s *Store, name string) PhotoBrowseRow {
+		t.Helper()
+		for _, row := range browsePhotoPage(t, s, `{}`).Items {
+			if row.Name == name {
+				return row
+			}
+		}
+		require.Fail(t, "photo not listed", name)
+		return PhotoBrowseRow{}
+	}
+	requireCaptured := func(s *Store, name, day string) {
+		t.Helper()
+		row := item(s, name)
+		require.Nil(t, row.FileModifiedTime)
+		require.NotNil(t, row.Fields.CaptureTime)
+		require.Equal(t, day, (*row.Fields.CaptureTime)[:len(day)])
+	}
+	// A .json date shows as the local day of its instant.
+	july4 := time.Date(2015, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
+	exif := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/exif.jpg", "exif", "2015-07-04T12:00:00Z")))
+	mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/chat.jpg", "chat", "2015-07-04T12:00:00Z")))
+	requireCaptured(s, "exif.jpg", july4)
+	requireCaptured(s, "chat.jpg", july4)
+
+	// A date inside the file wins, even when indexed later.
+	browsePhotoMetadata(t, s, exif.Nodes[0], "exif", exifCapture("2010-01-02T12:00:00Z"))
+	requireCaptured(s, "exif.jpg", "2010-01-02")
+	requireCaptured(restoredFromExport(t, s), "chat.jpg", july4)
+
+	// An identical picture elsewhere shares the photo and keeps the first date.
+	mustIngestGroup(t, s, run, photoImportTestGroup(member("/b/chat.jpg", "chat", "2016-08-05T12:00:00Z")))
+	require.Len(t, browsePhotoPage(t, s, `{}`).Items, 2)
+	requireCaptured(s, "chat.jpg", july4)
+
+	// New bytes at the path take only their own date.
+	scan := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/scan.jpg", "scan", "2015-07-04T12:00:00Z")))
+	requireCaptured(s, "scan.jpg", july4)
+	edited := member("/a/scan.jpg", "edited scan", "")
+	edited.OriginalMtime = "2026-12-21T12:00:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(edited))
+	require.Len(t, browsePhotoPage(t, s, `{}`).Items, 3)
+	row := item(s, "scan.jpg")
+	require.Nil(t, row.Fields.CaptureTime)
+	require.NotNil(t, row.FileModifiedTime)
+
+	// Each version of a file shows the date of its own bytes.
+	july2020 := time.Date(2020, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
+	later := member("/a/scan.jpg", "later scan", "2020-07-04T12:00:00Z")
+	later.OriginalMtime = "2026-12-22T12:00:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(later))
+	requireCaptured(s, "scan.jpg", july2020)
+	current, err := s.NodeByID(t.Context(), scan.Nodes[0].ID)
+	require.NoError(t, err)
+	reverted, _, _, err := s.RevertContent(t.Context(), current.ID, current.Revision, scan.Nodes[0].CurrentVersionID)
+	require.NoError(t, err)
+	require.Equal(t, current.ID, reverted.ID)
+	requireCaptured(s, "scan.jpg", july4)
+}
+
+func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
+	original := time.Local
+	t.Cleanup(func() { time.Local = original })
+	location, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	time.Local = location
+	s := newTestStore(t)
+	run := mustIngestRun(t, s, "photo-import", "takeout")
+	member := photoImportTestMember("/a/evening.jpg", PhotoRoleImage, browseHash("evening"), "image/jpeg")
+	member.CaptureTime = "2015-07-05T01:30:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(member))
+	page := browsePhotoPage(t, s, `{"filters":{"capture_after":"2015-07-04","capture_before":"2015-07-05"}}`)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "2015-07-04T21:30:00-04:00", *page.Items[0].Fields.CaptureTime)
+}

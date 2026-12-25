@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -27,7 +28,10 @@ type PhotoImportMember struct {
 	MediaType     string
 	OriginalPath  string
 	OriginalMtime string
-	Physical      BlobPhysical
+	// CaptureTime is a UTC RFC 3339 date recorded beside the file, used when
+	// the file has none of its own.
+	CaptureTime string
+	Physical    BlobPhysical
 }
 
 // PhotoImportGroup is one same-folder, same-stem unit. DestinationID is a
@@ -724,7 +728,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 			result.Ambiguity = photoImportAmbiguity(reason, group.Members, nodes, roles, owners)
 			result.Added = added || created
 			result.Skipped = !result.Added
-			return nil
+			return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
 		}
 
 		targetID := ""
@@ -798,9 +802,57 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 		result.Asset = target
 		result.Added = added || attached
 		result.Skipped = !result.Added
-		return nil
+		return s.savePhotoCaptureTimesTx(ctx, tx, group.Members)
 	})
 	return result, retErr
+}
+
+// savePhotoCaptureTimesTx records each member's date against its bytes. The
+// first date stays, so identical pictures keep it.
+func (s *Store) savePhotoCaptureTimesTx(ctx context.Context, tx *sql.Tx, members []PhotoImportMember) error {
+	for _, member := range members {
+		if member.CaptureTime == "" {
+			continue
+		}
+		instant, err := time.Parse(time.RFC3339, member.CaptureTime)
+		if err != nil {
+			return fmt.Errorf("reading capture time of %q: %w", member.Name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO photo_sidecar_dates(blob_sha256,capture_time)
+			VALUES($1,$2) ON CONFLICT(blob_sha256) DO NOTHING`, member.BlobHash, localCaptureTime(instant)); err != nil {
+			return fmt.Errorf("saving capture time of %q: %w", member.Name, err)
+		}
+		if err := s.refreshPhotoTimelinesByHashTx(ctx, tx, member.BlobHash); err != nil {
+			return fmt.Errorf("dating files like %q: %w", member.Name, err)
+		}
+	}
+	return nil
+}
+
+// refreshPhotoTimelinesByHashTx refreshes every photo file that has had these
+// bytes. Only PostgreSQL needs it; SQLite's triggers already do.
+func (s *Store) refreshPhotoTimelinesByHashTx(ctx context.Context, tx *sql.Tx, hash string) error {
+	if s.postgresSchema == "" {
+		return nil
+	}
+	var nodes []int64
+	if err := queryRows(ctx, tx, `SELECT DISTINCT f.node_id FROM content_versions v
+		JOIN photo_files f ON f.node_id=v.node_id WHERE v.blob_hash=$1`, []any{hash}, func(rows *sql.Rows) error {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		nodes = append(nodes, id)
+		return nil
+	}); err != nil {
+		return err
+	}
+	for _, id := range nodes {
+		if err := s.refreshPhotoTimelineTx(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // importUnpairedPhotosTx gives each unowned RAW, image, or video its own

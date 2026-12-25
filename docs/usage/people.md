@@ -176,7 +176,9 @@ their previews.
 
 Previews crop the assigned face from its exact current source version, including
 a paired RAW with different framing. Replacing a source member removes its old
-face evidence from the chooser and from the person Library filter. When identity
+face evidence from the chooser and from the person Library filter, and the
+inspector's **People** panel offers those people under **Marked on an earlier
+version**. When identity
 details distinguish the choices, **Whole photo** labels evidence without a face
 box. When details tie, only matching face crops appear, and **Preview
 unavailable** means no assigned crop could be prepared.
