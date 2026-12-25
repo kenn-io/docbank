@@ -1,4 +1,4 @@
-import { fixedTempDir, expect, test as base, type Page } from "./fixed-inputs";
+import { fixedTempDir, expect, screenshot, test as base, type Page } from "./fixed-inputs";
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -173,7 +173,9 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
     .toContain("Synthetic PDF preview");
   await page.keyboard.press("ControlOrMeta+f");
   await expect(inspector.getByRole("textbox", { name: "Search", exact: true })).toBeHidden();
-  await reader.getByRole("textbox", { name: "Search", exact: true }).fill("Second page evidence");
+  const find = reader.getByRole("textbox", { name: "Search", exact: true });
+  const readerNav = reader.getByRole("navigation", { name: "Reader navigation" });
+  await find.fill("Second page evidence");
   await reader.getByText("Second page evidence", { exact: true }).click();
   await expect
     .poll(() =>
@@ -210,9 +212,26 @@ test("reads PDFs and Markdown from file rows without a page runtime", async ({
   await expect.poll(() => page.workers().length).toBe(previewWorkers);
   await pdfRow.press("Enter");
   await expect(reader.locator("embedpdf-container img").first()).toBeVisible();
+  await screenshot(reader.locator(".kit-modal-footer"), {
+    path: path.join(output!, "reader-navigation-pdf.png"),
+  });
+  await readerNav.getByRole("button", { name: "Next" }).click();
+  // The renderer must replace the PDF with Markdown without closing the reader.
+  const nextReader = page.getByRole("dialog", { name: "Read Untrusted.md" });
+  await expect(nextReader.getByRole("heading", { name: "Imported attachment" })).toBeVisible();
+  const nextNav = nextReader.getByRole("navigation", { name: "Reader navigation" });
+  await expect(nextNav.getByText("Document 4 of 4")).toBeVisible();
+  await expect(nextNav.getByRole("button", { name: "Next" })).toBeDisabled();
+  await screenshot(nextReader.locator(".kit-modal-footer"), {
+    path: path.join(output!, "reader-navigation-markdown.png"),
+  });
   await page.keyboard.press("Escape");
-  await expect(reader).toBeHidden();
-  await expect(pdfRow).toBeFocused();
+  await expect(nextReader).toBeHidden();
+  await expect(
+    page.getByRole("row").filter({
+      has: page.getByRole("cell", { name: "Untrusted.md", exact: true }),
+    }),
+  ).toBeFocused();
 
   const markdownRow = page
     .getByRole("row")
