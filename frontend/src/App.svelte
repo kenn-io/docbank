@@ -1528,6 +1528,8 @@
   // The page error that predates the reader's latest step, which that step's result replaces.
   let readerStaleError = $state<unknown>();
   let loading = $state(false);
+  // The load in progress rereads the list on screen.
+  let reloading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
   const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
@@ -1972,17 +1974,18 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
-  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+  function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
+    return nextRows.map((row) => {
+      const old = listed.get(row.node.id);
+      return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
+    });
+  }
+
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
     const previous = selected;
     const wasEmpty = rows.length === 0;
-    replaceRows(
-      nextRows.map((row) => {
-        const old = listed.get(row.node.id);
-        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
-      }),
-      true,
-    );
+    replaceRows(reuseRows(nextRows), true);
     const current = selected;
     if (previous && !current) selectNode(replacementID);
     else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
@@ -2868,6 +2871,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2926,7 +2930,7 @@
       ) {
         nextRows.push(preferredRow);
       }
-      replaceRows(nextRows, refreshing);
+      replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
       applyKeptSort(false);
       selectNode(
         rows.some((row) => row.node.id === preferredSelectedID)
@@ -3001,6 +3005,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
+    reloading = refreshing && !submitted;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3429,6 +3434,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3440,7 +3446,7 @@
       );
       if (request !== generation) return;
       const liveRows = tagRows(page.items);
-      replaceRows(liveRows, refreshing);
+      replaceRows(refreshing ? reuseRows(liveRows) : liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
       activeTagID = tagID;
@@ -3851,7 +3857,9 @@
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
-        clearBulkSelection();
+        // The next load must not count as a reload and keep the deleted tag's rows.
+        if (leaveTagBrowse) replaceRows([], false);
+        else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";
         taggedInspected = 0;
@@ -4604,7 +4612,7 @@
 
     const preferredSelectedID = selectedID;
     if (change.kind === "deleted" && activeTagID === changedTag.id) {
-      clearBulkSelection();
+      replaceRows([], false);
       tagFilterID = "";
       activeTagID = "";
       taggedInspected = 0;
@@ -6112,7 +6120,7 @@
                     {shortcutNotice}
                   </div>
                 {/if}
-                {#if loading}
+                {#if loading && !(reloading && rows.length > 0)}
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
