@@ -71,6 +71,10 @@ func (c *workerCatalogStub) RecordExtraction(context.Context, store.ExtractionRe
 	return nil
 }
 
+func (c *workerCatalogStub) TextAdded() <-chan struct{} {
+	return nil
+}
+
 type workerBlobReaderStub struct {
 	calls atomic.Int32
 }
@@ -446,4 +450,54 @@ func TestWorkerIndexesWindowsText(t *testing.T) {
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+}
+
+func TestWorkerWakesOnTextAdd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, s.Close()) }()
+		blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, blobs.Close()) }()
+
+		worker, err := NewTextExtractWorker(s, blobs, nil)
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("text", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+
+		add := func(name, content string) {
+			t.Helper()
+			hash, size, writeErr := blobs.WriteContext(t.Context(), strings.NewReader(content))
+			require.NoError(t, writeErr)
+			_, createErr := s.CreateFile(t.Context(), s.RootID(), name, hash, size, "text/markdown")
+			require.NoError(t, createErr)
+		}
+		found := func(word string) int {
+			t.Helper()
+			hits, _, searchErr := s.SearchPage(t.Context(), word, 10)
+			require.NoError(t, searchErr)
+			return len(hits)
+		}
+
+		add("first.md", "first aurora note")
+		synctest.Wait()
+		require.Equal(t, 1, found("aurora"))
+
+		add("second.md", "second solstice note")
+		synctest.Wait()
+		require.Zero(t, found("solstice"))
+
+		time.Sleep(worker.interval)
+		synctest.Wait()
+		require.Equal(t, 1, found("solstice"))
+
+		add("third.md", "third equinox note")
+		synctest.Wait()
+		require.Equal(t, 1, found("equinox"))
+	})
 }

@@ -131,6 +131,59 @@ func TestPDFWakeOnReplacement(t *testing.T) {
 	require.Len(t, s.PDFAdded(), 1)
 }
 
+func TestTextWakeAfterIngestTransaction(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run := mustIngestRun(t, s, "cli", "/src/docs")
+	parent := s.RootID()
+	textWake := s.TextAdded()
+	pdfWake := s.PDFAdded()
+
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "note.md", fakeHash("a1"), 10, "text/markdown", "/src/docs/note.md", "", ingestFileOptions{})
+		assert.Empty(t, textWake)
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, textWake, 1)
+	require.Empty(t, pdfWake)
+	<-textWake
+
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("b2"), 11, "application/pdf", "/src/docs/report.pdf", "", ingestFileOptions{})
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, pdfWake, 1)
+	require.Empty(t, textWake)
+	<-pdfWake
+
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.pdf", fakeHash("c3"), 12, "application/pdf", "/src/docs/both.pdf", "", ingestFileOptions{}); err != nil {
+			return err
+		}
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.txt", fakeHash("d4"), 13, "text/plain", "/src/docs/both.txt", "", ingestFileOptions{})
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, pdfWake, 1)
+	require.Len(t, textWake, 1)
+}
+
+func TestTextWakeOnReplacement(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	run := mustIngestRun(t, s, "cli", "/src/docs")
+	textWake := s.TextAdded()
+	node, _, err := s.IngestFile(ctx, run, s.RootID(), "report", fakeHash("a1"), 10, "application/pdf", "/src/docs/report", "")
+	require.NoError(t, err)
+	require.Empty(t, textWake)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 11, "text/markdown")
+	require.Len(t, textWake, 1)
+}
+
 func TestIngestFileIdempotency(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
