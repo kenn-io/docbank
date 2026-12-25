@@ -2109,6 +2109,8 @@ it("frees the lock and saves nothing when closed while planning", async () => {
     await chooseFiles([files()[0]]);
     await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
     view.unmount();
+    // A release takes effect a turn later.
+    await new Promise((resolve) => setTimeout(resolve));
     openTab("closed-planning");
     await enabled();
     planned({ import_id: "late", groups: [[0]], unsupported: [] });

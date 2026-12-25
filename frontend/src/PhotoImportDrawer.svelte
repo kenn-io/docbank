@@ -478,7 +478,7 @@
       nextSourceID = plan.source_id ?? nextSourceID;
       if (next && next.sourceID !== nextSourceID) next = { ...next, sourceID: nextSourceID };
       if (reconnect && channel !== planChannel) return;
-      if (!reconnect && !sessionOnly && !active.signal.aborted) {
+      if (!reconnect && !sessionOnly && !(active.signal.aborted && plan.groups.length)) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
         } catch (cause) {
