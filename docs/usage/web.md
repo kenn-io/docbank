@@ -1332,10 +1332,12 @@ zero failures or complete processing, and a configured policy does not mean an
 extraction adapter is running.
 
 Coverage distinguishes complete, partial, failed, unprocessed, and activated
-output with no text. Retained searchable output takes precedence over a failed
-retry, and the existing worker rejects blank provider output as a failed
-attempt. Quality reads are bounded to 250,000 members, a 64 MiB census, and
-five seconds; exceeding a limit returns an error instead of a partial summary.
+output with no text. A text file that search can find by its own text counts as
+complete, even if the chosen profile never read it. Retained searchable output
+takes precedence over a failed retry, and the existing worker rejects blank
+provider output as a failed attempt. Quality reads are bounded to 250,000
+members, a 64 MiB census, and five seconds; exceeding a limit returns an error
+instead of a partial summary.
 
 Select extensions, media types, or media families and choose **New query** to
 open a collection-scoped draft. Multiple selected values use OR. This does not
