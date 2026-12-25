@@ -34,6 +34,13 @@ var (
 
 type takeoutKey struct{ folder, name, number string }
 
+// takeoutSplit splits a path into its folder, kept as is so that no two
+// folders merge, and its name in NFC.
+func takeoutSplit(file string) (string, string) {
+	folder, name := path.Split(filepath.ToSlash(file))
+	return folder, norm.NFC.String(name)
+}
+
 // TakeoutDateFiles maps each picture to the Google Takeout .json file in its
 // folder that names it. A whole name wins over a shortened one, and a .json
 // that fits two pictures is used for neither.
@@ -48,7 +55,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 		}
 	}
 	for _, photo := range photos {
-		folder, name := path.Split(norm.NFC.String(filepath.ToSlash(photo)))
+		folder, name := takeoutSplit(photo)
 		add(folder, name, "", photo)
 		// Takeout names the file for "name(n).ext" as "name.ext(n).json".
 		if parts := takeoutNumberedName.FindStringSubmatch(name); parts != nil {
@@ -57,7 +64,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 	}
 	dates, wholeName := map[string]string{}, map[string]bool{}
 	for _, file := range slices.Sorted(slices.Values(jsons)) {
-		folder, name := path.Split(norm.NFC.String(filepath.ToSlash(file)))
+		folder, name := takeoutSplit(file)
 		stem := name[:len(name)-len(path.Ext(name))]
 		number := takeoutNumber.FindString(stem)
 		stem = strings.TrimSuffix(stem, number)
@@ -66,9 +73,8 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 			fits = append(fits, whole[takeoutKey{folder, stem[:dot], number}]...)
 		}
 		exact := len(fits) > 0
-		if !exact {
-			fits = cut[takeoutKey{folder, stem, number}]
-		}
+		// Another picture's shortened name can be this whole name too.
+		fits = append(fits, cut[takeoutKey{folder, stem, number}]...)
 		if len(fits) != 1 {
 			continue
 		}

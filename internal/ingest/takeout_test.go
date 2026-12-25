@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,6 +10,7 @@ import (
 func TestTakeoutDateFiles(t *testing.T) {
 	t.Parallel()
 	long := "a-very-long-picture-name-from-a-chat-application.jpg"
+	full := strings.Repeat("b", 42) + ".jpg" // as long as Takeout keeps
 	for _, tc := range []struct {
 		name          string
 		photos, jsons []string
@@ -39,6 +41,10 @@ func TestTakeoutDateFiles(t *testing.T) {
 		{"whole name wins", []string{"d/" + long},
 			[]string{"d/" + long[:46] + ".json", "d/" + long + ".json"},
 			map[string]string{"d/" + long: "d/" + long + ".json"}},
+		{"a whole name that another picture's shortened name fits", []string{"d/" + full, "d/" + full + "-copy.jpg"},
+			[]string{"d/" + full + ".json"}, map[string]string{}},
+		{"folders differing only in Unicode form", []string{"caf\u00e9/a.jpg", "cafe\u0301/a.jpg"},
+			[]string{"cafe\u0301/a.jpg.json"}, map[string]string{"cafe\u0301/a.jpg": "cafe\u0301/a.jpg.json"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

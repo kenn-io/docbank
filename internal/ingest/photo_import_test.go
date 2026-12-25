@@ -205,7 +205,30 @@ func TestPhotoImportUnreadableTakeoutFile(t *testing.T) {
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), report.Receipt.Added)
+	assert.Equal(t, int64(1), report.Receipt.Unsupported)
 	assert.Zero(t, report.Receipt.Failed)
+}
+
+func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	photo := filepath.Join(root, "a.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
+	require.NoError(t, os.WriteFile(photo+".json", []byte(`{}`), 0o600))
+	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
+		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Unsupported)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Items[0].Fields.CaptureTime)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*page.Items[0].Fields.CaptureTime, day), *page.Items[0].Fields.CaptureTime)
 }
 
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {

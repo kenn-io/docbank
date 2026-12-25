@@ -131,11 +131,9 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
-			if strings.EqualFold(filepath.Ext(path), ".json") {
-				// One deleted since the listing stays counted as skipped.
-				if info, err := entry.Info(); err == nil && info.Size() <= TakeoutDateLimit {
-					jsons = append(jsons, path)
-				}
+			// One with no date to give stays counted as skipped.
+			if strings.EqualFold(filepath.Ext(path), ".json") && readTakeoutDate(path) != "" {
+				jsons = append(jsons, path)
 			}
 			return nil
 		}
