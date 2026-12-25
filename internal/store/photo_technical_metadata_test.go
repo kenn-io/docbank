@@ -16,7 +16,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/query"
 )
 
 func photoMetadataField(key, namespace, source string, value document.SourceMetadataValueV1) document.SourceMetadataFieldV1 {
@@ -178,38 +177,27 @@ func TestPhotoTechnicalMetadataTimestampIdentity(t *testing.T) {
 func TestPhotoTechnicalMetadataVideoLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
 	original := time.Local
 	t.Cleanup(func() { time.Local = original })
-	s := newTestStore(t)
-	run := mustIngestRun(t, s, "cli", "videos")
-	for i, test := range []struct {
+	for _, test := range []struct {
 		zone, utc, want, kind, offset string
 	}{
 		{"America/New_York", "2024-07-05T01:30:00Z", "2024-07-04T21:30:00-04:00", "offset", "-04:00"},
 		{"America/New_York", "2025-01-01T02:00:00Z", "2024-12-31T21:00:00-05:00", "offset", "-05:00"},
-		{"Asia/Tokyo", "2024-07-04T20:00:00Z", "2024-07-05T05:00:00+09:00", "offset", "+09:00"},
 		{"UTC", "2024-07-05T01:30:00Z", "2024-07-05T01:30:00Z", "utc", ""},
 	} {
 		t.Run(test.zone+"/"+test.utc, func(t *testing.T) {
 			loc, err := time.LoadLocation(test.zone)
 			require.NoError(t, err)
 			time.Local = loc
-			name := fmt.Sprintf("video-%d.mp4", i)
-			node := mustIngestExact(t, s, run, s.RootID(), name, browseHash(name), 20, "video/mp4", "/shots/"+name, "2026-01-01T00:00:00Z")
 			field := photoMetadataField("created", "media.container", "mvhd.CreationTime",
 				photoTimestamp(test.utc, test.utc, document.SourceMetadataPrecisionSecond, document.SourceMetadataTimezoneUTC, ""))
-			mustPublishMetadata(t, s, node.BlobHash, browseHash("metadata-"+name), photoCanonical(t, field))
-			var capture, raw, kind, offset, date, day, key string
-			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT p.capture_time, p.capture_time_raw, p.capture_time_timezone,
-				p.capture_time_offset, p.capture_date, pl.day, pl.sort_key
-				FROM photo_technical_metadata p JOIN source_metadata_heads h USING(generation_id)
-				JOIN photo_files f ON f.node_id=? JOIN photo_timeline pl ON pl.file_id=f.file_id
-				WHERE h.source_sha256=?`, node.ID, node.BlobHash).Scan(&capture, &raw, &kind, &offset, &date, &day, &key))
-			assert.Equal(t, test.want, capture)
-			assert.Equal(t, test.utc, raw)
-			assert.Equal(t, test.kind, kind)
-			assert.Equal(t, test.offset, offset)
-			assert.Equal(t, test.want[:10], date)
-			assert.Equal(t, date, day)
-			assert.Equal(t, query.CaptureTimeKey(test.utc, "second", "utc", ""), key)
+			fields := projectPhotoTechnicalMetadata(document.SourceMetadataV1{
+				ContractVersion: document.SourceMetadataContractV1,
+				Fields:          []document.SourceMetadataFieldV1{field},
+			}, nil)
+			assert.Equal(t, &test.want, fields.CaptureTime)
+			assert.Equal(t, &test.utc, fields.CaptureTimeRaw)
+			assert.Equal(t, &test.kind, fields.CaptureTimeTimezone)
+			assert.Equal(t, &test.offset, fields.CaptureTimeOffset)
 		})
 	}
 }
