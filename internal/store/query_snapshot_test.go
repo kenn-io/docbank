@@ -404,15 +404,12 @@ func checkDocumentSnapshotNativeTextCoverage(t *testing.T, open func(*testing.T)
 		{"notes.txt", "text/plain", "harbor notes"},
 		{"costs.csv", "text/csv", "item,cost\ncrane,120"},
 	} {
-		node, err := s.CreateFile(ctx, s.RootID(), doc.name, testSHA256([]byte(doc.name)), int64(len(doc.text)), doc.mime)
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), doc.name, testSHA256([]byte(doc.name)), int64(len(doc.text)), doc.mime)
 		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 			BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
 			Status: ExtractionOK, Text: doc.text,
 		}))
 	}
-	_, err := s.MigrateLegacyPlainText(ctx)
-	require.NoError(t, err)
 	collectionCoveragePublish(t, s, pdf, profile, "complete")
 
 	selection := CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
