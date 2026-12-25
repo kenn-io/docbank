@@ -445,6 +445,9 @@ func (ing *Ingester) ImportPhotoDirectory(ctx context.Context, root, destination
 			continue
 		}
 		observations[candidate.Path] = observation
+		if candidate.CaptureTime == "" {
+			continue
+		}
 		if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) {
 			observeErrors[candidate.Path] = ErrSourceChanged
 		}

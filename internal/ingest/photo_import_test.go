@@ -442,6 +442,55 @@ func TestPhotoImportPairReplacedAroundScan(t *testing.T) {
 	assert.Zero(t, report.Receipt.Added)
 }
 
+// Edited copies of same-name pictures with different dates split the same way.
+func TestPhotoImportTakeoutEditedCopiesSplitByDate(t *testing.T) {
+	t.Parallel()
+	older, newer := `{"photoTakenTime":{"timestamp":"1436011200"}}`, `{"photoTakenTime":{"timestamp":"1700505000"}}`
+	root := writeTree(t, map[string]string{
+		"a.jpg": "jpeg", "a.png": "png", "a-edited.jpg": "edited jpeg", "a-edited.png": "edited png",
+		"a.jpg.json": older, "a.png.json": newer,
+	})
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), report.Receipt.Added)
+	assert.Equal(t, int64(2), report.Receipt.DateFiles)
+	assert.Zero(t, report.Receipt.Unsupported)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 4)
+	for _, row := range page.Items {
+		seconds := int64(1436011200)
+		if strings.HasSuffix(row.Name, ".png") {
+			seconds = 1700505000
+		}
+		require.NotNil(t, row.Fields.CaptureTime, row.Name)
+		day := time.Unix(seconds, 0).Local().Format(time.DateOnly)
+		assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), "%s: %s", row.Name, *row.Fields.CaptureTime)
+	}
+}
+
+// Permissions changed after the scan don't hold back a picture with no date to
+// get wrong.
+func TestPhotoImportUndatedPicturePermissionsChanged(t *testing.T) {
+	t.Parallel()
+	root := writeTree(t, map[string]string{"a.jpg": "picture"})
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+			if done != 0 {
+				return nil
+			}
+			return os.Chmod(filepath.Join(root, "a.jpg"), 0o600)
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Added)
+	assert.Zero(t, report.Receipt.Changed)
+}
+
 func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
