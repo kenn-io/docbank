@@ -33,7 +33,7 @@ func (links officeLinks) needsReview() bool {
 }
 
 func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml.Attr {
-	click := officeClick(element)
+	click, drawing := officeHyperlink(element)
 	for _, attr := range element.Attr {
 		if attr.Name.Space != officeRelationships && attr.Name.Space != strictOfficeRelationships {
 			continue
@@ -47,6 +47,14 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		}
 		links[key] = link
 	}
+	if drawing {
+		// The tooltip is text and hlinkfile names an action. The relationship
+		// holds the file target and still requires review.
+		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
+			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
+				attr.Name.Local == "action" && attr.Value == "ppaction://hlinkfile")
+		})
+	}
 	if click {
 		// Excel often repeats the URL as the visible label.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
@@ -56,22 +64,22 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 	return element.Attr
 }
 
-func officeClick(element xml.StartElement) bool {
+func officeHyperlink(element xml.StartElement) (click, drawing bool) {
 	switch element.Name.Space {
 	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
-		return element.Name.Local == "hyperlink"
+		return element.Name.Local == "hyperlink", false
 	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main":
 		if element.Name.Local != "hlinkClick" {
-			return false
+			return false, element.Name.Local == "hlinkHover"
 		}
 		for _, attr := range element.Attr {
 			if attr.Name.Local == "action" && attr.Value != "" {
-				return false
+				return false, true
 			}
 		}
-		return true
+		return true, true
 	}
-	return false
+	return false, false
 }
 
 // Only a complete package relationship can replace generic XML attribute

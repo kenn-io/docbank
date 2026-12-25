@@ -168,6 +168,9 @@ func TestInspectOfficeRelationships(t *testing.T) {
 		{"file link", click, "hyperlink", "file:///example.xlsx", true},
 		{"hover", `<a:hlinkHover r:id="rId1"/>`, "hyperlink", web, true},
 		{"action", `<a:hlinkClick r:id="rId1" action="custom"/>`, "hyperlink", web, true},
+		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
 		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
 		{"unreferenced", "", "hyperlink", web, true},
 	} {
