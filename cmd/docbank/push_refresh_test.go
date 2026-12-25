@@ -58,6 +58,7 @@ func TestPushWatchStartsOneCollectionPerScanThatUploads(t *testing.T) {
 	dir := t.TempDir()
 	p := &pusher{
 		connection: connection, report: &pushReport{},
+		waiting: map[string]struct{}{},
 		opts: pushOptions{Watch: true, Folder: config.WatchConfig{
 			Name: "laptop", Source: dir, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
@@ -164,7 +165,8 @@ func TestFailedCursorReadDefersTheRestOfItsScan(t *testing.T) {
 	require.NoError(t, err)
 	p := &pusher{
 		connection: connection, report: &pushReport{},
-		opts: pushOptions{Watch: true, Folder: config.WatchConfig{Name: "laptop"}},
+		waiting: map[string]struct{}{},
+		opts:    pushOptions{Watch: true, Folder: config.WatchConfig{Name: "laptop"}},
 	}
 	path := filepath.Join(t.TempDir(), "file.txt")
 	require.NoError(t, os.WriteFile(path, []byte("synthetic"), 0o600))
