@@ -20,8 +20,8 @@ func TestMetadataQualificationSurvivesToolchainChanges(t *testing.T) {
 		version     string
 		fingerprint string
 	}{
-		{"go1.27.0", "f6ee99cceccbd7ab0aa4ad370d5a75335afcf2edf60f9e857603413ef50129a5"},
-		{"go1.27.1", "1e812db454a3c07156793d746b32fce327496f0ccdccf8e0063d3d1cbbe801c6"},
+		{"go1.27.0", "b01964729cfb9d7fd2fa4aa31aba355d2334bb0f534d498088463b19ae696a1e"},
+		{"go1.27.1", "b88bec11f7e511e9577f3e1336712d4f3c84ed05d0c383b9ee5e89cfdcb9d46f"},
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			t.Parallel()

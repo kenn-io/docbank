@@ -56,7 +56,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v26"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v27"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -1876,7 +1876,12 @@ func exifTIFFHeader(data []byte) (binary.ByteOrder, string, bool) {
 func (c *metadataCollector) extractVisual(data []byte) {
 	metadata, err := documentmedia.DetectBytes(data, "")
 	if err != nil {
-		c.warn("unparseable_metadata", "media.container", "header", "visual container metadata is malformed or unsupported")
+		// Detection needs a picture track, so audio-only MP4 is dated here.
+		if created := documentmedia.AudioCreationTime(data); created != nil {
+			c.mvhdCreated(*created)
+		} else {
+			c.warn("unparseable_metadata", "media.container", "header", "visual container metadata is malformed or unsupported")
+		}
 	} else {
 		c.string("media.container.format", "media.container", "Format", string(metadata.Format), false)
 		c.string("media.container.kind", "media.container", "Kind", string(metadata.Kind), false)
@@ -1890,12 +1895,16 @@ func (c *metadataCollector) extractVisual(data []byte) {
 			c.integer("media.container.duration_ms", "media.container", "DurationMS", metadata.DurationMS)
 		}
 		if metadata.CreatedAt != nil {
-			c.timestamp("created", "media.container", "mvhd.CreationTime", metadata.CreatedAt.Format(time.RFC3339))
+			c.mvhdCreated(*metadata.CreatedAt)
 		}
 	}
 	if bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
 		c.extractJPEGExif(data)
 	}
+}
+
+func (c *metadataCollector) mvhdCreated(created time.Time) {
+	c.timestamp("created", "media.container", "mvhd.CreationTime", created.Format(time.RFC3339))
 }
 
 func (c *metadataCollector) extractJPEGExif(data []byte) {
