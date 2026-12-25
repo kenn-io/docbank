@@ -1107,9 +1107,12 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	videoCanonical := readyVisualPreviewWithRecipe(t, storedVideo.BlobHash, browseHash("preview-video-output"), 9, recipe)
 	_, err = s.PublishVisualPreviewGeneration(t.Context(), storedVideo.CurrentVersionID, videoCanonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 	require.NoError(t, err)
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"sort":{"field":"name","direction":"asc"}}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
+	unprocessed := browsePhotoNode(t, s, "pending.jpg", browseHash("preview-pending"), "image/jpeg")
+	replacedVideo := browsePhotoNode(t, s, "replaced.mp4", browseHash("preview-video-replaced"), "video/mp4")
+	mustReplace(t, s, replacedVideo.ID, replacedVideo.Revision, browseHash("preview-video-replaced-jpeg"), 20, "image/jpeg")
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
 	page := mustBrowse(t, s, request, nil)
-	require.Len(t, page.Items, 3)
+	require.Len(t, page.Items, 5)
 	byName := make(map[string]PhotoBrowseRow, len(page.Items))
 	for _, item := range page.Items {
 		byName[item.Name] = item
@@ -1123,13 +1126,12 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, "ready", byName[storedVideo.Name].Previews["grid"].State)
 	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["fit"].State)
 	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["large"].State)
-	unprocessed := browsePhotoNode(t, s, "pending.jpg", browseHash("preview-pending"), "image/jpeg")
-	page = mustBrowse(t, s, request, nil)
-	for _, item := range page.Items {
-		if item.Name == unprocessed.Name {
-			require.Equal(t, "missing", item.Previews["grid"].State)
-		}
-	}
+	require.Equal(t, "missing", byName[unprocessed.Name].Previews["grid"].State)
+	require.Equal(t, PhotoKindVideo, byName[replacedVideo.Name].Kind)
+	require.Equal(t, "image/jpeg", byName[replacedVideo.Name].MediaType)
+	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["grid"].State)
+	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["fit"].State)
+	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["large"].State)
 }
 
 func checkPhotoPreviewGenerationBinding(t *testing.T, open func(*testing.T) *Store) {
