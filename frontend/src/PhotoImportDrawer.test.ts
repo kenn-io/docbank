@@ -1779,3 +1779,78 @@ it("resumes a saved checkpoint under its own ID when its summary lookup fails", 
     "saved-source",
   ]);
 });
+
+// Web Locks for two drawers standing in for two tabs.
+function stubLocks() {
+  const held = new Map<string, Promise<unknown>>();
+  async function request(
+    name: string,
+    options: { ifAvailable?: boolean },
+    callback: (lock: { name: string } | null) => unknown,
+  ): Promise<unknown> {
+    while (held.has(name)) {
+      if (options.ifAvailable) return callback(null);
+      await held.get(name);
+    }
+    const result = Promise.resolve(callback({ name }));
+    held.set(
+      name,
+      result.finally(() => held.delete(name)),
+    );
+    return result;
+  }
+  const query = async () => ({ held: [...held.keys()].map((name) => ({ name })) });
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request, query } });
+}
+
+it.each(["opened during it", "dismisses", "replaces"] as const)(
+  "leaves a running import alone in a second tab that %s",
+  async (second) => {
+    stubLocks();
+    try {
+      let finish!: (receipt: PhotoGroupReceipt) => void;
+      const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (finish = resolve)));
+      const first = render(
+        PhotoImportDrawer,
+        drawerProps(transport({ import_id: "running" }, upload), "two-tabs"),
+      );
+      const a = within(first.baseElement.appendChild(first.container));
+      await enabled();
+      await chooseFiles([files()[0]]);
+      const add = await a.findByRole("button", { name: "Add 1 group" });
+      const channel = silentTransport();
+      const openSecond = () => {
+        const view = render(PhotoImportDrawer, drawerProps(channel, "two-tabs"));
+        return within(view.container);
+      };
+      // The other two tabs opened before Add was clicked, so they still offer the saved import.
+      let b = second === "opened during it" ? undefined : openSecond();
+      await b?.findByRole("button", { name: "Dismiss" });
+      await fireEvent.click(add);
+      await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+      const saved = savedImports.get("two-tabs");
+      b ??= openSecond();
+      if (second === "dismisses") await fireEvent.click(b.getByRole("button", { name: "Dismiss" }));
+      if (second === "replaces") {
+        await fireEvent.change(b.getByLabelText("Choose photo files"), {
+          target: { files: [files()[2]] },
+        });
+        await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
+      }
+      await b.findByText("An import is running in another tab.");
+      expect(b.queryByRole("button", { name: /Dismiss|Choose|^Add / })).toBeNull();
+      expect(savedImports.get("two-tabs")).toBe(saved);
+      expect(channel.planPhotoImport).not.toHaveBeenCalled();
+
+      finish({ status: "added", asset_id: "photo-1" });
+      await a.findByText("Added: 1");
+      await waitFor(() =>
+        expect(b!.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
+      );
+      expect(b.queryByText("An import is running in another tab.")).toBeNull();
+      expect(b.queryByRole("heading", { name: "Interrupted import found" })).toBeNull();
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  },
+);
