@@ -520,9 +520,19 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         throw this.protocolError();
       const indexes = [...plan.groups.flat(), ...plan.unsupported];
       if (
-        indexes.length !== files.length ||
-        new Set(indexes).size !== files.length ||
-        indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= files.length)
+        indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= files.length) ||
+        new Set(indexes).size !== files.length
+      )
+        throw this.protocolError();
+      // Only a Takeout .json file may be listed twice, in two different groups.
+      const photos = (list: number[]) =>
+        list.filter((index) => !files[index].name.toLowerCase().endsWith(".json"));
+      const grouped = new Set(plan.groups.flat());
+      if (
+        plan.groups.some((group) => new Set(group).size !== group.length) ||
+        new Set(plan.unsupported).size !== plan.unsupported.length ||
+        plan.unsupported.some((index) => grouped.has(index)) ||
+        new Set(photos(plan.groups.flat())).size !== photos(plan.groups.flat()).length
       )
         throw this.protocolError();
       const present = plan.present ?? [];

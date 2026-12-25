@@ -30,6 +30,8 @@ const (
 var (
 	takeoutNumberedName = regexp.MustCompile(`^(.*)(\(\d+\))(\.[^.]*)$`)
 	takeoutNumber       = regexp.MustCompile(`\(\d+\)$`)
+	// The two groups joined name the picture an edited copy came from.
+	takeoutEditedName = regexp.MustCompile(`^(.*)-edited((?:\(\d+\))?\.[^./]*)$`)
 )
 
 type takeoutKey struct{ folder, name, number string }
@@ -43,7 +45,8 @@ func takeoutSplit(file string) (string, string) {
 
 // TakeoutDateFiles maps each picture to the Google Takeout .json files in its
 // folder that name it, the best first. A whole name wins over a shortened one,
-// and a .json that fits two pictures is used for neither.
+// and a .json that fits two pictures is used for neither. An edited copy also
+// gets its original's files, after its own.
 func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 	whole, cut := map[takeoutKey][]string{}, map[takeoutKey][]string{}
 	add := func(folder, name, number, photo string) {
@@ -54,12 +57,23 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 			cut[key] = append(cut[key], photo)
 		}
 	}
+	named := map[takeoutKey]string{}
 	for _, photo := range photos {
 		folder, name := takeoutSplit(photo)
+		named[takeoutKey{folder: folder, name: name}] = photo
 		add(folder, name, "", photo)
 		// Takeout names the file for "name(n).ext" as "name.ext(n).json".
 		if parts := takeoutNumberedName.FindStringSubmatch(name); parts != nil {
 			add(folder, parts[1]+parts[3], parts[2], photo)
+		}
+	}
+	originals := map[string]string{}
+	for _, photo := range photos {
+		folder, name := takeoutSplit(photo)
+		if parts := takeoutEditedName.FindStringSubmatch(name); parts != nil {
+			if original := named[takeoutKey{folder: folder, name: parts[1] + parts[2]}]; original != "" {
+				originals[photo] = original
+			}
 		}
 	}
 	dates, wholeNames := map[string][]string{}, map[string]int{}
@@ -75,10 +89,18 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		exact := len(fits) > 0
 		// Another picture's shortened name can be this whole name too.
 		fits = append(fits, cut[takeoutKey{folder, stem, number}]...)
+		// An edited copy takes its original's files below, so it doesn't compete.
+		all := slices.Clone(fits)
+		fits = slices.DeleteFunc(fits, func(photo string) bool { return slices.Contains(all, originals[photo]) })
 		if len(fits) != 1 {
 			continue
 		}
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
+	}
+	for _, photo := range photos {
+		if files := slices.Concat(dates[photo], dates[originals[photo]]); len(files) > 0 {
+			dates[photo] = files
+		}
 	}
 	return dates
 }

@@ -81,7 +81,8 @@ type PhotoImportRequest struct {
 
 // PhotoImportReceipt is the progress and final receipt JSON of a
 // photo_import operation. Final receipts include every scanned ambiguity.
-// Unsupported counts scanned files whose type the import does not read.
+// Unsupported counts scanned files whose type the import does not read, and
+// DateFiles the Google Takeout .json files matched to a picture or video.
 type PhotoImportReceipt struct {
 	Added       int64                  `json:"added"`
 	Skipped     int64                  `json:"skipped"`
@@ -90,6 +91,7 @@ type PhotoImportReceipt struct {
 	Ambiguous   int64                  `json:"ambiguous"`
 	Unsupported int64                  `json:"unsupported"`
 	Ambiguities []PhotoImportAmbiguity `json:"ambiguities,omitzero"`
+	DateFiles   int64                  `json:"date_files,omitzero"`
 }
 
 func photoImportSourceKey(path string) (folder, stem string) {

@@ -1046,7 +1046,10 @@ func handleWebPhotoPlan(
 	for i, group := range groups {
 		for _, index := range group {
 			for _, file := range dates[index] {
-				groups[i] = append(groups[i], file)
+				// An original and its edited copy can share a group and a date file.
+				if !slices.Contains(groups[i], file) {
+					groups[i] = append(groups[i], file)
+				}
 				delete(skipReasons, file)
 				photoImport.dateFiles[file] = true
 			}

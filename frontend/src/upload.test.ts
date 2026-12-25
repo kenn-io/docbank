@@ -551,6 +551,47 @@ it("rejects a photo plan that doesn't account for every selected file", async ()
   expect(socket.closed).toBe(true);
 });
 
+it("lets only a Takeout .json file be listed in two groups", async () => {
+  const files = ["a.jpg", "a-edited.jpg", "a.jpg.json"].map((name) => new File(["x"], name));
+  const plan = async (groups: number[][], unsupported: number[] = []) => {
+    const { socket, channel } = await photoChannel();
+    socket.plan = { groups, unsupported };
+    const planned = channel.planPhotoImport(
+      files,
+      "/photos",
+      "20000000-0000-4000-8000-000000000001",
+      new AbortController().signal,
+      vi.fn(),
+    );
+    return planned.finally(() => channel.close());
+  };
+  await expect(
+    plan([
+      [0, 2],
+      [1, 2],
+    ]),
+  ).resolves.toMatchObject({
+    groups: [
+      [0, 2],
+      [1, 2],
+    ],
+  });
+  const rejected: [number[][], number[]][] = [
+    [
+      [
+        [0, 2],
+        [1, 0],
+      ],
+      [],
+    ],
+    [[[0, 2, 2], [1]], []],
+    [[[0, 2], [1]], [2]],
+    [[[0, 2]], []],
+  ];
+  for (const [groups, unsupported] of rejected)
+    await expect(plan(groups, unsupported)).rejects.toThrow(/invalid response/);
+});
+
 it("hashes only the files the daemon asks for before it plans", async () => {
   const { socket, channel } = await photoChannel();
   socket.needHashes = [1];

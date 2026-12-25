@@ -743,8 +743,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`)}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat-edited.jpg"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -760,36 +760,52 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}))
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
-		require.Len(t, message.Groups, 1)
-		assert.Equal(t, [][]int{{1, 3, 0}}, message.Groups)
+		assert.ElementsMatch(t, [][]int{{1, 3, 0}, {4, 3, 0}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
 	}
 	planned := plan(false)
-	var declared []string
-	for _, index := range planned.Groups[0] {
-		declared = append(declared, hashes[index])
+	for group, members := range planned.Groups {
+		var declared []string
+		for _, index := range members {
+			declared = append(declared, hashes[index])
+		}
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
+			"import_id": planned.ImportID, "group": group, "hashes": declared}))
+		for _, index := range members {
+			require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
+			require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
+			require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
+		}
+		require.Equal(t, "added", readPhotoResponse(t, conn).Receipt.Status)
 	}
-	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
-		"import_id": planned.ImportID, "group": 0, "hashes": declared}))
-	for _, index := range planned.Groups[0] {
-		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
-		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
-	}
-	reply := readPhotoResponse(t, conn)
-	require.Equal(t, "added", reply.Receipt.Status)
 
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.NotNil(t, page.Items[0].Fields.CaptureTime)
+	require.Len(t, page.Items, 2)
+	for _, row := range page.Items {
+		require.NotNil(t, row.Fields.CaptureTime, row.Name)
+	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, store.ErrNotFound)
-	assert.Equal(t, []int{0}, plan(true).Present)
+	assert.Equal(t, []int{0, 1}, plan(true).Present)
+}
+
+// Two edited copies whose names differ only in Unicode form share a group and
+// list their original's .json file once.
+func TestBrowserPhotoPlanSharedTakeoutFile(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	names := []string{"caf\u00e9.jpg", "caf\u00e9-edited.jpg", "cafe\u0301-edited.jpg", "caf\u00e9.jpg.json"}
+	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "plan_photo_import", "destination": "/photos",
+		"request_id": "plan", "files": photoGroupDeclaration(names, false)}))
+	message := readPhotoResponse(t, conn)
+	require.Equal(t, "photo_import_plan", message.Type)
+	assert.ElementsMatch(t, [][]int{{0, 3}, {2, 1, 3}}, message.Groups)
 }
 
 func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {

@@ -42,6 +42,21 @@ func TestTakeoutDateFiles(t *testing.T) {
 			[]string{"d/" + full + ".json"}, map[string][]string{}},
 		{"folders differing only in Unicode form", []string{"caf\u00e9/a.jpg", "cafe\u0301/a.jpg"},
 			[]string{"cafe\u0301/a.jpg.json"}, map[string][]string{"cafe\u0301/a.jpg": {"cafe\u0301/a.jpg.json"}}},
+		{"an edited copy takes its original's file", []string{"d/a.jpg", "d/a-edited.jpg"}, []string{"d/a.jpg.json"},
+			map[string][]string{"d/a.jpg": {"d/a.jpg.json"}, "d/a-edited.jpg": {"d/a.jpg.json"}}},
+		{"an edited copy's own file comes first", []string{"d/a-edited.jpg", "d/a.jpg"},
+			[]string{"d/a-edited.jpg.json", "d/a.jpg.json"}, map[string][]string{
+				"d/a.jpg":        {"d/a.jpg.json"},
+				"d/a-edited.jpg": {"d/a-edited.jpg.json", "d/a.jpg.json"},
+			}},
+		{"numbered edited copy", []string{"d/a(1).jpg", "d/a-edited(1).jpg"}, []string{"d/a.jpg(1).json"},
+			map[string][]string{"d/a(1).jpg": {"d/a.jpg(1).json"}, "d/a-edited(1).jpg": {"d/a.jpg(1).json"}}},
+		{"a shortened name shared with an edited copy", []string{"d/" + full, "d/" + strings.Repeat("b", 42) + "-edited.jpg"},
+			[]string{"d/" + full + ".json"}, map[string][]string{
+				"d/" + full: {"d/" + full + ".json"},
+				"d/" + strings.Repeat("b", 42) + "-edited.jpg": {"d/" + full + ".json"},
+			}},
+		{"an edited copy without its original", []string{"d/a-edited.jpg"}, []string{"d/a.jpg.json"}, map[string][]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
