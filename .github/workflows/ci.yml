@@ -478,6 +478,9 @@ jobs:
           go run "$huma" -fix=false -tags fts5 ./...
 
       - name: Vet
+        # Pull requests skip this step: lint runs govet for each system, and go
+        # test compiles every package. On main it also fills the Go caches.
+        if: &main-only ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         run: go vet -tags fts5 ./...
 
       - uses: $/.github/actions/docker-mirror
@@ -597,6 +600,7 @@ jobs:
           save-owner: "true"
 
       - name: Vet
+        if: *main-only
         run: go vet -tags fts5 ./...
 
       - name: Install mise tools
@@ -650,6 +654,7 @@ jobs:
           save-owner: "true"
 
       - name: Vet
+        if: *main-only
         run: go vet -tags fts5 ./...
 
       - name: Test
@@ -818,14 +823,14 @@ jobs:
           key: ${{ steps.llvm_mingw_archive.outputs.cache-primary-key }}
 
       - name: Build
-        if: matrix.shard == 4
+        if: ${{ matrix.shard == 4 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         env:
           CGO_ENABLED: "1"
           GOARCH: ${{ matrix.goarch }}
         run: go build -tags fts5 ./...
 
       - name: Vet
-        if: matrix.shard == 4
+        if: ${{ matrix.shard == 4 && github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
         env:
           CGO_ENABLED: "1"
           GOARCH: ${{ matrix.goarch }}
