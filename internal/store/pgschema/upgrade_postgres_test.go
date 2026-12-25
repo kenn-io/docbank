@@ -37,11 +37,11 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 		require.NoError(t, err)
 		return node
 	}
-	mine := create("мой отпуск.txt")
+	mine := create("мой отпуск 5 \u00b5m.txt")
 	body := create("body.bin")
 	require.NoError(t, s.RecordExtraction(ctx, store.ExtractionResult{BlobHash: body.BlobHash,
-		Extractor: "synthetic", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "мой отпуск"}))
-	publishRendition(t, s, create("scan.pdf"), "мой отпуск")
+		Extractor: "synthetic", ExtractorVersion: 1, Status: store.ExtractionOK, Text: "мой отпуск 5 \u00b5m"}))
+	publishRendition(t, s, create("scan.pdf"), "мой отпуск 5 \u00b5m")
 	indexed := func(table, word string) (has bool) {
 		require.NoError(t, db.QueryRowContext(ctx, `SELECT bool_or(search_vector @@ plainto_tsquery('simple',$1))
 			FROM documents.`+table, word).Scan(&has))
@@ -58,17 +58,21 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 		return ids
 	}
 	require.Contains(t, found("мои"), mine.ID, "version 11 takes й for и")
+	require.Empty(t, found("\u03bcm"), "version 11 keeps micro sign apart from Greek mu")
 	for _, table := range []string{"extracted_text", "rendition_lexical_index"} {
 		require.True(t, indexed(table, "мои"), "version 11 indexes %s the same way", table)
+		require.False(t, indexed(table, "\u03bcm"), "version 11 leaves micro sign unfolded in %s", table)
 	}
 
 	_, err = pgschema.Setup(ctx, db, cfg)
 	require.NoError(t, err)
 	assert.NotContains(t, found("мои"), mine.ID)
 	assert.Contains(t, found("мой"), mine.ID)
+	assert.Contains(t, found("\u03bcm"), mine.ID)
 	for _, table := range []string{"extracted_text", "rendition_lexical_index"} {
 		assert.False(t, indexed(table, "мои"), "%s is recomputed", table)
 		assert.True(t, indexed(table, "мой"), table)
+		assert.True(t, indexed(table, "\u03bcm"), "%s folds micro sign to Greek mu", table)
 	}
 }
 
