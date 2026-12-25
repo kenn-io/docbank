@@ -43,7 +43,7 @@ func negated(s string) bool {
 	for word := range strings.FieldsFuncSeq(s, func(r rune) bool { return r != '\'' && !unicode.IsLetter(r) }) {
 		word = strings.Trim(word, "'")
 		switch word {
-		case "not", "no", "non", "never", "without", "cannot", "neither", "nor", "none",
+		case "not", "no", "non", "never", "without", "cannot", "neither", "nor", "none", "nobody", "nothing", "nowhere",
 			"aint", "arent", "cant", "couldnt", "didnt", "doesnt", "dont", "hadnt", "hasnt", "havent", "isnt",
 			"mustnt", "neednt", "shouldnt", "wasnt", "werent", "wont", "wouldnt":
 			return true

@@ -39,6 +39,7 @@ func TestScore(t *testing.T) {
 		{"Why cant staff expense alcohol?", "Why can staff expense alcohol?", 0},
 		{"Why can`t staff expense alcohol?", "Why can staff expense alcohol?", 0},
 		{"Why can´t staff expense alcohol?", "Why can staff expense alcohol?", 0},
+		{"Does nobody need to approve my travel expense?", "Does anybody need to approve my travel expense?", 0},
 		{"Is the travel booking deposit non-refundable?", "Is the travel booking deposit refundable?", 0},
 		{"How do I file the expense report?", "How Do I File An Expense Report?", 1},
 		{"When will my new laptop arrive?", "When Will My New Laptop Arrive?", 1},
