@@ -1296,7 +1296,7 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 		row.Previews = make(map[string]PhotoPreviewSlot, 3)
 		for _, size := range []string{"grid", "fit", "large"} {
 			slot := PhotoPreviewSlot{State: "missing"}
-			if row.Kind == PhotoKindVideo && !photoPreviewable(row.MediaType) {
+			if row.Kind == PhotoKindVideo && (size == "grid" || !photoPreviewable(row.MediaType)) {
 				slot.State = "unsupported"
 			}
 			if preview, ok := previews[row.ContentVersionID][request.Recipes[size]]; ok {

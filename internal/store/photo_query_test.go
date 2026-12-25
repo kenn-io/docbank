@@ -1129,7 +1129,11 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, "missing", byName[unprocessed.Name].Previews["grid"].State)
 	require.Equal(t, PhotoKindVideo, byName[replacedVideo.Name].Kind)
 	require.Equal(t, "image/jpeg", byName[replacedVideo.Name].MediaType)
-	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["grid"].State)
+	targets, err := s.MissingPhotoVisualPreviewTargetsAfter(t.Context(), ready.RecipeFingerprint, "", 100)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Equal(t, unprocessed.CurrentVersionID, targets[0].VersionID)
+	require.Equal(t, "unsupported", byName[replacedVideo.Name].Previews["grid"].State)
 	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["fit"].State)
 	require.Equal(t, "missing", byName[replacedVideo.Name].Previews["large"].State)
 }
