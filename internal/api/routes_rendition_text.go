@@ -64,16 +64,15 @@ type renditionTextArtifact struct {
 }
 
 type renditionTextReceipt struct {
-	State              string                 `json:"state" enum:"ready,verified_empty,failed,unprocessed,unconfigured,profile_required,historical_unavailable"`
-	PDFTextSubstituted bool                   `json:"pdf_text_substituted,omitzero" doc:"The answer is PDF text in place of the saved result's profile"`
-	Source             renditionTextSource    `json:"source"`
-	Profile            renditionTextProfile   `json:"profile"`
-	GenerationID       string                 `json:"generation_id"`
-	AttachmentID       string                 `json:"attachment_id"`
-	BuildID            string                 `json:"build_id"`
-	Artifact           *renditionTextArtifact `json:"artifact,omitempty"`
-	PagesWithoutText   []int                  `json:"pages_without_text,omitzero"`
-	PageCoverage       string                 `json:"page_coverage,omitempty" enum:"unavailable"`
+	State            string                 `json:"state" enum:"ready,verified_empty,failed,unprocessed,unconfigured,profile_required,historical_unavailable"`
+	Source           renditionTextSource    `json:"source"`
+	Profile          renditionTextProfile   `json:"profile"`
+	GenerationID     string                 `json:"generation_id"`
+	AttachmentID     string                 `json:"attachment_id"`
+	BuildID          string                 `json:"build_id"`
+	Artifact         *renditionTextArtifact `json:"artifact,omitempty"`
+	PagesWithoutText []int                  `json:"pages_without_text,omitzero"`
+	PageCoverage     string                 `json:"page_coverage,omitempty" enum:"unavailable"`
 }
 
 func exactRenditionTextSource(ctx context.Context, d Deps, request renditionTextRequest) (store.ContentVersionView, error) {
@@ -132,10 +131,9 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
-// A PDF request that named no profile leaves out default profiles that cannot read PDFs, such as an
-// image reader's photo profile. It reads the one reader left if that has processed the file, else the
-// built-in PDF text or the scanned PDF reader's. A saved result that recorded no rendition under the
-// same default gets the built-in or scanned text.
+// A PDF request that names no profile, where a default profile cannot read PDFs, such as an image
+// reader's photo profile, reads the built-in PDF text, or the scanned PDF reader's when that has every
+// page the built-in text has. A saved result that recorded no rendition under that default gets the same.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	// An unparsable type gives an empty media type, which is not PDF.
 	mediaType, _, _ := mime.ParseMediaType(version.MimeType)
@@ -148,62 +146,43 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		return request, selection, nil
 	}
 	profiles := d.Processing.Profiles()
-	defaults := defaultCollectionProfiles(d.Cfg, selection.Names)
-	count := len(defaults)
-	readable := slices.DeleteFunc(defaults, func(name string) bool {
+	if !slices.ContainsFunc(defaultCollectionProfiles(d.Cfg, selection.Names), func(name string) bool {
 		return slices.ContainsFunc(profiles, func(p processing.ProfileSummary) bool { return p.Name == name && p.TextSkipsPDFs })
-	})
-	if len(readable) == count {
+	}) {
 		return request, selection, nil
 	}
-	if request.Observed == nil && len(readable) == 1 {
-		selected, err := selectCollectionProfile(d, readable[0], false)
+	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
+	if scanned := scannedPDFProfileFingerprint(d); scanned != "" {
+		read, err := textPages(ctx, d, version.ID, scanned)
 		if err != nil {
 			return request, selection, err
 		}
-		_, err = d.Store.ActiveRenditionMetadata(ctx, version.ID, selected.Coverage.ProfileFingerprint)
-		if err == nil {
-			return request, selected, nil
+		layer, err := textPages(ctx, d, version.ID, fingerprint)
+		if err != nil {
+			return request, selection, err
 		}
-		if !errors.Is(err, store.ErrNotFound) {
-			return request, selection, FromStoreError(err)
+		if len(read) > 0 && !slices.ContainsFunc(layer, func(page int64) bool { return !slices.Contains(read, page) }) {
+			name, fingerprint = d.PDFReader.Profile, scanned
 		}
-	}
-	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
-	scanned := scannedPDFProfileFingerprint(d)
-	view, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return request, selection, FromStoreError(err)
-	}
-	if len(view.Build.Units) > 0 {
-		name, fingerprint = d.PDFReader.Profile, scanned
 	}
 	request.Observed = nil
 	return request, selection.configured(name, fingerprint), nil
 }
 
-// combinedPDFText is the text of a scanned PDF reading plus the typed pages the reader did not read,
-// or nil when the saved rendition is the whole text.
-func combinedPDFText(ctx context.Context, d Deps, version store.ContentVersion, fingerprint string, build store.RenditionBuildRecord) ([]byte, *renditionTextArtifact, error) {
-	if fingerprint != scannedPDFProfileFingerprint(d) {
-		return nil, nil, nil
-	}
-	data, err := d.Processing.CombinedPDFText(ctx, version, build)
-	if errors.Is(err, processing.ErrCombinedPDFTextTooLarge) {
-		return nil, nil, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
-			"The typed and scanned text together exceed the text limit.")
+// textPages lists the pages with text in a profile's active rendition.
+func textPages(ctx context.Context, d Deps, versionID, fingerprint string) ([]int64, error) {
+	view, err := d.Store.ActiveRendition(ctx, versionID, fingerprint)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
 	}
 	if err != nil {
-		return nil, nil, NewError(http.StatusInternalServerError, "rendition_text_unavailable",
-			"Cannot combine the saved PDF text.")
+		return nil, FromStoreError(err)
 	}
-	if data == nil {
-		return nil, nil, nil
+	pages := make([]int64, 0, len(view.Build.Units))
+	for _, unit := range view.Build.Units {
+		pages = append(pages, unit.Locator.Start)
 	}
-	digest := sha256.Sum256(data)
-	sum := hex.EncodeToString(digest[:])
-	return data, &renditionTextArtifact{ID: "artifact_" + sum, SHA256: sum, Size: int64(len(data)),
-		MediaType: "text/markdown; charset=utf-8"}, nil
+	return pages, nil
 }
 
 // A recording request keeps an active rendition for the selected profile, else reads supplied text.
@@ -253,7 +232,6 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return renditionTextReceipt{}, err
 	}
 	var selection collectionProfileSelection
-	substituted := false
 	if request.ExactRendition {
 		if request.Profile != "" || request.Observed == nil || request.Observed.Configuration != "configured" ||
 			request.Observed.ProfileFingerprint == "" || request.Observed.AttachmentID == "" || request.Observed.BuildID == "" {
@@ -266,12 +244,10 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 			return renditionTextReceipt{}, err
 		}
 		if d.Processing != nil {
-			saved := request.Observed != nil
 			request, selection, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
 			if err != nil {
 				return renditionTextReceipt{}, err
 			}
-			substituted = saved && request.Observed == nil
 			request, selection, err = recordingTextSelection(ctx, d, request, selection)
 			if err != nil {
 				return renditionTextReceipt{}, err
@@ -286,8 +262,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		Revision: sourceView.Node.Revision, VersionID: sourceView.Version.ID,
 		BlobHash: sourceView.Version.BlobHash, Size: sourceView.Version.Size,
 		MediaType: sourceView.Version.MimeType}, Profile: profile,
-		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID,
-		PDFTextSubstituted: substituted}
+		GenerationID: binding.GenerationID, AttachmentID: binding.AttachmentID, BuildID: binding.BuildID}
 	if d.Processing != nil {
 		pages, coverageErr := d.Processing.PDFSourcePagesWithoutText(ctx, request.VersionID)
 		if coverageErr == nil {
@@ -328,28 +303,17 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	receipt.GenerationID = binding.GenerationID
 	receipt.AttachmentID = view.Rendition.Attachment.ID
 	receipt.BuildID = view.Rendition.Build.ID
-	var artifact *renditionTextArtifact
-	// A request that names a profile gets only what that profile saved.
-	if !request.ExactRendition && request.Profile == "" {
-		_, artifact, err = combinedPDFText(ctx, d, sourceView.Version, profile.Fingerprint, view.Rendition.Build)
-		if err != nil {
-			return renditionTextReceipt{}, err
-		}
+	if view.Empty {
+		receipt.State = "verified_empty"
+		return receipt, nil
 	}
-	if artifact == nil {
-		if view.Empty {
-			receipt.State = "verified_empty"
-			return receipt, nil
-		}
-		artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
-			Size: view.Artifact.Size, MediaType: "text/markdown; charset=utf-8"}
-	}
-	if artifact.Size > renditionTextMaxBytes {
+	if view.Artifact.Size > renditionTextMaxBytes {
 		return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
 			"The verified text rendition exceeds the browser text limit.")
 	}
 	receipt.State = "ready"
-	receipt.Artifact = artifact
+	receipt.Artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
+		Size: view.Artifact.Size, MediaType: "text/markdown; charset=utf-8"}
 	return receipt, nil
 }
 
@@ -390,34 +354,44 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, FromStoreError(err)
 			}
+			if view.Empty || view.Artifact == nil || view.Artifact.ID != in.ArtifactID {
+				return nil, NewError(http.StatusConflict, "rendition_selection_stale",
+					"The selected rendition artifact changed; refresh the snapshot.")
+			}
+			if view.Artifact.Size > renditionTextMaxBytes {
+				return nil, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
+					"The verified text rendition exceeds the browser text limit.")
+			}
 			var receipt document.RenditionReceipt
 			if err := json.Unmarshal(view.Rendition.Build.ProviderReceipt, &receipt); err != nil {
 				return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt", "Cannot verify the saved text.")
 			}
-			var body []byte
-			if !view.Empty && view.Artifact != nil && view.Artifact.ID == in.ArtifactID {
-				body, err = readRenditionTextArtifact(ctx, d, *view.Artifact)
-				if err != nil {
-					return nil, err
-				}
-			} else {
-				data, combined, err := combinedPDFText(ctx, d, view.Version, in.ProfileFingerprint, view.Rendition.Build)
-				if err != nil {
-					return nil, err
-				}
-				if combined == nil || combined.ID != in.ArtifactID {
-					return nil, NewError(http.StatusConflict, "rendition_selection_stale",
-						"The selected rendition artifact changed; refresh the snapshot.")
-				}
-				body = data
+			stream, size, err := d.Blobs.OpenStreamContext(ctx, view.Artifact.BlobHash)
+			if err != nil {
+				return nil, NewError(http.StatusServiceUnavailable, "rendition_text_unavailable",
+					"The verified text rendition bytes are unavailable.")
 			}
-			size, digest := int64(len(body)), sha256.Sum256(body)
+			defer func() { _ = stream.Close() }()
+			if size != view.Artifact.Size {
+				return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
+					"The verified text rendition size does not match its catalog authority.")
+			}
+			body, err := io.ReadAll(io.LimitReader(stream, renditionTextMaxBytes+1))
+			if err != nil || int64(len(body)) != size || !stream.Verified() {
+				return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
+					"The verified text rendition failed content verification.")
+			}
+			digest := sha256.Sum256(body)
+			if hex.EncodeToString(digest[:]) != view.Artifact.BlobHash {
+				return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
+					"The verified text rendition digest does not match its catalog authority.")
+			}
 			return &huma.StreamResponse{Body: func(hctx huma.Context) {
 				hctx.SetHeader("Cache-Control", "no-store")
 				hctx.SetHeader("Content-Type", "text/markdown; charset=utf-8")
 				hctx.SetHeader("Content-Length", strconv.FormatInt(size, 10))
 				hctx.SetHeader("X-Content-Type-Options", "nosniff")
-				hctx.SetHeader("X-Docbank-Rendition-SHA256", hex.EncodeToString(digest[:]))
+				hctx.SetHeader("X-Docbank-Rendition-SHA256", view.Artifact.BlobHash)
 				hctx.SetHeader("X-Docbank-Rendition-Size", strconv.FormatInt(size, 10))
 				hctx.SetHeader("X-Docbank-Rendition-Profile", in.ProfileFingerprint)
 				hctx.SetHeader("X-Docbank-Rendition-Generation", in.GenerationID)
@@ -429,35 +403,6 @@ func registerRenditionTextRoutes(api huma.API, d Deps) {
 				_, _ = hctx.BodyWriter().Write(body)
 			}}, nil
 		})
-}
-
-// readRenditionTextArtifact reads one saved text artifact and checks it against its catalog record.
-func readRenditionTextArtifact(ctx context.Context, d Deps, artifact store.RenditionArtifactRecord) ([]byte, error) {
-	if artifact.Size > renditionTextMaxBytes {
-		return nil, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
-			"The verified text rendition exceeds the browser text limit.")
-	}
-	stream, size, err := d.Blobs.OpenStreamContext(ctx, artifact.BlobHash)
-	if err != nil {
-		return nil, NewError(http.StatusServiceUnavailable, "rendition_text_unavailable",
-			"The verified text rendition bytes are unavailable.")
-	}
-	defer func() { _ = stream.Close() }()
-	if size != artifact.Size {
-		return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
-			"The verified text rendition size does not match its catalog authority.")
-	}
-	body, err := io.ReadAll(io.LimitReader(stream, renditionTextMaxBytes+1))
-	if err != nil || int64(len(body)) != size || !stream.Verified() {
-		return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
-			"The verified text rendition failed content verification.")
-	}
-	digest := sha256.Sum256(body)
-	if hex.EncodeToString(digest[:]) != artifact.BlobHash {
-		return nil, NewError(http.StatusInternalServerError, "rendition_text_corrupt",
-			"The verified text rendition digest does not match its catalog authority.")
-	}
-	return body, nil
 }
 
 // pdfSearchTextCoverage supplies the built-in and scanned reader profiles and retained evidence reader.

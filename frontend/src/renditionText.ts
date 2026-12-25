@@ -121,14 +121,14 @@ function string(value: unknown, field: string): string {
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
 // The daemon may answer a saved result that recorded no rendition with supplied recording text,
-// or, for a PDF that named no profile, with PDF text, which it marks as substituted.
+// or with PDF text when the request named no profile.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
-  answeredProfile: string,
-  substituted: boolean,
+  profileName: string,
+  unnamedPDF: boolean,
 ): RenditionObservation | undefined {
   const recorded = observed?.attachmentID || observed?.buildID;
-  return !recorded && (suppliedProfiles.has(answeredProfile) || substituted) ? undefined : observed;
+  return !recorded && (unnamedPDF || suppliedProfiles.has(profileName)) ? undefined : observed;
 }
 
 function changedProfile(
@@ -182,7 +182,7 @@ export async function resolveRenditionText(
   exactKeys(
     raw,
     ["state", "source", "profile", "generation_id", "attachment_id", "build_id"],
-    ["$schema", "artifact", "pages_without_text", "page_coverage", "pdf_text_substituted"],
+    ["$schema", "artifact", "pages_without_text", "page_coverage"],
     "receipt",
   );
   if (raw.$schema !== undefined && string(raw.$schema, "receipt.$schema").length === 0) {
@@ -217,10 +217,8 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  if (raw.pdf_text_substituted !== undefined && typeof raw.pdf_text_substituted !== "boolean")
-    malformed("pdf_text_substituted is invalid");
   const unnamedPDF = !profileName && parseMediaType(source.mimeType) === "application/pdf";
-  const pinned = pinnedObservation(observed, name, unnamedPDF && raw.pdf_text_substituted === true);
+  const pinned = pinnedObservation(observed, name, unnamedPDF);
   if (
     !configurations.has(configuration) ||
     (profileName && name !== profileName && !suppliedProfiles.has(name)) ||

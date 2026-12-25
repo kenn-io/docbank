@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -559,34 +557,15 @@ func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications
 	require.Equal(t, first.markdown, []byte(content))
 }
 
-type scannedReaderFixture struct {
-	ts      *httptest.Server
-	cfg     config.Config
-	pages   string
-	blank   *atomic.Bool // makes the reader find no words
-	process func(store.Node, string)
-	add     func(name, mediaType string, data []byte) store.Node
-	// text answers the receipt's profile, state, and Markdown for a request with extra fields.
-	text func(store.Node, map[string]any) (string, string, string)
-}
-
-const scannedWords = "LEASE AGREEMENT scanned words"
-
-// newScannedReaderFixture serves an image reader and its scanned PDF reader. textChars bounds the
-// built-in PDF text profile when positive.
-func newScannedReaderFixture(t *testing.T, textChars int) scannedReaderFixture {
-	t.Helper()
-	blank := new(atomic.Bool)
+//nolint:paralleltest // PDFium uses process-wide resources.
+func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			t.Error(err)
 			return
 		}
-		reply := `{"text":"` + scannedWords + `"}`
-		if blank.Load() {
-			reply = `{"text":""}`
-		}
+		reply := `{"text":"LEASE AGREEMENT scanned words"}`
 		if mediatest.IsVisionProbe(body) {
 			reply = "red,blue"
 		}
@@ -601,24 +580,27 @@ func newScannedReaderFixture(t *testing.T, textChars int) scannedReaderFixture {
 	)
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		var err error
-		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: endpoint.URL, CredentialEnv: "READER_KEY"})
+		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
 		cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
 		require.NoError(t, err)
 		d.Cfg = cfg
 		textName, textProfile, err := processing.NewPDFTextProfile()
 		require.NoError(t, err)
-		if textChars > 0 {
-			textProfile.Profile.EvidenceLexical.MaxDocumentChars = textChars
-		}
 		profiles := map[string]processing.ProfileConfig{textName: textProfile}
 		for name, task := range map[string]string{config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
 			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
 			require.NoError(t, err)
-			// The daemon's own profile, so a request naming it finds what it saved.
-			resolved, err := cfg.ProcessingProfile(name)
-			require.NoError(t, err)
-			profiles[name] = processing.ProfileConfig{Profile: resolved.Document, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
+			profile := processingTestProfile(provider.Descriptor())
+			profile.Rendition.Name = name
+			profile.Rendition.AdapterContract = vision.AdapterContract
+			profile.Rendition.DiscloseFilename = false
+			if task == document.PDFPagesProviderID {
+				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+			} else {
+				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
+			}
+			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
 		}
 		d.Gate = api.NewOperationGate()
 		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: profiles})
@@ -634,141 +616,67 @@ func newScannedReaderFixture(t *testing.T, textChars int) scannedReaderFixture {
 		_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		require.NoError(t, err)
 	}
-	add := func(name, mediaType string, data []byte) store.Node {
+	add := func(name string, data []byte) store.Node {
 		hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(data))
 		require.NoError(t, err)
-		node, err := s.CreateFile(t.Context(), s.RootID(), name, hash, size, mediaType)
+		node, err := s.CreateFile(t.Context(), s.RootID(), name, hash, size, "application/pdf")
 		require.NoError(t, err)
 		process(node, processing.PDFTextProfileName)
 		return node
 	}
-	text := func(node store.Node, extra map[string]any) (string, string, string) {
+	text := func(node store.Node, observed map[string]any) (string, string) {
 		request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-		maps.Copy(request, extra)
+		if observed != nil {
+			request["observed"] = observed
+		}
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		receipt := decodeReply[struct {
 			State   string `json:"state"`
 			Profile struct {
-				Name        string `json:"name"`
-				Fingerprint string `json:"fingerprint"`
+				Name string `json:"name"`
 			} `json:"profile"`
-			Substituted  bool   `json:"pdf_text_substituted"`
-			AttachmentID string `json:"attachment_id"`
-			BuildID      string `json:"build_id"`
-			Artifact     struct {
-				ID     string `json:"id"`
-				SHA256 string `json:"sha256"`
-			} `json:"artifact"`
 		}](t, http.StatusOK, resp, body)
-		assert.Equal(t, extra["observed"] != nil, receipt.Substituted, node.Name)
-		if receipt.State != "ready" {
-			return receipt.Profile.Name, receipt.State, ""
-		}
-		params := url.Values{
-			"node_id": {strconv.FormatInt(node.ID, 10)}, "revision": {strconv.FormatInt(node.Revision, 10)},
-			"version_id": {node.CurrentVersionID}, "blob_hash": {node.BlobHash}, "size": {strconv.FormatInt(node.Size, 10)},
-			"profile_fingerprint": {receipt.Profile.Fingerprint}, "attachment_id": {receipt.AttachmentID},
-			"build_id": {receipt.BuildID}, "artifact_id": {receipt.Artifact.ID},
-		}
-		content, markdown := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
-		require.Equal(t, http.StatusOK, content.StatusCode, markdown)
-		assert.Equal(t, receipt.Artifact.SHA256, content.Header.Get("X-Docbank-Rendition-Sha256"))
-		return receipt.Profile.Name, receipt.State, markdown
+		return receipt.Profile.Name, receipt.State
 	}
-	return scannedReaderFixture{ts: ts, cfg: cfg, pages: pagesName, blank: blank, process: process, add: add, text: text}
-}
-
-//nolint:paralleltest // PDFium uses process-wide resources.
-func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
-	f := newScannedReaderFixture(t, 0)
-	cfg, pagesName, process, add, text := f.cfg, f.pages, f.process, f.add, f.text
 	fixture := func(name string) store.Node {
 		data, err := os.ReadFile("../../document/testdata/scanassessment/" + name)
 		require.NoError(t, err)
-		return add(name, "application/pdf", data)
+		return add(name, data)
 	}
 	digital, scanned, mixed := fixture("born-digital.pdf"), fixture("image-only.pdf"), fixture("mixed-below-ratio.pdf")
 	// Every page is a scan with a typed stamp, so the reader reads all of them.
-	stamped := add("stamped.pdf", "application/pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
-	// The reader stops after 20 pages; only the text layer has page 21.
-	long := add("long.pdf", "application/pdf", mediatest.PDFScanPages(21, append(make([]string, 20), "Typed appendix on the twenty-first page")...))
+	stamped := add("stamped.pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
 
-	// A declared media type may carry parameters.
-	data, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
-	require.NoError(t, err)
-	declared := add("declared.pdf", "application/pdf; version=1.7", append(data, '\n'))
-
-	name, state, _ := text(scanned, nil)
+	name, state := text(scanned, nil)
 	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
 
-	for _, node := range []store.Node{digital, scanned, mixed, stamped, long, declared} {
+	for _, node := range []store.Node{digital, scanned, mixed, stamped} {
 		process(node, pagesName)
 	}
 	for _, want := range []struct {
 		node    store.Node
 		profile string
-		shows   []string
-	}{
-		{digital, processing.PDFTextProfileName, nil},
-		{scanned, pagesName, []string{scannedWords}},
-		{stamped, pagesName, []string{scannedWords}},
-		// The reader skips the typed page of one and stops after 20 pages of the other.
-		{mixed, pagesName, []string{scannedWords, "Mixed synthetic pages contain readable text."}},
-		{long, pagesName, []string{scannedWords, "Typed appendix on the twenty-first page"}},
-		{declared, pagesName, []string{scannedWords, "Mixed synthetic pages contain readable text."}},
-	} {
-		var markdown string
-		name, state, markdown = text(want.node, nil)
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}, {stamped, pagesName}} {
+		name, state = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
-		for _, words := range want.shows {
-			// Saved Markdown escapes punctuation.
-			assert.Contains(t, strings.ReplaceAll(markdown, `\`, ""), words, want.node.Name)
-		}
 	}
-
-	// Naming the scanned reader shows only what it read, even when that is nothing.
-	named := map[string]any{"profile": pagesName}
-	_, _, markdown := text(mixed, named)
-	assert.NotContains(t, markdown, "Mixed synthetic pages")
-	f.blank.Store(true)
-	unread := add("unread.pdf", "application/pdf", append(data, "\n\n"...))
-	process(unread, pagesName)
-	name, state, _ = text(unread, named)
-	assert.Equal(t, []string{pagesName, "verified_empty"}, []string{name, state})
 
 	// A search result's saved coverage names the photo reader, which recorded no rendition.
 	resolved, err := cfg.ProcessingProfile(config.ImageReaderProfile)
 	require.NoError(t, err)
 	_, fingerprints, err := document.CanonicalProfile(resolved.Document)
 	require.NoError(t, err)
-	name, state, _ = text(scanned, map[string]any{"observed": map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"}})
+	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 }
 
-//nolint:paralleltest // PDFium uses process-wide resources.
-func TestRenditionTextHTTPBoundsCombinedPDFText(t *testing.T) {
-	// The typed page and the scanned reading each fit; together they don't.
-	f := newScannedReaderFixture(t, 60)
-	data, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
-	require.NoError(t, err)
-	node := f.add("mixed.pdf", "application/pdf", data)
-	f.process(node, f.pages)
-
-	resp, body := do(t, f.ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{"node_id": node.ID,
-		"revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size})
-	assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode, body)
-	assert.Contains(t, body, `"code":"rendition_text_too_large"`)
-}
-
-func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
+func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 	t.Parallel()
-	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		var err error
-		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		d.Cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
-		d.Cfg = cfg
 		_, textProfile, err := processing.NewPDFTextProfile()
 		require.NoError(t, err)
 		photo, err := vision.New(vision.Profile{DescriptorID: vision.ProviderID, Origin: "http://127.0.0.1:4100", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, http.DefaultClient)
@@ -780,7 +688,6 @@ func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
 		photoProfile.RetentionDisclosure.RetainSanitizedMarkdown = false
 		d.Gate = api.NewOperationGate()
 		d.Processing, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{
-			"archive":                     textProfile,
 			processing.PDFTextProfileName: textProfile,
 			config.ImageReaderProfile:     {Profile: photoProfile, RenditionProvider: photo, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: "http://127.0.0.1:4100"}},
 		}})
@@ -789,36 +696,14 @@ func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
 	})
 	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-	text := func(want int) string {
+	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
+		if observed != nil {
+			request["observed"] = observed
+		}
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-		require.Equal(t, want, resp.StatusCode, body)
-		return body
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, `"name":"docbank-pdf-text"`)
 	}
-	// A reader that hasn't processed the file leaves the built-in text on screen.
-	assert.Contains(t, text(http.StatusOK), `"name":"docbank-pdf-text"`)
-	archive := publishRenditionTextFixture(t, s, cfg, node)
-	body := text(http.StatusOK)
-	assert.Contains(t, body, `"name":"archive"`)
-	assert.Contains(t, body, `"state":"ready"`)
-
-	// A saved result claiming a profile without naming it is refused.
-	request["observed"] = map[string]any{"configuration": "configured"}
-	assert.Contains(t, text(http.StatusUnprocessableEntity), `"code":"invalid_rendition_selection"`)
-	delete(request, "observed")
-
-	cfg.ProcessingProfiles["binder"] = cfg.ProcessingProfiles["archive"]
-	assert.Contains(t, text(http.StatusOK), `"name":"docbank-pdf-text"`)
-
-	// A saved result under the same default is answered again.
-	request["observed"] = map[string]any{"configuration": "profile_required"}
-	assert.Contains(t, text(http.StatusOK), `"name":"docbank-pdf-text"`)
-
-	// One saved when "archive" was the only default keeps what it recorded.
-	request["observed"] = map[string]any{"configuration": "configured",
-		"profile_fingerprint": archive.profile.Fingerprint, "coverage_state": "unprocessed"}
-	body = text(http.StatusOK)
-	assert.Contains(t, body, `"state":"unprocessed"`)
-	assert.Contains(t, body, `"fingerprint":"`+archive.profile.Fingerprint+`"`)
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {
