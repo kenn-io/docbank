@@ -1,13 +1,19 @@
 package api_test
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
@@ -166,9 +172,9 @@ func TestCollectionQualityKeepsCustomTextProfileBesidePhotoReader(t *testing.T) 
 	require.Len(t, snapshot.Rows, 1)
 	row := snapshot.Rows[0]
 	require.Equal(t, "complete", row.CoverageState)
-	require.False(t, snapshot.Coverage.TextDefaultDiffers)
+	require.True(t, snapshot.Coverage.TextDefaultDiffers)
 
-	// The Text tab, sending the list's observation, shows the text the list counted.
+	// Sending the list's observation explicitly still shows the text the list counted.
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
 		"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID,
 		"blob_hash": node.BlobHash, "size": node.Size,
@@ -177,4 +183,75 @@ func TestCollectionQualityKeepsCustomTextProfileBesidePhotoReader(t *testing.T) 
 			"attachment_id": row.CoverageAttachmentID, "build_id": row.CoverageBuildID}})
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"state":"ready"`)
+}
+
+//nolint:paralleltest // PDFium uses process-wide resources.
+func TestWorkspaceSnapshotDoesNotHideBuiltinPDFTextWithCustomProfileBesidePhotoReader(t *testing.T) {
+	var service *processing.Service
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		var err error
+		d.Cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		_, textProfile, err := processing.NewPDFTextProfile()
+		require.NoError(t, err)
+		photo, err := vision.New(vision.Profile{DescriptorID: vision.ProviderID, Origin: "http://127.0.0.1:4100", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, http.DefaultClient)
+		require.NoError(t, err)
+		photoProfile := processingTestProfile(photo.Descriptor())
+		photoProfile.Rendition.Name = config.ImageReaderProfile
+		photoProfile.Rendition.AdapterContract = vision.AdapterContract
+		photoProfile.Rendition.DiscloseFilename = false
+		photoProfile.RetentionDisclosure.RetainSanitizedMarkdown = false
+		d.Gate = api.NewOperationGate()
+		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{
+			processing.PDFTextProfileName: textProfile,
+			config.ImageReaderProfile:     {Profile: photoProfile, RenditionProvider: photo, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: "http://127.0.0.1:4100"}},
+		}})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		d.Processing = service
+	})
+
+	data, err := os.ReadFile("../../document/testdata/scanassessment/born-digital.pdf")
+	require.NoError(t, err)
+	hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(data))
+	require.NoError(t, err)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "born-digital.pdf", hash, size, "application/pdf")
+	require.NoError(t, err)
+	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: processing.PDFTextProfileName}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil, map[string]any{"query": map[string]any{}})
+	snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
+	require.Len(t, snapshot.Rows, 1)
+	row := snapshot.Rows[0]
+	require.Equal(t, "unprocessed", row.CoverageState)
+
+	// Mimic the web Text tab: forward snapshot observation only when text_default_differs is false.
+	req := map[string]any{
+		"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID,
+		"blob_hash": node.BlobHash, "size": node.Size,
+	}
+	if !snapshot.Coverage.TextDefaultDiffers {
+		observed := map[string]any{
+			"configuration":       snapshot.Coverage.Configuration,
+			"profile_fingerprint": snapshot.Coverage.ProfileFingerprint,
+			"coverage_state":      row.CoverageState,
+		}
+		if row.CoverageAttachmentID != "" {
+			observed["attachment_id"] = row.CoverageAttachmentID
+		}
+		if row.CoverageBuildID != "" {
+			observed["build_id"] = row.CoverageBuildID
+		}
+		req["observed"] = observed
+	}
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.True(t, snapshot.Coverage.TextDefaultDiffers)
+	assert.Contains(t, body, `"state":"ready"`)
+	assert.Contains(t, body, `"name":"docbank-pdf-text"`)
 }
