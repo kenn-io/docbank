@@ -962,7 +962,9 @@ Docbank waits for a Docling conversion until `total_timeout` or 10 minutes,
 whichever is shorter, after Docling accepted it. If the conversion takes longer,
 the job shows `retry_wait`. Docbank then checks about every 30 seconds until
 Docling finishes, fails, or no longer has the task. `processing build` stays
-open until the job ends, which can take hours.
+open until the job ends, which can take hours. When background
+indexing or local text search setup for that Docling profile reaches a file whose
+conversion is unfinished, it waits and sends no later files until that job ends.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
