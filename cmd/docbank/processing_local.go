@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -67,7 +68,8 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err := installLocalText(cmd, *plan); err != nil {
 				return err
 			}
-			if err := applyLocalText(cmd.Context(), *plan); err != nil {
+			applied, err := applyLocalText(cmd.Context(), *plan)
+			if err != nil {
 				if plan.Target != nil {
 					const unsaved = "The embedding server choice was not saved. Your current setup stays active. "
 					switch code, _ := daemonconn.ProblemCode(err); code {
@@ -91,11 +93,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), result)
-			if err != nil {
-				return fmt.Errorf("write text indexing result: %w", err)
-			}
-			return nil
+			return writeLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
 		}}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
@@ -134,10 +132,10 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 }
 
 // applyLocalText acquires a fresh proven connection after any download.
-func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) {
+func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result api.LocalTextResult, retErr error) {
 	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
-		return err
+		return result, err
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
@@ -145,8 +143,24 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (retErr error) 
 		body.EmbeddingAPIKeyFile = plan.Target.EmbeddingAPIKeyFile
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
 	}
-	_, err = c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
-	return err
+	applied, err := c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
+	if err != nil {
+		return result, err
+	}
+	return *applied, nil
+}
+
+// writeLocalTextResult prints the outcome, then each file setup left unconverted.
+func writeLocalTextResult(w io.Writer, result string, skipped []processing.LocalTextSkipped) error {
+	if _, err := fmt.Fprintln(w, result); err != nil {
+		return fmt.Errorf("write text indexing result: %w", err)
+	}
+	for _, file := range skipped {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, strings.ReplaceAll(file.Code, "_", " ")); err != nil {
+			return fmt.Errorf("write text indexing result: %w", err)
+		}
+	}
+	return nil
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {

@@ -241,8 +241,9 @@ saved Docling task ends `total_timeout` or 10 minutes, whichever is shorter,
 after Docling accepted the task; an older task is checked once. If the worker
 has no result by then, it releases the job and checks again about every 30
 seconds until Docling finishes, fails, or no longer has the task. A permanent
-error, such as a rejected or missing Docling credential, ends the job, and
-building again does not reopen it. If Docling no longer has
+error, such as a rejected or missing Docling credential, ends the job, and only
+a person's request (a build, an explicit text search setup, or a media submit or
+retry) reopens it. Background lanes leave it failed. If Docling no longer has
 that task, the worker requests fresh authorization and uploads the file again
 only if it has made fewer than three provider attempts. Without a saved task,
 photo descriptions, PDF text extraction, and conversion-worker jobs run again

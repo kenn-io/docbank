@@ -856,6 +856,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrEmbeddingAccessRefused, http.StatusUnprocessableEntity, "embedding_access_refused", processing.ErrEmbeddingAccessRefused.Error()},
 		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
 		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},
+		{processing.ErrConversionKeyRejected, http.StatusUnprocessableEntity, "rendition_failed", processing.ErrConversionKeyRejected.Error()},
 		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
 		{processing.ErrSourceIneligible, http.StatusUnprocessableEntity, "rendition_source_ineligible",
 			"source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason"},

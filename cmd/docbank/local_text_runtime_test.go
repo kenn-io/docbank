@@ -788,6 +788,13 @@ func TestInheritedLocalText(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLocalTextResultNamesUnconvertedFiles(t *testing.T) {
+	var output bytes.Buffer
+	require.NoError(t, writeLocalTextResult(&output, "Switched to the embedding server.",
+		[]processing.LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"}}))
+	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n", output.String())
+}
+
 func TestLocalPlanPrintsScope(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer

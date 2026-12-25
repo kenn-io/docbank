@@ -1007,7 +1007,9 @@ provenance can be mapped. Its description or classification stays an omission.
 
 Other formats use bounded Markdown with explicitly degraded provenance. The
 existing upload authorization, sanitization, publication, and lexical indexing
-checks still apply, and original bytes remain unchanged. After you change the
+checks still apply, and original bytes remain unchanged. A document whose text is
+longer than the processing profile's `max_document_chars` fails with
+`document_chars_exceeded`; raise the limit and build again. After you change the
 descriptor, queued work fails with `stale_authority`; plan and grant consent
 for the changed profile before retrying.
 
@@ -1142,7 +1144,7 @@ consent_fingerprint = "777777777777777777777777777777777777777777777777777777777
 lexical_segmenter_fingerprint = "8888888888888888888888888888888888888888888888888888888888888888"
 normalizer_fingerprint = "9999999999999999999999999999999999999999999999999999999999999999"
 sanitizer_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-max_document_chars = 100000
+max_document_chars = 4000000
 max_segment_runes = 2000
 max_unit_runes = 100000
 retain_provider_markdown = true

@@ -31,3 +31,32 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	require.Nil(t, work.ExecutionSnapshot)
 	require.Equal(t, RenditionPhaseQueued, work.Job.Phase)
 }
+
+// A person's request sends a failed conversion again; automatic ones do not.
+func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	versions := seedRenditionCatalogVersions(t, s)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
+		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded} {
+		at := time.Now().UTC().Add(time.Second)
+		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
+		require.NoError(t, err)
+		_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
+		require.NoError(t, err)
+		require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, code, at))
+		_, _, err = s.EnqueueRenditionJob(t.Context(), request)
+		require.ErrorIs(t, err, ErrRenditionJobTerminal, code)
+
+		retry := request
+		retry.RetryFailed = true
+		retried, _ := mustEnqueueRendition(t, s, retry)
+		require.Equal(t, job.ID, retried.ID)
+		require.Equal(t, RenditionJobQueued, retried.State, code)
+		require.Equal(t, RenditionPhaseQueued, retried.Phase, code)
+		require.Zero(t, retried.ProviderAttempts, code)
+		require.Empty(t, retried.FailureCode, code)
+	}
+}

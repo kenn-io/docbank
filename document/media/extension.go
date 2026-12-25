@@ -5,6 +5,8 @@ import (
 	"slices"
 )
 
+const extensionEPUB = ".epub"
+
 // ExtensionForMediaType returns the file ending a provider upload uses when
 // the source name is withheld, or "" for an unknown media type.
 func ExtensionForMediaType(value string) string {
@@ -18,7 +20,7 @@ func ExtensionForMediaType(value string) string {
 		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
 		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
 		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/epub+zip": ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+		"application/epub+zip": extensionEPUB, "application/vnd.oasis.opendocument.spreadsheet": ".ods",
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
 	}[base]; extension != "" {

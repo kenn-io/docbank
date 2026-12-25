@@ -27,6 +27,10 @@ import (
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
 
+// ErrConversionKeyRejected stops setup when the conversion provider refuses
+// its API key, since every other file would fail the same way.
+var ErrConversionKeyRejected = errors.New("the conversion provider rejected the API key; correct the key and run setup again")
+
 const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
@@ -47,6 +51,18 @@ type LocalTextTarget struct {
 type LocalTextRetained struct {
 	Binding string
 	Reason  string
+}
+
+// LocalTextSkipped is a file that setup finished without converting.
+type LocalTextSkipped struct {
+	Path string `json:"path"`
+	Code string `json:"code"`
+}
+
+type localTextFailure struct {
+	nodeID int64
+	name   string
+	code   store.RenditionFailureCode
 }
 
 type LocalTextLane struct {
@@ -88,6 +104,9 @@ type LocalTextPlan struct {
 	Target   *LocalTextTarget       `json:"target,omitempty"`
 	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
 	Retained []string               `json:"retained,omitempty"`
+	// Skipped is filled by Apply and ApplyTarget, and is not part of the
+	// reviewed plan.
+	Skipped []LocalTextSkipped `json:"-"`
 }
 
 // LocalTextSetup builds a private service for the reviewed profile. Activation
@@ -111,6 +130,9 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
+	// failures holds, by content version, the files an explicit setup could
+	// not convert. mu guards it.
+	failures map[string]localTextFailure
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -518,23 +540,50 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		}
 	}
 	names := make([]string, 0, len(plan.Profiles))
+	failures := make(map[string]localTextFailure)
 	for _, profile := range plan.Profiles {
-		if err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name); err != nil {
+		failed, err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name)
+		if err != nil {
 			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
 		}
+		maps.Copy(failures, failed)
 		names = append(names, profile.Name)
 	}
 	if err := setup.Service.gate.MutateContext(ctx, func() error { return setup.SaveTarget(names, target) }); err != nil {
 		return LocalTextPlan{}, fmt.Errorf("%w: save embedding server selection: %w", ErrConsentSaved, err)
 	}
+	if plan.Skipped, err = setup.skippedFiles(ctx, failures); err != nil {
+		return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrConsentSaved, err)
+	}
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
+// skippedFiles names each file by where it is now.
+func (setup *LocalTextSetup) skippedFiles(ctx context.Context, failures map[string]localTextFailure) ([]LocalTextSkipped, error) {
+	var skipped []LocalTextSkipped
+	for _, failure := range failures {
+		path, err := setup.Service.catalog.Path(ctx, failure.nodeID)
+		if errors.Is(err, store.ErrNotFound) {
+			path = failure.name
+		} else if err != nil {
+			return nil, fmt.Errorf("naming a file that was not converted: %w", err)
+		}
+		code := string(failure.code)
+		if failure.code == "" || failure.code == store.RenditionFailureTerminal {
+			code = "rendition_failed"
+		}
+		skipped = append(skipped, LocalTextSkipped{Path: path, Code: code})
+	}
+	slices.SortFunc(skipped, func(a, b LocalTextSkipped) int { return cmp.Compare(a.Path, b.Path) })
+	return skipped, nil
+}
+
+func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) (map[string]localTextFailure, error) {
 	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
 	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
 		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	err := errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	return fill.failures, err
 }
 
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
@@ -585,14 +634,19 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
 	}
-	if err := setup.activate(ctx, service, plan); err != nil {
+	failures, err := setup.activate(ctx, service, plan)
+	if err != nil {
 		return LocalTextPlan{}, err
 	}
-
+	if plan.Skipped, err = setup.skippedFiles(ctx, failures); err != nil {
+		return LocalTextPlan{}, fmt.Errorf("%w: %w", ErrConsentSaved, err)
+	}
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, plan LocalTextPlan) (err error) {
+func (setup *LocalTextSetup) activate(
+	ctx context.Context, service *Service, plan LocalTextPlan,
+) (failures map[string]localTextFailure, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%w: activate local text selection: %w", ErrConsentSaved, err)
@@ -604,10 +658,11 @@ func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, pla
 			List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
 		err = errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
 		if err != nil {
-			return err
+			return nil, err
 		}
+		failures = fill.failures
 	}
-	return setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
+	return failures, setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
 }
 
 func (setup *LocalTextSetup) targets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
@@ -991,7 +1046,11 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
-	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
+	// An explicit setup finishes and lists what it could not convert.
+	if errors.Is(err, ErrRenditionFailed) && (setup.retryUnavailable || !setup.strict) {
+		if setup.retryUnavailable && setup.recordFailure(item, err) == store.RenditionFailureProviderAuthentication {
+			return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
+		}
 		setup.skip(item, "rendition_failed")
 		return nil
 	}
@@ -1073,6 +1132,22 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 		}
 	}
 	return false, nil
+}
+
+// recordFailure keeps a failed file for the list setup returns, and returns
+// its cause.
+func (setup *LocalTextSetup) recordFailure(item store.DocumentSummary, err error) store.RenditionFailureCode {
+	var code store.RenditionFailureCode
+	if failed, ok := errors.AsType[*renditionFailedError](err); ok {
+		code = failed.code
+	}
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	if setup.failures == nil {
+		setup.failures = make(map[string]localTextFailure)
+	}
+	setup.failures[item.ContentVersionID] = localTextFailure{nodeID: item.NodeID, name: item.Name, code: code}
+	return code
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {

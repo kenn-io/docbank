@@ -983,8 +983,15 @@ send that file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
-Docling credential, or another permanent error, ends the job, and building again
-does not reopen it.
+Docling credential, or another permanent error, ends the job. Correct the cause,
+then build again: `processing build`, a text search setup that converts files,
+`media submit`, and `media retry` send a failed file once more. Background
+indexing doesn't.
+
+The failure names a rejected API key, a file type the provider doesn't accept,
+or text longer than the profile's `max_document_chars`. Text search setup
+finishes without a file that fails and lists it. It stops only when the provider
+rejects the API key, so correct the key and run setup again.
 
 A finished result must download within `request_timeout`. If it takes longer,
 Docbank keeps trying the download again.

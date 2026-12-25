@@ -128,7 +128,7 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 	plan := mustPlan(t, service, selector)
 	authorization := service.renditionConsentRequest(service.profiles["speech"])
 
-	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, authorization, "")
+	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, authorization, "", false)
 	require.ErrorIs(t, err, ErrConsentRequired)
 	require.Zero(t, provider.calls)
 	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
@@ -162,7 +162,7 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 
 	// A plan obtained before media admission must remain valid with source binding.
 	source := mediaSourceBinding{sourceID: mediaReceipt.SourceID, sourceVersionID: mediaReceipt.SourceVersionID}
-	job, err := service.EnqueueAuthorized(t.Context(), selector, source, plan.Fingerprint, authorization, "")
+	job, err := service.EnqueueAuthorized(t.Context(), selector, source, plan.Fingerprint, authorization, "", false)
 	require.NoError(t, err)
 	require.NotEmpty(t, job.ID)
 	require.Zero(t, provider.calls, "enqueue must not invoke the provider")
@@ -522,7 +522,7 @@ func (f mediaStateFixture) enqueue(t *testing.T, selector Selector) Job {
 	t.Helper()
 	plan := mustPlan(t, f.service, selector)
 	job, err := f.service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint,
-		f.service.renditionConsentRequest(f.service.profiles["speech"]), "")
+		f.service.renditionConsentRequest(f.service.profiles["speech"]), "", false)
 	require.NoError(t, err)
 	return job
 }
@@ -602,6 +602,46 @@ func checkMediaBackfillPreservesCompletedRevokedInput(t *testing.T, newFixture p
 			}
 		})
 	}
+}
+
+// A recording that failed converts after `media retry`, while finishing an
+// interrupted admission in the background leaves it failed.
+func TestMediaRetryReopensFailedRecording(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	service := f.service
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000731", &MediaProcessingRequest{Profile: "speech"})
+	failed := mustSubmitSuppliedMedia(t, service, request)
+	require.NoError(t, f.run(t, failed.JobID))
+	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
+	require.Equal(t, 1, f.provider.calls)
+	f.provider.renderErr = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := service.gate
+	service.gate = &cancelMediaAfterCommitGate{processingOperationGate: gate, cancel: cancel}
+	_, err := service.RetryMedia(ctx, "00000000-0000-4000-8000-000000000732", failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	service.gate = gate
+	require.ErrorIs(t, err, context.Canceled)
+	interrupted := 0
+	for _, target := range mustMediaTargets(t, service) {
+		if target.JobID == "" {
+			interrupted++
+			require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), target), ErrRenditionFailed)
+		}
+	}
+	require.Equal(t, 1, interrupted)
+	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
+
+	retried, err := service.RetryMedia(t.Context(), "00000000-0000-4000-8000-000000000733", failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	require.NoError(t, err)
+	require.Equal(t, "queued", retried.OperationState)
+	require.NoError(t, f.run(t, retried.JobID))
+	require.Equal(t, 2, f.provider.calls)
 }
 
 // TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill catches a

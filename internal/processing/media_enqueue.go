@@ -76,6 +76,7 @@ func (service *Service) EnqueueAuthorized(
 	planFingerprint string,
 	authorization store.ProviderOperationAuthorizationRequest,
 	suppliedInputID string,
+	retryFailed bool,
 ) (Job, error) {
 	node, version, _, err := service.resolve(ctx, selector)
 	if err != nil {
@@ -106,7 +107,8 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile, authorization, inputBinding)
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
+		false, retryFailed, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -123,7 +125,7 @@ func (service *Service) enqueueRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -133,7 +135,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool,
+	explicitStart, retryFailed bool,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -160,7 +162,7 @@ func (service *Service) enqueuePreparedRendition(
 		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, store.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart,
+			Authorization: authorization, ExplicitStart: explicitStart, RetryFailed: retryFailed,
 		})
 		return enqueueErr
 	})
@@ -197,8 +199,9 @@ func (service *Service) resolveMediaInputBinding(
 
 // completeMediaAdmission binds the rendition job for a processing receipt
 // whose admission committed without one. Other receipts return unchanged.
+// retryFailed marks a person's submit or retry.
 func (service *Service) completeMediaAdmission(
-	ctx context.Context, stored store.MediaPublicationReceipt,
+	ctx context.Context, stored store.MediaPublicationReceipt, retryFailed bool,
 ) (store.MediaPublicationReceipt, error) {
 	if stored.ProcessingProfile == "" || stored.JobID != "" || stored.OperationState != "queued" {
 		return stored, nil
@@ -211,7 +214,7 @@ func (service *Service) completeMediaAdmission(
 		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
 	job, err := service.EnqueueAuthorized(ctx, selector, source, plan.Fingerprint,
-		stored.ProcessingAuthorization, stored.SuppliedInputID)
+		stored.ProcessingAuthorization, stored.SuppliedInputID, retryFailed)
 	if err != nil {
 		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
@@ -319,7 +322,7 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 		}
 	}
 	if continuation.JobID == "" {
-		_, err = service.completeMediaAdmission(ctx, continuation)
+		_, err = service.completeMediaAdmission(ctx, continuation, false)
 		return err
 	}
 	status, err := service.Status(ctx, continuation.JobID)

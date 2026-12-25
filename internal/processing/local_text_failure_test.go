@@ -187,6 +187,17 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					}
 				} else if tc.rendition {
 					require.ErrorIs(t, err, ErrRenditionFailed)
+					require.ErrorIs(t, err, ErrConversionKeyRejected)
+					require.False(t, saved)
+					// With the key corrected, the same setup converts the file.
+					renderer.renderErr = nil
+					plan, err = setup.PlanTarget(t.Context(), target)
+					require.NoError(t, err)
+					applied, err := setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+					require.NoError(t, err)
+					require.Empty(t, applied.Skipped)
+					require.True(t, saved)
+					return
 				} else {
 					require.ErrorContains(t, err, tc.expected)
 					require.Greater(t, calls.Load(), int64(1))
@@ -198,4 +209,81 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A file the provider refuses is listed, and setup still finishes.
+func TestLocalTextSetupListsRefusedFile(t *testing.T) {
+	t.Parallel()
+	for _, server := range []bool{false, true} {
+		t.Run("server="+strconv.FormatBool(server), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				renderer := newWorkerProvider(t)
+				renderer.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
+				descriptor := embeddingWorkerDescriptor(t)
+				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+				descriptor = mustEmbeddingDescriptor(t, descriptor)
+				fixture, original := newLocalTextBackfillFixture(t, renderer,
+					localTextEmbeddingProvider{descriptor: descriptor})
+				source := original.Service
+				refused := storeFile(t, fixture.catalog, fixture.blobs, "refused.pdf", mediatest.PDF(), "application/pdf")
+				saved := "previous-profile"
+				setup := newLocalTextMoveSetup(t, source, &saved)
+				var applied LocalTextPlan
+				if server {
+					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+						profile := source.profiles[name]
+						portable := profile.portable
+						portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+						portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+						service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
+						return service, nil, err
+					}
+					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
+					target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+					plan, err := setup.PlanTarget(t.Context(), target)
+					require.NoError(t, err)
+					applied, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+					require.NoError(t, err)
+				} else {
+					plan, err := setup.Plan(t.Context(), "local")
+					require.NoError(t, err)
+					applied, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+					require.NoError(t, err)
+				}
+				require.NotEqual(t, "previous-profile", saved)
+				require.Contains(t, applied.Skipped,
+					LocalTextSkipped{Path: "/" + refused.Name, Code: "unsupported_input"})
+			})
+		})
+	}
+}
+
+// docbank#2497: a file that failed under a wrong key converts once the key is
+// fixed and someone builds it again.
+func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+		fixture, original := newLocalTextBackfillFixture(t, renderer,
+			&localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+		source := original.Service
+		node := storeFile(t, fixture.catalog, fixture.blobs, "wrongkey.pdf", mediatest.PDF(), "application/pdf")
+		selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		request := StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, source, selector).Fingerprint, Consent: true}
+		_, err := source.Start(t.Context(), request)
+		require.ErrorIs(t, err, ErrRenditionFailed)
+		require.ErrorContains(t, err, string(store.RenditionFailureProviderAuthentication))
+		require.Equal(t, 1, renderer.calls)
+		renderer.renderErr = nil
+
+		background := request
+		background.runOptions = processingRunOptions{noTaskWait: true}
+		_, err = source.Start(t.Context(), background)
+		require.ErrorIs(t, err, ErrRenditionFailed)
+		require.Equal(t, 1, renderer.calls, "a background lane must not send a failed file again")
+
+		mustStart(t, source, request)
+		require.Equal(t, 2, renderer.calls)
+	})
 }

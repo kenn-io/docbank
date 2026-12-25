@@ -452,7 +452,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		record.MediaFamily = "presentation"
 	case ".xlsx", ".ods":
 		record.MediaFamily = "spreadsheet"
-	case ".epub":
+	case extensionEPUB:
 		record.MediaFamily = "ebook"
 	default:
 		record.Reason = CapabilityReasonUnboundedFamily
@@ -470,7 +470,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		return record
 	}
 	var archiveNames map[string]bool
-	if ext == ".epub" {
+	if ext == extensionEPUB {
 		archiveNames = make(map[string]bool, len(zr.File))
 	}
 	if reason := boundZIPEntries(zr.File, policy, archiveNames, &record.Measurements); reason != "" {
@@ -479,7 +479,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 	}
 	var epubPackages map[string]bool
 	var declaredTypes contentDeclarations
-	if ext == ".epub" {
+	if ext == extensionEPUB {
 		var err error
 		epubPackages, declaredTypes, err = epubPackageManifest(zr.File, policy.MaxEntryBytes)
 		if err != nil {
@@ -648,14 +648,14 @@ func (container zipContainer) isMarkup(name string) bool {
 	lowered := strings.ToLower(name)
 	return strings.HasSuffix(lowered, ".xml") || strings.HasSuffix(lowered, ".rels") ||
 		strings.HasSuffix(lowered, ".opf") || container.declaredTypes.anyXML(name) ||
-		container.ext == ".epub" && (strings.HasSuffix(lowered, ".xhtml") ||
+		container.ext == extensionEPUB && (strings.HasSuffix(lowered, ".xhtml") ||
 			strings.HasSuffix(lowered, ".html") || strings.HasSuffix(lowered, ".htm") ||
 			strings.HasSuffix(lowered, ".svg") || container.epubPackages[name])
 }
 
 // isStylesheet reports whether a consumer parses the entry as CSS.
 func (container zipContainer) isStylesheet(name string) bool {
-	return container.ext == ".epub" && (strings.HasSuffix(strings.ToLower(name), ".css") ||
+	return container.ext == extensionEPUB && (strings.HasSuffix(strings.ToLower(name), ".css") ||
 		container.declaredTypes.contains(name, "text/css"))
 }
 
@@ -666,7 +666,7 @@ func (container zipContainer) measurement(name string, isWorksheet bool) xmlMeas
 		return xmlMeasureOOXMLSheet
 	case strings.ToLower(name) == "content.xml" && container.ext == ".ods":
 		return xmlMeasureODSSheet
-	case container.ext == ".epub" && container.epubPackages[name]:
+	case container.ext == extensionEPUB && container.epubPackages[name]:
 		return xmlMeasureEPUBPackage
 	}
 	return xmlMeasureNone
@@ -2235,7 +2235,7 @@ func isTextFamily(ext, mediaType string) bool {
 func isZIPFamily(ext, mediaType string, data []byte) bool {
 	return len(data) >= 4 && bytes.Equal(data[:4], []byte("PK\x03\x04")) ||
 		strings.Contains(mediaType, "officedocument") || mediaType == "application/epub+zip" ||
-		slices.Contains([]string{".pptx", ".xlsx", ".ods", ".epub"}, ext)
+		slices.Contains([]string{".pptx", ".xlsx", ".ods", extensionEPUB}, ext)
 }
 
 // isODFExtension reports whether a container states its part types in
@@ -2246,7 +2246,7 @@ func isODFExtension(ext string) bool {
 
 func looksNestedContainer(name string) bool {
 	ext := strings.ToLower(filepath.Ext(name))
-	return slices.Contains([]string{".zip", ".epub", ".pptx", ".xlsx", ".docx", ".ods", ".odp"}, ext)
+	return slices.Contains([]string{".zip", extensionEPUB, ".pptx", ".xlsx", ".docx", ".ods", ".odp"}, ext)
 }
 
 func requiresDocumentFormatDetection(family string) bool {
@@ -2256,7 +2256,7 @@ func requiresDocumentFormatDetection(family string) bool {
 func filenameAllowsFormat(extension, format string) bool {
 	allowed := map[string][]string{
 		"pdf": {".pdf"}, "pptx": {".pptx"}, "xlsx": {".xlsx"}, "ods": {".ods"},
-		"epub": {".epub"}, "csv": {".csv"}, "txt": {".txt"},
+		"epub": {extensionEPUB}, "csv": {".csv"}, "txt": {".txt"},
 		"markdown": {".md", ".markdown"}, "rst": {".rst"}, "latex": {".tex", ".latex"},
 		"json": {".json"}, "jsonl": {".jsonl", ".ndjson"}, "xml": {".xml"},
 		"yaml": {".yaml", ".yml"}, "go": {".go"}, "python": {".py"},

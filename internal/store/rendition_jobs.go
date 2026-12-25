@@ -60,7 +60,8 @@ const (
 	RenditionFailureStaleAuthority      RenditionFailureCode = "stale_authority"
 	RenditionFailurePDFPasswordRequired RenditionFailureCode = "pdf_password_required"
 	RenditionFailureProviderTaskFailed  RenditionFailureCode = "provider_task_failed"
-	// The next three name a cause the user can fix.
+	// RenditionFailureProviderAuthentication and the next two name a cause the
+	// user can fix.
 	RenditionFailureProviderAuthentication RenditionFailureCode = "provider_authentication"
 	RenditionFailureUnsupportedInput       RenditionFailureCode = "unsupported_input"
 	RenditionFailureDocumentCharsExceeded  RenditionFailureCode = "document_chars_exceeded"
@@ -111,6 +112,9 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
+	// RetryFailed marks a person's request, which sends a failed provider
+	// conversion again in case its cause is fixed.
+	RetryFailed bool
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -394,6 +398,18 @@ func (s *Store) EnqueueRenditionJob(
 			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
 				WHERE job_id=$2 AND state='failed' AND phase='provider' AND failure_code='terminal'`, now, jobID); err != nil {
 				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
+			}
+		}
+		if request.RetryFailed {
+			if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
+				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
+				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
+				selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
+				authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$2
+				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded')`,
+				now, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}
 		var state RenditionJobState
@@ -1309,7 +1325,7 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 func (s *Store) MarkRenditionJobFailed(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode, at time.Time,
 ) error {
-	switch code { //nolint:exhaustive // the other codes do not end a job
+	switch code {
 	case RenditionFailureTerminal, RenditionFailureConsent, RenditionFailureStaleAuthority,
 		RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication,
 		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded:

@@ -1398,6 +1398,15 @@ func processingConsentGrants(requests []store.ProviderOperationAuthorizationRequ
 
 type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID string }
 
+// renditionFailedError is ErrRenditionFailed with the job's stored cause.
+type renditionFailedError struct{ code store.RenditionFailureCode }
+
+func (e *renditionFailedError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrRenditionFailed, e.code)
+}
+
+func (e *renditionFailedError) Unwrap() error { return ErrRenditionFailed }
+
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
 	options processingRunOptions,
@@ -1445,7 +1454,9 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Background setup always sets run options; a person's start sets none.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
+		// A build someone asked for, or an explicit setup, not a background lane.
+		!options.noTaskWait || options.retryUnavailable, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1489,7 +1500,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			if current.FailureCode == store.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, fmt.Errorf("%w: %s", ErrRenditionFailed, current.FailureCode)
+			return renditionRun{}, &renditionFailedError{code: current.FailureCode}
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}

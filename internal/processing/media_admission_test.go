@@ -113,6 +113,6 @@ func TestMediaEnqueueRejectsEmbeddingOnlyProfile(t *testing.T) {
 	version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 	selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 	plan := mustPlan(t, service, selector)
-	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, store.ProviderOperationAuthorizationRequest{}, "")
+	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, store.ProviderOperationAuthorizationRequest{}, "", false)
 	require.ErrorContains(t, err, "rendition")
 }

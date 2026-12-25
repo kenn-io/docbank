@@ -9162,6 +9162,95 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/processing
         name: processing
+    LocalTextResult:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/LocalTextResult.json
+          format: uri
+          readOnly: true
+          type: string
+        download_bytes:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        fingerprint:
+          type: string
+        flow:
+          items:
+            $ref: "#/components/schemas/ProcessingFlowHop"
+          type: array
+        managed:
+          type: boolean
+        models:
+          items:
+            type: string
+          type: array
+        profile:
+          type: string
+        profile_fingerprint:
+          type: string
+        profiles:
+          items:
+            $ref: "#/components/schemas/LocalTextProfilePlan"
+          type: array
+        retained:
+          items:
+            type: string
+          type: array
+        retained_classes:
+          items:
+            type: string
+          type: array
+        scope:
+          type: string
+        server:
+          type: string
+        skipped:
+          items:
+            $ref: "#/components/schemas/LocalTextSkipped"
+          type: array
+        target:
+          $ref: "#/components/schemas/LocalTextTarget"
+        vault_uid:
+          type: string
+        vector_effect:
+          type: string
+      required:
+        - fingerprint
+        - vault_uid
+        - profile
+        - server
+        - profile_fingerprint
+        - models
+        - vector_effect
+        - managed
+        - flow
+        - retained_classes
+        - scope
+      type: object
+      x-go-type: api.LocalTextResult
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    LocalTextSkipped:
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        path:
+          type: string
+      required:
+        - path
+        - code
+      type: object
+      x-go-type: processing.LocalTextSkipped
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/processing
+        name: processing
     LocalTextStatus:
       additionalProperties: false
       properties:
@@ -33453,7 +33542,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LocalTextPlan"
+                $ref: "#/components/schemas/LocalTextResult"
           description: OK
         default:
           content:
