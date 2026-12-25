@@ -540,7 +540,7 @@ func (ing *Ingester) importPhotoGroup(
 					return ErrSourceChanged
 				}
 				if candidate.CaptureTime != "" {
-					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.Path, candidate.dateFiles) != candidate.CaptureTime {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.dateFiles) != candidate.CaptureTime {
 						return ErrSourceChanged
 					}
 				}
