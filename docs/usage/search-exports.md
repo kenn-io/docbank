@@ -323,13 +323,14 @@ passed to [`docbank package preflight --map`](../cli-reference.md#docbank-packag
 names them. The web app's **Import load files** takes no mapping file.
 
 A mapping file replaces the recognized column names, so list every column you
-need. This one links records that share a `FAMILYID`:
+need. This one links records that share a `FAMILYID` and reads `DATESENT`:
 
 ```json
 {"contract": "loadfile-mapping/v1", "columns": [
   {"source": "DOCID", "canonical": "loadfile.document.id"},
   {"source": "NATIVE", "canonical": "loadfile.file.native"},
-  {"source": "FAMILYID", "canonical": "loadfile.family.id"}
+  {"source": "FAMILYID", "canonical": "loadfile.family.id"},
+  {"source": "DATESENT", "canonical": "loadfile.date.sent"}
 ]}
 ```
 
@@ -365,7 +366,9 @@ evidence. With a named profile, such a document stops the report.
 
 Docbank uses an email's sent date or a photo's capture date first. For imported
 records, it then tries the load file's document, sent, received, and created
-dates, in that order. Docbank ignores sensitive columns and separate time columns.
+dates, in that order. It reads these only from columns a mapping file
+names, such as `loadfile.date.sent`, so web imports have no load file dates.
+Docbank ignores sensitive columns and separate time columns.
 If a load file date includes a time but no zone and you haven’t set a source
 timezone, Docbank skips it and uses the next usable date. It does the same
 without warning for an unrecognized zone such as `America/New_Yrok` or
