@@ -1102,12 +1102,34 @@ func checkPhotoBrowsePreviewStates(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	unsupported, err := s.PublishVisualPreviewGeneration(t.Context(), node.CurrentVersionID, terminalVisualPreviewWithRecipe(t, node.BlobHash, visualPreviewRecipe(), document.VisualPreviewUnsupported, "unsupported_media_type"), nil)
 	require.NoError(t, err)
-	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
+	video := browsePhotoNode(t, s, "clip.mp4", browseHash("preview-video"), "video/mp4")
+	storedVideo := browsePhotoNode(t, s, "poster.mp4", browseHash("preview-video-poster"), "video/mp4")
+	videoCanonical := readyVisualPreviewWithRecipe(t, storedVideo.BlobHash, browseHash("preview-video-output"), 9, recipe)
+	_, err = s.PublishVisualPreviewGeneration(t.Context(), storedVideo.CurrentVersionID, videoCanonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+	require.NoError(t, err)
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"sort":{"field":"name","direction":"asc"}}`), Recipes: map[string]string{"grid": ready.RecipeFingerprint, "fit": failed.RecipeFingerprint, "large": unsupported.RecipeFingerprint}}
 	page := mustBrowse(t, s, request, nil)
-	require.Len(t, page.Items, 1)
-	require.Equal(t, "ready", page.Items[0].Previews["grid"].State)
-	require.Equal(t, "failed", page.Items[0].Previews["fit"].State)
-	require.Equal(t, "unsupported", page.Items[0].Previews["large"].State)
+	require.Len(t, page.Items, 3)
+	byName := make(map[string]PhotoBrowseRow, len(page.Items))
+	for _, item := range page.Items {
+		byName[item.Name] = item
+	}
+	require.Equal(t, "ready", byName[node.Name].Previews["grid"].State)
+	require.Equal(t, "failed", byName[node.Name].Previews["fit"].State)
+	require.Equal(t, "unsupported", byName[node.Name].Previews["large"].State)
+	require.Equal(t, "unsupported", byName[video.Name].Previews["grid"].State)
+	require.Equal(t, "unsupported", byName[video.Name].Previews["fit"].State)
+	require.Equal(t, "unsupported", byName[video.Name].Previews["large"].State)
+	require.Equal(t, "ready", byName[storedVideo.Name].Previews["grid"].State)
+	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["fit"].State)
+	require.Equal(t, "unsupported", byName[storedVideo.Name].Previews["large"].State)
+	unprocessed := browsePhotoNode(t, s, "pending.jpg", browseHash("preview-pending"), "image/jpeg")
+	page = mustBrowse(t, s, request, nil)
+	for _, item := range page.Items {
+		if item.Name == unprocessed.Name {
+			require.Equal(t, "missing", item.Previews["grid"].State)
+		}
+	}
 }
 
 func checkPhotoPreviewGenerationBinding(t *testing.T, open func(*testing.T) *Store) {
