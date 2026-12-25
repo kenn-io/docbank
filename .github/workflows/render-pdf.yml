@@ -87,7 +87,12 @@ jobs:
   redaction-browser-review:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go') || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
-    name: Browser PDF redaction review
+    name: Browser PDF redaction ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # frontend/screenshots/redaction-review.run.mjs lists the cases of each part.
+        part: [reader, review, text]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -123,7 +128,7 @@ jobs:
           npm --prefix frontend run build
           find internal/web/dist -mindepth 1 ! -name .keep -exec rm -rf {} +
           cp -R frontend/dist/. internal/web/dist/
-          node frontend/screenshots/redaction-review.run.mjs
+          node frontend/screenshots/redaction-review.run.mjs ${{ matrix.part }}
 
   bates-browser-recovery:
     needs: changes
@@ -207,7 +212,11 @@ jobs:
   libreoffice-owner:
     needs: [changes, ensure_image]
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) && needs.ensure_image.result == 'success' }}
-    name: LibreOffice owner proof
+    name: LibreOffice ${{ matrix.part }} proof
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [rendering, owner]
     runs-on: ubuntu-latest
     timeout-minutes: 26
     env:
@@ -247,6 +256,7 @@ jobs:
           chown -R proof:proof "$GITHUB_WORKSPACE" /home/proof
 
       - name: Run mandatory page rendering proof
+        if: matrix.part == 'rendering'
         shell: setpriv --reuid=proof --regid=proof --init-groups env HOME=/home/proof sh -e {0}
         env:
           CGO_ENABLED: "0"
@@ -258,6 +268,16 @@ jobs:
           go test -tags fts5 -v -p 1 \
             ./internal/pdfproduction/ ./internal/processing/ \
             ./internal/api/ ./internal/daemonconn/ -run '^(TestAlign(QualifiedFont|FontProof)|TestNativeFont|TestNativeSource|TestNativeGeometryPipeline|TestInspectNativeTextFromInspection|TestRedaction|TestNativeRedaction(Render|Whitespace)|TestNumberedRedaction|TestNumberedDownload)' -count=1
+
+      - name: Run mandatory command-line redaction proof
+        if: matrix.part == 'owner'
+        shell: setpriv --reuid=proof --regid=proof --init-groups env HOME=/home/proof sh -e {0}
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -eu
+          command -v pdftoppm
+          command -v prlimit
           if ! go test -tags fts5 -json ./cmd/docbank/ -run '^(TestNativePDF(Preparation|Redaction|RedactionRecovery)CLI|TestNumberedNativePDFCLI|TestNumberedRecipientPackageCLI)$' -count=1 > /tmp/native-redaction-proof.jsonl; then
             cat /tmp/native-redaction-proof.jsonl
             exit 1
@@ -276,6 +296,7 @@ jobs:
           PY
 
       - name: Run mandatory owner proof
+        if: matrix.part == 'owner'
         shell: setpriv --reuid=proof --regid=proof --init-groups env HOME=/home/proof sh -e {0}
         env:
           CGO_ENABLED: "0"
