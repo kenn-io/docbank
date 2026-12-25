@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { APIError } from "./api-transport.js";
 import { parseQuery, queryFingerprint } from "./query.js";
 import { SnapshotSession, type SnapshotState } from "./snapshotState.js";
+import * as snapshots from "./snapshots.js";
 
 const query = parseQuery("{}");
 const otherQuery = parseQuery('{"text":"new"}');
@@ -99,41 +100,54 @@ describe("snapshot request-epoch state", () => {
     expect(ready.offset).toBe(0);
   });
 
-  it("pages in both directions while retaining the accepted first page", async () => {
+  it("pages and probes in both directions while retaining the accepted first page", async () => {
     const states: Readonly<SnapshotState>[] = [];
-    const firstRows = Array.from({ length: 50 }, (_, index) => snapshotRow(index + 1));
-    const first = await receipt({
-      rows: firstRows,
-      total: 51,
-      total_bytes: 1326,
-      next_cursor: "next-1",
+    const [first, middle, last] = await Promise.all(
+      [
+        { next_cursor: "middle" },
+        { previous_cursor: "first", next_cursor: "last" },
+        { previous_cursor: "middle" },
+      ].map(
+        async (cursors, index) =>
+          (await receipt({
+            ...cursors,
+            rows: [snapshotRow(index + 1)],
+            page_size: 1,
+            total: 3,
+            total_bytes: 6,
+          })) as unknown as snapshots.SnapshotPage,
+      ),
+    );
+    vi.spyOn(snapshots, "createSnapshot").mockResolvedValue(first!);
+    vi.spyOn(snapshots, "readSnapshotPage").mockImplementation(async (_session, _page, cursor) => {
+      if (cursor === "first") return first!;
+      if (cursor === "middle") return middle!;
+      if (cursor === "last") return last!;
+      throw new Error(`Unexpected cursor: ${cursor}`);
     });
-    const last = await receipt({
-      rows: [snapshotRow(51)],
-      total: 51,
-      total_bytes: 1326,
-      previous_cursor: "previous-1",
-    });
-    const firstAgain = await receipt({
-      rows: firstRows,
-      total: 51,
-      total_bytes: 1326,
-      next_cursor: "next-2",
-    });
-    vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(response(first))
-      .mockResolvedValueOnce(response(last))
-      .mockResolvedValueOnce(response(firstAgain));
     const session = new SnapshotSession("session", (state) => states.push(state));
 
     await session.run(query, { page_size: 50 });
-    const acceptedFirst = states.at(-1)!.firstPage;
+    const accepted = states.at(-1);
     await session.page("next");
-    expect(states.at(-1)).toMatchObject({ status: "ready", offset: 50 });
-    expect(states.at(-1)!.firstPage).toBe(acceptedFirst);
+    expect(states.at(-1)).toMatchObject({ status: "ready", offset: 1, page: middle });
     await session.page("previous");
-    expect(states.at(-1)).toMatchObject({ status: "ready", offset: 0 });
-    expect(states.at(-1)!.firstPage).toBe(acceptedFirst);
+    expect(states.at(-1)).toMatchObject({ status: "ready", offset: 0, page: first });
+
+    const signal = new AbortController().signal;
+    const readable = (page: snapshots.SnapshotPage) => page.rows[0]?.node_id !== 2;
+    for (const [direction, target, offset] of [
+      ["next", last, 2],
+      ["previous", first, 0],
+    ] as const) {
+      const before = states.at(-1);
+      const probe = await session.probe(direction, readable, signal);
+      expect(states.at(-1)).toBe(before);
+      expect(probe).toMatchObject({ page: target, offset });
+      expect(probe && probe !== "none" && session.commit(probe)).toBe(true);
+      expect(states.at(-1)).toMatchObject({ offset, page: target });
+      expect(states.at(-1)?.firstPage).toBe(accepted?.firstPage);
+    }
   });
 
   it("keeps 410 expired until an explicit run", async () => {

@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -107,14 +107,31 @@ photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
 
+You can ignore case and accents when you type. For example, `muller` finds
+`Müller`, and `MÜLLER` finds `muller`. These letters also match each other:
+
+- `ß` and `ss`, as in `Straße` and `strasse`.
+- `ø` and `o`, `đ` and `d`, and `ł` and `l`.
+- Russian `ё` and `е`. Other Cyrillic letters, such as `й` and `и`, stay
+  different.
+- Full-width letters and digits, such as `Ａ` and `１`, and the usual `A` and `1`.
+
+Accents are optional only on Latin and Greek letters. The same rules apply when
+you search people or photo text, pick a tag, or use Find in document. Saved
+highlight sets ignore case, but their accents must match.
+
+People search matches the start of any word in a name. If you type Chinese,
+Japanese, or Korean, it matches anywhere in the name.
+
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words when content words remain, and every
-remaining word and quoted phrase must match in the same name or text segment.
-Quoted phrases require adjacent words in order.
+`invoice`. Docbank drops common words, and question words such as `when` or
+`what`, when other words remain. Every remaining word and quoted phrase must
+match in the same name or text segment. Quoted phrases require adjacent words in order.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
-Boolean operators. Use balanced quotes to delimit phrases.
+Boolean operators. To search for a phrase, put it between opening and closing
+quotes: `"tax 2026"`, `“tax 2026”`, or `«tax 2026»`.
 
 Name matches appear before content-only matches. Within each group, Docbank
 ranks results with BM25, a text-relevance score, and then breaks ties
@@ -268,8 +285,11 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. Names match exactly after Unicode folding. Duplicate
-names require an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. Type the full name; case doesn't matter.
+Docbank looks for that spelling first. If nobody has it, Docbank
+[ignores accents](#how-do-words-match-in-lexical-search) too, so
+`person:"Anna Muller"` finds Anna Müller. If several people match, use an ID.
+The ID of a merged person finds the person you kept.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match
@@ -501,9 +521,10 @@ highlights, or return result counts. To execute a saved query, use the
 saved-query run endpoint.
 
 After permanent audit history is enabled anywhere in the vault, create, update,
-and delete return `409 audit_mutation_unsupported`, while listing and reading
-still work. Review [Permanent audited history](audited-history.md) before
-enabling it in a vault that needs editable saved definitions.
+and delete return `409 audit_mutation_unsupported`, and running a saved query
+through the API or exporting it is refused too. Listing and reading still work.
+Review [Permanent audited history](audited-history.md) before enabling it in a
+vault that needs to edit, run, or export saved definitions.
 
 ## Run an exact query over HTTP
 
@@ -619,6 +640,7 @@ filename, use `name:(alpha NEAR/0 beta)`.
 | Field | Meaning |
 | --- | --- |
 | `name` | Filename text, including phrases and prefixes |
+| `id` | One live document by node ID without leading zeros (`id:12`) or current lowercase version UUIDv4 (`id:550e8400-e29b-41d4-a716-446655440000`). For several documents, write `id:12 OR id:13`. A previous version fails as an unknown reference. |
 | `path` | Exact case-sensitive virtual path or its descendants; quote paths containing spaces |
 | `tag`, `collection`, `saved` | Exact name or stable UUID; grouped Boolean choices are supported, prefixes and NEAR are not |
 | `mime`, `extension`, `media_family` | Current MIME essence, filename extension, or shared media family |
@@ -627,7 +649,10 @@ filename, use `name:(alpha NEAR/0 beta)`.
 
 Reference names are case-sensitive and Unicode-normalized. A canonical UUID
 selects an ID without falling back to a name, and unknown references fail even
-under `NOT`. A saved reference expands as a grouped expression with its own
+under `NOT`. For example, `path:/cases/acme` fails if the file or folder is missing
+or in the trash. Use `path:/` for the whole tree.
+
+A saved reference expands as a grouped expression with its own
 filters, so `name:budget OR saved:Review` does not apply Review's filters to
 the name branch. Nested field overrides such as `name:(tag:urgent)` are not
 supported.
@@ -642,7 +667,8 @@ constraints, and snapshot execution requires a configured processing profile
 for coverage predicates. Semantic or hybrid mode and relevance ordering return
 errors instead of being ignored.
 
-Expression errors return `422 invalid_query` with `position.offset` and
+Missing references in expressions or filters return `422 unknown_query_reference`.
+Invalid syntax returns `422 invalid_query`. Expression errors include `position.offset` and
 `position.end`, a half-open UTF-8 byte span in the submitted text, while
 database failures remain server errors. Preview limits include 8,192 text code
 points, 512 parsed nodes, 32 levels of syntactic nesting, and 16 nested saved

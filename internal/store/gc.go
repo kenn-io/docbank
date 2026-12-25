@@ -692,7 +692,7 @@ func (s *Store) PurgeDerivatives(
 				continue
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1
 				)`, sourceHash); err != nil {
 					return fmt.Errorf("removing legacy lexical cache for %s: %w", sourceHash, err)
@@ -2132,7 +2132,7 @@ func (s *Store) deleteBlobRows(
 				return fmt.Errorf("deleting extraction queue row of %s: %w", h, err)
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 				SELECT rowid FROM extracted_text WHERE blob_hash = $1
 			)`, h); err != nil {
 					return fmt.Errorf("deleting content search rows of %s: %w", h, err)

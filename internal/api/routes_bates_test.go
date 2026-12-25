@@ -22,10 +22,10 @@ import (
 
 func seedBatesSnapshot(t *testing.T, s *testStore) (store.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
-	return seedBatesSnapshotWith(t, s, batesTestPDF)
+	return seedBatesSnapshotWith(t, s, batesTestPDF, [2]string{"A.pdf", "B.pdf"})
 }
 
-func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testing.T, int) []byte,
+func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testing.T, int) []byte, paths [2]string,
 ) (store.CollectionSnapshot, []api.BatesPageInput) {
 	t.Helper()
 	db, err := store.DefaultSQLiteDriver().Open(s.DBPath, sqlite.OpenOptions{Access: sqlite.ReadWriteExisting, TransactionMode: sqlite.Deferred})
@@ -60,7 +60,7 @@ func seedBatesSnapshotWith(t *testing.T, s *testStore, pdfWithPages func(*testin
 		}
 		member := store.CollectionSnapshotMember{Ordinal: i + 1, OccurrenceID: strings.Repeat([]string{"c", "d"}[i], 32),
 			NodeID: node.ID, ContentVersionID: node.CurrentVersionID, BlobSHA256: node.BlobHash, Size: size,
-			FamilyID: strings.Repeat("c", 32), FamilyOrder: i + 1, DisplayName: name,
+			FamilyID: strings.Repeat("c", 32), FamilyOrder: i + 1, DisplayName: paths[i],
 			FrozenFieldsJSON: "{}", DocumentKind: "other", SourcePageCount: count, SelectedPDFSHA256: node.BlobHash}
 		if i == 1 {
 			member.ParentOccurrenceID = members[0].OccurrenceID
@@ -200,7 +200,7 @@ func batesAnnotatedPDF(t *testing.T, pages int) []byte {
 func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 	t.Parallel()
 	srv, s := newPackageTestServer(t)
-	snapshot, pages := seedBatesSnapshotWith(t, s, batesAnnotatedPDF)
+	snapshot, pages := seedBatesSnapshotWith(t, s, batesAnnotatedPDF, [2]string{"first/A.pdf", "second/A.pdf"})
 	created := srv.call(t, http.MethodPost, "/api/v1/bates/namespaces", `{"prefix":"ANN","padding":6}`, nil)
 	ns := decodeRecorded[api.BatesNamespace](t, http.StatusCreated, created)
 	body, err := json.Marshal(api.BatesReserveRequest{OperationID: uuid.NewString(), SnapshotID: snapshot.SnapshotID,
@@ -211,7 +211,11 @@ func TestBatesReserveRefusesSourcesTheStamperRejects(t *testing.T) {
 
 	require.Equal(t, http.StatusUnprocessableEntity, rejected.Code, rejected.Body.String())
 	require.Contains(t, rejected.Body.String(), "bates_source_unstampable")
-	require.Contains(t, rejected.Body.String(), "flatten annotations")
+	require.Contains(t, rejected.Body.String(), "first/A.pdf")
+	require.Contains(t, rejected.Body.String(), "page 1")
+	require.Contains(t, rejected.Body.String(), "clickable links")
+	require.NotContains(t, rejected.Body.String(), pages[0].UnstampedSHA256)
+	require.NotContains(t, rejected.Body.String(), "stamp_engine_failure")
 	preview := srv.call(t, http.MethodPost, "/api/v1/bates/preview",
 		`{"namespace_id":"`+ns.NamespaceID+`","snapshot_id":"`+snapshot.SnapshotID+`","start_at":0}`, nil)
 	plan := decodeRecorded[api.BatesPlan](t, http.StatusOK, preview)

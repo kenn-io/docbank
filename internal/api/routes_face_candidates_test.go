@@ -25,11 +25,19 @@ import (
 
 func seedFaceCandidate(t *testing.T, s *store.Store, node store.Node) {
 	t.Helper()
-	first, _, err := s.CreatePhotoFace(t.Context(), node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
-	require.NoError(t, err)
-	second, _, err := s.CreatePhotoFace(t.Context(), node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .5, Width: .2, Height: .2}, "")
-	require.NoError(t, err)
-	candidate, err := store.NewFaceCandidate([]store.FaceSuggestionFace{{PhotoFace: first}, {PhotoFace: second}}, "", "")
+	var faces []store.FaceSuggestionFace
+	for _, name := range []string{"", "another.jpg", "third.jpg"} {
+		photo := node
+		if name != "" {
+			var err error
+			photo, err = s.CreateFile(t.Context(), s.RootID(), name, node.BlobHash, node.Size, node.MimeType)
+			require.NoError(t, err)
+		}
+		face, _, err := s.CreatePhotoFace(t.Context(), photo.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .2, Height: .2}, "")
+		require.NoError(t, err)
+		faces = append(faces, store.FaceSuggestionFace{PhotoFace: face})
+	}
+	candidate, err := store.NewFaceCandidate(faces, "", "")
 	require.NoError(t, err)
 	snapshot, err := s.FaceMatchingInputs(t.Context())
 	require.NoError(t, err)
@@ -51,7 +59,7 @@ func TestFaceCandidateBrowserScopeAndDecision(t *testing.T) {
 	var page api.FaceCandidatePage
 	require.NoError(t, json.Unmarshal([]byte(body), &page))
 	require.Len(t, page.Items, 1)
-	require.Len(t, page.Items[0].Faces, 2)
+	require.Len(t, page.Items[0].Faces, 3)
 	id := page.Items[0].CandidateID
 	path := "/api/v1/people/face-candidates/" + id + "/decision"
 	browser["If-Match"] = `"1"`

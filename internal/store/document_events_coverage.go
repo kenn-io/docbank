@@ -137,7 +137,7 @@ func countSafeInvalidDateDiagnostics(
 			return fmt.Errorf("decoding document event diagnostics: %w: %w", err, ErrDocumentEventsCorrupt)
 		}
 		for _, diagnostic := range diagnostics {
-			if diagnostic.Code != "date_unparseable" {
+			if diagnostic.Code != "date_unparseable" && diagnostic.Code != "calendar_dates_omitted" {
 				continue
 			}
 			if coverage.InvalidDates == math.MaxInt64 {

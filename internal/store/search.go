@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 // MaxSearchSourceFenceIDs is the shared hard bound for exact search authority.
@@ -735,7 +736,11 @@ func searchCandidateRevalidationSQL(filterSQL, renditionEvidenceSQL string, opts
 		profile, binding = "$"+strconv.Itoa(offset+1), "$"+strconv.Itoa(offset+2)
 	}
 	if opts.photoLexical.sql != "" {
-		staleName += " OR source.node_id NOT IN (" + opts.photoLexical.sql + ")"
+		lexical := opts.photoLexical.sql
+		if postgres {
+			lexical = bindCompiledPostgresRead(lexical, filterEnd+selectedArgCount)
+		}
+		staleName += " OR source.node_id NOT IN (" + lexical + ")"
 	}
 	differentSourceSQL := "source.node_id<>scoped.node_id"
 	if opts.CollapsesPhotoDuplicates() {
@@ -3096,7 +3101,7 @@ func ftsQuery(input string) string {
 	for t := range strings.FieldsSeq(input) {
 		// Fields are non-empty; the fixed literal analyzer has no other
 		// failure mode. Keep DocBank's prefix operator outside its quotes.
-		prepared, _ := lexical.Literal().PrepareLiteral(t)
+		prepared, _ := lexical.Literal().PrepareLiteral(textmatch.Fold(t))
 		terms = append(terms, prepared.Match+"*")
 	}
 	return strings.Join(terms, " ")
@@ -3109,7 +3114,7 @@ func SearchRequiredTerms(query string) []string {
 }
 
 func analyzeSearch(query string) (lexical.Natural, string, error) {
-	quotes := strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(query)
+	quotes := lexical.StraightQuotes(query)
 	if strings.Count(quotes, `"`)%2 != 0 {
 		return lexical.Natural{}, quotes, errors.New("query requires literal analysis")
 	}
@@ -3119,18 +3124,15 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 		return lexical.Natural{}, quotes, fmt.Errorf("analyze search query: %w", err)
 	}
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
-	// A phrase of stop words alone does not make unquoted stop words optional.
+	// Keep question words when the phrases contain only common or question words.
 	if len(natural.Phrases) > 0 && len(natural.Words) == 0 {
-		onlyStopWords := true
-		for _, phrase := range natural.Phrases {
-			words := strings.FieldsFunc(strings.ToLower(phrase), wordless)
-			for _, word := range words {
-				if !lexical.IsStopWord(word) {
-					onlyStopWords = false
-				}
-			}
-		}
-		if onlyStopWords {
+		phrases := strings.ToLower(strings.Join(natural.Phrases, " "))
+		words := strings.FieldsFunc(phrases, func(r rune) bool {
+			return r != '\'' && r != '’' && wordless(r)
+		})
+		// A quoted term keeps Kit from restoring words it would otherwise drop.
+		probe, _ := analyzer.PrepareNatural(`"x" ` + strings.Join(words, " "))
+		if len(probe.Words) == 0 {
 			var unquoted []string
 			for i, part := range strings.Split(quotes, `"`) {
 				if i%2 == 0 {
@@ -3139,6 +3141,9 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 			}
 			prepared, _ := analyzer.PrepareNatural(strings.Join(unquoted, " "))
 			natural.Words = prepared.Words
+			if slices.ContainsFunc(strings.FieldsFunc(phrases, wordless), func(word string) bool { return !lexical.IsStopWord(word) }) {
+				natural.Words = slices.DeleteFunc(natural.Words, func(term lexical.Term) bool { return lexical.IsStopWord(term.Text) })
+			}
 		}
 	}
 	return natural, quotes, nil
@@ -3156,7 +3161,7 @@ func prepareSearch(query string) (string, []string, bool) {
 	for _, word := range natural.Words {
 		var forms []string
 		for _, form := range word.Forms {
-			literal, _ := analyzer.PreparePhrase(form)
+			literal, _ := analyzer.PreparePhrase(textmatch.Fold(form))
 			match := literal.Match
 			if slices.ContainsFunc(typed, func(t string) bool { return strings.TrimFunc(t, wordless) == form }) {
 				match += "*"
@@ -3167,7 +3172,7 @@ func prepareSearch(query string) (string, []string, bool) {
 		terms = append(terms, word.Text)
 	}
 	for _, phrase := range natural.Phrases {
-		literal, _ := analyzer.PreparePhrase(phrase)
+		literal, _ := analyzer.PreparePhrase(textmatch.Fold(phrase))
 		groups = append(groups, literal.Match)
 		terms = append(terms, `"`+phrase+`"`)
 	}
@@ -3335,12 +3340,12 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 			request := *opts.PhotoScope
 			request.Query.Syntax = "advanced"
 			var err error
-			if opts.photoFilter, err = photoSearchFragment(ctx, tx, request); err != nil {
+			if opts.photoFilter, err = s.photoSearchFragment(ctx, tx, request); err != nil {
 				return err
 			}
 			if opts.PhotoLexicalQuery != nil {
 				request.Query = *opts.PhotoLexicalQuery
-				if opts.photoLexical, err = photoSearchFragment(ctx, tx, request); err != nil {
+				if opts.photoLexical, err = s.photoSearchFragment(ctx, tx, request); err != nil {
 					return err
 				}
 			}
@@ -3351,9 +3356,9 @@ func (s *Store) withSearchOptionsTx(ctx context.Context, opts SearchOptions, fn 
 }
 
 // photoSearchFragment compiles one photo query as lexical node membership.
-func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
+func (s *Store) photoSearchFragment(ctx context.Context, queryer metadataQuerier, request PhotoBrowseRequest) (compiledQueryFragment, error) {
 	request.Query.Mode = querypkg.ModeLexical
-	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer})
+	compiled, err := (queryCompiler{photoDisplayMetadata: true, photoHidden: request.Hidden}).compile(ctx, request.Query, queryResolver{q: queryer, postgres: s.postgresSchema != ""})
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
@@ -3361,15 +3366,11 @@ func photoSearchFragment(ctx context.Context, queryer rowQuerier, request PhotoB
 	if err != nil && !errors.Is(err, ErrNotFound) {
 		return compiledQueryFragment{}, err
 	}
-	metadata, ok := queryer.(metadataQuerier)
-	if !ok {
-		return compiledQueryFragment{}, ErrInvalidPhotoQuery
-	}
-	scope, err := newPhotoBrowseScope(ctx, metadata, compiled, generation.ID, request.Coverage, request.Hidden)
+	scope, err := newPhotoBrowseScope(ctx, queryer, compiled, generation.ID, request.Coverage, request.Hidden)
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	statement, args, err := scope.bind(`SELECT n.id FROM ` + photoBrowseDisplayFrom + ` WHERE ` + scope.where())
+	statement, args, err := scope.bindFragment(`SELECT n.id FROM ` + photoJoins(photoBrowseDisplayFrom, compiled.postgres) + ` WHERE ` + scope.where())
 	return compiledQueryFragment{sql: statement, args: args}, err
 }
 
@@ -3608,7 +3609,11 @@ func searchFilterSQL(opts SearchOptions, postgres bool, offset int) (string, []a
 		clauses = append(clauses, "AND "+sourcePresentSQL)
 	}
 	if opts.photoFilter.sql != "" {
-		clauses = append(clauses, `AND n.id IN (`+opts.photoFilter.sql+`)`)
+		filter := opts.photoFilter.sql
+		if postgres {
+			filter = bindCompiledPostgresRead(filter, offset+len(args))
+		}
+		clauses = append(clauses, `AND n.id IN (`+filter+`)`)
 		args = append(args, opts.photoFilter.args...)
 	}
 	if len(opts.SelectedBuilds) != 0 {

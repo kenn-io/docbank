@@ -116,6 +116,11 @@ var backendSuites = []backendSuite{
 		}},
 		{"LexicalSearchIndexes", nil, checkLexicalSearchIndexesPostgres},
 		{"LexicalExcerptsSnapshot", nil, checkLexicalExcerptsSnapshotPostgres},
+		{"LexicalExcerptsMarkStoredWords", nil, checkLexicalExcerptsMarkStoredWordsPostgres},
+		{"MatchExamplesInDocuments", func(t *testing.T) { t.Helper(); checkMatchExamplesInDocuments(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkMatchExamplesInDocuments(t, newPostgresQueryStore) }},
+		{"MatchExamplesInPeople", func(t *testing.T) { t.Helper(); checkMatchExamplesInPeople(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkMatchExamplesInPeople(t, newPostgresQueryStore) }},
+		{"PersonNamesWithNULMatchExactly", func(t *testing.T) { t.Helper(); checkPersonNamesWithNULMatchExactly(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonNamesWithNULMatchExactly(t, newPostgresQueryStore) }},
+		{"PersonFilterFollowsMatchRule", func(t *testing.T) { t.Helper(); checkPersonFilterFollowsMatchRule(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPersonFilterFollowsMatchRule(t, newPostgresQueryStore) }},
 
 		{"SearchTextCoverage", func(t *testing.T) { t.Helper(); checkSearchTextCoverage(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkSearchTextCoverage(t, newPostgresQueryStore) }},
 		{"SearchTextCoverageCandidateEvidence", func(t *testing.T) { t.Helper(); checkSearchTextCoverageCandidateEvidence(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkSearchTextCoverageCandidateEvidence(t, newPostgresQueryStore) }},
@@ -1295,6 +1300,7 @@ var backendSuites = []backendSuite{
 	}},
 	{name: "people-curation", postgres: "native operations", scope: "People, identities, custodians, candidates, face decisions, merge/split and undo; people-browsing covers discovery; document-people covers resolver production.", scenarios: []backendScenario{
 		{"FaceCandidateCurrentScope", func(t *testing.T) { t.Helper(); checkFaceCandidateCurrentScope(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkFaceCandidateCurrentScope(t, newPostgresQueryStore) }},
+		{"HiddenFaceCardCoverage", func(t *testing.T) { t.Helper(); checkHiddenFaceCardCoverage(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkHiddenFaceCardCoverage(t, newPostgresQueryStore) }},
 		{"Snapshots", nil, checkPeopleSnapshotsPostgres},
 		{"Rollback", nil, checkPeopleRollbackPostgres},
 		{"RetainedPackageCustody", nil, checkPeopleRetainedPackageCustodyPostgres},
@@ -1562,6 +1568,7 @@ var backendSuites = []backendSuite{
 		}},
 		{"WholePhotoMarkCreatesPersonAtomically", func(t *testing.T) { t.Helper(); checkWholePhotoMarkCreatesPersonAtomically(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkWholePhotoMarkCreatesPersonAtomically(t, newPostgresQueryStore) }},
 		{"PhotoFaceManualNamesAndBoxValidation", func(t *testing.T) { t.Helper(); checkPhotoFaceManualNamesAndBoxValidation(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFaceManualNamesAndBoxValidation(t, newPostgresQueryStore) }},
+		{"PhotoFaceEarlierPeopleOnPairedFiles", func(t *testing.T) { t.Helper(); checkPhotoFaceEarlierPeopleOnPairedFiles(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFaceEarlierPeopleOnPairedFiles(t, newPostgresQueryStore) }},
 		{"PhotoFaceMergeRetargetsDuplicateAssertions", func(t *testing.T) { t.Helper(); checkPhotoFaceMergeRetargetsDuplicateAssertions(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoFaceMergeRetargetsDuplicateAssertions(t, newPostgresQueryStore)
@@ -1873,7 +1880,11 @@ var backendSuites = []backendSuite{
 			checkPhotoCheckoutScanOrCommitRequiresReservation(t, newPostgresQueryStore)
 		}},
 	}},
-	{name: "photo-import", postgres: "native operations", scope: "Grouped RAW/JPEG/sidecar ingestion, source replay, explicit pairing, browser continuation and import progress; excludes authored editing and XMP publication.", scenarios: []backendScenario{
+	{name: "photo-import", postgres: "native operations", scope: "Grouped RAW/JPEG/sidecar ingestion, source replay, explicit pairing, decisions carried to a joining file, browser continuation and import progress; excludes authored editing and XMP publication.", scenarios: []backendScenario{
+		{"PhotoJoiningFileFillsOnlyMissingDecisions", func(t *testing.T) { t.Helper(); checkPhotoJoiningFileFillsOnlyMissingDecisions(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoJoiningFileFillsOnlyMissingDecisions(t, newPostgresQueryStore)
+		}},
 		{"BrowserPhotoRecovery", func(t *testing.T) { t.Helper(); checkBrowserPhotoRecovery(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkBrowserPhotoRecovery(t, newPostgresQueryStore) }},
 		{"PhotoImportRollback", nil, checkPhotoImportRollbackPostgres},
 		{"PhotoImportAcceptedSidecar", nil, checkPhotoImportAcceptedSidecarPostgres},
@@ -2037,6 +2048,7 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkVisualPreviewLifecycleFollowsExactContentVersion(t, newPostgresQueryStore)
 		}},
+		{"RefreshCR2Previews", func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRefreshCR2Previews(t, newPostgresQueryStore) }},
 		{"VisualPreviewGenerationByRecipe", func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkVisualPreviewGenerationByRecipe(t, newPostgresQueryStore) }},
 		{"VisualPreviewNonActiveRecipesKeepLargeHead", func(t *testing.T) { t.Helper(); checkVisualPreviewNonActiveRecipesKeepLargeHead(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2556,6 +2568,20 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEnqueueRenditionJobRejectsFilenameDisclosureIdentityDrift(t, newPostgresQueryStore)
 		}},
+		{"EnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange", func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t, newPostgresQueryStore)
+		}},
+		{"EnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished", func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t, newPostgresQueryStore)
+		}},
 		{"EnqueueRenditionJobReusesAndRootsExistingSharedBuild", func(t *testing.T) {
 			t.Helper()
 			checkEnqueueRenditionJobReusesAndRootsExistingSharedBuild(t, newTestStore)
@@ -2583,6 +2609,10 @@ var backendSuites = []backendSuite{
 		}, func(t *testing.T) {
 			t.Helper()
 			checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t, newPostgresQueryStore)
+		}},
+		{"EnqueueRenditionJobReopensFailedScannedPDF", func(t *testing.T) { t.Helper(); checkEnqueueRenditionJobReopensFailedScannedPDF(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobReopensFailedScannedPDF(t, newPostgresQueryStore)
 		}},
 		{"EnqueueRenditionJobRejectsUnauthorizedWaiter", func(t *testing.T) { t.Helper(); checkEnqueueRenditionJobRejectsUnauthorizedWaiter(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2972,6 +3002,7 @@ var backendSuites = []backendSuite{
 		{"LookupPhotoFlags", func(t *testing.T) { t.Helper(); checkLookupPhotoFlags(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkLookupPhotoFlags(t, newPostgresQueryStore) }},
 		{"PhotoBrowseDisplayAuthorityAndRotation", func(t *testing.T) { t.Helper(); checkPhotoBrowseDisplayAuthorityAndRotation(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseDisplayAuthorityAndRotation(t, newPostgresQueryStore) }},
 		{"PhotoBrowseCurrentLiveMembers", func(t *testing.T) { t.Helper(); checkPhotoBrowseCurrentLiveMembers(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoBrowseCurrentLiveMembers(t, newPostgresQueryStore) }},
+		{"PhotoImportCaptureTime", func(t *testing.T) { t.Helper(); checkPhotoImportCaptureTime(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoImportCaptureTime(t, newPostgresQueryStore) }},
 		{"PhotoBrowsePlacesUndatedPhotosByFileModifiedTime", func(t *testing.T) { t.Helper(); checkPhotoBrowsePlacesUndatedPhotosByFileModifiedTime(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoBrowsePlacesUndatedPhotosByFileModifiedTime(t, newPostgresQueryStore)
@@ -3026,6 +3057,14 @@ var backendSuites = []backendSuite{
 		{"DocumentDatePublished", func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSearchPublishedEvent(t, newPostgresQueryStore) }},
 		{"DocumentDatePendingSort", func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateSortKeepsPendingFileLast(t, newPostgresQueryStore) }},
 		{"DocumentDateAllDay", func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentDateAllDayEventMatchesSecondDay(t, newPostgresQueryStore) }},
+		{"QueryDocumentIDs", func(t *testing.T) { t.Helper(); checkQueryDocumentIDs(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQueryDocumentIDs(t, newPostgresQueryStore(t))
+		}},
+		{"QueryPathReferences", func(t *testing.T) { t.Helper(); checkQueryPathReferences(t, newTestStore(t)) }, func(t *testing.T) {
+			t.Helper()
+			checkQueryPathReferences(t, newPostgresQueryStore(t))
+		}},
 		{"DocumentSnapshotFrozenRowsAndReceipts", func(t *testing.T) { t.Helper(); checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkQuerySnapshotMaterializesFrozenRowsAndReceipts(t, newPostgresQueryStore)

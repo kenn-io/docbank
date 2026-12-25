@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"path"
@@ -540,7 +541,7 @@ func TestRemovedOrReroutedWatchJobsStayExcludedFromGlobalClaims(t *testing.T) {
 }
 
 // importWatched records a new source the way the named watch imports it.
-func importWatched(t *testing.T, fixture publicationFixture, watch, destination, sourceRef string, content []byte) store.Node {
+func importWatched(t *testing.T, fixture publicationFixture, watch, destination, sourceRef string, content []byte, mediaType ...string) store.Node {
 	t.Helper()
 	ctx := t.Context()
 	written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
@@ -548,7 +549,7 @@ func importWatched(t *testing.T, fixture publicationFixture, watch, destination,
 	require.NoError(t, err)
 	run, err := fixture.catalog.BeginIngest(ctx, "watch", watch)
 	require.NoError(t, err)
-	node, err := fixture.catalog.IngestFileExact(ctx, run, parent.ID, path.Base(sourceRef), written.Hash, written.Size, "application/pdf", sourceRef, "", processingBlobPhysical(t, written))
+	node, err := fixture.catalog.IngestFileExact(ctx, run, parent.ID, path.Base(sourceRef), written.Hash, written.Size, cmp.Or(append(mediaType, "application/pdf")...), sourceRef, "", processingBlobPhysical(t, written))
 	require.NoError(t, err)
 	return node
 }

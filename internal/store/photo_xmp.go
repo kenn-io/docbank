@@ -87,6 +87,22 @@ const (
 	photoXMPRemovalReserve = 3*6*MaxPhotoAuthoredTextBytes + 1<<10
 )
 
+// keepInherited carries the copy forward while it can still yield and the
+// receipt has room for it. Losing it only turns a replacement into a conflict.
+func (r *photoXMPReceipt) keepInherited(latest *photoXMPReceipt, revision int64) {
+	if r.Inherited == nil && latest != nil {
+		r.Inherited = latest.Inherited
+	}
+	if r.Inherited == nil {
+		return
+	}
+	data, err := json.Marshal(*r, json.Deterministic(true))
+	// The receipt's before state is "null".
+	if r.yielding(revision) == 0 || err != nil || len("null")+len(data) > photoXMPReceiptLimit(*r) {
+		r.Inherited = nil
+	}
+}
+
 // photoXMPReceiptLimit is the size a receipt may reach. Any receipt that is not a refusal
 // leaves room for a refusal and for the largest removal record a later detach can write.
 func photoXMPReceiptLimit(after any) int {
@@ -144,6 +160,23 @@ type photoXMPReceipt struct {
 	Fold           *photoXMPFold    `json:"fold,omitzero"`
 	Sync           *photoXMPSync    `json:"sync,omitzero"`
 	Removed        *PhotoXMPRemoval `json:"removed,omitzero"`
+	// Inherited is what the file copied when it joined a photo.
+	Inherited *photoXMPInherited `json:"inherited,omitzero"`
+}
+
+type photoXMPInherited struct {
+	// Revision is the one the copy left the file at.
+	Revision int64               `json:"revision"`
+	Fields   PhotoAuthoredFields `json:"fields"`
+}
+
+// yielding returns the copied fields the file's first outside XMP may
+// replace: none once the file has changed or an outside XMP has been compared.
+func (r *photoXMPReceipt) yielding(revision int64) PhotoAuthoredFields {
+	if r == nil || r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
+		return 0
+	}
+	return r.Inherited.Fields
 }
 
 // unmarshalPhotoXMPReceipt decodes a receipt and refuses versions this build
@@ -432,6 +465,7 @@ type PhotoXMPWork struct {
 	// oldest observation first.
 	Heads []PhotoXMPHead
 
+	inherited PhotoAuthoredFields
 	// fold is what the copies before the open conflict left, while its inputs are unchanged.
 	fold                         *photoXMPFold
 	token                        string
@@ -505,6 +539,7 @@ func (s *Store) loadPhotoXMPWorkTx(ctx context.Context, tx metadataQuerier, id s
 	}
 	if w.receipt != nil {
 		w.Removal = w.receipt.Removed
+		w.inherited = w.receipt.yielding(f.Revision)
 		w = w.openConflict()
 		if w.receipt.Sync != nil && (w.Sidecar == nil || w.receipt.Sync.Sidecar.FileID == w.Sidecar.FileID) {
 			w.History = w.receipt.Sync
@@ -691,12 +726,14 @@ func (s *Store) settlePhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 		}
 	}
 	// Imports and new versions change the inputs inside this same transaction.
-	if err := tx.QueryRowContext(ctx, `SELECT token FROM photo_xmp_inputs WHERE file_id=$1`, w.Original.ID).Scan(&outcome.Token); err != nil {
+	var revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT token,(SELECT revision FROM photo_files WHERE file_id=$1) FROM photo_xmp_inputs WHERE file_id=$1`, w.Original.ID).Scan(&outcome.Token, &revision); err != nil {
 		return err
 	}
 	if outcome.State == PhotoXMPStatePending {
 		outcome.Token = ""
 	}
+	outcome.keepInherited(w.receipt, revision)
 	if reflect.DeepEqual(w.receipt, &outcome) {
 		return nil
 	}
@@ -806,6 +843,17 @@ func (s *Store) recordPhotoXMPDetachedTx(ctx context.Context, tx *sql.Tx, fileID
 	}
 	outcome := photoXMPReceipt{State: state, Removed: &PhotoXMPRemoval{Catalog: w.Original.Authored(), KeywordFingerprint: w.KeywordFingerprint}}
 	return s.settlePhotoXMPTx(ctx, tx, w, outcome)
+}
+
+// recordPhotoXMPInheritedTx remembers the fields the file copied, along with any
+// an earlier copy left yielding at the revision the file had before this one.
+func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, before PhotoFile, fields PhotoAuthoredFields) error {
+	w, err := s.loadPhotoXMPWorkTx(ctx, tx, before.ID)
+	if err != nil || w.receiptErr {
+		return err
+	}
+	copied := &photoXMPInherited{Revision: w.Original.Revision, Fields: fields | w.receipt.yielding(before.Revision)}
+	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: copied})
 }
 
 // PhotoXMPConflictRows derives display values; receipts retain semantic keys only.

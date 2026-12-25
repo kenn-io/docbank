@@ -166,7 +166,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 
 func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bundle.Receipt) {
 	t.Helper()
-	request := exportPreviewRequest{
+	request := daemonconn.ExportPreviewRequest{
 		SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(),
 	}
 	for _, original := range originals {

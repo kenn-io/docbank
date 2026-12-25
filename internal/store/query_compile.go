@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kit/search/textmatch"
+	"golang.org/x/text/unicode/norm"
 )
 
 const (
@@ -93,8 +95,14 @@ type queryCompiler struct {
 	pdfOnly              bool
 	photoHidden          bool
 	safePeople           bool
+	checkPath            func(string) error
+	documentExists       func(compiledQueryFragment) (bool, error)
 	personNames          func(string) ([]string, error)
 	eventState           DocumentEventState
+}
+
+func documentExistsSQL(predicate compiledQueryFragment) string {
+	return `SELECT EXISTS (SELECT 1 FROM nodes n WHERE n.kind='file' AND n.trashed_at IS NULL AND ` + predicate.sql + `)`
 }
 
 func (c queryCompiler) compile(
@@ -107,6 +115,13 @@ func (c queryCompiler) compile(
 	}
 	if r, ok := resolver.(queryResolver); ok {
 		c.postgres = r.postgres
+		c.checkPath = func(path string) error { return r.checkPath(ctx, path) }
+		c.documentExists = func(predicate compiledQueryFragment) (bool, error) {
+			var found bool
+			statement := documentExistsSQL(predicate)
+			err := r.q.QueryRowContext(ctx, bindCompiledRead(statement, r.postgres), predicate.args...).Scan(&found)
+			return found, err
+		}
 		if !c.photoDisplayMetadata {
 			state, err := effectiveDocumentEventState(ctx, r.q, DocumentEventsDeriverFingerprint)
 			if err != nil {
@@ -351,6 +366,22 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 			return postgresDocumentLexicalPredicate(postgresLiteralQuery(syntax.Value, syntax.Prefix), field == ""), nil
 		}
 		return c.compileLexicalPredicate(quoteFTSOperand(syntax.Value, syntax.Prefix), field == ""), nil
+	case field == "id":
+		predicate := compiledQueryFragment{sql: "n.id=?", args: []any{syntax.Value}}
+		if strings.Contains(syntax.Value, "-") {
+			predicate.sql = "(n.id=(SELECT node_id FROM content_versions WHERE version_id=?) AND n.current_version_id=?)"
+			predicate.args = append(predicate.args, syntax.Value)
+		}
+		if c.documentExists != nil {
+			found, err := c.documentExists(predicate)
+			if err != nil {
+				return compiledQueryFragment{}, fmt.Errorf("checking query document: %w", err)
+			}
+			if !found {
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: syntax.Start, End: syntax.End, Message: "unknown document reference", Cause: query.ErrUnknownReference}
+			}
+		}
+		return predicate, nil
 	case field == "path":
 		if syntax.Prefix {
 			return compiledQueryFragment{}, compileExpressionError(syntax.Start, syntax.End, "path operands cannot use prefix matching")
@@ -358,7 +389,7 @@ func (c queryCompiler) compileExpressionLeaf(expression *query.ResolvedExpressio
 		if err := query.ValidateTextOperand(field, syntax.Value); err != nil {
 			return compiledQueryFragment{}, compileExpressionError(syntax.Start, syntax.End, err.Error())
 		}
-		return compilePathPredicate(syntax.Value), nil
+		return c.compilePath(syntax.Value, syntax.Start, syntax.End)
 	case field == "person":
 		if expression.Dependency == nil {
 			return compiledQueryFragment{}, errors.New("resolved person operand lacks a dependency")
@@ -579,9 +610,15 @@ func (c queryCompiler) compileQueryFilters(filters query.Filters, start, end int
 	if err != nil {
 		return compiledQueryFragment{}, err
 	}
-	parts := []compiledQueryFragment{photo, people,
-		compileValuePredicates(filters.Paths, compilePathPredicate),
-		negateCompiledFragment(compileValuePredicates(filters.ExcludePaths, compilePathPredicate)),
+	paths, err := c.compilePaths(filters.Paths)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	excluded, err := c.compilePaths(filters.ExcludePaths)
+	if err != nil {
+		return compiledQueryFragment{}, err
+	}
+	parts := []compiledQueryFragment{photo, people, paths, negateCompiledFragment(excluded),
 		compileValuePredicates(filters.CollectionIDs, c.compileCollectionPredicate),
 		negateCompiledFragment(compileValuePredicates(filters.ExcludeCollectionIDs, c.compileCollectionPredicate)),
 		compileValuePredicates(filters.TagIDs, compileTagPredicate),
@@ -672,6 +709,31 @@ func compileValuePredicates(
 		parts = append(parts, compile(value))
 	}
 	return joinCompiledFragments(parts, ` OR `)
+}
+
+func (c queryCompiler) compilePath(path string, start, end int) (compiledQueryFragment, error) {
+	path = norm.NFC.String(path)
+	if c.checkPath != nil {
+		if err := c.checkPath(path); err != nil {
+			if errors.Is(err, query.ErrUnknownReference) {
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference", Cause: err}
+			}
+			return compiledQueryFragment{}, err
+		}
+	}
+	return compilePathPredicate(path), nil
+}
+
+func (c queryCompiler) compilePaths(paths []string) (compiledQueryFragment, error) {
+	parts := make([]compiledQueryFragment, 0, len(paths))
+	for _, path := range paths {
+		part, err := c.compilePath(path, 0, 0)
+		if err != nil {
+			return compiledQueryFragment{}, err
+		}
+		parts = append(parts, part)
+	}
+	return joinCompiledFragments(parts, " OR "), nil
 }
 
 func compilePathPredicate(path string) compiledQueryFragment {
@@ -822,7 +884,7 @@ func photoAssetTextPredicate(fts string) compiledQueryFragment {
 }
 
 func quoteFTSOperand(value string, prefix bool) string {
-	quoted := `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+	quoted := `"` + strings.ReplaceAll(textmatch.Fold(value), `"`, `""`) + `"`
 	if prefix {
 		quoted += `*`
 	}

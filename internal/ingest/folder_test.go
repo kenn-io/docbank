@@ -387,6 +387,30 @@ func TestFolderScannerExcludePatterns(t *testing.T) {
 	assert.Equal(t, []string{"note.md"}, observed)
 }
 
+func TestFolderScannerExcludesAccentedNamesInEitherForm(t *testing.T) {
+	source := writeTree(t, map[string]string{"note.md": "real", "prive\u0301/a.txt": "1", "caf\u00e9/b.txt": "2", "re\u0301sume\u0301.swp": "3"})
+	var observed []string
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "accents", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second), Exclude: []string{"priv\u00e9/", "cafe\u0301"}, ExcludePatterns: []string{"r\u00e9sum\u00e9.*"}}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
+	require.NoError(t, scanner.ScanOnce(t.Context(), 1))
+	assert.Equal(t, []string{"note.md"}, observed)
+}
+
+func TestFolderWatchLeavesOutADirectoryCreatedLater(t *testing.T) {
+	source := writeTree(t, map[string]string{"note.md": "real"})
+	var observed []string
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "home", Source: source, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, file FolderFile) error { observed = append(observed, file.Ref); return nil }, failOnReject(t))
+	scanner.SkipDir = filepath.Join(source, "vault")
+	scanner.watcher.immediate = true
+	root, err := scanner.openRoot()
+	require.NoError(t, err)
+	defer func() { require.NoError(t, root.Close()) }()
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	require.NoError(t, os.Mkdir(scanner.SkipDir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(scanner.SkipDir, "config.toml"), []byte("key"), 0o600))
+	require.NoError(t, scanner.watcher.scan(t.Context(), root))
+	assert.Equal(t, []string{"note.md"}, observed)
+}
+
 func TestFolderWatchHintDoesNotHashUnrelatedAcceptedFile(t *testing.T) {
 	source := t.TempDir()
 	for _, ref := range []string{"one.txt", "two.txt"} {

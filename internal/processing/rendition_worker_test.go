@@ -761,6 +761,32 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	assert.Equal(t, 2, current.ProviderAttempts)
 }
 
+func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		descriptor := provider.descriptor
+		descriptor.ID = document.PDFPagesProviderID
+		provider.descriptor = mustRenditionDescriptor(t, descriptor)
+		release := make(chan struct{})
+		provider.renderRelease = release
+		go func() {
+			time.Sleep(time.Hour)
+			close(release)
+		}()
+		profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+			p.Rendition.AdapterContract = document.PDFPagesAdapterContract
+		})
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
+		require.True(t, mustRunRendition(t, worker))
+		assert.Equal(t, store.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+	})
+}
+
 // Each runtime below hands the worker an execution that must never reach the provider.
 func TestRenditionWorkerRefusesUnsealableExecutionBeforeEgress(t *testing.T) {
 	t.Parallel()
@@ -1960,4 +1986,29 @@ func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 	require.Empty(t, view.Build.Units)
 	_, describes := f.counts()
 	require.Zero(t, describes)
+}
+
+// QueuedRenditionWorker queues the provider's rendition of the fixture source for processing_test.
+func QueuedRenditionWorker(t *testing.T, provider document.RenditionProvider) (*RenditionWorker, *store.Store, string) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	job := fixture.queueRendition(t, provider.Descriptor())
+	return fixture.worker(t, RenditionWorkerConfig{Runtime: fixedProviderRuntime{provider}}), fixture.catalog, job.ID
+}
+
+type fixedProviderRuntime struct{ provider document.RenditionProvider }
+
+func (runtime fixedProviderRuntime) Prepare(
+	ctx context.Context, work store.RenditionJobWork, now time.Time,
+) (RenditionExecution, error) {
+	provider := &workerProvider{descriptor: runtime.provider.Descriptor()}
+	execution, err := (workerRuntime{provider: provider}).Prepare(ctx, work, now)
+	execution.Provider = runtime.provider
+	return execution, err
+}
+
+func (runtime fixedProviderRuntime) ResumeProvider(
+	context.Context, store.RenditionJobWork, document.RenditionExecutionSnapshotV1,
+) (document.RenditionProvider, error) {
+	return runtime.provider, nil
 }

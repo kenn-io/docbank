@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import diagnostics from "node:diagnostics_channel";
+import { once } from "node:events";
+import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -113,6 +115,83 @@ test("keeps serving when a file disappears or cannot be opened after stat", asyn
   }
   await rm(unreadable, { force: true });
   assert.equal(await rawRequest(server.port, "/unreadable.txt"), 404);
+  assert.equal(await rawRequest(server.port, "/"), 200);
+});
+
+
+test("closes the file when a client drops a download", { timeout: 10_000 }, async (t) => {
+  const repoRoot = await fixture(t);
+  await write(repoRoot, "site/large.txt", Buffer.alloc(32 * 1024 * 1024));
+  const errors = [];
+  const server = await startDocsServer({
+    repoRoot,
+    host: "127.0.0.1",
+    port: 0,
+    build: async () => {},
+    watch: false,
+    logger: { log() {}, error: (error) => errors.push(error) },
+  });
+  t.after(() => server.close());
+
+  const probe = await open(path.join(repoRoot, "site", "index.html"));
+  const streams = t.mock.method(Object.getPrototypeOf(probe), "createReadStream").mock;
+  await probe.close();
+
+  const request = http.get({ host: "127.0.0.1", port: server.port, path: "/large.txt" });
+  await once(request, "response");
+  const stream = streams.calls[0].result;
+  const closed = new Promise((resolve) => stream.once("close", resolve));
+  request.destroy();
+  await closed;
+
+  assert.deepEqual(errors, []);
+  assert.equal(await rawRequest(server.port, "/"), 200);
+});
+
+
+test("closes the file when a client leaves before sending starts", { timeout: 10_000 }, async (t) => {
+  const repoRoot = await fixture(t);
+  const errors = [];
+  const server = await startDocsServer({
+    repoRoot,
+    host: "127.0.0.1",
+    port: 0,
+    build: async () => {},
+    watch: false,
+    logger: { log() {}, error: (error) => errors.push(error) },
+  });
+  t.after(() => server.close());
+
+  const probe = await open(path.join(repoRoot, "site", "index.html"));
+  const prototype = Object.getPrototypeOf(probe);
+  const { stat } = prototype;
+  await probe.close();
+
+  let response;
+  const capture = (message) => {
+    response = message.response;
+  };
+  diagnostics.subscribe("http.server.request.start", capture);
+  t.after(() => diagnostics.unsubscribe("http.server.request.start", capture));
+
+  let request;
+  let reachedStat;
+  const fileClosed = new Promise((resolve) => {
+    reachedStat = (handle) => handle.once("close", resolve);
+  });
+  const statMock = t.mock.method(prototype, "stat", async function () {
+    reachedStat(this);
+    const gone = once(response, "close");
+    request.destroy();
+    await gone;
+    return stat.call(this);
+  });
+  request = http.get({ host: "127.0.0.1", port: server.port, path: "/guide.md" });
+  request.on("error", () => {});
+  await fileClosed;
+  statMock.mock.restore();
+
+  assert.deepEqual(errors, []);
   assert.equal(await rawRequest(server.port, "/"), 200);
 });
 

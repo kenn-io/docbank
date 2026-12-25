@@ -69,11 +69,6 @@ type packageImageFile struct {
 	File  loadfile.FileRef
 }
 
-type packageFrozenField struct {
-	Field     loadfile.Field `json:"field"`
-	Sensitive bool           `json:"sensitive"`
-}
-
 func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, error) {
 	if cfg.Catalog == nil || cfg.Blobs == nil || cfg.Owner == "" || len(cfg.Owner) > 256 {
 		return nil, errors.New("package import worker requires a catalog, blobs, and owner")
@@ -386,7 +381,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 		}
 	}
 	// Only a partial import may drop a record. A strict import refuses missing
-	// files before commit, so its committed gaps are text kept but not indexed.
+	// files before commit but keeps locked PDFs and text it cannot index.
 	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
@@ -797,6 +792,7 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	var gaps []string
 	hasNative := false
+	stager.pdfs = make(map[string]store.ContentWriteReceipt)
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -865,6 +861,11 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	}
 	if len(gaps) > 0 && !acceptPartial {
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
+	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
+		}
 	}
 	state := "committed"
 	var contentVersionID string
@@ -980,6 +981,7 @@ type packageStager struct {
 	destination store.Node
 	pending     []*packageFileInput
 	ready       []stagedPackageFile
+	pdfs        map[string]store.ContentWriteReceipt
 }
 
 func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
@@ -1036,6 +1038,14 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // finds documents for later records. Maintenance can remove uncataloged bytes
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := f.mediaType == "application/pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
 	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
 		return err
@@ -1049,7 +1059,13 @@ func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error
 			return err
 		}
 	}
-	return s.catalog(ctx, f)
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
 }
 
 func (s *packageStager) stage(ctx context.Context) {
@@ -1181,22 +1197,22 @@ func packageImportDocumentKind(ref loadfile.FileRef) string {
 	}
 }
 
-func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []packageFrozenField {
+func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []store.PackageFrozenField {
 	explicit := make(map[int]bool, len(mapping.Columns))
 	for _, column := range mapping.Columns {
 		if column.SourceOrdinal != nil && column.Sensitive {
 			explicit[*column.SourceOrdinal] = true
 		}
 	}
-	result := make([]packageFrozenField, len(record.Fields))
+	result := make([]store.PackageFrozenField, len(record.Fields))
 	for index, field := range record.Fields {
-		result[index] = packageFrozenField{Field: field,
+		result[index] = store.PackageFrozenField{Field: field,
 			Sensitive: loadfile.PackageFieldSensitive(field.Canonical, explicit[field.Ordinal])}
 	}
 	return result
 }
 
-func packageRowSensitive(fields []packageFrozenField) bool {
+func packageRowSensitive(fields []store.PackageFrozenField) bool {
 	for _, field := range fields {
 		if field.Sensitive {
 			return true

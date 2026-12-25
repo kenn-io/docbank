@@ -83,7 +83,7 @@ func DeriveDocumentEvents(input DocumentEventInput) (document.DocumentEventsV1, 
 func metadataDateKind(field document.SourceMetadataFieldV1) (document.DateKind, bool) {
 	if field.Key == "created" {
 		switch field.Namespace + "/" + field.SourceField {
-		case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.container/mvhd.CreationTime":
+		case "image.exif/DateTimeOriginal", "media.id3/TDRC", "media.id3/TYER", "media.container/mvhd.CreationTime":
 			return "captured", true
 		}
 	}
@@ -123,6 +123,14 @@ func metadataAdapter(input DocumentEventInput) (
 	events := make([]document.DocumentEventV1, 0)
 	actors := make([]metadataActorClaim, 0)
 	diagnostics := make([]document.DocumentEventDiagnosticV1, 0)
+	for _, warning := range input.Metadata.Warnings {
+		if warning.Code == "calendar_dates_omitted" {
+			diagnostics = append(diagnostics, document.DocumentEventDiagnosticV1{
+				Code: "calendar_dates_omitted", Detail: "this calendar has more dates than Docbank can store, so date searches may miss some events",
+				SourceKey: "metadata/" + generation.GenerationID + "/calendar",
+			})
+		}
+	}
 	for ordinal, field := range input.Metadata.Fields {
 		sourceKey := fmt.Sprintf("metadata/%s/%s/%d", generation.GenerationID, field.Key, ordinal)
 		kind, ok := metadataDateKind(field)

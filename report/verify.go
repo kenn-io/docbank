@@ -58,9 +58,9 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 	}
 	identities := make(map[int64]Identity, len(frame.Members))
 	memberIndex := make(map[Identity]int, len(frame.Members))
-	choices := make(map[Identity]*DateChoice, len(request.DateChoices))
-	for i := range request.DateChoices {
-		choices[request.DateChoices[i].Document] = &request.DateChoices[i]
+	selections, _, err := SelectMemberDates(ctx, frame.Members, request)
+	if err != nil && (!errors.Is(err, ErrUnusableDate) || request.CoverageMode != "available_only") {
+		return fmt.Errorf("%w: date decision: %w", ErrInvalidPacket, err)
 	}
 	for i, member := range frame.Members {
 		if err := ctx.Err(); err != nil {
@@ -110,18 +110,9 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 			}
 			candidateIDs[candidate.ID] = true
 		}
-		choice := choices[member.Identity]
-		delete(choices, member.Identity)
-		selection, err := SelectDate(member.Kind, member.Candidates, choice, request)
-		if errors.Is(err, ErrUnusableDate) && request.CoverageMode == "available_only" && member.Selection.Date == "" {
-			continue
+		if selections[i] != member.Selection {
+			return fmt.Errorf("%w: date decision differs for member %d", ErrInvalidPacket, i)
 		}
-		if err != nil || selection != member.Selection {
-			return fmt.Errorf("%w: date decision differs for member %d: %w", ErrInvalidPacket, i, err)
-		}
-	}
-	if len(choices) != 0 {
-		return fmt.Errorf("%w: date choice targets absent member", ErrInvalidPacket)
 	}
 	fieldBudget := budget.Child()
 	defer func() { _ = fieldBudget.Close() }()
@@ -190,6 +181,15 @@ func verifyFrameEvidence(ctx context.Context, budget Budget, frame Frame) error 
 		}
 	}
 	groups := newRelationGroups()
+	reps, err := RecordIndexes(frame.Members)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPacket, err)
+	}
+	for i, rep := range reps {
+		if i != rep {
+			groups.join(frame.Members[i].Identity, frame.Members[rep].Identity)
+		}
+	}
 	for _, relation := range frame.Relations {
 		if relation.Parent.NodeID <= 0 || relation.Child.NodeID <= 0 ||
 			!validSHA256(relation.Parent.SHA256) || !validSHA256(relation.Child.SHA256) ||
@@ -326,7 +326,7 @@ func VerifyBundle(ctx context.Context, budget Budget, input io.Reader, size int6
 		if dates[i].Document != item.Identity {
 			return Verification{}, ErrInvalidPacket
 		}
-		frame.Members[i] = Member{Identity: item.Identity, Kind: item.Kind, FamilyID: item.FamilyID,
+		frame.Members[i] = Member{RecordID: item.RecordID, RequiredText: item.RequiredText, Identity: item.Identity, Kind: item.Kind, FamilyID: item.FamilyID,
 			CollectionWitnesses: item.CollectionWitnesses, Coverage: item.Coverage,
 			Selection: item.Selection, RawMatches: item.RawMatches, Eligible: item.Eligible,
 			Hits: item.Hits, Candidates: dates[i].Candidates}

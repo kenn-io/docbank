@@ -2459,7 +2459,7 @@ func TestHelpAndSpinnerAreVisible(t *testing.T) {
 	model, _ = updateModel(t, model, runeKey('?'))
 	assert.True(t, model.helpOpen)
 	assert.Contains(t, model.View().Content, "Keyboard shortcuts")
-	assert.Contains(t, model.View().Content, "Press any key to close")
+	assert.Contains(t, model.View().Content, "other keys close")
 	for line := range strings.SplitSeq(model.View().Content, "\n") {
 		assert.LessOrEqual(t, lipgloss.Width(line), model.width)
 	}
@@ -2560,6 +2560,139 @@ func TestNewRejectsMissingDependencies(t *testing.T) {
 	require.Error(t, err)
 	_, err = New(t.Context(), nil)
 	require.Error(t, err)
+}
+
+func TestHelpScrollsToEveryShortcutOnShortTerminals(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 24}, {Width: 100, Height: 20}} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
+			model, _ = updateModel(t, model, runeKey('?'))
+			shown := func() string { return ansi.Strip(model.View().Content) }
+			top := shown()
+			assert.Regexp(t, "Keyboard shortcuts +\x1b\\[m", model.View().Content, "title padding keeps the dialog background")
+			border := func(screen string) string {
+				_, rest, _ := strings.Cut(screen, "╭")
+				edge, _, _ := strings.Cut(rest, "╮")
+				return edge
+			}
+			assert.Contains(t, top, "↑/↓ 1-")
+			assert.NotContains(t, top, "Open this help")
+
+			var seen strings.Builder
+			seen.WriteString(top)
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				require.True(t, model.helpOpen)
+				assert.Contains(t, shown(), "Keyboard shortcuts")
+				assert.Equal(t, border(top), border(shown()), "dialog keeps its width")
+				seen.WriteString(shown())
+			}
+			for _, row := range []string{
+				"J              Inspect daemon background jobs",
+				"O              Inspect storage and backups",
+				"K              Browse load-file packages",
+				"Tab            Cycle the search mode",
+				"Ctrl+R         Toggle search reranking when available",
+				"v              Reverse the sort direction",
+				"?              Open this help",
+				"q              Quit",
+			} {
+				assert.Contains(t, seen.String(), row)
+			}
+
+			bottom := shown()
+			for _, code := range []rune{tea.KeyHome, tea.KeyEnd} {
+				model, _ = updateModel(t, model, key(code))
+			}
+			assert.Equal(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgUp))
+			assert.NotEqual(t, bottom, shown())
+			model, _ = updateModel(t, model, key(tea.KeyHome))
+			assert.Equal(t, top, shown())
+			model, _ = updateModel(t, model, key(tea.KeyPgDown))
+			assert.NotEqual(t, top, shown())
+
+			model, _ = updateModel(t, model, key(tea.KeyEscape))
+			require.False(t, model.helpOpen)
+			model, _ = updateModel(t, model, runeKey('?'))
+			assert.Equal(t, top, shown(), "reopened help starts at the top")
+		})
+	}
+}
+
+func TestHelpDialogFitsTinyTerminals(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{
+		{Width: 80, Height: 5}, {Width: 80, Height: 6}, {Width: 80, Height: 7},
+		{Width: 80, Height: 8}, {Width: 40, Height: 8},
+	} {
+		t.Run(fmt.Sprintf("%dx%d", size.Width, size.Height), func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), size)
+			model, _ = updateModel(t, model, runeKey('?'))
+			screen := ansi.Strip(model.View().Content)
+			assert.Len(t, strings.Split(screen, "\n"), size.Height)
+			assert.Contains(t, screen, "╭")
+			assert.Contains(t, screen, "╰")
+			assert.Contains(t, screen, model.helpLines()[2][:12], "first shortcut row")
+			// Five rows leave one line in the dialog, which goes to the shortcut.
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "↑/↓ 1-1/"))
+			assert.Equal(t, size.Height > 5, strings.Contains(screen, "other keys close"))
+		})
+	}
+}
+
+func TestScrolledHelpKeepsLastSentence(t *testing.T) {
+	for _, tt := range []struct {
+		name, sentence string
+		open           func(*Model)
+	}{
+		{"packages", "Loading a page replaces the current rows.", func(m *Model) { m.packagesOpen = true }},
+		{"operations", "remain deliberate CLI or API operations.", func(m *Model) { m.operationsOpen = true }},
+		{"processing", "Revoke all processing consent in the web app or API.", func(m *Model) { m.processingOpen = true }},
+		{"trash", "Permanent deletion is not available here.", func(m *Model) { m.trashOpen = true }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+			tt.open(&model)
+			model.helpOpen = true
+			var seen strings.Builder
+			seen.WriteString(ansi.Strip(model.View().Content))
+			for range len(model.helpLines()) {
+				model, _ = updateModel(t, model, key(tea.KeyDown))
+				seen.WriteString(ansi.Strip(model.View().Content))
+			}
+			assert.Contains(t, seen.String(), tt.sentence)
+		})
+	}
+}
+
+func TestHelpRowsFitTheDialog(t *testing.T) {
+	for name, model := range map[string]Model{
+		"documents":      {},
+		"packages":       {packagesOpen: true},
+		"operations":     {operationsOpen: true},
+		"processing":     {processingOpen: true},
+		"trash":          {trashOpen: true},
+		"jobs":           {jobsOpen: true},
+		"job detail":     {jobsOpen: true, jobDetail: true},
+		"history":        {historyOpen: true},
+		"history detail": {historyDetail: true},
+	} {
+		for _, line := range model.helpLines() {
+			assert.LessOrEqual(t, lipgloss.Width(line), 54, "%s: %s", name, line)
+		}
+	}
+}
+
+func TestHelpSurvivesResizeAfterScrolling(t *testing.T) {
+	model, _ := updateModel(t, openRoot(t, newFakeBackend()), tea.WindowSizeMsg{Width: 80, Height: 12})
+	model, _ = updateModel(t, model, runeKey('?'))
+	model, _ = updateModel(t, model, key(tea.KeyEnd))
+	model, _ = updateModel(t, model, tea.WindowSizeMsg{Width: 80, Height: 40})
+	assert.Zero(t, model.helpOffset)
+	screen := ansi.Strip(model.View().Content)
+	assert.Contains(t, screen, "Move through documents")
+	assert.Contains(t, screen, "Find similar documents in listed files")
+	assert.Contains(t, screen, "Press any key to close")
 }
 
 // newTestModel returns a model that has not loaded anything yet.
