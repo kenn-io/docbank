@@ -354,6 +354,20 @@ func TestSharedDoclingProviderNamesOneServer(t *testing.T) {
 		[2]string{"http://docling.test", "http://docling.test:80"}))
 }
 
+// Asking the system for a scheme's port crashes a service started outside the
+// test clock that asked first.
+//
+//nolint:paralleltest // runs before the parallel tests, so it can be the first to ask
+func TestServiceStartsInsideAndOutsideATestClock(t *testing.T) {
+	start := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, processing.SharedProviderService(t, doclingASRClient(t, &doclingServer{}),
+			[2]string{"https://docling.test", "https://docling.test:0443"}))
+	}
+	synctest.Test(t, start)
+	start(t)
+}
+
 // A task saved by a profile that's gone is never collected, so it holds nothing.
 func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 	t.Parallel()
