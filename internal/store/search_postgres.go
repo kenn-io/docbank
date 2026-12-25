@@ -177,9 +177,9 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 		return nil, err
 	}
 	// Headlines read the original text, so mark words as stored: folded, as typed,
-	// or the document's own spellings that fold to a query word. Those are capped
-	// so that a large document can't overflow PostgreSQL's stack. Hyphenated
-	// words are left to their parts, so one half doesn't mark the other.
+	// or the document's own spellings that fold to a query word. Query words take
+	// turns under a cap that keeps PostgreSQL's stack safe. Blanks can hold the
+	// chr(1) separator. Hyphenated words are left to parts, to mark only one half.
 	folded := postgresSearchExpression(query, 0)
 	typed := postgresTermsExpression(query, len(folded.Args), "")
 	expression := sqlquery.Predicate{
@@ -196,8 +196,9 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
  SELECT ts_headline('pg_catalog.simple',i.search_text,coalesce(q.tsq || (
   SELECT string_agg(nullif(plainto_tsquery('pg_catalog.simple',token)::text,''),'|')::tsquery
   FROM (SELECT token FROM (SELECT array_agg(DISTINCT token COLLATE "C") AS tokens FROM ts_parse('pg_catalog.default',i.search_text)
-    WHERE octet_length(i.search_text)<>length(i.search_text) AND tokid NOT IN (13,15,17) AND octet_length(token)<>length(token)) words, unnest(tokens,string_to_array(lexical_text(array_to_string(tokens,chr(1))),chr(1))) spelled(token,folded)
-   WHERE to_tsvector('pg_catalog.simple',folded) @@ q.anyterm LIMIT 1000) matched), q.tsq),
+    WHERE octet_length(i.search_text)<>length(i.search_text) AND tokid NOT IN (12,13,15,17) AND octet_length(token)<>length(token)) words, unnest(tokens,string_to_array(lexical_text(array_to_string(tokens,chr(1))),chr(1))) spelled(token,folded)
+   , regexp_matches(q.anyterm::text,'''[^'']*''(?::\*)?','g') asked(term) WHERE to_tsvector('pg_catalog.simple',folded) @@ q.anyterm
+     AND to_tsvector('pg_catalog.simple',folded) @@ term[1]::tsquery ORDER BY row_number() OVER (PARTITION BY term) LIMIT 1000) matched), q.tsq),
  'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))
  FROM json_array_elements_text($`+strconv.Itoa(len(args))+`::json) WITH ORDINALITY picked(id,position)
  JOIN `+table+` i ON i.`+key+`=picked.id::bigint CROSS JOIN requested_query q ORDER BY picked.position`, args...)

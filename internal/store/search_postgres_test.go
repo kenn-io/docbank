@@ -161,6 +161,7 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 	for i := range 17000 {
 		fmt.Fprintf(&many, "café%d ", i)
 	}
+	crowded, _, _ := strings.Cut(many.String(), "café1001 ")
 	for i, test := range []struct {
 		name, text, query string
 		marked            []string
@@ -175,6 +176,8 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 		{"hyphenated", "Müller-Smith met Smith", "muller", []string{"\x01Müller\x02"}},
 		{"markup tag", "<Müller> Müller GmbH", "muller", []string{"\x01Müller\x02"}},
 		{"word too long to index", "jalapeño jalape" + strings.Repeat("ñ", 1100), "jalape", []string{"\x01jalapeño\x02"}},
+		{"control byte before punctuation", "\x01— café Müller", "muller", []string{"\x01Müller\x02"}},
+		{"one word with more spellings than the cap", "müller " + crowded, "cafe muller", []string{"\x01müller\x02"}},
 		{"typed spelling", "Straße and Strasse", "Straße", []string{"\x01Straße\x02 and \x01Strasse\x02"}},
 	} {
 		name := fmt.Sprintf("excerpt-%d.txt", i)
