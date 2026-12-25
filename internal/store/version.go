@@ -551,7 +551,7 @@ func watchTargetTx(ctx context.Context, q rowQuerier, watchName, sourceRef strin
 		return watchSourceState{}, Node{}, err
 	}
 	if n.TrashedAt != nil {
-		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to trashed node %d", watchName, sourceRef, n.ID)
+		return watchSourceState{}, Node{}, fmt.Errorf("watched source %q/%q maps to document id:%d: %w", watchName, sourceRef, n.ID, ErrWatchSourceTrashed)
 	}
 	return cursor, n, validateContentReplacementTarget(n, UnconditionalRev)
 }
@@ -762,6 +762,15 @@ func (s *Store) installContentVersionWithOperationTx(
 	updated, err := nodeByIDTx(ctx, tx, n.ID)
 	if err != nil {
 		return Node{}, ContentVersion{}, err
+	}
+	if n.MimeType != updated.MimeType {
+		if id, ok, err := photoAssetOwningNodeTx(ctx, tx, n.ID); err != nil {
+			return Node{}, ContentVersion{}, err
+		} else if ok {
+			if err := s.refreshPhotoDisplaysTx(ctx, tx, []string{id}, true); err != nil {
+				return Node{}, ContentVersion{}, err
+			}
+		}
 	}
 	if err := s.refreshPhotoTimelineTx(ctx, tx, n.ID); err != nil {
 		return Node{}, ContentVersion{}, err

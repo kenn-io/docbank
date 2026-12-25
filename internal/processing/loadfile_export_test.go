@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -117,6 +118,39 @@ func TestLoadFileExportUsesFrozenPDFAndSelectedPages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
+	t.Parallel()
+	content := []byte("item,count\napples,3\n")
+	source := buildPackageImportFixture(t, sqlitePackageImportCatalog, 1, false, false, false, "inventory.CSV", content)
+	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.csv", content)
+}
+
+func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
+	t.Parallel()
+	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil, nil)
+	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
+	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
+	require.NoError(t, err)
+	checkImportedNativeExport(t, source, "VOL001/NATIVE/DOC000001.tif", page)
+}
+
+func checkImportedNativeExport(t *testing.T, source *packageImportTestEnv, native string, content []byte) {
+	t.Helper()
+	ctx := t.Context()
+	worker, err := NewPackageImportWorker(source.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg := mustPackage(t, source)
+	var archive bytes.Buffer
+	_, err = WriteLoadFileExport(ctx, source.Catalog, source.Blobs, LoadFileExportRequest{
+		SnapshotID: pkg.SnapshotID, ProfileID: "export-csv-natives-v1",
+	}, &archive)
+	require.NoError(t, err)
+	require.Contains(t, string(readLoadFileZIPEntry(t, archive.Bytes(), "VOL001/DATA.CSV")), native)
+	require.Equal(t, content, readLoadFileZIPEntry(t, archive.Bytes(), native))
 }
 
 func TestLoadFileExportNativeRequiresWholeDocument(t *testing.T) {
@@ -421,8 +455,17 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	pages, err := freshCatalog.SnapshotBatesPages(ctx, freshPackage.SnapshotID)
 	require.NoError(t, err)
 	require.Len(t, pages, 3)
-	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, pages), store.ErrBatesSourceUnstampable,
+	err = CheckBatesSources(ctx, freshBlobs, freshCatalog, store.BatesPlanRequest{SnapshotID: freshPackage.SnapshotID, Pages: pages})
+	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable,
 		"imported stamped PDFs keep the parent's refusal to overwrite existing stamps")
+	manifestRecord := verified.Manifest.Records[0]
+	pdfIndex := slices.IndexFunc(manifestRecord.Files, func(file loadfile.FileRef) bool { return file.Role == "produced_pdf" })
+	require.NotEqual(t, -1, pdfIndex)
+	pdf := manifestRecord.Files[pdfIndex]
+	path := pdf.Volume + "/" + pdf.RelPath
+	require.NotEmpty(t, pdf.RelPath)
+	require.NotEqual(t, manifestRecord.DocID, path)
+	require.ErrorContains(t, err, fmt.Sprintf("Cannot Bates-stamp %q: it already has a watermark or stamp", path))
 	var reexportedArchive bytes.Buffer
 	_, err = WriteLoadFileExport(ctx, freshCatalog, freshBlobs, LoadFileExportRequest{
 		SnapshotID: freshPackage.SnapshotID, SourcePackageID: freshPackage.PackageID,

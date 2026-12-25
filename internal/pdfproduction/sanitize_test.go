@@ -3,6 +3,7 @@ package pdfproduction
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"image"
 	"image/draw"
 	"image/png"
@@ -18,16 +19,34 @@ import (
 	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
+	"go.kenn.io/docbank/internal/redactiontest"
 )
 
-func sanitizedFixture(t *testing.T, text string) (redaction.Resolved, PageArtifact, redaction.Recipe) {
+func sanitizedFixture(t *testing.T, parts ...string) (redaction.Resolved, PageArtifact, redaction.Recipe) {
 	t.Helper()
 	r, recipe := whiteRaster(t)
-	r.Page.Span.End = int64(len(text))
+	r.Page.Span.End = int64(len(strings.Join(parts, "")))
 	box := redaction.Box{Page: 1, FrameSHA256: r.Page.FrameSHA256, X0: 1000, Y0: 1000, X1: 9000, Y1: 3000}
-	runs := []redaction.Run{{Kind: "text", Text: text, Page: 1, SourceSpan: &redaction.Span{End: int64(len(text))}, Boxes: []redaction.Box{box}, FontSizeMilliPoints: 8000}}
-	if strings.TrimSpace(text) == "" {
-		runs[0].Boxes = []redaction.Box{}
+	var runs []redaction.Run
+	var start int64
+	for _, line := range parts {
+		if line == "" {
+			continue
+		}
+		span := redaction.Span{Start: start, End: start + int64(len(line))}
+		box.X1 = box.X0 + 8000/int64(len(parts))
+		boxes := []redaction.Box{box}
+		if strings.TrimSpace(line) == "" {
+			boxes = []redaction.Box{}
+		}
+		runs = append(runs, redaction.Run{Kind: "text", Text: line, Page: 1, Anchor: start, SourceSpan: &span, Boxes: boxes, FontSizeMilliPoints: 8000})
+		start = span.End
+		box.X0 = box.X1
+		if strings.HasSuffix(line, "\n") {
+			box.X0 = 1000
+			box.Y0 += 3500
+			box.Y1 += 3500
+		}
 	}
 	recipeBytes := mustCanonical(t, recipe)
 	plan := redaction.Resolved{Contract: "redaction-plan/v1", MapSHA256: digest([]byte("synthetic map")), RecipeSHA256: digest(recipeBytes), PageCount: 1, Pages: []redaction.Page{r.Page}, Gaps: []redaction.Gap{}, RedactBoxes: []redaction.Box{}, Removed: []redaction.Span{}, Runs: runs, UncertainDecisionIDs: []string{}, Regions: []redaction.RedactionRegion{}}
@@ -73,15 +92,13 @@ func TestSanitizedNativeAndScanThreeTargetsEndorsementsAndIndependentOCR(t *test
 			}
 			p.Removed = []redaction.Span{{Start: 0, End: 6}, {Start: 12, End: 18}, {Start: 24, End: 30}}
 			p.Runs = []redaction.Run{}
-			for i, span := range []redaction.Span{{Start: 6, End: 12}, {Start: 18, End: 24}, {Start: 30, End: 42}} {
+			for i, span := range []redaction.Span{{Start: 6, End: 12}, {Start: 18, End: 24}, {Start: 30, End: 36}} {
 				p.Runs = append(p.Runs, redaction.Run{Kind: "redaction", Text: "[REDACTED]", Page: 1, Anchor: span.Start - 6, Boxes: []redaction.Box{p.RedactBoxes[i]}, FontSizeMilliPoints: 8000})
 				x := []int64{16000, 38000, 60000}[i]
 				boxes := []redaction.Box{{Page: 1, FrameSHA256: page.FrameSHA256, X0: x, Y0: 7800, X1: x + 7000, Y1: 10500}}
-				if i == 2 {
-					boxes = append(boxes, redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X0: 71000, Y0: 7800, X1: 81000, Y1: 10500})
-				}
 				p.Runs = append(p.Runs, redaction.Run{Kind: "text", Text: text[span.Start:span.End], Page: 1, Anchor: span.Start, SourceSpan: &span, Boxes: boxes, FontSizeMilliPoints: 8000})
 			}
+			p.Runs = append(p.Runs, redaction.Run{Kind: "text", Text: "SECRET", Page: 1, Anchor: 36, SourceSpan: &redaction.Span{Start: 36, End: 42}, Boxes: []redaction.Box{{Page: 1, FrameSHA256: page.FrameSHA256, X0: 71000, Y0: 7800, X1: 81000, Y1: 10500}}, FontSizeMilliPoints: 8000})
 			sealPlan(t, &p)
 			a.ResolvedSHA256 = p.SHA256
 			a.Runs = p.Runs
@@ -195,9 +212,9 @@ func encodeArtifact(t *testing.T, a *PageArtifact, p image.Image) {
 }
 
 func TestSanitizedWriterRequiresPlanBeforePageWork(t *testing.T) {
-	for name, mutate := range map[string]func(*redaction.Resolved){"self digest": func(p *redaction.Resolved) { p.Runs[0].Text = "evil evil" }, "recipe": func(p *redaction.Resolved) { p.RecipeSHA256 = digest([]byte("other recipe")); sealPlan(t, p) }} {
+	for name, mutate := range map[string]func(*redaction.Resolved){"self digest": func(p *redaction.Resolved) { p.Runs[0].Text = "evil " }, "recipe": func(p *redaction.Resolved) { p.RecipeSHA256 = digest([]byte("other recipe")); sealPlan(t, p) }} {
 		t.Run(name, func(t *testing.T) {
-			p, a, r := sanitizedFixture(t, "keep keep")
+			p, a, r := sanitizedFixture(t, "keep ", "keep")
 			mutate(&p)
 			seq := &artifactSequence{pages: []PageArtifact{a}}
 			var out bytes.Buffer
@@ -217,13 +234,13 @@ func TestSanitizedWriterRejectsOversizedPageTextBeforeConsumingPages(t *testing.
 }
 
 func TestSanitizedWriterRejectsRunSubstitutionAndMutatedMaskPixels(t *testing.T) {
-	p, a, r := sanitizedFixture(t, "keep keep")
+	p, a, r := sanitizedFixture(t, "keep ", "keep")
 	a.Runs = append([]redaction.Run(nil), a.Runs...)
-	a.Runs[0].Text = "evil evil"
+	a.Runs[0].Text = "evil "
 	var out bytes.Buffer
 	require.Error(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 	require.Empty(t, out.Bytes())
-	p, a, r = sanitizedFixture(t, "keep keep")
+	p, a, r = sanitizedFixture(t, "keep ", "keep")
 	a.Runs = append([]redaction.Run(nil), a.Runs...)
 	a.Runs[0].Boxes = append([]redaction.Box(nil), a.Runs[0].Boxes...)
 	a.Runs[0].Boxes[0].X0++
@@ -246,8 +263,103 @@ func TestSanitizedWriterRejectsRunSubstitutionAndMutatedMaskPixels(t *testing.T)
 	require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 }
 
+func TestSanitizedTextPositionsAcrossMaskAndLines(t *testing.T) {
+	const text = "1500X4500\r\n7777 9000\r\n"
+	m := redactiontest.Map(text)
+	raster, recipe := whiteRaster(t)
+	raster.Page.Span = m.Pages[0].Span
+	m.Pages[0] = raster.Page
+	var atoms []redaction.Atom
+	for i, atom := range m.Atoms {
+		x, y := int64(i*1000+500), int64(1500)
+		if i >= 11 {
+			x, y = int64((i-11)*700+500), 5500
+		}
+		if i >= 16 {
+			x += 1600
+		}
+		atom.Boxes[0] = redaction.Box{Page: 1, FrameSHA256: raster.Page.FrameSHA256, X0: x, X1: x + 650, Y0: y, Y1: y + 1500}
+		// Like native alignment, give whitespace no box.
+		if !whitespaceOnly(text[atom.Span.Start:atom.Span.End]) {
+			atoms = append(atoms, atom)
+		}
+	}
+	m.Atoms = atoms
+	_, hash, err := redaction.CanonicalTextMap(m)
+	require.NoError(t, err)
+	m.SHA256 = hash
+	decision := redaction.Decision{
+		ID: "11111111-1111-4111-8111-111111111111", MemberID: "22222222-2222-4222-8222-222222222222", Action: "redact",
+		Selector: redaction.Selector{Kind: "text", MapSHA256: hash, Span: &redaction.Span{Start: 4, End: 5}},
+	}
+	// Each retained word lies from its first glyph box to its last one.
+	edges := map[string][2]float64{"1500": {3.6, 29.88}, "4500": {39.6, 65.88}, "7777": {3.6, 23.4}, "9000": {40.32, 60.12}}
+	for _, example := range []struct {
+		name, version string
+		maskEnd       int64
+		words         []string
+	}{
+		{"mask inside line", writerVersion, 5, []string{"1500", "[REDACTED]", "4500", "7777", "9000"}},
+		{"mask at end of line", writerVersion, 9, []string{"1500", "[REDACTED]", "7777", "9000"}},
+		{"original writer", writerV3, 5, nil},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			r := recipe
+			r.WriterVersion = example.version
+			mask := decision
+			mask.Selector.Span = &redaction.Span{Start: 4, End: example.maskEnd}
+			plan := mustResolve(t, m, []redaction.Decision{mask}, r)
+			_, a, _ := sanitizedFixture(t, text)
+			a.Runs, a.ResolvedSHA256 = plan.Runs, plan.SHA256
+			burned := mustBurn(t, raster, plan.RedactBoxes, r)
+			encodeArtifact(t, &a, burned.Pixels)
+			var out bytes.Buffer
+			require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, plan, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
+			require.NoError(t, VerifySaved(t.Context(), bytes.NewReader(out.Bytes()), int64(out.Len()), plan, r, nil))
+			if example.version == writerV3 {
+				require.Len(t, plan.Runs, 3)
+				// The original writer fit all four digits into the first 650 units.
+				require.True(t, bytes.Contains(out.Bytes(), []byte("0.106363636 0 0 1 3.6 50.4 Tm")))
+				return
+			}
+			require.Len(t, plan.Runs, len(example.words))
+			if _, err := exec.LookPath("pdftotext"); err != nil {
+				t.Skip("optional Poppler unavailable")
+			}
+			help, _ := exec.CommandContext(t.Context(), "pdftotext", "-h").CombinedOutput()
+			if !strings.Contains(string(help), "-bbox ") {
+				t.Skip("installed pdftotext lacks Poppler's -bbox option")
+			}
+			file := filepath.Join(t.TempDir(), "sanitized.pdf")
+			require.NoError(t, os.WriteFile(file, out.Bytes(), 0600))
+			data, err := exec.CommandContext(t.Context(), "pdftotext", "-bbox", file, "-").CombinedOutput()
+			require.NoError(t, err, "%s", data)
+			var doc struct {
+				Words []struct {
+					Text  string  `xml:",chardata"`
+					Left  float64 `xml:"xMin,attr"`
+					Right float64 `xml:"xMax,attr"`
+					Top   float64 `xml:"yMin,attr"`
+				} `xml:"body>doc>page>word"`
+			}
+			require.NoError(t, xml.Unmarshal(data, &doc))
+			require.Len(t, doc.Words, len(example.words), string(data))
+			for i, want := range example.words {
+				require.Equal(t, want, doc.Words[i].Text)
+				if edge, ok := edges[want]; ok {
+					require.InDelta(t, edge[0], doc.Words[i].Left, 0.1, want)
+					require.InDelta(t, edge[1], doc.Words[i].Right, 0.1, want)
+				}
+			}
+			first, below := doc.Words[0], doc.Words[len(doc.Words)-2]
+			require.Less(t, first.Right, doc.Words[1].Left)
+			require.InDelta(t, 28.8, below.Top-first.Top, 0.1)
+		})
+	}
+}
+
 func TestSanitizedWriterMultiBoxSingleOccurrenceAndPrivateHashes(t *testing.T) {
-	p, a, r := sanitizedFixture(t, "keep keep")
+	p, a, r := sanitizedFixture(t, "keep ", "keep")
 	b := p.Runs[0].Boxes[0]
 	b.Y0 = 4000
 	b.Y1 = 6000
@@ -264,15 +376,19 @@ func TestSanitizedWriterMultiBoxSingleOccurrenceAndPrivateHashes(t *testing.T) {
 }
 
 func TestSanitizedWriterWhitespaceUnicodeAnd600DPI(t *testing.T) {
-	for _, example := range []struct{ text, extracted string }{
-		{"  leading middle  trailing  ", " leading middle trailing "},
-		{"paragraph one\n\nparagraph two\n", "paragraph one\n\nparagraph two\n"},
-		{" \t\n ", " \t\n "}, {"café 給与", "café 給与"},
-		{"𠮷 retained", "𠮷 retained"},
+	for _, example := range []struct {
+		parts     []string
+		extracted string
+	}{
+		{[]string{"  leading ", "middle  ", "trailing  "}, " leading middle trailing "},
+		// PDFium adds CRLF between text objects on separate baselines.
+		{[]string{"paragraph ", "one\n\n", "paragraph ", "two\n"}, "paragraph one\n\n\r\nparagraph two\n"},
+		{[]string{" \t\n "}, " \t\n "}, {[]string{"café ", "給与"}, "café 給与"},
+		{[]string{"𠮷 ", "retained"}, "𠮷 retained"},
 	} {
-		text := example.text
+		text := strings.Join(example.parts, "")
 		t.Run(text, func(t *testing.T) {
-			p, a, r := sanitizedFixture(t, text)
+			p, a, r := sanitizedFixture(t, example.parts...)
 			var out bytes.Buffer
 			require.NoError(t, WriteFresh(t.Context(), &out, &artifactSequence{pages: []PageArtifact{a}}, p, PDFWriteOptions{Recipe: r, StagingDirectory: t.TempDir(), MaxBytes: r.MaxStagingBytes}))
 			txt, err := redaction.Text(p)

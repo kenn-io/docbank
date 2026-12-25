@@ -273,7 +273,8 @@ func (m Model) renderPackagesLocation() string {
 func (m Model) renderPackages(height int) string {
 	lines := make([]string, 0, height)
 	if m.packageLabel != "" || m.packageLabelErr != nil {
-		lines = append(lines, m.styles.heading.Render(pad("  Label match                              Set          Provenance  Page", m.width)))
+		heading := fmt.Sprintf("  %-40s %-*s %-11s %s", "Label match", min(m.packageLabelSetWidth(), 38), "Set", "Provenance", "Page")
+		lines = append(lines, m.styles.heading.Render(pad(heading, m.width)))
 	} else if m.packageMembersOpen {
 		lines = append(lines, m.styles.heading.Render(pad("  #   Document                                      Kind        Pages", m.width)))
 	} else {
@@ -301,7 +302,9 @@ func (m Model) renderPackages(height int) string {
 			if item.PageState == "verified" && item.PageNumber > 0 {
 				page = strconv.Itoa(item.PageNumber)
 			}
-			line := fmt.Sprintf("  %-40s %-12s %-11s %s", quoted(item.Label), quoted(item.LabelSet), item.Provenance, page)
+			setWidth := m.packageLabelSetWidth()
+			line := fmt.Sprintf("  %s %s %-11s %s", padUncut(quoted(item.Label), 40),
+				padUncut(ansi.Truncate(quoted(item.LabelSet), setWidth, "…"), min(setWidth, 38)), item.Provenance, page)
 			lines = append(lines, m.packageRow(line, index, m.packageLabelCursor))
 		}
 		if len(m.packageLabelMatches) == 0 && visible > 0 {
@@ -315,7 +318,7 @@ func (m Model) renderPackages(height int) string {
 			if len(member.SelectedSourcePages) > 0 {
 				pages = len(member.SelectedSourcePages)
 			}
-			line := fmt.Sprintf("  %-3d %-45s %-11s %d", member.Ordinal, quoted(member.DisplayName), member.DocumentKind, pages)
+			line := fmt.Sprintf("  %-3d %s %-11s %d", member.Ordinal, padUncut(quoted(member.DisplayName), 45), member.DocumentKind, pages)
 			lines = append(lines, m.packageRow(line, index, m.packageMembersCursor))
 		}
 	} else {
@@ -340,6 +343,11 @@ func (m Model) renderPackages(height int) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// packageLabelSetWidth is what the other label columns leave for the set, so a
+// stamped number's 36-character set ID cannot push the page off screen. The
+// column pads only to that ID's quoted width of 38.
+func (m Model) packageLabelSetWidth() int { return max(m.width-63, 12) }
 
 func (m Model) packageRow(line string, index, cursor int) string {
 	line = pad(fit(line, m.width), m.width)

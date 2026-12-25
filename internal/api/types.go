@@ -647,7 +647,7 @@ type ProvenancePage struct {
 type VersionPruneRequest struct {
 	VersionIDs []string `json:"version_ids,omitempty" format:"uuid" minItems:"1" maxItems:"1000" uniqueItems:"true"`
 	KeepNewest int      `json:"keep_newest,omitzero" minimum:"1"`
-	OlderThan  string   `json:"older_than,omitzero" example:"90d"`
+	OlderThan  *string  `json:"older_than,omitzero" nullable:"false" example:"90d"`
 	AllPrior   bool     `json:"all_prior,omitzero"`
 	Run        bool     `json:"run,omitzero" default:"false"`
 }

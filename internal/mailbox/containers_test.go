@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/emailmime"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"io"
@@ -33,7 +33,7 @@ func mailboxFixture(t *testing.T, drivers ...docsqlite.Driver) *Service {
 func mailboxFixtureWithStore(t *testing.T, s *store.Store, dir string) *Service {
 	t.Helper()
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	b, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
+	b, err := blob.NewWithOptions(store.NewPackCatalog(s), filepath.Join(dir, "blobs"), blob.ManagedOptions())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 	return &Service{Store: s, Blobs: b, Spool: dir}
@@ -100,9 +100,9 @@ func TestAbandonedMailboxChunksAreCollected(t *testing.T) {
 						require.NoError(t, f.Store.CleanupMailboxContainers(ctx))
 					}
 				}
-				var report processing.GCReport
+				var report maintenance.GCReport
 				require.NoError(t, f.Blobs.WithMaintenance(ctx, func() error {
-					report, err = processing.GarbageCollect(ctx, f.Store, f.Blobs, processing.GCOptions{})
+					report, err = maintenance.GarbageCollect(ctx, f.Store, f.Blobs, maintenance.GCOptions{})
 					return err
 				}))
 				require.Equal(t, 1, report.RemovedBlobs)
@@ -145,9 +145,9 @@ func TestAbortedMailboxUploadPreservesSharedBlob(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, bytes.NewReader(raw)))
 			require.NoError(t, f.Store.AbortMailboxContainer(ctx, c.Owner, c.ID))
-			var report processing.GCReport
+			var report maintenance.GCReport
 			require.NoError(t, f.Blobs.WithMaintenance(ctx, func() error {
-				report, err = processing.GarbageCollect(ctx, f.Store, f.Blobs, processing.GCOptions{})
+				report, err = maintenance.GarbageCollect(ctx, f.Store, f.Blobs, maintenance.GCOptions{})
 				return err
 			}))
 			require.Zero(t, report.RemovedBlobs)
@@ -228,7 +228,7 @@ func checkFailedMailboxTransferIsCollected(t *testing.T, f *Service) {
 	}, bytes.NewReader(raw))
 	require.ErrorIs(t, err, store.ErrNotFound)
 	require.NoError(t, f.Blobs.WithMaintenance(ctx, func() error {
-		_, err := processing.GarbageCollect(ctx, f.Store, f.Blobs, processing.GCOptions{})
+		_, err := maintenance.GarbageCollect(ctx, f.Store, f.Blobs, maintenance.GCOptions{})
 		return err
 	}))
 	physical, err := f.Blobs.ListDetailed(t.Context())

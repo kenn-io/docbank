@@ -86,6 +86,39 @@ func TestStartupServerRedactsUpgradeErrorsFromUnauthenticatedCallers(t *testing.
 	assert.Contains(t, string(body), rawErr)
 }
 
+func TestStartupServerShowsUpgradePageAtWebAddresses(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.Server.APIKey = "startup-test-key"
+	cfg.Web.BasePath = "/docbank"
+	srv := api.NewStartupServer(api.StartupDeps{Cfg: cfg})
+	t.Cleanup(srv.Close)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	for _, path := range []string{
+		"/", "/searches", "/productions", "/imports", "/trash", "/settings",
+		"/photos", "/photos/hidden", "/photos/map", "/photos/map/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/photos/people",
+		"/photos/albums", "/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90", "/vaults/work/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
+		"/docbank/", "/docbank/photos/albums/0b6f2a4e-3c1d-4e8a-9f52-7a1d8c4b6e90",
+	} {
+		resp, body := get(t, ts, path, nil)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
+		assert.Equal(t, "text/html; charset=utf-8", resp.Header.Get("Content-Type"), path)
+		assert.Equal(t, "2", resp.Header.Get("Retry-After"), path)
+		assert.Equal(t, "true", resp.Header.Get("Docbank-Upgrading"), path)
+		assert.Contains(t, body, "Upgrading your vault", path)
+	}
+
+	key := map[string]string{"X-Api-Key": cfg.Server.APIKey}
+	for path, hdr := range map[string]map[string]string{"/api/v1/info": key, "/docbank/api/v1/info": key, "/docs": nil} {
+		resp, body := get(t, ts, path, hdr)
+		assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, path)
+		assert.Equal(t, "application/problem+json", resp.Header.Get("Content-Type"), path)
+		assert.Contains(t, body, api.ProblemVaultUpgrading, path)
+	}
+}
+
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.
 func TestPublishNumberedPDFUsesPageRuntimeProvider(t *testing.T) {
 	if !pagerender.SupportedPlatform() {

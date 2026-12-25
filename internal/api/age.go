@@ -8,13 +8,19 @@ import (
 	"time"
 )
 
-// ParseAge parses Go durations plus a day suffix: "30d" = 30*24h. Empty
-// means zero (everything). Negative ages are rejected: a future cutoff
-// would silently delete the entire trash.
-func ParseAge(s string) (time.Duration, error) {
-	if s == "" {
+// ParseOptionalAge reads an age the caller may leave out. Left out means zero
+// (no age limit); a supplied value must parse, so an empty one is refused
+// instead of selecting everything.
+func ParseOptionalAge(s *string) (time.Duration, error) {
+	if s == nil {
 		return 0, nil
 	}
+	return ParseAge(*s)
+}
+
+// ParseAge parses Go durations plus a day suffix: "30d" = 30*24h. Negative
+// ages are rejected: a future cutoff would silently delete the entire trash.
+func ParseAge(s string) (time.Duration, error) {
 	var d time.Duration
 	if base, ok := strings.CutSuffix(s, "d"); ok {
 		days, err := strconv.Atoi(base)

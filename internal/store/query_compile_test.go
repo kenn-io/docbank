@@ -357,7 +357,7 @@ func TestCompiledQueryNeverInterpolatesBoundValuesAndEnforcesLimits(t *testing.T
 	require.NoError(t, err)
 	assert.NotContains(t, sql, attack)
 	assert.NotContains(t, sql, "generation-'attack")
-	assert.Contains(t, args, `"`+attack+`"`)
+	assert.Contains(t, args, `"`+strings.ToLower(attack)+`"`)
 
 	tooLarge := CompiledQuery{Query: compilerQuery(t, "bounded"), predicate: compiledQueryFragment{sql: strings.Repeat("x", maxCompiledQuerySQL)}}
 	_, _, err = tooLarge.Bind("")

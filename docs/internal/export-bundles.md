@@ -81,10 +81,17 @@ and other API-key callers share two owner slots. Sources and plans have a
 separate global allowance; releasing a job does not immediately remove its
 original admission records.
 
-Explicit release preserves repeatable downloads until the operator reclaims
-finished work. Automatic release would discard recovery authority when local
-publication or response delivery is uncertain. Raising owner capacity alone
-would leave global capacity and archive cleanup unresolved.
+CLI and API jobs are released only explicitly, which preserves repeatable
+downloads until the operator reclaims finished work. Automatic release would
+discard recovery authority when local publication or response delivery is
+uncertain. Raising owner capacity alone would leave global capacity and archive
+cleanup unresolved.
+
+Finished browser jobs are released automatically because a closed tab cannot
+release its own. `ReleaseBrowserExports` runs when a session ends and at worker
+startup. At the global limit of eight, admission releases one finished browser
+job from any session, earliest expiry first, and tries once more. Docbank cannot
+tell a closed tab from an idle one, so an open tab can lose its ZIP.
 
 `Worker.Release` takes the worker mutex before the operation gate, matching
 cleanup's lock order. The store authorizes the exact owner and terminal job

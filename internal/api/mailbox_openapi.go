@@ -62,6 +62,7 @@ func registerMailboxOpenAPI(api huma.API) {
 		input, output                     reflect.Type
 	}{
 		{http.MethodPost, "/containers", "beginMailboxContainer", "Declare an immutable mailbox container", "201", reflect.TypeFor[MailboxContainerInput](), reflect.TypeFor[store.MailboxContainer]()},
+		{http.MethodGet, "/containers", "listUnfinishedMailboxContainers", "List owned uploads that can still be finished", "200", nil, reflect.TypeFor[[]store.MailboxContainer]()},
 		{http.MethodGet, "/containers/{id}", "getMailboxContainer", "Read owned source and verified chunks", "200", nil, reflect.TypeFor[store.MailboxContainer]()},
 		{http.MethodPut, "/containers/{id}/chunks/{index}", "uploadMailboxChunk", "Verify and retain one declared chunk", "200", nil, reflect.TypeFor[store.MailboxChunk]()},
 		{http.MethodPost, "/containers/{id}/seal", "sealMailboxContainer", "Verify full source and seal ordered chunk authority", "200", nil, reflect.TypeFor[store.MailboxContainer]()},

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/report"
 	"go.kenn.io/kit/packstore"
 )
@@ -147,7 +148,7 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	}))
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := &ReportService{Source: s, Budget: budget}
+	svc := &reporting.ReportService{Source: s, Budget: budget}
 	frame, err := svc.Prepare(ctx, termFrameRequest())
 	require.NoError(t, err)
 	require.Len(t, frame.Texts, 1)
@@ -158,6 +159,19 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	require.NoError(t, err)
 	require.Equal(t, "2024-05-06", result.Frame.Members[0].Selection.Date)
 	require.Equal(t, int64(1), result.Counts[0].Hits)
+}
+
+type verifiedTestStream struct {
+	*bytes.Reader
+
+	verified bool
+}
+
+func (r *verifiedTestStream) Close() error   { return nil }
+func (r *verifiedTestStream) Verified() bool { return r.verified }
+func (r *verifiedTestStream) Verify() error {
+	r.verified = true
+	return nil
 }
 
 type termReportFixtureText map[string][]byte
@@ -178,10 +192,7 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	plainHash := testSHA256([]byte(text))
 	note, err := s.CreateFile(ctx, s.RootID(), "report.txt", plainHash, int64(len(text)), "text/plain")
 	require.NoError(t, err)
-	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
-		BlobHash: plainHash, Extractor: legacyPlainTextExtractor,
-		ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text,
-	}))
+	seedCachedPlainText(t, s, plainHash, text)
 	migration, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	require.NotEmpty(t, migration.LexicalGenerationID)
@@ -221,7 +232,7 @@ func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := &ReportService{Source: s, Budget: budget, Text: CapturedReportTextReader{
+	svc := &reporting.ReportService{Source: s, Budget: budget, Text: reporting.CapturedReportTextReader{
 		Open: termReportFixtureText{testSHA256(body): body, scanHash: scanText}.open,
 	}}
 	request := termFrameRequest()
@@ -277,7 +288,7 @@ func TestTermReportPrepareReleasesNativeTextBudget(t *testing.T) {
 	}))
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := ReportService{Source: s, Budget: budget}
+	svc := reporting.ReportService{Source: s, Budget: budget}
 	frame, err := svc.Prepare(t.Context(), termFrameRequest())
 	require.NoError(t, err)
 	require.Len(t, frame.Texts, 1)
@@ -375,7 +386,7 @@ func TestTermReportSharedChildJoinsExactVersionFamily(t *testing.T) {
 			{NodeID: parentNode.ID, VersionID: parentNode.CurrentVersionID, SHA256: parentNode.BlobHash},
 			{NodeID: other.ID, VersionID: other.CurrentVersionID, SHA256: other.BlobHash},
 		}}
-		svc := ReportService{Source: s, Budget: budget}
+		svc := reporting.ReportService{Source: s, Budget: budget}
 		selectedFrame, err := svc.Prepare(t.Context(), request)
 		require.NoError(t, err)
 		require.Len(t, selectedFrame.Members, 2)
@@ -412,7 +423,7 @@ func TestTermReportSharedChildJoinsExactVersionFamily(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			request := termFrameRequest()
 			request.AllDocuments, request.CollectionIDs = false, []string{tc.collectionID}
-			svc := ReportService{Source: s, Budget: budget}
+			svc := reporting.ReportService{Source: s, Budget: budget}
 			frame, err := svc.Prepare(t.Context(), request)
 			require.NoError(t, err)
 			require.Len(t, frame.Members, 1)
@@ -449,7 +460,7 @@ func TestTermReportFamilyStaysWithinCollectionAndCurrentVersions(t *testing.T) {
 	defer func() { _ = budget.Close() }()
 	request := termFrameRequest()
 	request.AllDocuments, request.CollectionIDs = false, []string{run.ID()}
-	svc := ReportService{Source: s, Budget: budget}
+	svc := reporting.ReportService{Source: s, Budget: budget}
 	frame, err := svc.Prepare(t.Context(), request)
 	require.NoError(t, err)
 	require.Len(t, frame.Members, 1)
@@ -484,7 +495,7 @@ func TestTermReportPartialFamilyWithoutPublishedAttachments(t *testing.T) {
 	require.Empty(t, receipt.Relations)
 	budget := report.NewBudget(8 << 20)
 	defer func() { _ = budget.Close() }()
-	svc := ReportService{Source: s, Budget: budget}
+	svc := reporting.ReportService{Source: s, Budget: budget}
 	frame, err := svc.Prepare(t.Context(), termFrameRequest())
 	require.NoError(t, err)
 	require.Equal(t, "incomplete", frame.Members[0].Coverage.FamilyState)

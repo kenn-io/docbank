@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,8 +16,10 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	oapi "github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/gofrs/flock"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
@@ -24,6 +27,8 @@ import (
 
 	kitdaemon "go.kenn.io/kit/daemon"
 
+	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 )
@@ -284,33 +289,127 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	assert.Contains(t, out, "is newer than this docbank v0.18.0")
 }
 
-func TestDaemonLifetimeTransitions(t *testing.T) {
+func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
 	bin := buildDocbank(t)
 	root := t.TempDir()
-	run := func(bin string, args ...string) string {
+	run := func(args ...string) (string, error) { return docbankIn(t, root, bin, args...) }
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
+	out, err := run("daemon", "start")
+	require.NoError(t, err, out)
+	out, err = run("daemon", "stop")
+	require.NoError(t, err, out)
+	database := (home.Layout{Root: root}).DBPath()
+	require.NoError(t, os.WriteFile(database, bytes.Repeat([]byte("damaged "), 1024), 0o600))
+	for _, sidecar := range []string{database + "-wal", database + "-shm"} {
+		if err := os.Remove(sidecar); !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+	}
+
+	out, err = run("document", "list")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "file is not a database")
+
+	logs, err := filepath.Glob(filepath.Join(root, "logs", "docbank-*.log"))
+	require.NoError(t, err)
+	for _, path := range logs {
+		require.NoError(t, os.Remove(path))
+	}
+	// The web page's restart runs this command with nobody reading its output.
+	restart := exec.CommandContext(t.Context(), bin, "daemon", "restart", "--keep-lifetime")
+	restart.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+	require.Error(t, restart.Run())
+
+	out, err = run("daemon", "status")
+	require.Error(t, err, out)
+	named := regexp.MustCompile(`(?m)^log: (.+?)\r?$`).FindStringSubmatch(out)
+	require.Len(t, named, 2, out)
+	logged, err := os.ReadFile(named[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), "file is not a database")
+
+	out, err = run("daemon", "status", "--json")
+	require.NoError(t, err, out)
+	var status struct {
+		Running bool   `json:"running"`
+		Log     string `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &status), out)
+	assert.False(t, status.Running)
+	assert.Equal(t, named[1], status.Log)
+}
+
+func daemonLifetimeCLI(t *testing.T) (string, func(...string) string) {
+	t.Helper()
+	bin := buildDocbank(t)
+	root := t.TempDir()
+	run := func(args ...string) string {
+		t.Helper()
 		out, err := docbankIn(t, root, bin, args...)
 		require.NoError(t, err, out)
 		return out
 	}
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
 
-	run(bin, "search", "missing")
+	return root, run
+}
+
+func TestDaemonStatusIdleReasons(t *testing.T) {
+	root, run := daemonLifetimeCLI(t)
+	cfg := fmt.Sprintf("[backup]\nrepo = %q\nkeep_last = 3\n", filepath.Join(t.TempDir(), "repo"))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+	run("backup", "init")
+	run("backup", "schedule", "set", "interval", "1h")
+	status := run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Stays running for scheduled backups")
+	assert.NotContains(t, status, "Exits after")
+	start := run("daemon", "start")
+	t.Log(start)
+	assert.Contains(t, start, "Stays running for scheduled backups")
+	assert.NotContains(t, start, "daemon restart")
+	var report map[string]any
+	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &report))
+	assert.Equal(t, "0s", report["idle_timeout"])
+
+	run("daemon", "stop")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg+"[storage]\npack_interval = '1h'\n"), 0600))
+	run("search", "missing")
+	status = run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Stays running for scheduled packing, scheduled backups")
+	run("backup", "schedule", "set", "interval", "0s")
+	assert.Contains(t, run("daemon", "status"), "Stays running for scheduled packing\n")
+
+	// Simulate restoring the vault without the machine's backup folder.
+	run("backup", "schedule", "set", "interval", "1h")
+	run("daemon", "stop")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), nil, 0600))
+	run("search", "missing")
+	status = run("daemon", "status")
+	t.Log(status)
+	assert.Contains(t, status, "Exits after 30m idle")
+}
+
+func TestDaemonLifetimeTransitions(t *testing.T) {
+	root, run := daemonLifetimeCLI(t)
+	run("search", "missing")
 	automaticPID := waitForDaemon(t, root).PID
 	var status map[string]any
-	run(bin, "daemon", "start")
+	assert.Contains(t, run("daemon", "start"), "Run docbank daemon restart to keep it running.")
 	assert.Equal(t, automaticPID, waitForDaemon(t, root).PID)
-	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))
+	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, false, status["explicit_start"])
 	assert.Equal(t, "30m0s", status["idle_timeout"])
 
-	run(bin, "daemon", "restart", "--keep-lifetime")
-	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))
+	run("daemon", "restart", "--keep-lifetime")
+	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, false, status["explicit_start"])
 	assert.Equal(t, "30m0s", status["idle_timeout"])
 
-	run(bin, "daemon", "restart")
-	assert.Contains(t, run(bin, "daemon", "status"), "Stays running until docbank daemon stop")
-	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))
+	run("daemon", "restart")
+	assert.Contains(t, run("daemon", "status"), "Stays running until docbank daemon stop")
+	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, true, status["explicit_start"])
 	assert.Equal(t, "0s", status["idle_timeout"])
 
@@ -320,16 +419,17 @@ func TestDaemonLifetimeTransitions(t *testing.T) {
 	_, err := daemonconn.RuntimeStore(root).Write(legacy)
 	require.NoError(t, err)
 	status = nil
-	require.NoError(t, json.Unmarshal([]byte(run(bin, "daemon", "status", "--json")), &status))
+	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, true, status["running"])
 	assert.NotContains(t, status, "explicit_start")
 	assert.NotContains(t, status, "idle_timeout")
 }
 
-func startOutput(rec kitdaemon.RuntimeRecord) string {
+func startOutput(ctx context.Context, rec kitdaemon.RuntimeRecord) string {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
+	cmd.SetContext(ctx)
 	printEnsured(cmd, daemonconn.EnsureResult{Record: rec})
 	return out.String()
 }
@@ -339,17 +439,18 @@ func TestStartOutputReflectsDaemonLifetimeState(t *testing.T) {
 		name     string
 		metadata map[string]string
 		lifetime string
-		advice   bool
 	}{
-		{"legacy", nil, "Lifetime unavailable", true},
-		{"automatic", map[string]string{daemonconn.MetaExplicitStart: "false", daemonconn.MetaIdleTimeout: "30m0s"}, "Exits after 30m idle (started automatically)", true},
-		{"idle_off", map[string]string{daemonconn.MetaExplicitStart: "false", daemonconn.MetaIdleTimeout: "0s"}, "Idle exit is off", true},
-		{"foreground", map[string]string{daemonconn.MetaExplicitStart: "false"}, "", false},
+		{"legacy", nil, "Lifetime unavailable"},
+		{"unavailable", map[string]string{daemonconn.MetaExplicitStart: "false", daemonconn.MetaIdleTimeout: "30m0s"}, "Idle exit unknown"},
+		{"recorded", map[string]string{daemonconn.MetaIdleReason: "folder watches"}, "Stays running for folder watches"},
+		{"idle_off", map[string]string{daemonconn.MetaExplicitStart: "false", daemonconn.MetaIdleTimeout: "0s"}, "Idle exit is off"},
+		{"foreground", map[string]string{daemonconn.MetaExplicitStart: "false"}, ""},
 		// The explicit request survives later config changes and replacements.
-		{"explicit", map[string]string{daemonconn.MetaExplicitStart: "true", daemonconn.MetaIdleTimeout: "0s"}, "", false},
+		{"explicit", map[string]string{daemonconn.MetaExplicitStart: "true", daemonconn.MetaIdleTimeout: "0s"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			out := startOutput(kitdaemon.RuntimeRecord{Metadata: tc.metadata})
+			t.Setenv("DOCBANK_HOME", t.TempDir())
+			out := startOutput(t.Context(), kitdaemon.RuntimeRecord{Metadata: tc.metadata})
 			if tc.lifetime == "" {
 				assert.NotContains(t, out, "idle")
 				assert.NotContains(t, out, "Lifetime")
@@ -357,11 +458,83 @@ func TestStartOutputReflectsDaemonLifetimeState(t *testing.T) {
 			} else {
 				assert.Contains(t, out, tc.lifetime)
 			}
-			if tc.advice {
-				assert.Contains(t, out, "Run docbank daemon restart to keep it running.")
-			} else {
-				assert.NotContains(t, out, "Run docbank daemon restart to keep it running.")
-			}
+			assert.NotContains(t, out, "Run docbank daemon restart to keep it running.")
 		})
 	}
+}
+
+func TestDaemonStatusBackupLifetime(t *testing.T) {
+	for _, idle := range []string{"0s", "30m"} {
+		t.Run(idle, func(t *testing.T) {
+			root, run := daemonLifetimeCLI(t)
+			cfg := fmt.Sprintf("[server]\nidle_timeout = %q\n[backup]\nrepo = %q\nkeep_last = 3\n", idle, filepath.Join(t.TempDir(), "repo"))
+			require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+			run("backup", "init")
+			run("backup", "schedule", "set", "interval", "1h")
+			if idle == "0s" {
+				assert.Contains(t, run("daemon", "status"), "Stays running for scheduled backups")
+				assert.Contains(t, run("daemon", "start"), "Stays running for scheduled backups")
+				return
+			}
+			cmd := exec.CommandContext(t.Context(), buildDocbankVersion(t, "v9.9.9-test"), "daemon", "status")
+			cmd.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			assert.Contains(t, string(out), "Stays running for scheduled backups")
+		})
+	}
+}
+
+func TestDaemonStatusUnavailableSchedule(t *testing.T) {
+	setupFakeDaemon(t, http.NotFound)
+	store := daemonconn.RuntimeStore(os.Getenv("DOCBANK_HOME"))
+	records, err := store.List()
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	rec := records[0]
+	rec.Metadata[daemonconn.MetaIdleTimeout] = "30m0s"
+	_, err = store.Write(rec)
+	require.NoError(t, err)
+	out, err := runCLI(t, "daemon", "status", "--json")
+	require.NoError(t, err)
+	var status map[string]any
+	require.NoError(t, json.Unmarshal([]byte(out), &status))
+	assert.NotContains(t, status, "idle_timeout")
+}
+
+func TestReadBackupStatusBoundsStalledReads(t *testing.T) {
+	for _, stalled := range []string{"schedule", "settings"} {
+		t.Run(stalled, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				getSchedule := func(ctx context.Context) (api.BackupSchedule, error) {
+					if stalled == "schedule" {
+						<-ctx.Done()
+						return api.BackupSchedule{}, ctx.Err()
+					}
+					time.Sleep(time.Second)
+					return api.BackupSchedule{EffectiveIntervalSeconds: 3600, EffectiveKeepLast: 1}, nil
+				}
+				getSettings := func(ctx context.Context, _ ...oapi.RequestEditorFn) (*apiclient.GetSettingsResponse, error) {
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				start := time.Now()
+				active, known := readBackupStatus(ctx, getSchedule, getSettings)
+				assert.Equal(t, 5*time.Second, time.Since(start))
+				assert.False(t, active)
+				assert.False(t, known)
+			})
+		})
+	}
+}
+
+func TestDaemonStatusFolderWatch(t *testing.T) {
+	root, run := daemonLifetimeCLI(t)
+	cfg := fmt.Sprintf("[[watch]]\nname = 'inbox'\nsource = %q\ndestination = '/inbox'\n", t.TempDir())
+	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
+	run("search", "missing")
+	assert.Equal(t, "folder watches", waitForDaemon(t, root).Metadata[daemonconn.MetaIdleReason])
+	assert.Contains(t, run("daemon", "status"), "Stays running for folder watches")
 }

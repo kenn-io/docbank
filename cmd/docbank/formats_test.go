@@ -41,6 +41,9 @@ func TestFormatsCommandJSONAndTable(t *testing.T) {
 	assert.Contains(t, out, "unknown_format")
 	assert.Contains(t, out, "No catalog or pending format matched.")
 
+	out = mustCLI(t, "formats", "--extension", "請求書の控")
+	assert.Equal(t, displayColumn(t, out, "MATCH"), displayColumn(t, out, "unknown_format"))
+
 	out = mustCLI(t, "formats", "--family", "archive", "--format", "pdf")
 	assert.Contains(t, out, "pdf")
 	assert.Contains(t, out, "format")

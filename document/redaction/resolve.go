@@ -5,6 +5,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode"
 
 	"go.kenn.io/docbank/internal/canonical"
 )
@@ -886,11 +887,16 @@ func requireGapsMasked(m TextMap, masks map[int][]pixelRect, recipe Recipe, work
 	return nil
 }
 
+// LineWriterVersion is the writer that places retained text one word at a time.
+const LineWriterVersion = "docbank-fresh-objects/v4"
+
+var qualifiedWriters = [...]string{LineWriterVersion, "docbank-fresh-objects/v3", "docbank-fresh-objects/v2"}
+
 func qualifiedRecipe(recipe Recipe) bool {
 	if recipe.DPI != 300 && recipe.DPI != 600 {
 		return false
 	}
-	for _, version := range []string{"docbank-fresh-objects/v3", "docbank-fresh-objects/v2"} {
+	for _, version := range qualifiedWriters {
 		if recipe == qualifiedRecipeAtDPI(recipe.DPI, version) {
 			return true
 		}
@@ -912,7 +918,7 @@ func qualifiedRecipeAtDPI(dpi int, version string) Recipe {
 
 func qualifiedRecipeBySHA256(digest string) (Recipe, bool) {
 	for _, dpi := range []int{300, 600} {
-		for _, version := range []string{"docbank-fresh-objects/v3", "docbank-fresh-objects/v2"} {
+		for _, version := range qualifiedWriters {
 			recipe := qualifiedRecipeAtDPI(dpi, version)
 			encoded, err := canonical.Marshal(recipe)
 			if err == nil && sha256Hex(encoded) == digest {
@@ -959,6 +965,21 @@ func removedText(m TextMap, mode string, keeps, redacts []resolvedDecision, work
 		removed = append(removed, redact.spans...)
 	}
 	return unionPageSpans(m, removed, work)
+}
+
+// Keep whitespace with a word so it shares that word's placement even after a mask.
+func retainedLineEnd(text string) int64 {
+	inWord, afterWord := false, false
+	for i, r := range text {
+		if unicode.IsSpace(r) {
+			afterWord = inWord
+		} else if afterWord {
+			return int64(i)
+		} else {
+			inWord = true
+		}
+	}
+	return int64(len(text))
 }
 
 func resolvedRuns(m TextMap, removed []Span, masks map[int][]pixelRect, recipe Recipe, work *resolveWorkBudget) ([]Run, error) {
@@ -1009,6 +1030,12 @@ func resolvedRuns(m TextMap, removed []Span, masks map[int][]pixelRect, recipe R
 				next = min(next, anchors[anchorIndex])
 			}
 			if cursor < next {
+				if len(runs)-pageRunStart >= maxResolvePageRuns || len(runs) >= maxResolveFragments {
+					return nil, &Problem{Code: problemRenderLimit}
+				}
+				if recipe.WriterVersion == LineWriterVersion {
+					next = cursor + retainedLineEnd(m.Text[cursor:next])
+				}
 				run, err := sourceRun(m, page, Span{cursor, next}, work)
 				if err != nil {
 					return nil, err

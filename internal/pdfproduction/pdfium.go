@@ -362,7 +362,7 @@ func verifyFreshPage(ctx context.Context, e *pdfiumEngine, reader io.ReaderAt, s
 		return err
 	}
 	err = e.withInstanceContext(ctx, func(ctx context.Context, instance pdfium.Pdfium) (pageErr error) {
-		ref, err := openVerificationPage(instance, reader, size,
+		ref, err := e.openVerificationPage(instance, reader, size,
 			verificationPage{i, len(input.Pages), artifact, parsed.advances})
 		if err != nil {
 			return err
@@ -439,7 +439,7 @@ func compareTile(instance pdfium.Pdfium, page requests.Page, rows verificationPi
 	return nil
 }
 
-func checkTextObjects(instance pdfium.Pdfium, page requests.Page, a PageArtifact, advances []float64) error {
+func checkTextObjects(instance pdfium.Pdfium, page requests.Page, a PageArtifact, advances []float64, version string) error {
 	annotations, err := instance.FPDFPage_GetAnnotCount(&requests.FPDFPage_GetAnnotCount{Page: page})
 	if err != nil {
 		return fmt.Errorf("inspect fresh annotations: %w", err)
@@ -482,7 +482,7 @@ func checkTextObjects(instance pdfium.Pdfium, page requests.Page, a PageArtifact
 		var size int64
 		if i <= len(a.Runs) {
 			run := a.Runs[i-1]
-			text, role, box = run.Text, "SanitizedSource", runPlacement(run, a.Layout.Source)
+			text, role, box = run.Text, "SanitizedSource", runPlacement(run, a.Layout.Source, version)
 			size = run.FontSizeMilliPoints
 		} else {
 			e := a.Endorsements[i-1-len(a.Runs)]
@@ -734,7 +734,7 @@ type verificationPage struct {
 	advances     []float64
 }
 
-func openVerificationPage(instance pdfium.Pdfium, reader io.ReaderAt, size int64,
+func (e *pdfiumEngine) openVerificationPage(instance pdfium.Pdfium, reader io.ReaderAt, size int64,
 	expected verificationPage,
 ) (requests.Page, error) {
 	doc, err := instance.OpenDocument(&requests.OpenDocument{FileReader: io.NewSectionReader(reader, 0, size), FileReaderSize: size})
@@ -756,7 +756,7 @@ func openVerificationPage(instance pdfium.Pdfium, reader io.ReaderAt, size int64
 	if math.Abs(pageSize.Width-physicalPoints(expected.artifact.Page.Width)) > 0.001 || math.Abs(pageSize.Height-physicalPoints(expected.artifact.Page.Height)) > 0.001 {
 		return requests.Page{}, pdfIntegrity("fresh PDF page dimensions differ from expected output frame")
 	}
-	if err := checkTextObjects(instance, ref, expected.artifact, expected.advances); err != nil {
+	if err := checkTextObjects(instance, ref, expected.artifact, expected.advances, e.recipe.WriterVersion); err != nil {
 		return requests.Page{}, err
 	}
 	return ref, nil

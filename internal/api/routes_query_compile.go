@@ -97,12 +97,8 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			if problem := dateQueryError(err); problem != nil {
 				return nil, problem
 			}
-			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
-				if positioned.End > positioned.Offset {
-					problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-				}
-				return nil, problem
+			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
+				return nil, workspaceQueryError(err)
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query")
 		}
@@ -138,12 +134,8 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 			if problem := dateQueryError(err); problem != nil {
 				return nil, problem
 			}
-			if positioned, ok := errors.AsType[*query.ExpressionError](err); ok {
-				problem := NewError(http.StatusUnprocessableEntity, "invalid_query", positioned.Message)
-				if positioned.End > positioned.Offset {
-					problem.Position = &ErrorPosition{Offset: positioned.Offset, End: positioned.End}
-				}
-				return nil, problem
+			if _, ok := errors.AsType[*query.ExpressionError](err); ok {
+				return nil, workspaceQueryError(err)
 			}
 			return nil, NewError(http.StatusInternalServerError, "internal", "Could not compile query highlights")
 		}
@@ -174,7 +166,7 @@ func registerQueryCompileRoutes(api huma.API, d Deps) {
 	}) (*struct{ Body SearchHighlightPreview }, error) {
 		terms := store.SearchRequiredTerms(in.Q)
 		for i, term := range terms {
-			terms[i] = strings.Trim(term, `"“”„`)
+			terms[i] = strings.Trim(term, `"“”„«»`)
 		}
 		return &struct{ Body SearchHighlightPreview }{
 			Body: SearchHighlightPreview{Terms: query.BoundedHighlightTerms(terms)},

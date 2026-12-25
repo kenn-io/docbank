@@ -7,7 +7,9 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -129,6 +131,99 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
+// A PDF request naming no profile, with a default that cannot read PDFs, reads the built-in text, or the
+// scanned reader's if that has every such page. A saved result with no text under such a reader does too.
+func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
+		return request, selection, nil
+	}
+	skips := func(id string) bool { // a profile's name or fingerprint
+		return slices.ContainsFunc(d.Processing.Profiles(), func(p processing.ProfileSummary) bool {
+			return p.TextSkipsPDFs && (p.Name == id || p.Fingerprint == id)
+		})
+	}
+	if o := request.Observed; o != nil && (o.AttachmentID != "" || o.BuildID != "" || !skips(o.ProfileFingerprint) &&
+		(o.Configuration != selection.Coverage.Configuration || o.ProfileFingerprint != selection.Coverage.ProfileFingerprint)) {
+		return request, selection, nil
+	}
+	defaults := defaultCollectionProfiles(d.Cfg, selection.Names)
+	if !slices.ContainsFunc(defaults, skips) {
+		return request, selection, nil
+	}
+	// The one other default reader wins if it has processed the file.
+	if other := slices.DeleteFunc(defaults, skips); request.Observed == nil && len(other) == 1 {
+		selected, err := selectCollectionProfile(d, other[0], false)
+		if err != nil {
+			return request, selection, err
+		}
+		_, err = d.Store.ActiveRenditionMetadata(ctx, version.ID, selected.Coverage.ProfileFingerprint)
+		if !errors.Is(err, store.ErrNotFound) {
+			return request, selected, FromStoreError(err)
+		}
+	}
+	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
+	scanned := scannedPDFProfileFingerprint(d)
+	read, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return request, selection, FromStoreError(err)
+	}
+	if len(read.Build.Units) > 0 {
+		layer, err := d.Store.ActiveRendition(ctx, version.ID, fingerprint)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return request, selection, FromStoreError(err)
+		}
+		// A text layer not read yet may have pages the scanned reading lacks.
+		if err == nil && !slices.ContainsFunc(layer.Build.Units, func(typed store.RenditionUnitRecord) bool {
+			return !slices.ContainsFunc(read.Build.Units, func(u store.RenditionUnitRecord) bool { return u.Locator.Start == typed.Locator.Start })
+		}) {
+			name, fingerprint = d.PDFReader.Profile, scanned
+		}
+	}
+	request.Observed = nil
+	return request, selection.configured(name, fingerprint), nil
+}
+
+// A recording request keeps an active rendition for the selected profile, else reads supplied text.
+// A saved result that recorded no rendition may recover only supplied text.
+func recordingTextSelection(ctx context.Context, d Deps, request renditionTextRequest, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
+	if observed := request.Observed; observed != nil {
+		if observed.AttachmentID != "" || observed.BuildID != "" {
+			return request, selection, nil
+		}
+	} else if fingerprint := selection.Coverage.ProfileFingerprint; fingerprint != "" {
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		if err == nil {
+			return request, selection, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return request, selection, FromStoreError(err)
+		}
+	}
+	for _, name := range []string{processing.SuppliedMediaProfileName, processing.SuppliedCaptionProfileName} {
+		fingerprint := processingProfileFingerprint(d, name)
+		if fingerprint == "" {
+			continue
+		}
+		_, err := d.Store.ActiveRenditionMetadata(ctx, request.VersionID, fingerprint)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return request, selection, FromStoreError(err)
+		}
+		request.Observed = nil
+		return request, selection.configured(name, fingerprint), nil
+	}
+	return request, selection, nil
+}
+
+// configured answers the selection from one named profile.
+func (selection collectionProfileSelection) configured(name, fingerprint string) collectionProfileSelection {
+	selection.Name = name
+	selection.Coverage = store.CoverageSelection{Configuration: "configured", ProfileFingerprint: fingerprint}
+	return selection
+}
+
 func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequest) (renditionTextReceipt, error) {
 	sourceView, err := exactRenditionTextSource(ctx, d, request)
 	if err != nil {
@@ -145,6 +240,16 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		selection, err = selectCollectionProfile(d, request.Profile, true)
 		if err != nil {
 			return renditionTextReceipt{}, err
+		}
+		if d.Processing != nil {
+			request, selection, err = pdfTextSelection(ctx, d, request, sourceView.Version, selection)
+			if err != nil {
+				return renditionTextReceipt{}, err
+			}
+			request, selection, err = recordingTextSelection(ctx, d, request, selection)
+			if err != nil {
+				return renditionTextReceipt{}, err
+			}
 		}
 	}
 	profile, binding, coverage, err := renditionTextState(request, selection)

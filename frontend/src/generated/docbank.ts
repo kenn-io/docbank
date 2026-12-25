@@ -14,6 +14,7 @@ export interface ArchiveEntry {
   directory: boolean;
   encrypted: boolean;
   modified: string;
+  modified_is_local?: boolean;
   path: string;
   size: number;
   unsupported: boolean;
@@ -525,6 +526,7 @@ export interface AuthorizedUploadMetadata {
   media_family: string;
   media_type: string;
   provider_metadata_checksum: string;
+  rereads?: string;
   sha256: string;
 }
 
@@ -7367,6 +7369,7 @@ export interface PhotoFaceDecisionResult {
 }
 
 export interface PhotoFacePerson {
+  created_at?: string;
   display_name: string;
   person_id: string;
   state: string;
@@ -7377,6 +7380,8 @@ export interface PhotoFacePage {
   readonly $schema?: string;
   /** @maxItems 1000 */
   assertions: PhotoPersonAssertion[];
+  /** @maxItems 1000 */
+  earlier_people?: PhotoFacePerson[];
   /** @maxItems 1000 */
   faces: PhotoFace[];
   /** @maxItems 1000 */
@@ -9469,6 +9474,7 @@ export interface Summary {
   csv_sha256?: string;
   expires_at: string;
   id: string;
+  imports_only?: boolean;
   observed_at: string;
   parent_id?: string;
   row_coverage?: Coverage[];
@@ -10905,7 +10911,7 @@ export type UploadPackageChunkHeaders = {
 export type ListPackageLabelCandidatesParams = {
 /**
  * @minLength 1
- * @maxLength 256
+ * @maxLength 266
  */
 label: string;
 /**
@@ -15056,6 +15062,30 @@ return sessionJSON<MailboxArchive>(getRegisterMailboxArchiveUrl(),
 
 
 
+export const getListUnfinishedMailboxContainersUrl = () => {
+
+
+
+
+  return `/api/v1/mailbox/containers`
+}
+
+/**
+ * @summary List owned uploads that can still be finished
+ */
+export const listUnfinishedMailboxContainers = async ( options?: Parameters<typeof sessionJSON>[1]): Promise<MailboxContainer[]> => {
+
+  return sessionJSON<MailboxContainer[]>(getListUnfinishedMailboxContainersUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
 export const getBeginMailboxContainerUrl = () => {
 
 
@@ -17626,7 +17656,7 @@ export const getListPackageLabelCandidatesUrl = (params: ListPackageLabelCandida
 }
 
 /**
- * @summary Find every package-scoped candidate for an exact label
+ * @summary Find every candidate for an exact label, with or without a package
  */
 export const listPackageLabelCandidates = async (params: ListPackageLabelCandidatesParams, options?: Parameters<typeof sessionJSON>[1]): Promise<PackageLabelCandidatePage> => {
 

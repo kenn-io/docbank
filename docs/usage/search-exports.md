@@ -23,9 +23,13 @@ original files or complete retained text instead, use
    them on the displayed workspace or query-result page and choose
    **Report selected documents**.
 2. Under **Options**, choose **All documents** or **Selected imports**. If you
-   started from a workspace selection, the drawer opens with a fixed
-   **Selected documents (N)** scope that covers only those displayed versions,
-   without pulling in other query matches or attachments. Leave
+   choose **Selected imports**, the report leaves out attachments that Docbank
+   saved from imported email. For example, a word that appears only in an
+   attached PDF gets no hits. Choose **All documents** to count attachments
+   too. It also counts every other import. If you started from a workspace
+   selection, the drawer opens with a fixed **Selected documents (N)** scope
+   that covers only those displayed versions, without pulling in other query
+   matches or attachments. Leave
    **Processing profile** blank to search all searchable text, or enter a
    profile name to use only that profile's text. Exporting reads existing text
    and does not start document processing.
@@ -216,7 +220,7 @@ are the required fields and optional controls:
 | --- | --- |
 | `version` | Must be `1`. |
 | `all_documents`, `collection_ids`, `selected_documents` | Choose exactly one scope: `all_documents: true`, a nonempty collection ID list, or the selected-document object below. Use `all_documents: false` for either list scope. |
-| `profile` | Optional processing profile name. Omit it to search all searchable text, however many profiles are configured. Enter a configured name to use only that profile's text. A document can have several stored versions of its text, such as built-in extraction and OCR; the report [reads dates from one of them](#read-the-counts-and-coverage). A `text_coverage:` term measures one profile: with `profile` omitted, it uses the only configured profile, not counting PDF page profiles. If there is none, or more than one, the report returns `422 invalid_profile` until you name one. |
+| `profile` | Optional processing profile name. Omit it to search all searchable text, however many profiles are configured. Enter a configured name to use only that profile's text. A document can have several stored versions of its text, such as built-in extraction and OCR; the report [reads dates from one of them](#read-the-counts-and-coverage). A `text_coverage:` term measures one profile: with `profile` omitted, it uses the only configured profile, not counting photo or scanned PDF readers. If there is none, or more than one, the report returns `422 invalid_profile` until you name one. So if a photo reader and its scanned PDF reader are all you have, every export with a `text_coverage:` term must name a profile, including scripted runs and history reruns. The search list's **Text coverage** filter still picks the photo reader for you. |
 | `timezone` | Required IANA timezone, such as `UTC` or `America/New_York`. `Local` is rejected. Cutoffs are literal calendar dates in this zone. Advanced [document date terms](searching.md#find-documents-by-their-own-date) use this zone unless a saved scope pinned its own, and skip sensitive dates. A date term needs `UTC` or a zone name containing `/`; `EST` returns `400 invalid_timezone`, while other terms still accept it. |
 | `source_timezone` | Optional source timezone for timestamps that omit one. |
 | `numeric_date_order` | Optional `MDY` or `DMY` interpretation of ambiguous numeric dates. Omit to leave ambiguity unresolved. |
@@ -272,8 +276,8 @@ errors. The application errors below apply after HTTP schema validation:
 
 Each date choice references the `document` fields `node_id`, `version_id`, and
 `sha256`, along with the `candidate_id` and `evidence_sha256` from the date
-page. Copy those values directly from the page rather than inventing
-replacements. Include a nonempty `reason` of at most 4,096 bytes and choose one
+page. Copy `document` from the chosen candidate. It can refer to a different
+file in the same record than the one shown on the review row. Include a nonempty `reason` of at most 4,096 bytes and choose one
 action:
 
 | Action | Additional fields |
@@ -303,9 +307,36 @@ remaining columns report:
 | Unique Families | Date-eligible documents in matching families with no competing row hits among those eligible members. The web app labels this count **Documents in unique families**. The CSV keeps the heading **Unique Families**. |
 | Unique Hits Plus Family | Date-eligible documents in a family containing a unique hit for this term. |
 
-Document families come from stored email parent and child evidence, while a
-document without a family is a singleton. Family expansion stays within your
-selected source scope and each row's date range.
+For a completed production import, each load file record counts once. A match
+in the native file, supplied text, or a page image counts for that record.
+Docbank evaluates the whole expression against each file. For example,
+`alpha NOT beta` matches if one file contains alpha without beta, even if
+another contains beta. A file edited after import counts separately.
+With **Selected documents**, each file you pick counts separately.
+Each import counts separately: if you import the same production twice, each of
+its records counts twice.
+
+Email attachments form families, as do selected files from the same record. In
+an imported production, a `PARENT` or `PARENTID` column links a record to its
+parent. Family ID and attachment ID columns are ignored unless a mapping file
+passed to [`docbank package preflight --map`](../cli-reference.md#docbank-package)
+names them. The web app's **Import load files** takes no mapping file.
+
+A mapping file replaces the recognized column names, so list every column you
+need. This one links records that share a `FAMILYID` and reads `DATESENT`:
+
+```json
+{"contract": "loadfile-mapping/v1", "columns": [
+  {"source": "DOCID", "canonical": "loadfile.document.id"},
+  {"source": "NATIVE", "canonical": "loadfile.file.native"},
+  {"source": "FAMILYID", "canonical": "loadfile.family.id"},
+  {"source": "DATESENT", "canonical": "loadfile.date.sent"}
+]}
+```
+
+Family expansion stays within your selected source scope and each row's date
+range. If all files of a record are trashed or replaced, the other records in
+its family stay together with incomplete coverage.
 
 The ZIP includes every relationship group connected to your selected documents.
 When needed to preserve grouping, it also includes connected documents outside
@@ -314,6 +345,10 @@ parents; it appears in the ZIP as a relationship reference, without member
 rows, text bindings, or date evidence. Unrelated relationship groups and their
 warnings are left out, and documents outside the selected scope never
 contribute to counts.
+
+In `families.jsonl`, `"shared_family": true` means the two documents are in one
+family and neither is the other's parent, despite the `parent` and `child` field
+names. Docbank versions without this field reject a ZIP that contains it.
 
 A trashed attachment cannot connect a family in a fresh report, and its
 published parent has incomplete family coverage. If both the parent and
@@ -329,12 +364,24 @@ another version is not considered. If no version fits, terms still match the
 document, but the report lists its text as missing and dates it from other
 evidence. With a named profile, such a document stops the report.
 
-When picking a date for a document, Docbank prefers source evidence suited to
-the document kind, then labeled document dates, and finally source metadata and
-recorded import or vault dates. If two equally preferred dates conflict, they
-require review. Docbank keeps signed, effective, and expiry dates for review
+Docbank uses an email's sent date or a photo's capture date first. For imported
+records, it then tries the load file's document, sent, received, and created
+dates, in that order. It reads these only from columns a mapping file
+names, such as `loadfile.date.sent`, so web imports have no load file dates.
+Docbank ignores sensitive columns and separate time columns.
+If a load file date includes a time but no zone and you haven’t set a source
+timezone, Docbank skips it and uses the next usable date. It does the same
+without warning for an unrecognized zone such as `America/New_Yrok` or
+the machine-dependent zone `Local`. Load file dates
+take priority over file creation dates, dates in the text,
+and import or vault dates. Conflicting dates of equal priority in one file
+require review. If equally ranked dates differ across files in one record,
+Docbank uses the representative file’s date without review. It prefers a
+native file, then the main file, then the first captured file. Docbank keeps signed, effective, and expiry dates for review
 instead of automatically treating them as creation dates, and it never silently turns coarse
 or unusable dates into precise ones.
+Date review lists each record once, with the dates from all its files. Selected
+documents are reviewed file by file.
 
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
@@ -403,7 +450,7 @@ bounded to:
 
 - 50,000 documents
 - 100,000 family relations
-- 256 date candidates per document
+- 256 date candidates per file
 - 16 MiB of inspected text per document and 512 MiB of inspected text overall
 - 512 MiB for the final ZIP
 

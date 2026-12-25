@@ -178,7 +178,7 @@ func TestSearchContentFirstModes(t *testing.T) {
 			} else {
 				require.Len(t, report.Results, 2)
 				require.Equal(t, content.ID, report.Results[0].Document.NodeID)
-				require.Equal(t, "content_blob", report.Results[0].Evidence[0].Kind)
+				require.Equal(t, "rendition_segment", report.Results[0].Evidence[0].Kind)
 				require.Equal(t, 1, report.Results[0].LexicalRank)
 				if mode == ModeHybrid {
 					require.Equal(t, 2, control.Results[0].LexicalRank)

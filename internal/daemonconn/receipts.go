@@ -230,9 +230,10 @@ func ProblemCode(err error) (string, bool) {
 
 // ProblemFacts is the safe, stable subset of a decoded daemon problem.
 // MappedError is the client's problem-code map entry: a package sentinel,
-// possibly wrapped with fixed client-side guidance. Detailed server text and
-// the original error are never returned.
+// possibly wrapped with fixed client-side guidance. Only BatesRefusal carries server
+// detail intended for display.
 type ProblemFacts struct {
+	BatesRefusal       string
 	Code               string
 	MappedError        error
 	ObservedScopeCount int
@@ -240,17 +241,20 @@ type ProblemFacts struct {
 	ApprovalURL string
 }
 
-// ExtractProblemFacts copies stable problem metadata without exposing the
-// daemon's detailed error text to longer-lived protocol boundaries.
+// ExtractProblemFacts copies stable problem metadata and displayable Bates refusals.
 func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	var problem *problemError
 	if !errors.As(err, &problem) || !validProblemCode(problem.code) {
 		return ProblemFacts{}, false
 	}
-	return ProblemFacts{
+	facts := ProblemFacts{
 		Code: problem.code, MappedError: codeToTypedErr[problem.code],
 		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
-	}, true
+	}
+	if problem.code == "bates_source_unstampable" {
+		facts.BatesRefusal = problem.detail
+	}
+	return facts, true
 }
 
 // validHostedApprovalURL accepts a bounded https URL without userinfo or a
@@ -486,6 +490,7 @@ var codeToTypedErr = map[string]error{
 	"snapshot_too_large":              store.ErrQuerySnapshotTooLarge,
 	"invalid_saved_query_run":         store.ErrInvalidSavedQueryRun,
 
+	"backup_snapshot_not_found":        store.ErrNotFound,
 	"backup_repository_owner_conflict": backupapp.ErrRepositoryOwnerConflict,
 	"backup_repository_claim_required": backupapp.ErrRepositoryClaimRequired,
 	"backup_claim_changed":             backupapp.ErrRepositoryClaimChanged,
@@ -572,6 +577,9 @@ func apiProblemError(e api.Error) error {
 		cause = errors.Join(cause, e.Redaction)
 	}
 	problem := &problemError{code: e.Code, observedScopeCount: observedScopeCount, detail: detail, err: cause}
+	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity && strings.HasPrefix(e.Detail, "Cannot Bates-stamp ") {
+		problem.detail = e.Detail
+	}
 	if e.BackupForget != nil || e.BackupPrune != nil {
 		return &BackupCleanupError{Forget: e.BackupForget, Prune: e.BackupPrune, err: problem}
 	}
@@ -2234,7 +2242,7 @@ func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error
 // CreateTag defines a tag with a server-allocated stable ID.
 func (c *Connection) CreateTag(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2266,7 +2274,7 @@ func (c *Connection) RenameTag(ctx context.Context, id string, revision int64, n
 	if revision < 1 {
 		return tag, errors.New("tag revision must be positive")
 	}
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := store.NormalizeNewTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2929,7 +2937,7 @@ func streamUpload(
 		var err error
 		eof := false
 		if mimeType == "" {
-			var head [512]byte
+			head := make([]byte, ingest.MIMESniffBytes(name))
 			var n int
 			for n < len(head) {
 				readN, readErr := content.Read(head[n:])

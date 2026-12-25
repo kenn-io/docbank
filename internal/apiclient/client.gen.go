@@ -4942,6 +4942,51 @@ func (c *Client) RegisterMailboxArchive(ctx context.Context, options *RegisterMa
 	return responseParser(ctx, resp)
 }
 
+// ListUnfinishedMailboxContainers List owned uploads that can still be finished
+func (c *Client) ListUnfinishedMailboxContainers(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListUnfinishedMailboxContainersResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mailbox/containers",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListUnfinishedMailboxContainersResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListUnfinishedMailboxContainersResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListUnfinishedMailboxContainersResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListUnfinishedMailboxContainersErrorResponse](resp, "ListUnfinishedMailboxContainersErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mailbox/containers")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // BeginMailboxContainer Declare an immutable mailbox container
 func (c *Client) BeginMailboxContainer(ctx context.Context, options *BeginMailboxContainerRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMailboxContainerResponse, error) {
 	var err error
@@ -8466,7 +8511,7 @@ func (c *Client) CancelPackageImport(ctx context.Context, options *CancelPackage
 	return responseParser(ctx, resp)
 }
 
-// ListPackageLabelCandidates Find every package-scoped candidate for an exact label
+// ListPackageLabelCandidates Find every candidate for an exact label, with or without a package
 func (c *Client) ListPackageLabelCandidates(ctx context.Context, options *ListPackageLabelCandidatesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListPackageLabelCandidatesResponse, error) {
 	var err error
 
@@ -32350,6 +32395,10 @@ type GetKataContextErrorResponseApplicationProblemPlusJSON504 api.Error
 type RegisterMailboxArchiveResponse = store.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
+
+type ListUnfinishedMailboxContainersResponse []MailboxContainer
+
+type ListUnfinishedMailboxContainersErrorResponse = Error
 
 type BeginMailboxContainerResponse = store.MailboxContainer
 

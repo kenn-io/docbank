@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +40,18 @@ const (
 	daemonStartProblemVaultLocked       = "vault_locked"
 	daemonStartProblemConfigInvalid     = "config_invalid"
 	daemonStartProblemDevelopmentSchema = "development_schema"
+	daemonStartProblemPortInUse         = "port_in_use"
+	daemonStartProblemDatabaseDamaged   = "database_damaged"
 )
 
 // ErrDaemonConfigInvalid marks a configuration rejected during daemon startup.
 var ErrDaemonConfigInvalid = errors.New("daemon config invalid")
+
+// ErrDaemonPortInUse marks a daemon start that found a port it needs taken.
+var ErrDaemonPortInUse = errors.New("daemon port already in use")
+
+// ErrDaemonDatabaseDamaged marks a daemon start that found a damaged database.
+var ErrDaemonDatabaseDamaged = errors.New("daemon database is damaged")
 
 // ErrTransientDaemonAcquisition marks a daemon that disappeared after
 // discovery but before its ownership-proven client was ready. A caller may
@@ -80,6 +89,10 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemConfigInvalid
 	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
 		code = daemonStartProblemDevelopmentSchema
+	case isAddressInUse(err):
+		code = daemonStartProblemPortInUse
+	case isDatabaseDamaged(err):
+		code = daemonStartProblemDatabaseDamaged
 	default:
 		return nil
 	}
@@ -87,6 +100,25 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		return fmt.Errorf("writing daemon startup problem: %w", err)
 	}
 	return nil
+}
+
+// isDatabaseDamaged matches SQLite's own messages for SQLITE_NOTADB and
+// SQLITE_CORRUPT, which both drivers report unchanged. Only the innermost
+// errors count, because a wrapper can quote a file name.
+func isDatabaseDamaged(err error) bool {
+	if many, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return slices.ContainsFunc(many.Unwrap(), isDatabaseDamaged)
+	}
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
+		err = inner
+	}
+	message := err.Error()
+	return strings.Contains(message, "file is not a database") ||
+		strings.Contains(message, "database disk image is malformed") ||
+		strings.Contains(message, "malformed database schema")
 }
 
 func probeOptions() kitdaemon.ProbeOptions {
@@ -131,11 +163,11 @@ func Find(ctx context.Context, root string) (kitdaemon.RuntimeRecord, kitdaemon.
 	return rec, info, ok, nil
 }
 
-// newProvenClientFor authenticates with the key the daemon itself published in
+// NewProvenClientFor authenticates with the key the daemon itself published in
 // its runtime record (configured or ephemeral) rather than re-reading
 // config.toml. Before the key can cross the socket, the endpoint must prove it
 // owns that private record, and every later request stays on the proven socket.
-func newProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
+func NewProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
 	return newProvenClientForDial(ctx, rec, (&net.Dialer{}).DialContext)
 }
 
@@ -204,7 +236,7 @@ var errTransferTransport = errors.New("default HTTP transport cannot be cloned")
 // close the result; the receiver is never reused or closed.
 func (c *Connection) TransferConnection(ctx context.Context) (*Connection, error) {
 	if c.pinned != nil {
-		return newProvenClientFor(ctx, c.pinned.record)
+		return NewProvenClientFor(ctx, c.pinned.record)
 	}
 	transport, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -377,7 +409,7 @@ func EnsureStartup(ctx context.Context) (*Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
@@ -394,7 +426,7 @@ func Running(ctx context.Context) (*Connection, bool, error) {
 	if err != nil || !ok {
 		return nil, false, err
 	}
-	c, err := newProvenClientFor(ctx, rec)
+	c, err := NewProvenClientFor(ctx, rec)
 	return c, err == nil, err
 }
 
@@ -414,7 +446,7 @@ func EnsureWeb(ctx context.Context) (*Connection, error) {
 	if !validWebAddress(res.Record.Metadata[metaWebAddress]) {
 		return nil, errors.New("started daemon does not provide the compiled web application")
 	}
-	c, err := newProvenClientFor(ctx, res.Record)
+	c, err := NewProvenClientFor(ctx, res.Record)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrTransientDaemonAcquisition, err)
 	}
@@ -700,8 +732,16 @@ func parseDaemonStartOutput(output string) (string, error) {
 			cause = ErrDaemonConfigInvalid
 		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
 			cause = store.ErrUnsupportedDevelopmentSchema
+		case daemonStartProblemPrefix + daemonStartProblemPortInUse:
+			cause = ErrDaemonPortInUse
+		case daemonStartProblemPrefix + daemonStartProblemDatabaseDamaged:
+			cause = ErrDaemonDatabaseDamaged
 		default:
-			kept = append(kept, line)
+			// The daemon's hint is about its own command; the caller adds
+			// the one for the command the user ran.
+			if !strings.HasPrefix(line, "hint: ") {
+				kept = append(kept, line)
+			}
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n")), cause
@@ -855,7 +895,7 @@ func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
 }
 
 func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
-	c, proofErr := newProvenClientFor(ctx, rec)
+	c, proofErr := NewProvenClientFor(ctx, rec)
 	if proofErr != nil {
 		// Endpoint ownership could not be proven without exposing credentials.
 		// Signal only the identity-verified process recorded in private state.

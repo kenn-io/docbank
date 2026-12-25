@@ -69,8 +69,14 @@ func TestTaskBRotatedCroppedHiddenObjectsProduceFreshOutput(t *testing.T) {
 	require.Equal(t, color.NRGBA{A: 255}, burned.Pixels.NRGBAAt(boundary-1, 100))
 	require.Equal(t, raster.Pixels.NRGBAAt(boundary, 100), burned.Pixels.NRGBAAt(boundary, 100), "the first retained pixel adjacent to the mask must survive")
 
-	runBox := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X0: 60000, Y0: 10000, X1: 95000, Y1: 16000}
-	plan, artifact := taskBFreshArtifact(t, page, burned.Pixels, []redaction.Box{mask}, []redaction.Run{{Kind: "text", Text: "𠮷 retained", Page: 1, SourceSpan: &redaction.Span{End: 13}, Boxes: []redaction.Box{runBox}, FontSizeMilliPoints: 11000}}, recipe)
+	first := redaction.Box{Page: 1, FrameSHA256: page.FrameSHA256, X0: 60000, Y0: 10000, X1: 67000, Y1: 16000}
+	second := first
+	second.X0, second.X1 = first.X1, 95000
+	runs := []redaction.Run{
+		{Kind: "text", Text: "𠮷 ", Page: 1, SourceSpan: &redaction.Span{End: 5}, Boxes: []redaction.Box{first}, FontSizeMilliPoints: 11000},
+		{Kind: "text", Text: "retained", Page: 1, Anchor: 5, SourceSpan: &redaction.Span{Start: 5, End: 13}, Boxes: []redaction.Box{second}, FontSizeMilliPoints: 11000},
+	}
+	plan, artifact := taskBFreshArtifact(t, page, burned.Pixels, []redaction.Box{mask}, runs, recipe)
 	var output bytes.Buffer
 	require.NoError(t, WriteFresh(t.Context(), &output, &artifactSequence{pages: []PageArtifact{artifact}}, plan, PDFWriteOptions{Recipe: recipe, StagingDirectory: t.TempDir(), MaxBytes: recipe.MaxStagingBytes}))
 	require.NoError(t, VerifyFreshWithRecipe(t.Context(), bytes.NewReader(output.Bytes()), int64(output.Len()), verificationFor(t, []PageArtifact{artifact}), recipe))

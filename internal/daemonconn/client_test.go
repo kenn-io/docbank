@@ -32,6 +32,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -373,7 +374,7 @@ func TestTagRoundTrip(t *testing.T) {
 
 	require.NoError(t, err)
 
-	tag, err := c.CreateTag(ctx, "cafe\u0301")
+	tag, err := c.CreateTag(ctx, " cafe\u0301 ")
 	require.NoError(t, err)
 	assert.Equal(t, "café", tag.Name)
 	assert.Equal(t, int64(1), tag.Revision)
@@ -414,7 +415,7 @@ func TestTagRoundTrip(t *testing.T) {
 	require.Len(t, nodes.Items, 1)
 	assert.Equal(t, "/records", nodes.Items[0].Path)
 
-	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, "archive")
+	tag, err = c.RenameTag(ctx, tag.ID, receipt.Tag.Revision, " archive ")
 	require.NoError(t, err)
 	assert.Equal(t, "archive", tag.Name)
 	assert.Equal(t, int64(3), tag.Revision)
@@ -1817,10 +1818,10 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 	// pack is old enough for min_age without the test waiting.
 	c, _, _ := newTrackedClient(t, serverKey, func(deps *api.Deps) {
 		deps.RepackPage = func(ctx context.Context, s *store.Store, blobs *blob.Store,
-			opts processing.RepackOptions,
-		) (processing.RepackReport, error) {
+			opts maintenance.RepackOptions,
+		) (maintenance.RepackReport, error) {
 			opts.Now = time.Now().Add(time.Second)
-			return processing.Repack(ctx, s, blobs, opts)
+			return maintenance.Repack(ctx, s, blobs, opts)
 		}
 	})
 	for name, content := range map[string]string{
@@ -1844,7 +1845,7 @@ func TestStorageRepackRoundTrip(t *testing.T) {
 
 		require.NoError(t, err)
 	}
-	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(""), Run: new(true)}})
+	_, err = c.API().EmptyTrash(t.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{Run: new(true)}})
 
 	require.NoError(t, err)
 	_, err = c.API().Gc(t.Context(), &apiclient.GcRequestOptions{Body: &apiclient.GcBody{Run: true}})

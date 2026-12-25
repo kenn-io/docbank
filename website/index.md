@@ -18,7 +18,7 @@ curl -fsSL https://docbank.ai/install.sh | sh
 On Windows:
 
 ```powershell
-irm https://docbank.ai/install.ps1 | iex
+irm https://www.docbank.ai/install.ps1 | iex
 ```
 
 The [setup guide](/docs/setup/) also covers installing from PyPI. Then

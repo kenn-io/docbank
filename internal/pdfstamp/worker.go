@@ -176,6 +176,10 @@ func runWorker(ctx context.Context, request workerRequest, sources [][]byte) (in
 		if ctx.Err() != nil {
 			return 0, nil, ctx.Err()
 		}
+		var refusal SourceRefusalError
+		if request.Operation == "inspect" && json.Unmarshal(stdout.Bytes(), &refusal) == nil {
+			return 0, nil, stampFailure("inspect source", &refusal)
+		}
 		return 0, nil, stampFailure("supervised PDF worker", fmt.Errorf("%w: %s", err, stderr.String()))
 	}
 	var pageCount uint64
@@ -230,6 +234,12 @@ func RunWorker(ctx context.Context, input io.Reader, output io.Writer) error {
 		pageCount = result.PageCount
 	case "inspect":
 		pageCount, err = Inspect(ctx, bytes.NewReader(sources[0]))
+		// On refusal, send only the feature and page back on the private pipe.
+		if refusal, ok := errors.AsType[*SourceRefusalError](err); ok {
+			if writeErr := json.MarshalWrite(output, refusal); writeErr != nil {
+				return writeErr
+			}
+		}
 	default:
 		return stampFailure("decode worker request", fmt.Errorf("unknown operation %q", request.Operation))
 	}

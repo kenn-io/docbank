@@ -121,6 +121,9 @@ describe("collections drawer", () => {
     );
     await fireEvent.click(screen.getByRole("button", { name: "Quality" }));
     await screen.findByText("Choose a processing profile to see text processing counts.");
+    expect(screen.getByRole("combobox", { name: /Coverage profile/ }).ariaLabel).toBe(
+      "Coverage profile: Choose a profile",
+    );
     await fireEvent.click(screen.getByRole("combobox", { name: /Coverage profile/ }));
     await fireEvent.click(await screen.findByRole("option", { name: "archive" }));
     await screen.findByText("Complete: 2");

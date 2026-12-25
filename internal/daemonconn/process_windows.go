@@ -10,6 +10,11 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// isAddressInUse matches Winsock's own code, which syscall.EADDRINUSE does not.
+func isAddressInUse(err error) bool {
+	return errors.Is(err, windows.WSAEADDRINUSE)
+}
+
 func requestProcessStop(_ int) error {
 	// Windows has no process-scoped equivalent of SIGTERM for a detached
 	// daemon. Treat the graceful request as unsupported so the caller waits for

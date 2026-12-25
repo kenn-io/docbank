@@ -195,20 +195,9 @@ func (s *Store) nodeByPath(ctx context.Context, q rowQuerier, path string) (Node
 			return Node{}, fmt.Errorf("encoding path %q: %w", path, encodeErr)
 		}
 		// Walk the live-name index, then load metadata only for the final node.
-		n, err = scanNode(q.QueryRowContext(ctx, `
-			WITH RECURSIVE segments AS (`+s.jsonArrayRowsSQL()+`),
-			resolved(id, depth) AS (
-				SELECT CAST($2 AS BIGINT), 0
-				UNION ALL
-				SELECT child.id, resolved.depth + 1
-				FROM resolved CROSS JOIN segments CROSS JOIN nodes child
-				WHERE segments.position = resolved.depth
-					AND child.parent_id = resolved.id
-					AND child.name = segments.value
-					AND child.trashed_at IS NULL
-			)
+		n, err = scanNode(q.QueryRowContext(ctx, livePathCTE(s.postgresSchema != "")+`
 			SELECT `+nodeCols+` FROM `+nodeFrom+`
-			WHERE n.id = (SELECT id FROM resolved WHERE depth = $3)`, string(encoded), s.rootID, len(segments)))
+			WHERE n.id = (SELECT id FROM resolved WHERE depth = $2)`, string(encoded), len(segments)))
 	}
 	if err != nil {
 		return Node{}, fmt.Errorf("path %q: %w", path, err)
@@ -217,6 +206,20 @@ func (s *Store) nodeByPath(ctx context.Context, q rowQuerier, path string) (Node
 		return Node{}, fmt.Errorf("path %q: %w", path, nameErr)
 	}
 	return n, nil
+}
+
+func livePathCTE(postgres bool) string {
+	return `WITH RECURSIVE segments AS (` + jsonArrayRowsSQL(postgres) + `),
+			resolved(id, depth) AS (
+				SELECT id, 0 FROM nodes WHERE parent_id IS NULL
+				UNION ALL
+				SELECT child.id, resolved.depth + 1
+				FROM resolved CROSS JOIN segments CROSS JOIN nodes child
+				WHERE segments.position = resolved.depth
+					AND child.parent_id = resolved.id
+					AND child.name = segments.value
+					AND child.trashed_at IS NULL
+			)`
 }
 
 // Children lists the live children of a directory, dirs first, name-sorted.
@@ -427,7 +430,11 @@ func (s *Store) pathsOf(ctx context.Context, q rowsQuerier, ids []int64) ([]stri
 // and values. Traversal and result assembly stay shared; only the engine's JSON
 // table function differs. One parameter avoids a bind limit on large batches.
 func (s *Store) jsonArrayRowsSQL() string {
-	if s.postgresSchema != "" {
+	return jsonArrayRowsSQL(s.postgresSchema != "")
+}
+
+func jsonArrayRowsSQL(postgres bool) string {
+	if postgres {
 		return `SELECT ordinality - 1 AS position, value
 			FROM json_array_elements_text(CAST($1 AS json)) WITH ORDINALITY AS items(value, ordinality)`
 	}

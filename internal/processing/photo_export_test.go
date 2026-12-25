@@ -1272,6 +1272,21 @@ func TestPhotoExportGrayProfileKeepsGrayscaleOutput(t *testing.T) {
 	require.ErrorContains(t, err, "gray color profile")
 }
 
+func TestPhotoExportUncalibratedJPEG(t *testing.T) {
+	t.Parallel()
+	pixels := mediatest.JPEG(3, 2, color.White)
+	dated := syntheticTIFF(42, nil, []syntheticTIFFEntry{tiffASCII(0x9003, "2025:07:14 12:00:00"), tiffShort(0xa001, 0xffff)})
+	source := syntheticJPEGSegment(t, pixels, 0xe1, append([]byte("Exif\x00\x00"), dated...))
+	adobe := syntheticJPEGSegment(t, pixels, 0xe1, append([]byte("Exif\x00\x00"), syntheticInteropEXIF(0xffff, "R03")...))
+	for _, metadata := range []bool{false, true} {
+		profile := bundle.PhotoRenderProfile{Format: "jpeg", Quality: 90, IncludeMetadata: metadata}
+		mustPhotoExport(t, source, photoRenderInput(source, "image/jpeg"), profile)
+		_, _, err := renderPhotoExport(t.Context(), adobe, photoRenderInput(adobe, "image/jpeg"), profile)
+		require.ErrorIs(t, err, bundle.ErrUnavailable)
+		require.ErrorContains(t, err, "unsupported color profile")
+	}
+}
+
 func TestPhotoExportDropsDNGCalibrationMetadata(t *testing.T) {
 	t.Parallel()
 	preview := mediatest.JPEG(3, 2, color.White)
