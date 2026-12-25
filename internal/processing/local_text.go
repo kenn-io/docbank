@@ -279,11 +279,16 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	return candidates, nil
 }
 
-func candidateRefusal(candidates []targetCandidate) error {
+// candidateRefusal explains why no profile can move. The built-in face profile is
+// in every vault and never moves, so it doesn't count as something to keep.
+func (setup *LocalTextSetup) candidateRefusal(candidates []targetCandidate) error {
 	var reasons []string
 	for _, candidate := range candidates {
 		if candidate.service != nil {
 			return nil
+		}
+		if setup.Service.profiles[candidate.name].hasFaces() {
+			continue
 		}
 		for _, note := range candidate.retained {
 			reasons = append(reasons, candidate.name+": "+note.Reason)
@@ -313,7 +318,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	if err != nil {
 		return plan, services, err
 	}
-	if err := candidateRefusal(candidates); err != nil {
+	if err := setup.candidateRefusal(candidates); err != nil {
 		return plan, services, err
 	}
 	for _, candidate := range candidates {
@@ -372,7 +377,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
-		} else if err := candidateRefusal(list); err != nil {
+		} else if err := setup.candidateRefusal(list); err != nil {
 			refusal = err.Error()
 		}
 	} else {
