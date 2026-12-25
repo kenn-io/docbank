@@ -958,8 +958,9 @@ the file or its pages again, so a hosted service may bill you again. After
 three attempts, you must resolve the interrupted job. A Docling job with a
 saved task handle resumes instead, without sending the file again.
 
-Docbank waits for a Docling conversion until `total_timeout` or 10 minutes,
-whichever is shorter, after Docling accepted it. If the conversion takes longer,
+Docbank waits for a Docling conversion, including audio and video
+transcription, until `total_timeout` or 10 minutes, whichever is shorter, after
+Docling accepted it. If the conversion takes longer,
 the job shows `retry_wait`. Docbank then checks about every 30 seconds until
 Docling finishes, fails, or no longer has the task. `processing build` stays
 open until the job ends, which can take hours. Background indexing moves on to

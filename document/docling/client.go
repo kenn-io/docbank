@@ -165,25 +165,26 @@ func (client *Client) RenderResumable(ctx context.Context, upload document.Autho
 	if resume == nil {
 		return client.render(ctx, upload, authorization, PageRange{}, checkpoint)
 	}
-	return client.resume(ctx, upload, authorization, resume)
-}
-
-// resume collects a saved task's result without another upload.
-func (client *Client) resume(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle) (document.RenditionResult, error) {
-	fingerprint, err := authorization.Fingerprint()
-	if err != nil {
-		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid Docling authorization", err)
-	}
-	run, saved, err := client.resumeRendering(ctx, upload, authorization, resume, fingerprint, false)
-	if err != nil {
-		return document.RenditionResult{}, err
-	}
-	defer func() { run.operation.Cancel() }() // boundResume replaces the operation
-	task, result, err := client.boundResume(ctx, run, saved.accepted).finish(run, taskResponse{id: saved.id, status: "pending"})
+	run, _, task, result, err := client.resume(ctx, upload, authorization, resume)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
 	return client.buildResult(run, task, result, 1, false)
+}
+
+// resume collects a saved task's result without another upload.
+func (client *Client) resume(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle) (*rendering, workerResume, taskResponse, doclingResult, error) {
+	fingerprint, err := authorization.Fingerprint()
+	if err != nil {
+		return nil, workerResume{}, taskResponse{}, doclingResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid Docling authorization", err)
+	}
+	run, saved, err := client.resumeRendering(ctx, upload, authorization, resume, fingerprint, false)
+	if err != nil {
+		return nil, workerResume{}, taskResponse{}, doclingResult{}, err
+	}
+	defer func() { run.operation.Cancel() }() // boundResume replaces the operation
+	task, result, err := client.boundResume(ctx, run, saved.accepted).finish(run, taskResponse{id: saved.id, status: "pending"})
+	return run, saved, task, result, err
 }
 
 // PageRange selects inclusive, one-based PDF pages. Last must not exceed the
@@ -236,7 +237,7 @@ func (client *Client) render(
 		fields = append(fields, [2]string{"page_range", strconv.FormatInt(pages.First, 10)},
 			[2]string{"page_range", strconv.FormatInt(pages.Last, 10)})
 	}
-	task, result, err := client.convert(run, fields, checkpoint)
+	task, result, err := client.convert(run, fields, 0, checkpoint)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -364,7 +365,7 @@ func (run *rendering) completedAt() time.Time {
 	return recordtime.Now().UTC()
 }
 
-func (client *Client) convert(run *rendering, fields [][2]string, checkpoint document.RenditionResumeCheckpoint) (taskResponse, doclingResult, error) {
+func (client *Client) convert(run *rendering, fields [][2]string, durationMS int64, checkpoint document.RenditionResumeCheckpoint) (taskResponse, doclingResult, error) {
 	task, err := client.submit(run, fields)
 	if err != nil {
 		return taskResponse{}, doclingResult{}, err
@@ -374,7 +375,7 @@ func (client *Client) convert(run *rendering, fields [][2]string, checkpoint doc
 		if err != nil {
 			return taskResponse{}, doclingResult{}, err
 		}
-		if err := run.checkpointTask(task.id, fingerprint, 0, checkpoint); err != nil {
+		if err := run.checkpointTask(task.id, fingerprint, durationMS, checkpoint); err != nil {
 			return taskResponse{}, doclingResult{}, err
 		}
 	}

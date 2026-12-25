@@ -27,6 +27,7 @@ type doclingServer struct {
 	uploads, polls int
 	accepted       time.Time
 	busy           bool               // the next upload is refused
+	asr            bool               // results are timed transcripts
 	forgotten      bool               // task routes answer 404
 	finished       bool               // the task succeeded and has a result
 	stop           context.CancelFunc // stops the daemon at the next poll
@@ -58,6 +59,8 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		switch {
 		case server.forgotten:
 			status = http.StatusNotFound
+		case done && server.asr && strings.HasPrefix(request.URL.Path, "/v1/result/"):
+			body = `{"document":{"filename":"talk.wav","json_content":{"schema_name":"DoclingDocument","version":"1.10.0","texts":[{"text":"needle","source":[{"kind":"track","start_time":0,"end_time":0.001}]}]}},"status":"success","errors":[]}`
 		case done && strings.HasPrefix(request.URL.Path, "/v1/result/"):
 			body = `{"document":{"filename":"scan.pdf","md_content":"needle","json_content":{"schema_name":"DoclingDocument","version":"1.7.0","pages":{"1":{}},"texts":[{"text":"needle","prov":[{"page_no":1}]}]}},"status":"success","errors":[]}`
 		case done:
@@ -93,6 +96,47 @@ func doclingClient(t *testing.T, server *doclingServer, profile docling.Profile)
 	return client
 }
 
+// doclingASRClient is the real direct transcription client talking to server.
+func doclingASRClient(t *testing.T, server *doclingServer) *docling.ASRClient {
+	t.Helper()
+	server.asr = true
+	const maxChars = 100_000
+	fingerprint, err := docling.ASRPolicyFingerprint(maxChars)
+	require.NoError(t, err)
+	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
+		ID: document.DoclingProviderID, ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: fingerprint, TrustBoundary: document.RenditionTrustOperatorNetwork,
+		SupportedFormats: []document.RenditionFormatCapability{
+			{MediaFamily: "audio", MediaType: "audio/mpeg", InputKind: document.RenditionInputOriginalFile},
+			{MediaFamily: "audio", MediaType: "audio/wav", InputKind: document.RenditionInputOriginalFile},
+		},
+		ReturnsStructured: true,
+		ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactTranscript},
+	})
+	require.NoError(t, err)
+	client, err := docling.NewASR(docling.ASRProfile{
+		Origin: "http://127.0.0.1:5001", Descriptor: descriptor,
+		MaxTranscriptChars: maxChars,
+	}, nil, &http.Client{Transport: server})
+	require.NoError(t, err)
+	return client
+}
+
+// doclingKinds runs test against the document client and the transcription client.
+func doclingKinds(t *testing.T, test func(*testing.T, *doclingServer, func() document.RenditionProvider)) {
+	t.Helper()
+	t.Run("document", func(t *testing.T) {
+		t.Parallel()
+		server := &doclingServer{}
+		test(t, server, func() document.RenditionProvider { return doclingClient(t, server, docling.Profile{}) })
+	})
+	t.Run("audio", func(t *testing.T) {
+		t.Parallel()
+		server := &doclingServer{}
+		test(t, server, func() document.RenditionProvider { return doclingASRClient(t, server) })
+	})
+}
+
 // doclingWorker queues one job for server.
 func doclingWorker(
 	t *testing.T, server *doclingServer, profile docling.Profile,
@@ -103,76 +147,83 @@ func doclingWorker(
 
 func TestLocalTextBackfillMovesPastUnfinishedDoclingConversion(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{}
-		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
+	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			setup, indexed := processing.TwoFileLocalText(t, client())
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
 
-		time.Sleep(15 * time.Minute)
-		synctest.Wait()
-		require.Equal(t, 2, server.uploads)
-		require.Equal(t, 1, indexed())
+			time.Sleep(15 * time.Minute)
+			synctest.Wait()
+			require.Equal(t, 2, server.uploads)
+			require.Equal(t, 1, indexed())
 
-		server.finished = true
-		time.Sleep(15 * time.Minute)
-		synctest.Wait()
-		require.Equal(t, 2, indexed())
-		require.Equal(t, 2, server.uploads)
+			server.finished = true
+			time.Sleep(15 * time.Minute)
+			synctest.Wait()
+			require.Equal(t, 2, indexed())
+			require.Equal(t, 2, server.uploads)
 
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		})
 	})
 }
 
 func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{}
-		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
-		apply := func() error {
-			plan, err := setup.Plan(t.Context(), "local")
-			require.NoError(t, err)
-			done := make(chan error, 1)
-			go func() {
-				_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
-				done <- err
-			}()
-			time.Sleep(30 * time.Minute)
-			synctest.Wait()
-			select {
-			case err = <-done:
-			default:
-				require.FailNow(t, "setup is still waiting")
+	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			setup, indexed := processing.TwoFileLocalText(t, client())
+			apply := func() error {
+				plan, err := setup.Plan(t.Context(), "local")
+				require.NoError(t, err)
+				done := make(chan error, 1)
+				go func() {
+					_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+					done <- err
+				}()
+				time.Sleep(30 * time.Minute)
+				synctest.Wait()
+				select {
+				case err = <-done:
+				default:
+					require.FailNow(t, "setup is still waiting")
+				}
+				return err
 			}
-			return err
-		}
 
-		require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
-		require.Equal(t, 2, server.uploads)
-		require.Equal(t, 1, indexed())
+			require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
+			require.Equal(t, 2, server.uploads)
+			require.Equal(t, 1, indexed())
 
-		server.finished = true
-		require.NoError(t, apply())
-		require.Equal(t, 2, indexed())
-		require.Equal(t, 2, server.uploads)
+			server.finished = true
+			require.NoError(t, apply())
+			require.Equal(t, 2, indexed())
+			require.Equal(t, 2, server.uploads)
+		})
 	})
 }
 
 func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{busy: true, finished: true}
-		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
-		plan, err := setup.Plan(t.Context(), "local")
-		require.NoError(t, err)
+	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			server.busy, server.finished = true, true
+			setup, indexed := processing.TwoFileLocalText(t, client())
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
 
-		_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+			_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
 
-		require.NoError(t, err)
-		assert.Equal(t, 2, indexed())
-		assert.Equal(t, 3, server.uploads)
+			require.NoError(t, err)
+			assert.Equal(t, 2, indexed())
+			assert.Equal(t, 3, server.uploads)
+		})
 	})
 }
 
