@@ -140,10 +140,7 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 // CombinedPDFText renders a scanned PDF reading with the text-layer pages the reader did not read,
 // from the two saved renditions. It returns nil when the reading has every page the text layer has.
 func (service *Service) CombinedPDFText(ctx context.Context, version store.ContentVersion, reading store.RenditionBuildRecord) ([]byte, error) {
-	profile, ok := service.profiles[PDFTextProfileName]
-	if !ok {
-		return nil, nil
-	}
+	profile := service.profiles[PDFTextProfileName]
 	layer, err := service.catalog.ActiveRendition(ctx, version.ID, profile.record.Fingerprint)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil

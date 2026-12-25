@@ -166,17 +166,13 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		}
 	}
 	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
-	if fingerprint == "" {
-		return request, selection, nil
+	scanned := scannedPDFProfileFingerprint(d)
+	view, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return request, selection, FromStoreError(err)
 	}
-	if scanned := scannedPDFProfileFingerprint(d); scanned != "" {
-		view, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return request, selection, FromStoreError(err)
-		}
-		if len(view.Build.Units) > 0 {
-			name, fingerprint = d.PDFReader.Profile, scanned
-		}
+	if len(view.Build.Units) > 0 {
+		name, fingerprint = d.PDFReader.Profile, scanned
 	}
 	request.Observed = nil
 	return request, selection.configured(name, fingerprint), nil
@@ -185,7 +181,7 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 // combinedPDFText is the text of a scanned PDF reading plus the typed pages the reader did not read,
 // or nil when the saved rendition is the whole text.
 func combinedPDFText(ctx context.Context, d Deps, version store.ContentVersion, fingerprint string, build store.RenditionBuildRecord) ([]byte, *renditionTextArtifact, error) {
-	if d.Processing == nil || fingerprint != scannedPDFProfileFingerprint(d) {
+	if fingerprint != scannedPDFProfileFingerprint(d) {
 		return nil, nil, nil
 	}
 	data, err := d.Processing.CombinedPDFText(ctx, version, build)
@@ -195,10 +191,6 @@ func combinedPDFText(ctx context.Context, d Deps, version store.ContentVersion, 
 	}
 	if data == nil {
 		return nil, nil, nil
-	}
-	if int64(len(data)) > renditionTextMaxBytes {
-		return nil, nil, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
-			"The verified text rendition exceeds the browser text limit.")
 	}
 	digest := sha256.Sum256(data)
 	sum := hex.EncodeToString(digest[:])
@@ -336,12 +328,12 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 			receipt.State = "verified_empty"
 			return receipt, nil
 		}
-		if view.Artifact.Size > renditionTextMaxBytes {
-			return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
-				"The verified text rendition exceeds the browser text limit.")
-		}
 		artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
 			Size: view.Artifact.Size, MediaType: "text/markdown; charset=utf-8"}
+	}
+	if artifact.Size > renditionTextMaxBytes {
+		return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
+			"The verified text rendition exceeds the browser text limit.")
 	}
 	receipt.State = "ready"
 	receipt.Artifact = artifact
