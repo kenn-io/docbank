@@ -45,6 +45,9 @@ var schemaNightlyV51SQL string
 //go:embed testdata/schema-v0.22.0.sql
 var schemaV0220SQL string
 
+//go:embed testdata/schema-nightly-v53.sql
+var schemaNightlyV53SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -55,6 +58,7 @@ var releasedSchemaFixtures = map[int]string{
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
 	52: schemaV0220SQL,
+	53: schemaNightlyV53SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -233,7 +237,7 @@ func TestUpgradeReleasedV0170KeepsLocalState(t *testing.T) {
 	}
 }
 
-// A v0.20.0 vault keeps schema 50 state across the cutover to schema 51:
+// A v0.20.0 vault keeps schema 50 state across the cutover to the current schema:
 // document supersessions, effective windows, embedding admission origins, and
 // explicit embedding requests.
 func TestUpgradeReleasedV0200KeepsSchema50State(t *testing.T) {

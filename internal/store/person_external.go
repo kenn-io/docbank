@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -209,6 +210,10 @@ func validateExternalAliasChainTx(ctx context.Context, tx *sql.Tx, system, archi
 	return errors.New("external UID alias hop limit")
 }
 
+// errPersonUIDSuppressed marks a UID that was linked before and then unlinked,
+// or whose person was retired. Callers that infer people must not treat it as new.
+var errPersonUIDSuppressed = fmt.Errorf("external UID is unlinked or its person is retired: %w", ErrNotFound)
+
 func resolvePersonUIDTx(ctx context.Context, tx *sql.Tx, system, archive, uid string) (ExternalUIDResolution, error) {
 	requested := uid
 	seen := map[string]bool{}
@@ -223,7 +228,7 @@ func resolvePersonUIDTx(ctx context.Context, tx *sql.Tx, system, archive, uid st
 			return ExternalUIDResolution{}, err
 		}
 		if state == "unlinked" {
-			return ExternalUIDResolution{}, ErrNotFound
+			return ExternalUIDResolution{}, errPersonUIDSuppressed
 		}
 		var next string
 		aliasErr := tx.QueryRowContext(ctx, `SELECT surviving_uid FROM person_external_uid_aliases WHERE system=$1 AND archive_id=$2 AND retired_uid=$3`, system, archive, uid).Scan(&next)
@@ -236,6 +241,9 @@ func resolvePersonUIDTx(ctx context.Context, tx *sql.Tx, system, archive, uid st
 		}
 		if err == nil && state == "current" {
 			resolvedPerson, err := resolvePersonIDTx(ctx, tx, person)
+			if errors.Is(err, ErrNotFound) {
+				return ExternalUIDResolution{}, errPersonUIDSuppressed
+			}
 			if err != nil {
 				return ExternalUIDResolution{}, err
 			}

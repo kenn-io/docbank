@@ -56,11 +56,14 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 		if strings.HasPrefix(claim.ActorKey, "external_uid:") {
 			basis, confidence = "external_uid", "supplied_identity"
 		}
+		if claim.EvidenceKind == "msgvault_sender" {
+			basis, confidence = "archive_asserted", "supplied_identity"
+		}
 		edge := document.DocumentPersonEdgeV1{
 			PersonID: matches[0].PersonID, Role: claim.Role, ActorKey: claim.ActorKey,
 			EvidenceKind: claim.EvidenceKind, EvidenceID: claim.EvidenceID,
-			Confidence: confidence, Basis: basis, RawLabel: claim.DisplayLabel(), ClaimCount: 1,
-			FirstAxisKey: claim.AxisKey, LastAxisKey: claim.AxisKey,
+			Confidence: confidence, Basis: basis, RawLabel: claim.DisplayLabel(), ClaimCount: max(1, claim.ClaimCount),
+			FirstAxisKey: claim.AxisKey, LastAxisKey: max(claim.AxisKey, claim.LastAxisKey),
 			Sensitive: claim.Sensitive || claim.Role == "blind_copy",
 		}
 		out.Edges = append(out.Edges, edge)
@@ -108,14 +111,9 @@ func resolveDocumentPeopleWithEdgeLimit(in store.DocumentPeopleInputs, maxEdges 
 	for _, edge := range out.Edges {
 		if len(folded) > 0 && key(folded[len(folded)-1]) == key(edge) {
 			previous := &folded[len(folded)-1]
-			previous.ClaimCount += edge.ClaimCount
+			previous.ClaimCount, previous.FirstAxisKey, previous.LastAxisKey = store.FoldPeopleClaims(
+				previous.ClaimCount, previous.FirstAxisKey, previous.LastAxisKey, edge.ClaimCount, edge.FirstAxisKey, edge.LastAxisKey)
 			previous.Sensitive = previous.Sensitive || edge.Sensitive
-			if edge.FirstAxisKey != "" && (previous.FirstAxisKey == "" || edge.FirstAxisKey < previous.FirstAxisKey) {
-				previous.FirstAxisKey = edge.FirstAxisKey
-			}
-			if edge.LastAxisKey > previous.LastAxisKey {
-				previous.LastAxisKey = edge.LastAxisKey
-			}
 			continue
 		}
 		folded = append(folded, edge)
@@ -173,36 +171,36 @@ func resolveDocumentPeoplePublication(input store.DocumentPeopleInputs) (store.D
 	return store.DocumentPeoplePublication{
 		People: people, Resolution: report, InputsSHA256: digest,
 		ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
-		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision, SenderRevision: input.SenderRevision,
 	}, nil
 }
 
 // RebuildDocumentPeople rebuilds missing derived attribution after metadata import.
 func RebuildDocumentPeople(ctx context.Context, catalog *store.Store) error {
-	cursor := ""
-	for {
+	for cursor := ""; ; {
 		targets, err := catalog.MissingDocumentPeopleTargetsAfter(ctx, DocumentPeopleResolverFingerprint, cursor, 100)
 		if err != nil {
 			return err
 		}
 		if len(targets) == 0 {
-			return nil
+			if cursor == "" {
+				return nil
+			}
+			// Later files can create people for earlier mirrored senders.
+			cursor = ""
+			continue
 		}
 		if err := catalog.PublishDocumentPeoplePage(ctx, targets, resolveDocumentPeoplePublication); err != nil {
 			// Retry the rolled-back page individually to record per-version failures.
-			_, err = BackfillDocumentPeopleTargets(ctx, catalog, targets)
-			if err == nil {
-				cursor = targets[len(targets)-1].ContentVersionID
-				continue
-			}
-			// Oversized inputs leave current unavailable coverage. Only incomplete
-			// targets in this batch prevent restore; keep any real failure visible.
-			pending, checkErr := catalog.MissingDocumentPeopleTargetsAfter(ctx, DocumentPeopleResolverFingerprint, cursor, 1)
-			if checkErr != nil {
-				return errors.Join(err, checkErr)
-			}
-			if len(pending) > 0 && pending[0].ContentVersionID <= targets[len(targets)-1].ContentVersionID {
-				return err
+			if _, err = BackfillDocumentPeopleTargets(ctx, catalog, targets); err != nil {
+				// Oversized inputs count as unavailable coverage. Fail only for incomplete targets.
+				pending, checkErr := catalog.MissingDocumentPeopleTargetsAfter(ctx, DocumentPeopleResolverFingerprint, cursor, 1)
+				if checkErr != nil {
+					return errors.Join(err, checkErr)
+				}
+				if len(pending) > 0 && pending[0].ContentVersionID <= targets[len(targets)-1].ContentVersionID {
+					return err
+				}
 			}
 		}
 		cursor = targets[len(targets)-1].ContentVersionID

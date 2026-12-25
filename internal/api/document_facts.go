@@ -113,6 +113,8 @@ type FactExternal struct {
 	UID       string `json:"uid"`
 }
 type VersionPersonEdge struct {
+	FirstSentAt   string         `json:"first_sent_at,omitempty"`
+	LastSentAt    string         `json:"last_sent_at,omitempty"`
 	PersonID      string         `json:"person_id"`
 	DisplayName   string         `json:"display_name"`
 	Role          string         `json:"role"`

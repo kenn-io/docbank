@@ -31,6 +31,7 @@ type uploadRequest struct {
 	name         string
 	filename     string
 	content      []byte
+	mimeType     string
 	expectedHash string
 	expectedSize int64
 	extraPart    bool
@@ -52,7 +53,11 @@ func sendUpload(
 	writer := multipart.NewWriter(&body)
 	header := make(textproto.MIMEHeader)
 	header.Set("Content-Disposition", multipart.FileContentDisposition("file", in.filename))
-	header.Set("Content-Type", "text/plain; charset=utf-8")
+	mimeType := in.mimeType
+	if mimeType == "" {
+		mimeType = "text/plain; charset=utf-8"
+	}
+	header.Set("Content-Type", mimeType)
 	part, err := writer.CreatePart(header)
 	require.NoError(t, err)
 	_, err = part.Write(in.content)

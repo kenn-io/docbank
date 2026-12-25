@@ -26,7 +26,7 @@ func TestOpenAPIDocumentOffline(t *testing.T) {
 	for _, op := range []string{"getNode", "resolvePath", "listChildren", "getNodeContent", "verifyNodeContent",
 		"listContentVersions", "getContentVersion", "getContentVersionBytes", "pruneNodeContentVersions",
 		"listZIPEntries", "getZIPEntryContent",
-		"lookupContentReferences", "getVersionDates", "getVersionPeople",
+		"lookupContentReferences", "getVersionDates", "getVersionPeople", "syncMsgvaultSender",
 		"listCollections", "getCollection", "listCollectionMembers", "getCollectionLabel", "setCollectionLabel",
 		"rebuildDocumentPeople", "getPeopleRebuild", "getPeopleCoverage",
 		"getEmailMetadata", "ensureEmailMetadata", "getEmailMetadataGeneration", "getEmailPart",

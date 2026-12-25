@@ -41,6 +41,8 @@ type DocumentPeopleActor struct {
 	Role, ActorKey, DisplayName, Address string
 	EvidenceKind, EvidenceID, AxisKey    string
 	Sensitive                            bool
+	ClaimCount                           int    `json:",omitzero"`
+	LastAxisKey                          string `json:",omitzero"`
 }
 
 // DisplayLabel bounds the derived label while leaving the retained evidence intact.
@@ -69,6 +71,7 @@ type DocumentPeopleInputs struct {
 	NodeRevision      int64
 	BindingEpoch      int64
 	CandidateOverflow int64
+	SenderRevision    int64 `json:",omitzero"`
 	Actors            []DocumentPeopleActor
 	Bindings          map[string][]Person
 	Custodians        []CustodianAssignment
@@ -91,6 +94,7 @@ type DocumentPeoplePublication struct {
 	NodeID              int64
 	NodeRevision        int64
 	BindingEpoch        int64
+	SenderRevision      int64
 }
 
 type DocumentPeopleHead struct {
@@ -179,6 +183,10 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 	if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&input.BindingEpoch); err != nil {
 		return err
 	}
+	input.SenderRevision, err = msgvaultSenderRevisionTx(ctx, tx, input.ContentVersionID)
+	if err != nil {
+		return err
+	}
 	if err := s.checkDocumentPeopleInputRowBoundsTx(ctx, tx, input.ContentVersionID); err != nil {
 		return err
 	}
@@ -195,6 +203,7 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 		}
 		claimsByKey[claim.ActorKey] = append(claimsByKey[claim.ActorKey], claim)
 	}
+	provisioned := make(map[string]bool)
 	for _, actorKey := range orderedKeys {
 		if actorKey == "" {
 			continue
@@ -208,13 +217,12 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 		// Audited rebuilds may read authority, but cannot create it without an audit record.
 		if !audited {
 			if len(matches) == 0 && actorKeyAutoProvisionEligible(claim.ActorKey) {
-				// Provisioning an unbound exact key cannot change prior resolutions.
-				// Only authority edits need to advance the global binding epoch.
 				person, err := s.provisionActorPersonTx(ctx, tx, claim)
 				if err != nil {
 					return err
 				}
 				matches = []Person{person}
+				provisioned[actorKey] = true
 			} else if (len(matches) != 1 || strings.HasPrefix(claim.ActorKey, "name_alias:")) &&
 				// Older event generations stored metadata names with control characters,
 				// such as a trailing NUL. Review cannot hold those keys; skip them.
@@ -232,6 +240,29 @@ func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, inpu
 			matches = nil
 		}
 		input.Bindings[actorKey] = matches
+	}
+	if len(provisioned) > 0 {
+		if err := invalidateMirroredSendersTx(ctx, tx, provisioned); err != nil {
+			return err
+		}
+	}
+	// Source evidence can match an explicitly bound identity but is never
+	// a reason to provision a person or mutate the review queue.
+	if input.SenderRevision != 0 {
+		senders, err := msgvaultSenderClaimsTx(ctx, tx, input.ContentVersionID)
+		if err != nil {
+			return err
+		}
+		for _, actor := range senders.actors {
+			if _, seen := input.Bindings[actor.ActorKey]; !seen {
+				matches, err := senders.bindings(ctx, tx, actor.ActorKey)
+				if err != nil {
+					return err
+				}
+				input.Bindings[actor.ActorKey] = matches
+			}
+		}
+		input.Actors = append(input.Actors, senders.actors...)
 	}
 	if err := s.loadDocumentPeopleCustodiansTx(ctx, tx, input.ContentVersionID, input); err != nil {
 		return err
@@ -300,6 +331,24 @@ func documentEventActorClaimsTx(ctx context.Context, tx *sql.Tx, generationID st
 	return claims, rows.Err()
 }
 
+func peopleBoundToUIDTx(ctx context.Context, tx *sql.Tx, system, archive, uid string) ([]Person, error) {
+	resolution, err := resolvePersonUIDTx(ctx, tx, system, archive, uid)
+	if errors.Is(err, errPersonUIDSuppressed) {
+		return []Person{{State: personStateRetired}}, nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	person, _, err := personByIDTx(ctx, tx, resolution.PersonID)
+	if err != nil {
+		return nil, err
+	}
+	return []Person{person}, nil
+}
+
 func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) ([]Person, error) {
 	if strings.HasPrefix(actorKey, "external_uid:") {
 		type externalTuple struct{ system, archive, uid, personID string }
@@ -331,23 +380,14 @@ func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) (
 		}
 		matches := []Person{}
 		for _, value := range tuples {
-			resolved, err := resolvePersonUIDTx(ctx, tx, value.system, value.archive, value.uid)
-			if errors.Is(err, ErrNotFound) {
-				// A retained unlinked tuple is an explicit suppression. Represent it
-				// as retired to prevent both publication and address fallback.
+			bound, err := peopleBoundToUIDTx(ctx, tx, value.system, value.archive, value.uid)
+			if err != nil {
+				return nil, err
+			}
+			if len(bound) == 0 || bound[0].State == personStateRetired {
 				return []Person{{PersonID: value.personID, State: personStateRetired}}, nil
 			}
-			if err != nil {
-				return nil, err
-			}
-			var person Person
-			err = tx.QueryRowContext(ctx, `SELECT person_id,display_name,display_name_folded,origin,state,revision,created_at,updated_at FROM persons WHERE person_id=$1`, resolved.PersonID).
-				Scan(&person.PersonID, &person.DisplayName, &person.DisplayNameFolded, &person.Origin,
-					&person.State, &person.Revision, &person.CreatedAt, &person.UpdatedAt)
-			if err != nil {
-				return nil, err
-			}
-			matches = append(matches, person)
+			matches = append(matches, bound...)
 			if len(matches) == 2 {
 				break
 			}
@@ -380,6 +420,14 @@ func peopleBoundToActorKeyTx(ctx context.Context, tx *sql.Tx, actorKey string) (
 func actorKeyAutoProvisionEligible(key string) bool {
 	kind, value, ok := strings.Cut(key, ":")
 	return ok && (kind == "email" || (kind == "phone" && strings.HasPrefix(value, "+")))
+}
+
+// FoldPeopleClaims combines counts and dated evidence, ignoring missing dates.
+func FoldPeopleClaims(count int, first, last string, added int, start, end string) (int, string, string) {
+	if start != "" && (first == "" || start < first) {
+		first = start
+	}
+	return count + added, first, max(last, end)
 }
 
 func (s *Store) provisionActorPersonTx(ctx context.Context, tx *sql.Tx, claim DocumentPeopleActor) (Person, error) {
@@ -638,6 +686,13 @@ func checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeop
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(h.generation_id,''),n.revision FROM content_versions cv JOIN nodes n ON n.id=cv.node_id LEFT JOIN document_event_heads h ON h.content_version_id=cv.version_id WHERE cv.version_id=$1 AND cv.node_id=$2`, p.People.ContentVersionID, p.NodeID).Scan(&eventGeneration, &nodeRevision); err != nil {
 		return err
 	}
+	senderRevision, err := msgvaultSenderRevisionTx(ctx, tx, p.People.ContentVersionID)
+	if err != nil {
+		return err
+	}
+	if senderRevision != p.SenderRevision {
+		return ErrPeopleInputsChanged
+	}
 	// Membership, trash, and current-version changes advance the node revision.
 	// Other node edits may conservatively rebuild this document, never the vault.
 	if epoch != p.BindingEpoch || eventGeneration != p.People.EventGenerationID || nodeRevision != p.NodeRevision {
@@ -702,7 +757,7 @@ func (s *Store) MarkDocumentPeopleFailed(ctx context.Context, input DocumentPeop
 		return errors.New("invalid document people failure reason")
 	}
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch}
+		p := DocumentPeoplePublication{People: document.DocumentPeopleV1{ContentVersionID: input.ContentVersionID, EventGenerationID: input.EventGenerationID}, NodeID: input.NodeID, NodeRevision: input.NodeRevision, BindingEpoch: input.BindingEpoch, SenderRevision: input.SenderRevision}
 		if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
 			return err
 		}

@@ -1106,6 +1106,8 @@ var backendSuites = []backendSuite{
 
 	{name: "document-people", postgres: "native operations", scope: "Document-person inputs, immutable attribution publication, freshness, failure coverage and rebuilds; excludes general People discovery and public vault opening.", scenarios: []backendScenario{
 		{"RoleSearchCurrentPersonRelation", checkRoleSearchCurrentPersonRelation, nil},
+		{"MsgvaultSender", func(t *testing.T) { t.Helper(); checkMsgvaultSender(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkMsgvaultSender(t, newPostgresQueryStore(t)) }},
+		{"MsgvaultSenderSuppression", func(t *testing.T) { t.Helper(); checkMsgvaultSenderSuppression(t, newTestStore(t)) }, func(t *testing.T) { t.Helper(); checkMsgvaultSenderSuppression(t, newPostgresQueryStore(t)) }},
 		{"AuthorityInputs", func(t *testing.T) { t.Helper(); checkDocumentPeopleAuthorityInputs(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentPeopleAuthorityInputs(t, newPostgresQueryStore) }},
 		{"EvidenceIDs", func(t *testing.T) { t.Helper(); checkDocumentPeopleEvidenceIDs(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentPeopleEvidenceIDs(t, newPostgresQueryStore) }},
 		{"Snapshots", nil, checkDocumentPeopleSnapshotsPostgres},

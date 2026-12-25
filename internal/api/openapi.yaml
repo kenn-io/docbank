@@ -10958,6 +10958,101 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
+    MsgvaultSender:
+      additionalProperties: false
+      properties:
+        kind:
+          enum:
+            - vcard_uid
+            - email
+            - phone
+            - handle
+            - withdrawn
+          type: string
+        revision:
+          format: int64
+          minimum: 0
+          type: integer
+        sent_at:
+          maxLength: 35
+          type: string
+        value:
+          maxLength: 320
+          type: string
+      required:
+        - kind
+        - value
+        - revision
+      type: object
+      x-go-type: api.MsgvaultSender
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MsgvaultSenderReceipt:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MsgvaultSenderReceipt.json
+          format: uri
+          readOnly: true
+          type: string
+        content_version_id:
+          format: uuid
+          type: string
+        message_ref:
+          type: string
+        protocol:
+          type: string
+        revision:
+          format: int64
+          type: integer
+      required:
+        - protocol
+        - content_version_id
+        - message_ref
+        - revision
+      type: object
+      x-go-type: api.MsgvaultSenderReceipt
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    MsgvaultSenderRequest:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/MsgvaultSenderRequest.json
+          format: uri
+          readOnly: true
+          type: string
+        archive_id:
+          pattern: ^[a-f0-9]{64}$
+          type: string
+        content_version_id:
+          format: uuid
+          type: string
+        message_ref:
+          pattern: ^[a-f0-9]{64}$
+          type: string
+        node_id:
+          format: int64
+          minimum: 1
+          type: integer
+        sender:
+          $ref: "#/components/schemas/MsgvaultSender"
+      required:
+        - node_id
+        - content_version_id
+        - archive_id
+        - message_ref
+      type: object
+      x-go-type: api.MsgvaultSenderRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     NativeGlyph:
       additionalProperties: false
       properties:
@@ -23893,6 +23988,10 @@ components:
           items:
             $ref: "#/components/schemas/FactExternal"
           type: array
+        first_sent_at:
+          type: string
+        last_sent_at:
+          type: string
         linked_contact:
           type: boolean
         person_id:
@@ -31399,6 +31498,29 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Confirm or dismiss a suggested face group
+  /api/v1/people/msgvault-sender:
+    post:
+      operationId: syncMsgvaultSender
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MsgvaultSenderRequest"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MsgvaultSenderReceipt"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Read or replace one source sender on a mirrored file
   /api/v1/people/rebuilds:
     post:
       operationId: rebuildDocumentPeople

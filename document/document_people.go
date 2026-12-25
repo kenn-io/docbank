@@ -55,7 +55,7 @@ func encodeDocumentPeople(value DocumentPeopleV1) ([]byte, error) {
 			(edge.FirstAxisKey == "") != (edge.LastAxisKey == "") || edge.FirstAxisKey > edge.LastAxisKey ||
 			len(edge.RawLabel) > MaxPersonDisplayNameBytes || len(edge.ActorKey) > MaxActorKeyBytes ||
 			len(edge.EvidenceID) > MaxPersonEvidenceIDBytes ||
-			!slices.Contains([]string{"identifier_match", "external_uid", "operator_assigned", "package_column", "transfer_participant", "transfer_record"}, edge.Basis) ||
+			!slices.Contains([]string{"identifier_match", "external_uid", "archive_asserted", "operator_assigned", "package_column", "transfer_participant", "transfer_record"}, edge.Basis) ||
 			!slices.Contains([]string{"exact_identifier", "operator_asserted", "supplied_identity", "name_candidate"}, edge.Confidence) {
 			return nil, errors.New("invalid or unordered person edge")
 		}
