@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -20,6 +21,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -599,7 +601,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
 				visionProviderFailed: service.invalidateVisionReadiness, service: service,
-				server: serverIdentity(configured.renderDisclosure.Endpoint)}
+				server: serverIdentity(ctx, configured.renderDisclosure.Endpoint)}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
@@ -3366,7 +3368,7 @@ func canonicalDisclosureEndpoint(raw, trustBoundary string) (string, error) {
 
 // serverIdentity spells canonical disclosure endpoints that reach one server
 // the same way.
-func serverIdentity(endpoint string) string {
+func serverIdentity(ctx context.Context, endpoint string) string {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Host == "" {
 		return endpoint
@@ -3375,11 +3377,11 @@ func serverIdentity(endpoint string) string {
 	if address := net.ParseIP(host); address != nil {
 		host = address.String()
 	}
-	port := parsed.Port()
-	if port == "" {
-		port = map[string]string{"http": "80", "https": "443"}[parsed.Scheme]
+	port, err := net.DefaultResolver.LookupPort(ctx, "tcp", cmp.Or(parsed.Port(), parsed.Scheme))
+	if err != nil {
+		return endpoint
 	}
-	return parsed.Scheme + "://" + net.JoinHostPort(host, port) + parsed.EscapedPath()
+	return parsed.Scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + parsed.EscapedPath()
 }
 
 func canonicalDisclosureClasses(values []string) ([]string, error) {

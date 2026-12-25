@@ -970,6 +970,10 @@ Docbank sends each Docling server one audio or video recording at a time. A
 waiting recording shows `queued`. Documents wait while Docbank waits on a
 transcription, up to the limit above, then keep converting.
 
+Deleting a recording or revoking processing consent while it's transcribing
+doesn't stop Docling. Docbank can then send the next recording while Docling is
+still busy, and Docling can fail one of them.
+
 Local text search setup for that Docling profile waits for the same limit. If a
 file is still converting, setup sends the other documents and then stops with an
 error, and recordings that haven't been sent stay `queued`. Your previous choice

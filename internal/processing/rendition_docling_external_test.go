@@ -304,6 +304,7 @@ func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 	}{
 		"default port":     {[2]string{"http://docling.test", "http://docling.test:80"}, true},
 		"root DNS dot":     {[2]string{"http://docling.test:5001", "http://DOCLING.test.:5001"}, true},
+		"zero-padded port": {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:05001"}, true},
 		"IPv6 spelling":    {[2]string{"http://[::1]:5001", "http://[0:0:0:0:0:0:0:1]:5001"}, true},
 		"separate servers": {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"}, false},
 	} {
