@@ -741,12 +741,12 @@ func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
 	}
 	// A reader that hasn't processed the file leaves the built-in text on screen.
 	assert.Contains(t, text(http.StatusOK), `"name":"docbank-pdf-text"`)
-	publishRenditionTextFixture(t, s, cfg, node)
+	archive := publishRenditionTextFixture(t, s, cfg, node)
 	body := text(http.StatusOK)
 	assert.Contains(t, body, `"name":"archive"`)
 	assert.Contains(t, body, `"state":"ready"`)
 
-	// Two defaults, but this saved result is broken and is still refused.
+	// A saved result claiming a profile without naming it is refused.
 	request["observed"] = map[string]any{"configuration": "configured"}
 	assert.Contains(t, text(http.StatusUnprocessableEntity), `"code":"invalid_rendition_selection"`)
 	delete(request, "observed")
@@ -757,6 +757,13 @@ func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
 	// A saved result under the same default is answered again.
 	request["observed"] = map[string]any{"configuration": "profile_required"}
 	assert.Contains(t, text(http.StatusOK), `"name":"docbank-pdf-text"`)
+
+	// One saved when "archive" was the only default keeps what it recorded.
+	request["observed"] = map[string]any{"configuration": "configured",
+		"profile_fingerprint": archive.profile.Fingerprint, "coverage_state": "unprocessed"}
+	body = text(http.StatusOK)
+	assert.Contains(t, body, `"state":"unprocessed"`)
+	assert.Contains(t, body, `"fingerprint":"`+archive.profile.Fingerprint+`"`)
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {
