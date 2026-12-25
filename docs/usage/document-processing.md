@@ -236,27 +236,10 @@ server, or restore the certificate your profile expects, and the job continues
 without a second build. You can interrupt `processing build` while it waits; the daemon
 keeps the job, and `processing status <job-id>` shows its progress.
 
-Docbank tries each page of a scanned PDF up to three times. When a page runs out
-of tries, the job waits and reads the PDF again from the first page.
-
-- If a try lost its reply or got an HTTP 408 or 5xx, the job waits at least one
-  minute for each counted attempt. It ends as `failed` if this happens on its
-  third or a later counted attempt. A page that can't be drawn within memory or
-  time limits counts the same way.
-- A refused connection or an HTTP 503 costs nothing. While the attempt has no
-  charged reply, it doesn't count: the job retries until the reader is back,
-  about once a minute unless `Retry-After` says otherwise.
-- For an HTTP 429, Docbank waits for the reader's `Retry-After`, or 30 seconds,
-  before trying the page again. An attempt with no charged reply, such as a limit
-  on the first page, doesn't wait without a `Retry-After`: the job stops at once
-  so other files can go ahead. Such an attempt doesn't count, and the job retries
-  until the limit lifts, no sooner than a minute later unless `Retry-After` says
-  otherwise. If the reader had already answered a page or a try, a lasting 429,
-  503, or refused connection counts like a lost reply, so you aren't billed for
-  the same pages without end.
-- If every scanned page's reply is cut off, the job ends as `failed` after one
-  attempt.
-- A scan that takes longer than its 10-minute authorization ends as `failed`.
+A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
+tries of a page fail and any of them lost its reply or got an HTTP 503, even if
+the last try couldn't connect. Earlier attempts that couldn't connect count toward that
+limit.
 
 Run `processing build` again to retry a failed scanned PDF, for example after you
 fix a rejected token. Restarts and the background scan leave it failed, because

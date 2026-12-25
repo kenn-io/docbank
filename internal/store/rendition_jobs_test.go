@@ -507,15 +507,9 @@ func checkEnqueueRenditionJobReopensFailedScannedPDF(t *testing.T, open func(*te
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker-a")
 			beginRendition(t, s, claim, waiter.ID, request, now)
-			retryAt := now.Add(time.Second)
-			require.NoError(t, s.MarkRenditionJobRetryUncharged(t.Context(), claim, retryAt, retryAt))
-			claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", retryAt, time.Minute)
-			require.NoError(t, err)
-			require.Zero(t, claim.ProviderAttempts, "an uncharged try gives its attempt back")
-			beginRendition(t, s, claim, waiter.ID, request, retryAt)
-			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, retryAt.Add(time.Second)))
+			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now.Add(time.Second)))
 
-			_, _, err = s.EnqueueRenditionJob(t.Context(), request)
+			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
 			require.ErrorIs(t, err, ErrRenditionJobTerminal, "only a person's start reopens a failed job")
 
 			request.ExplicitStart = true

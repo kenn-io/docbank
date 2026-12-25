@@ -265,24 +265,16 @@ The worker schedules a retry.
 A 503 reply or a failure after connecting still leaves these submissions
 ambiguous, and so does any failed Reducto parse request, even when its
 connection was refused. Scanned PDF pages are the exception: Docbank retries a
-lost reply, a 408, or any 5xx, waiting at least one minute per counted attempt.
-If such an error ends the job's third or a later counted attempt, the job ends as
-`failed` with no operator step. A page that can't be drawn within memory or time
-limits counts the same way. A 429, 503, or refused connection costs nothing:
-while the attempt has no charged reply, it doesn't count, and the job retries no
-sooner than a minute later unless `Retry-After` says otherwise. An attempt with
-no charged reply gives up the job at once on a 429 without `Retry-After`, so the
-worker moves on to other files. Once an attempt has a charged reply, a 429, 503, or refused
-connection that outlasts the page's tries counts and can end the job. A scan whose replies are all cut off fails after one attempt. A scan that
-outlasts its authorization also ends as `failed`. A build that a person asks
-for, unlike a restart or the background scan, reopens a failed scanned PDF job
-with its attempt count cleared.
+lost reply or a 503. If such an error ends the job's third or a later attempt,
+the job ends as `failed` with no operator step. Earlier attempts that never
+connected count toward that limit. A scan that outlasts its authorization also
+ends as `failed`. A build that a person asks for, unlike a restart or the
+background scan, reopens a failed scanned PDF job with its attempt count cleared.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
-job fails only if no scanned page gets a usable reply. Processing
-coverage for the scanned-PDF profile lists these pages. Any other error ends the
-attempt.
+job fails only if no scanned page gets a usable reply. Processing coverage for
+the scanned-PDF profile lists these pages. Any other error ends the attempt.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 

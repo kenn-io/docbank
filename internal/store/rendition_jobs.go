@@ -1179,21 +1179,6 @@ func (s *Store) MarkRenditionJobRetry(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode,
 	at, availableAt time.Time,
 ) error {
-	return s.markRenditionJobRetry(ctx, claim, code, at, availableAt, 0)
-}
-
-// MarkRenditionJobRetryUncharged releases a claim whose provider call cost
-// nothing, giving the job its attempt back.
-func (s *Store) MarkRenditionJobRetryUncharged(
-	ctx context.Context, claim RenditionJobClaim, at, availableAt time.Time,
-) error {
-	return s.markRenditionJobRetry(ctx, claim, RenditionFailureTransient, at, availableAt, 1)
-}
-
-func (s *Store) markRenditionJobRetry(
-	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode,
-	at, availableAt time.Time, refundedAttempts int,
-) error {
 	if code != RenditionFailureTransient && code != RenditionFailureAmbiguous {
 		return errors.New("rendition retry requires the transient or ambiguous failure class")
 	}
@@ -1236,10 +1221,9 @@ func (s *Store) markRenditionJobRetry(
 				WHEN phase='provider' AND provider_resume_handle IS NULL THEN NULL
 				ELSE authorization_revocation_fence
 			END,
-			failure_code=$2,updated_at=$3,provider_attempts=provider_attempts-$4
-			WHERE job_id=$5 AND claim_epoch=$6`,
+			failure_code=$2,updated_at=$3 WHERE job_id=$4 AND claim_epoch=$5`,
 			availableAt.UTC().Format(timestampLayout), code, at.UTC().Format(timestampLayout),
-			refundedAttempts, claim.JobID, claim.Epoch)
+			claim.JobID, claim.Epoch)
 		if err != nil {
 			return fmt.Errorf("recording rendition retry: %w", err)
 		}

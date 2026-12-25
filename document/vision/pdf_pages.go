@@ -22,9 +22,6 @@ const PDFPageLimit = 20
 // errPageUnreadable marks a reply that fails for its own page, not for the reader.
 var errPageUnreadable = errors.New("reader reply is unusable")
 
-// errReaderUnavailable marks an HTTP 503: the reader declined the request.
-var errReaderUnavailable = errors.New("reader is unavailable")
-
 func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (result document.RenditionResult, renderErr error) {
 	meta := upload.Metadata()
 	if meta.ByteLength < 1 || meta.ByteLength > 500<<20 {
@@ -111,8 +108,7 @@ func pdfPageError(operation *providerutil.Operation, message string, err error) 
 	}
 	code := document.RenditionErrorUnsupportedInput
 	if _, ok := errors.AsType[*pdfproduction.RSSLimitError](err); ok || errors.Is(err, context.DeadlineExceeded) {
-		// Retryable, but counted: earlier pages may already be charged.
-		code = document.RenditionErrorTransient
+		code = document.RenditionErrorCapacity
 	}
 	return provider.Classified(code, message, err)
 }
@@ -123,10 +119,8 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		return "", pdfPageError(operation, "render PDF page", err)
 	}
 	var raw []byte
-	// A sent page may be charged, and a new job attempt would pay for it again.
-	billed := usage.Requests > 0
-	// readerErr is a failed try that says nothing about the page itself.
-	var readerErr error
+	// A sent page may be charged, so later dial failures must keep the retry limit.
+	possiblySent := usage.Requests > 0
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
@@ -137,51 +131,26 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			break
 		}
 		classified, ok := errors.AsType[*document.RenditionProviderError](err)
-		// A refused connection, a 503, and a rate limit cost nothing.
-		billed = billed || !errors.Is(err, errReaderUnavailable) && (!ok ||
-			classified.Code() != document.RenditionErrorCapacity && classified.Code() != document.RenditionErrorRateLimited)
+		possiblySent = possiblySent || !ok || classified.Code() != document.RenditionErrorCapacity
 		if ok && classified.Code() == document.RenditionErrorAmbiguousSubmission {
 			if cause, ok := errors.AsType[*document.RenditionProviderError](classified.Unwrap()); ok {
 				err = cause
 			}
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
-			limited := classified.Code() == document.RenditionErrorRateLimited
-			if billed && !limited {
+			if possiblySent {
 				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
 			}
-			delay := classified.RetryAfter()
-			if delay <= 0 {
-				delay = 100 * time.Millisecond
-				if limited {
-					// Waiting here avoids rereading earlier pages under a per-minute limit.
-					delay = 30 * time.Second
-				}
-			}
-			// With nothing charged, rereading is free, so an unstated limit hands the
-			// job back instead of holding the worker from other files.
-			release := limited && !billed && classified.RetryAfter() <= 0
-			// A wait past the authorization would lose the reader's answer, so the job waits instead.
-			deadline, _ := ctx.Deadline()
-			if !release && attempt < 2 && delay < time.Until(deadline) {
-				if !errors.Is(err, errPageUnreadable) {
-					readerErr = err
+			if attempt < 2 {
+				delay := classified.RetryAfter()
+				if delay <= 0 {
+					delay = 100 * time.Millisecond
 				}
 				if waitErr := operation.Wait(delay); waitErr != nil {
 					return "", waitErr
 				}
 				usage.Retries++
 				continue
-			}
-			// A page is unreadable only if no try failed for another reason.
-			if readerErr != nil && errors.Is(err, errPageUnreadable) {
-				err = readerErr
-			}
-			// Rate limits and refused connections don't count toward the limit, so
-			// after charged replies they must, or those replies are bought forever.
-			if last, ok := errors.AsType[*document.RenditionProviderError](err); ok && billed &&
-				(last.Code() == document.RenditionErrorRateLimited || last.Code() == document.RenditionErrorCapacity) {
-				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", last.RetryAfter(), err)
 			}
 		}
 		return "", err

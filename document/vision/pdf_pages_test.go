@@ -254,14 +254,12 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 	}
 }
 
-// badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words,
-// after refusing the first refusals connections.
-func badPageProvider(t *testing.T, pages, badPage, refusals int, bad func(w http.ResponseWriter, try int) bool) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+// badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words.
+func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
 	t.Helper()
 	data := mediatest.PDFScanPages(pages)
 	image, err := pdfproduction.RenderPDFPage(t.Context(), data, badPage-1, 5000, 1600)
 	require.NoError(t, err)
-	tries := 0
 	reader := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if !assert.NoError(t, err) {
@@ -269,18 +267,12 @@ func badPageProvider(t *testing.T, pages, badPage, refusals int, bad func(w http
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(image))) {
-			tries++
-			if bad(w, tries) {
-				return
-			}
+			bad(w, r)
+			return
 		}
 		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"page words"}`))
 	})
 	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
-		if refusals > 0 {
-			refusals--
-			return nil, errors.New("dial failed")
-		}
 		client, server := net.Pipe()
 		go servePipe(t, server, reader)
 		return client, nil
@@ -306,18 +298,16 @@ func servePipe(t *testing.T, connection net.Conn, handler http.Handler) {
 	_ = recorder.Result().Write(connection)
 }
 
-func finishedReply(reply, finish string) func(http.ResponseWriter, int) bool {
-	return func(w http.ResponseWriter, _ int) bool {
+func finishedReply(reply, finish string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(bytes.Replace(mediatest.VisionCompletion(reply), []byte(`"finish_reason":"stop"`), []byte(`"finish_reason":"`+finish+`"`), 1))
-		return true
 	}
 }
 
-func refusedReply(code int, body string) func(http.ResponseWriter, int) bool {
-	return func(w http.ResponseWriter, _ int) bool {
+func refusedReply(code int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(code)
 		_, _ = io.WriteString(w, body)
-		return true
 	}
 }
 
@@ -325,7 +315,7 @@ func refusedReply(code int, body string) func(http.ResponseWriter, int) bool {
 func TestPDFPagesBadReplies(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		bad     func(http.ResponseWriter, int) bool
+		bad     http.HandlerFunc
 		alone   document.RenditionErrorCode
 		skipped bool
 	}{
@@ -334,11 +324,12 @@ func TestPDFPagesBadReplies(t *testing.T) {
 		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
 		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
 		{"refused by filter", refusedReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"refused request", refusedReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
 		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := badPageProvider(t, 1, 1, 0, tc.bad)
+				p, upload, auth := badPageProvider(t, 1, 1, tc.bad)
 				_, err := document.RenderRendition(t.Context(), p, upload, auth)
 				var failure *document.RenditionProviderError
 				require.ErrorAs(t, err, &failure)
@@ -346,7 +337,7 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				if !tc.skipped {
 					return
 				}
-				p, upload, auth = badPageProvider(t, 3, 2, 0, tc.bad)
+				p, upload, auth = badPageProvider(t, 3, 2, tc.bad)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
@@ -356,88 +347,6 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				require.Len(t, result.Evidence.Omissions, 1)
 				require.Equal(t, "page_unreadable", result.Evidence.Omissions[0].Reason)
 				require.Equal(t, int64(2), result.Evidence.Omissions[0].Locator.Start)
-			})
-		})
-	}
-}
-
-func TestPDFPagesReaderFailure(t *testing.T) {
-	status := func(code, failures int, retryAfter string) func(http.ResponseWriter, int) bool {
-		return func(w http.ResponseWriter, try int) bool {
-			if try > failures {
-				return false
-			}
-			if retryAfter != "" {
-				w.Header().Set("Retry-After", retryAfter)
-			}
-			w.WriteHeader(code)
-			return true
-		}
-	}
-	unavailableThenCutOff := func(w http.ResponseWriter, try int) bool {
-		if try == 1 {
-			w.Header().Set("Retry-After", "60")
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return true
-		}
-		return finishedReply(`{"text":"wor`, "length")(w, try)
-	}
-	// The connection drops before the body its header promised.
-	unavailableThenDropped := func(w http.ResponseWriter, _ int) bool {
-		w.Header().Set("Retry-After", "3600")
-		w.Header().Set("Content-Length", "100")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = io.WriteString(w, "unavail")
-		return true
-	}
-	// untimed marks a case whose wait is only the default backoff.
-	const untimed = -1
-	for _, tc := range []struct {
-		name       string
-		badPage    int
-		reply      func(http.ResponseWriter, int) bool
-		want       document.RenditionErrorCode
-		wait       time.Duration
-		retryAfter time.Duration
-		refusals   int
-		// reached is how many tries got to the reader, where the case checks it.
-		reached int
-	}{
-		{"refused request", 2, status(http.StatusBadRequest, 1, ""), document.RenditionErrorPolicyRejected, untimed, 0, 0, 0},
-		{"brief rate limit", 2, status(http.StatusTooManyRequests, 1, ""), "", 30 * time.Second, 0, 0, 0},
-		// Nothing was charged, so the page hands the job back without waiting.
-		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, 0, 0, 0, 1},
-		{"rate limit after a reply", 2, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorTransient, time.Minute, 0, 0, 0},
-		{"rate limit past the authorization", 1, status(http.StatusTooManyRequests, 1, "3600"), document.RenditionErrorRateLimited, 0, time.Hour, 0, 0},
-		{"unavailable with a dropped body", 1, unavailableThenDropped, document.RenditionErrorCapacity, 0, time.Hour, 0, 1},
-		{"unavailable then cut off", 2, unavailableThenCutOff, document.RenditionErrorTransient, untimed, time.Minute, 0, 0},
-		// The refused connection costs nothing, but the cut-off replies after it were charged.
-		{"refused connection then cut off", 1, finishedReply(`{"text":"wor`, "length"), document.RenditionErrorTransient, untimed, 0, 1, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				reached := 0
-				p, upload, auth := badPageProvider(t, 2, tc.badPage, tc.refusals, func(w http.ResponseWriter, try int) bool {
-					reached = try
-					return tc.reply(w, try)
-				})
-				start := time.Now()
-				result, err := document.RenderRendition(t.Context(), p, upload, auth)
-				if tc.wait != untimed {
-					require.Equal(t, tc.wait, time.Since(start))
-				}
-				if tc.reached > 0 {
-					require.Equal(t, tc.reached, reached)
-				}
-				if tc.want == "" {
-					require.NoError(t, err)
-					require.Len(t, result.Evidence.Units, 2)
-					return
-				}
-				var failure *document.RenditionProviderError
-				require.ErrorAs(t, err, &failure)
-				require.Equal(t, tc.want, failure.Code())
-				require.Equal(t, tc.retryAfter, failure.RetryAfter())
 			})
 		})
 	}

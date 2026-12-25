@@ -42,7 +42,6 @@ type readerServer struct {
 	*httptest.Server
 
 	failPages   atomic.Int64
-	failStatus  atomic.Int64
 	photos      atomic.Int64
 	token       atomic.Value
 	down        atomic.Bool
@@ -57,7 +56,6 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 	t.Helper()
 	reader := &readerServer{}
 	reader.token.Store(token)
-	reader.failStatus.Store(http.StatusServiceUnavailable)
 	reader.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reader.down.Load() {
 			if reader.onDown != nil {
@@ -84,7 +82,7 @@ func newReaderServer(t *testing.T, token, word string) *readerServer {
 		} else {
 			reader.photos.Add(1)
 			if bytes.Contains(body, []byte("Transcribe the visible text")) && reader.failPages.Add(-1) >= 0 {
-				w.WriteHeader(int(reader.failStatus.Load()))
+				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
 			if bytes.Contains(body, []byte("Transcribe the visible text")) {
@@ -531,13 +529,12 @@ func TestImageReaderRejectsMultilineCredential(t *testing.T) {
 	require.Nil(t, planImageReader(t, daemon).Enabled)
 }
 
-func startRetryingPDFReader(t *testing.T, status int, failures int64) (*readerServer, string, string, func()) {
+func startRetryingPDFReader(t *testing.T, failures int64) (*readerServer, string, string, func()) {
 	t.Helper()
 	previous := renditionWorkerClock
 	renditionWorkerClock = recordtime.Now
 	t.Cleanup(func() { renditionWorkerClock = previous; recordtime.Start(time.Time{}) })
 	provider := newReaderServer(t, imageReaderKey, "RETRYNEEDLE")
-	provider.failStatus.Store(int64(status))
 	provider.failPages.Store(failures)
 	t.Setenv("DOCBANK_TEST_IMAGE_READER_KEY", imageReaderKey)
 	root := t.TempDir()
@@ -561,53 +558,32 @@ func advancePDFRetry(t *testing.T, delta time.Duration) {
 	settleDaemon(t)
 }
 
-func TestPDFReaderOutlastsAnUnavailableReader(t *testing.T) {
+func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 	if !isolatedPDFTextRuntime(t) {
 		return
 	}
-	// Four job attempts of three requests each, spread over twelve minutes.
-	provider, root, _, stop := startRetryingPDFReader(t, http.StatusServiceUnavailable, 12)
-	for range 3 {
-		advancePDFRetry(t, 3*time.Minute)
-	}
-	require.EqualValues(t, 12, provider.photos.Load())
+	// Each job attempt makes up to three requests for the first page.
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 6, provider.photos.Load())
+	advancePDFRetry(t, 10*time.Second)
+	require.EqualValues(t, 8, provider.photos.Load())
 	stop()
-	stop = startServe(t)
-	defer stop()
-	waitForDaemon(t, root)
-	// The outage used none of the three attempts, so one lost reply doesn't end the job.
-	provider.failStatus.Store(http.StatusInternalServerError)
-	provider.failPages.Store(3)
-	for range 2 {
-		advancePDFRetry(t, 3*time.Minute)
-	}
-	require.EqualValues(t, 17, provider.photos.Load())
-	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
-}
-
-func TestPDFReaderReleasesAScanRateLimitedBeforeAnyPage(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
-		return
-	}
-	provider, _, _, stop := startRetryingPDFReader(t, http.StatusTooManyRequests, 1)
-	defer stop()
-	// The worker gives the job up after one refusal instead of waiting on the page.
-	require.EqualValues(t, 1, provider.photos.Load())
-	advancePDFRetry(t, 30*time.Second)
-	require.EqualValues(t, 1, provider.photos.Load())
-	advancePDFRetry(t, time.Minute)
-	require.EqualValues(t, 3, provider.photos.Load())
-	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
+	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, db.Close()) }()
+	var attempts int
+	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&attempts))
+	require.Equal(t, 3, attempts)
 }
 
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	if !isolatedPDFTextRuntime(t) {
 		return
 	}
-	// Each job attempt makes up to three requests for the first page.
-	provider, root, fingerprint, stop := startRetryingPDFReader(t, http.StatusInternalServerError, 9)
-	advancePDFRetry(t, time.Minute)
-	advancePDFRetry(t, 2*time.Minute)
+	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
+	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, 10*time.Second)
 	require.EqualValues(t, 9, provider.photos.Load())
 	advancePDFRetry(t, time.Minute)
 	require.EqualValues(t, 9, provider.photos.Load())

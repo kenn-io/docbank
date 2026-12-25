@@ -208,8 +208,7 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		Method: http.MethodPost, Path: "/v1/chat/completions", ContentType: providerutil.JSONMediaType, Body: body,
 		// A transport retry would resend the photo after the operation's last check.
 		NoReplay: true})
-	// A 503 whose body was cut off is still the reader declining the request.
-	if err != nil && res.Status != http.StatusServiceUnavailable {
+	if err != nil {
 		return nil, err
 	}
 	if !res.Success() {
@@ -233,17 +232,14 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 	return []byte(decoded.Choices[0].Message.Content), nil
 }
 
-// refusalCause marks a refusal that says more than its status does.
+// refusalCause marks a 400 that refuses the content, not the request.
 func refusalCause(status int, body []byte) error {
 	var reply struct {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
 	}
-	switch {
-	case status == http.StatusServiceUnavailable:
-		return errReaderUnavailable
-	case status == http.StatusBadRequest && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "content_filter":
+	if status == http.StatusBadRequest && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "content_filter" {
 		return errPageUnreadable
 	}
 	return nil

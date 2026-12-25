@@ -761,63 +761,30 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	assert.Equal(t, 2, current.ProviderAttempts)
 }
 
-func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
+func TestRenditionWorkerFailsScanOutlastingItsAuthorization(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		code  document.RenditionErrorCode
-		waits []time.Duration
-		state store.RenditionJobState
-		slow  time.Duration
-		// attempts is how many of the job's three tries are used up.
-		attempts int
-	}{
-		{"rate limit never ends the job", document.RenditionErrorRateLimited,
-			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0, 0},
-		{"unreachable reader never ends the job", document.RenditionErrorCapacity,
-			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0, 0},
-		{"transient failures wait longer each time", document.RenditionErrorTransient,
-			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed, 0, 3},
-		{"a scan outlasting its authorization fails", "", nil, store.RenditionJobFailed, time.Hour, 1},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				fixture := newPublicationFixture(t)
-				provider := newWorkerProvider(t)
-				descriptor := provider.descriptor
-				descriptor.ID = document.PDFPagesProviderID
-				provider.descriptor = mustRenditionDescriptor(t, descriptor)
-				if test.code != "" {
-					provider.renderErr = workerProviderError(t, test.code)
-				} else {
-					release := make(chan struct{})
-					provider.renderRelease = release
-					go func() {
-						time.Sleep(test.slow)
-						close(release)
-					}()
-				}
-				profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
-					p.Rendition.AdapterContract = document.PDFPagesAdapterContract
-				})
-				request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
-				grantWorkerConsent(t, fixture.catalog, request)
-				job, _ := mustEnqueueRendition(t, fixture.catalog, request)
-				worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
-				require.True(t, mustRunRendition(t, worker))
-				for _, wait := range test.waits {
-					time.Sleep(wait - time.Second)
-					require.False(t, mustRunRendition(t, worker))
-					time.Sleep(time.Second)
-					require.True(t, mustRunRendition(t, worker))
-				}
-				assert.Equal(t, len(test.waits)+1, provider.calls)
-				current := mustRenditionJob(t, fixture.catalog, job.ID)
-				assert.Equal(t, test.state, current.State)
-				assert.Equal(t, test.attempts, current.ProviderAttempts)
-			})
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newPublicationFixture(t)
+		provider := newWorkerProvider(t)
+		descriptor := provider.descriptor
+		descriptor.ID = document.PDFPagesProviderID
+		provider.descriptor = mustRenditionDescriptor(t, descriptor)
+		release := make(chan struct{})
+		provider.renderRelease = release
+		go func() {
+			time.Sleep(time.Hour)
+			close(release)
+		}()
+		profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+			p.Rendition.AdapterContract = document.PDFPagesAdapterContract
 		})
-	}
+		request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+		grantWorkerConsent(t, fixture.catalog, request)
+		job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
+		require.True(t, mustRunRendition(t, worker))
+		assert.Equal(t, store.RenditionJobFailed, mustRenditionJob(t, fixture.catalog, job.ID).State)
+	})
 }
 
 // Each runtime below hands the worker an execution that must never reach the provider.
