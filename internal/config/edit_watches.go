@@ -80,13 +80,17 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 	rowKeys := map[string][]string{}
 	data, err = configedit.Edit(data, configedit.Rules{RowKeys: rowKeys}, func(doc map[string]any) error {
 		key := foldKey(doc, "watch")
-		rowKeys[key] = []string{"name"}
+		// A file that spells the list two ways loads only one of them, so an
+		// edit could land in the one that's ignored.
+		for other := range doc {
+			if other != key && strings.EqualFold(other, key) {
+				return errors.New("watched folders must use one spelling of watch")
+			}
+		}
 		rows, _ := doc[key].([]map[string]any)
-		// A file that spells the list two ways loads only one of them, so the
-		// loader's position doesn't say which row this is.
 		i := slices.IndexFunc(rows, func(row map[string]any) bool { return row[foldKey(row, "name")] == name })
 		if action != "add" && i < 0 {
-			return errors.New("watched folders must use one spelling of watch")
+			return errors.New("a watched folder must use one spelling of name")
 		}
 		switch action {
 		case "add":
@@ -95,14 +99,14 @@ func PrepareWatchSettings(root, action, name string, value WatchSettings) ([]byt
 			doc[key] = slices.Delete(rows, i, i+1)
 		default:
 			row := rows[i]
+			rowKeys[key] = []string{foldKey(row, "name")}
 			for field, v := range fields {
-				at := foldKey(row, field)
 				// Leave out a default the file doesn't spell out.
 				list, isList := v.([]any)
-				if _, ok := row[at]; !ok && (v == true || isList && len(list) == 0) {
+				if _, ok := row[foldKey(row, field)]; !ok && (v == true || isList && len(list) == 0) {
 					continue
 				}
-				row[at] = v
+				setFold(row, v, field)
 			}
 		}
 		return nil
