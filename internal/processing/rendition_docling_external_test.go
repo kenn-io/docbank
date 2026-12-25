@@ -243,12 +243,23 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 
 func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 	t.Parallel()
-	for name, overdue := range map[string]bool{"waits for a short one": false, "names an overdue one": true} {
+	for name, test := range map[string]struct{ overdue, otherProfile bool }{
+		"waits for a short one":       {},
+		"waits for another profile's": {otherProfile: true},
+		"names an overdue one":        {overdue: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				server := &doclingServer{}
-				setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
+				var other []document.RenditionProvider
+				uploads := 2
+				if test.otherProfile {
+					// Its transcript doesn't serve setup's profile, which sends the file again.
+					other = append(other, doclingASRClientAt(t, server, 50_000))
+					uploads = 3
+				}
+				setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server), other...)
 				plan, err := setup.Plan(t.Context(), "local")
 				require.NoError(t, err)
 				ctx, cancel := context.WithCancel(t.Context())
@@ -262,7 +273,7 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 				synctest.Wait()
 				require.Equal(t, 1, server.uploads)
 
-				if overdue {
+				if test.overdue {
 					time.Sleep(15 * time.Minute)
 					apply()
 					require.ErrorContains(t, <-applied, "another recording is still converting")
@@ -279,7 +290,7 @@ func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 				server.finished = true
 				require.NoError(t, <-transcribed)
 				require.NoError(t, <-applied)
-				assert.Equal(t, 2, server.uploads)
+				assert.Equal(t, uploads, server.uploads)
 			})
 		})
 	}

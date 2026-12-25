@@ -110,7 +110,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling servers with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -476,7 +476,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	}
 	renditionRuntimes := config.RenditionRuntimes
 	if renditionRuntimes == nil {
-		renditionRuntimes = NewRenditionRuntimeRegistry()
+		renditionRuntimes = renditionRegistryBeside(config.EmbeddingHoldsFrom)
 	}
 	mediaOrigins := make(map[string]MediaOriginPolicy, len(config.MediaOrigins))
 	maps.Copy(mediaOrigins, config.MediaOrigins)

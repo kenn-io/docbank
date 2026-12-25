@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -61,12 +62,13 @@ type RenditionRuntimeRegistry struct {
 	runtimes map[string]RenditionRuntime
 	ready    chan struct{}
 	sealed   bool
+	others   store.RenditionServers // servers known only to the service this one runs beside
 }
 
 // NewRenditionRuntimeRegistry returns an empty process-local registry.
 func NewRenditionRuntimeRegistry() *RenditionRuntimeRegistry {
 	return &RenditionRuntimeRegistry{
-		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}),
+		runtimes: make(map[string]RenditionRuntime), ready: make(chan struct{}), others: store.RenditionServers{},
 	}
 }
 
@@ -145,11 +147,21 @@ func (registry *RenditionRuntimeRegistry) lookup(fingerprint string) (RenditionR
 	return nil, ErrRenditionRuntimeUnavailable
 }
 
-// servers names the server each registered provider sends files to.
+// renditionRegistryBeside returns an empty registry that also knows live's
+// servers, so a service with its own profiles waits for live's recordings.
+func renditionRegistryBeside(live *Service) *RenditionRuntimeRegistry {
+	registry := NewRenditionRuntimeRegistry()
+	if live != nil {
+		registry.others = live.renditions.servers()
+	}
+	return registry
+}
+
+// servers names the server each known provider sends files to.
 func (registry *RenditionRuntimeRegistry) servers() store.RenditionServers {
 	registry.mu.RLock()
 	defer registry.mu.RUnlock()
-	servers := make(store.RenditionServers, len(registry.runtimes))
+	servers := maps.Clone(registry.others)
 	for fingerprint, runtime := range registry.runtimes {
 		if bound, ok := runtime.(*providerRenditionRuntime); ok {
 			servers[fingerprint] = bound.server

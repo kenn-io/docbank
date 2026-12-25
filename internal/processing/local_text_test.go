@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1480,8 +1481,10 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
 // provider. indexed counts the files it has queued for embedding, and
-// transcribeLast processes, outside setup, the file setup reaches last.
-func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
+// transcribeLast processes, outside setup, the file setup reaches last. As in
+// the daemon, setup's own services have only that profile; other gives the
+// running service a second one, which transcribeLast then uses.
+func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other ...document.RenditionProvider) (
 	_ *LocalTextSetup, indexed func() int, transcribeLast func(context.Context) error,
 ) {
 	t.Helper()
@@ -1493,21 +1496,31 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
-	newService := func() (*Service, error) {
+	profiles := map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+		RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+		EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+		Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+	}}
+	running := maps.Clone(profiles)
+	transcribing := "pdf"
+	if len(other) != 0 {
+		transcribing = "second"
+		running[transcribing] = twoServerProfiles(t, [2]document.RenditionProvider{other[0], other[0]},
+			[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5001"})[transcribing]
+	}
+	newService := func(profiles map[string]ProfileConfig, live *Service) (*Service, error) {
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
-			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
-				RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
-				EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
-				Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-			}}})
+			Profiles: profiles, EmbeddingHoldsFrom: live})
 		if err == nil {
 			t.Cleanup(service.Stop)
 		}
 		return service, err
 	}
-	service, err := newService()
+	service, err := newService(running, nil)
 	require.NoError(t, err)
-	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
+	for name := range running {
+		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
+	}
 	extension, mediaType := ".pdf", "application/pdf"
 	first, second := mediatest.PDF(), append(mediatest.PDF(), "\n%second file\n"...)
 	if provider.Descriptor().SupportedFormats[0].MediaFamily == "audio" {
@@ -1520,7 +1533,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
 	}
 	setup := &LocalTextSetup{Service: service, Selected: "pdf",
-		Candidate: func(string, string) (*Service, error) { return newService() },
+		Candidate: func(string, string) (*Service, error) { return newService(profiles, service) },
 		Startup:   func(context.Context, bool, string) error { return nil },
 		Save:      func(string, string) error { return nil },
 	}
@@ -1535,7 +1548,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 	}
 	last := slices.MaxFunc(nodes, func(a, b store.Node) int { return strings.Compare(a.CurrentVersionID, b.CurrentVersionID) })
 	transcribeLast = func(ctx context.Context) error {
-		selector := Selector{Profile: "pdf", NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
+		selector := Selector{Profile: transcribing, NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
 		plan, err := service.Plan(ctx, selector)
 		if err != nil {
 			return err
