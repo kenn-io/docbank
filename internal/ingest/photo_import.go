@@ -92,7 +92,7 @@ func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup 
 // undated file goes with the first dated RAW, else JPEG, else picture.
 func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 	byDate := make(map[string]int)
-	byName := make(map[string]int)
+	byName, byFolded := make(map[string]int), make(map[string]int)
 	fallback, best := 0, 0
 	for _, member := range members {
 		if member.CaptureTime == "" {
@@ -103,7 +103,8 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 			index = len(byDate)
 			byDate[member.CaptureTime] = index
 		}
-		byName[strings.ToLower(norm.NFC.String(filepath.Base(member.Path)))] = index
+		name := norm.NFC.String(filepath.Base(member.Path))
+		byName[name], byFolded[strings.ToLower(name)] = index, index
 		source := store.ClassifyPhotoSource(member.Path)
 		rank := 1
 		if source.Kind == store.PhotoSourceRAW {
@@ -125,8 +126,10 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 			index = fallback
 			if member.Kind == store.PhotoSourceSidecar {
 				name := filepath.Base(member.Path)
-				named := strings.TrimSuffix(name, filepath.Ext(name))
-				if i, found := byName[strings.ToLower(norm.NFC.String(named))]; found {
+				named := norm.NFC.String(strings.TrimSuffix(name, filepath.Ext(name)))
+				if i, found := byName[named]; found {
+					index = i
+				} else if i, found := byFolded[strings.ToLower(named)]; found {
 					index = i
 				}
 			}

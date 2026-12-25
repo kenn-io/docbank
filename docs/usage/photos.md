@@ -426,7 +426,7 @@ Files in the same folder with the same base name, such as `IMG_0001.ARW`, `IMG_0
 
 The importer leaves a group unpaired and lists it under `ambiguities` in the receipt from `jobs show <operation-id> --json` in two cases:
 
-- Two RAW files share a base name, such as `IMG_0001.ARW` and `IMG_0001.DNG`. Each RAW and JPEG becomes its own photo and the sidecar stays a plain file.
+- Two RAW files share a base name, such as `IMG_0001.ARW` and `IMG_0001.DNG`, and their Google Takeout dates don't differ. Each RAW and JPEG becomes its own photo and the sidecar stays a plain file.
 - Same-name files already belong to separate photos. Nothing is merged automatically.
 
 To pair those RAW and JPEG files yourself, find their file IDs with `photos assets inspect <asset-id>`, free a file with `photos assets detach`, and add it to the other photo with `photos assets attach`. A later scan that includes both the sidecar and its image attaches the sidecar to the settled photo. The final receipt lists every group that stayed ambiguous during the run, including each file's source path, node ID, role, and photo asset ID.
