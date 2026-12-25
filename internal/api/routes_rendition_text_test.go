@@ -340,6 +340,39 @@ func TestRenditionTextHTTPKeepsUnavailableStatesDistinct(t *testing.T) {
 	}
 }
 
+func snapshotRequestWithoutRendition(t *testing.T, ts *httptest.Server, nodeID int64, wantCoverage string) (map[string]any, api.WorkspaceQueryGeneration) {
+	t.Helper()
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil,
+		map[string]any{"query": map[string]any{}, "profile": "archive"})
+	snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
+	var row api.WorkspaceQueryRow
+	var found bool
+	for _, candidate := range snapshot.Rows {
+		if candidate.NodeID == nodeID {
+			row = candidate
+			found = true
+			break
+		}
+	}
+	require.True(t, found)
+	require.Equal(t, wantCoverage, row.CoverageState)
+	require.Empty(t, row.CoverageAttachmentID)
+	require.Empty(t, row.CoverageBuildID)
+	observed := map[string]any{
+		"configuration":       snapshot.Coverage.Configuration,
+		"profile_fingerprint": snapshot.Coverage.ProfileFingerprint,
+		"coverage_state":      row.CoverageState,
+	}
+	if snapshot.Generation.GenerationID != "" {
+		observed["generation_id"] = snapshot.Generation.GenerationID
+	}
+	return map[string]any{
+		"node_id": row.NodeID, "revision": row.Revision,
+		"version_id": row.ContentVersionID, "blob_hash": row.BlobHash, "size": row.Size,
+		"profile": "archive", "observed": observed,
+	}, snapshot.Generation
+}
+
 func TestRenditionTextHTTPReportsNativeTextWithoutRenditionAsUnprocessed(t *testing.T) {
 	t.Parallel()
 	for _, withIndex := range []bool{false, true} {
@@ -359,41 +392,14 @@ func TestRenditionTextHTTPReportsNativeTextWithoutRenditionAsUnprocessed(t *test
 				pdf := createStoredFile(t, s, s.RootID(), "processed.pdf", "%PDF-1.4 synthetic source", "application/pdf")
 				publishRenditionTextFixture(t, s, cfg, pdf)
 			}
-			resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil,
-				map[string]any{"query": map[string]any{}, "profile": "archive"})
-			snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
+			request, generation := snapshotRequestWithoutRendition(t, ts, node.ID, "complete")
 			if withIndex {
-				require.Equal(t, "rendition", snapshot.Generation.Kind)
-				require.NotEmpty(t, snapshot.Generation.GenerationID)
+				require.Equal(t, "rendition", generation.Kind)
+				require.NotEmpty(t, generation.GenerationID)
 			} else {
-				require.Empty(t, snapshot.Generation.GenerationID)
+				require.Empty(t, generation.GenerationID)
 			}
-			var row api.WorkspaceQueryRow
-			var found bool
-			for _, candidate := range snapshot.Rows {
-				if candidate.NodeID == node.ID {
-					row = candidate
-					found = true
-					break
-				}
-			}
-			require.True(t, found)
-			require.Equal(t, "complete", row.CoverageState)
-			require.Empty(t, row.CoverageAttachmentID)
-			require.Empty(t, row.CoverageBuildID)
-			observed := map[string]any{
-				"configuration":       snapshot.Coverage.Configuration,
-				"profile_fingerprint": snapshot.Coverage.ProfileFingerprint,
-				"coverage_state":      row.CoverageState,
-			}
-			if snapshot.Generation.GenerationID != "" {
-				observed["generation_id"] = snapshot.Generation.GenerationID
-			}
-			resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, map[string]any{
-				"node_id": row.NodeID, "revision": row.Revision,
-				"version_id": row.ContentVersionID, "blob_hash": row.BlobHash, "size": row.Size,
-				"profile": "archive", "observed": observed,
-			})
+			resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 			receipt := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 			require.Equal(t, "unprocessed", receipt["state"])
 		})
@@ -416,32 +422,8 @@ func TestRenditionTextHTTPKeepsSnapshotWithoutRenditionFrozenAfterPublication(t 
 				require.NoError(t, err)
 				fixture = publishRenditionTextFixture(t, s, cfg, processed)
 			}
-			resp, body := do(t, ts, http.MethodPost, "/api/v1/workspace/queries", nil,
-				map[string]any{"query": map[string]any{}, "profile": "archive"})
-			snapshot := decodeReply[api.WorkspaceQueryResponse](t, http.StatusOK, resp, body)
-			require.NotEmpty(t, snapshot.Rows)
-			row := snapshot.Rows[0]
-			for _, candidate := range snapshot.Rows {
-				if candidate.NodeID == node.ID {
-					row = candidate
-					break
-				}
-			}
-			require.Equal(t, node.ID, row.NodeID)
-			require.Equal(t, "unprocessed", row.CoverageState)
-			require.Empty(t, row.CoverageAttachmentID)
-			require.Empty(t, row.CoverageBuildID)
-			require.Equal(t, fixture.generation, snapshot.Generation.GenerationID)
-			observed := map[string]any{
-				"configuration":       snapshot.Coverage.Configuration,
-				"profile_fingerprint": snapshot.Coverage.ProfileFingerprint, "coverage_state": row.CoverageState,
-			}
-			if snapshot.Generation.GenerationID != "" {
-				observed["generation_id"] = snapshot.Generation.GenerationID
-			}
-			request := map[string]any{"node_id": row.NodeID, "revision": row.Revision,
-				"version_id": row.ContentVersionID, "blob_hash": row.BlobHash, "size": row.Size,
-				"profile": "archive", "observed": observed}
+			request, generation := snapshotRequestWithoutRendition(t, ts, node.ID, "unprocessed")
+			require.Equal(t, fixture.generation, generation.GenerationID)
 
 			if sharedBuild {
 				// The build is already in the frozen generation, but this row was not attached to it.
@@ -456,7 +438,7 @@ func TestRenditionTextHTTPKeepsSnapshotWithoutRenditionFrozenAfterPublication(t 
 			} else {
 				fixture = publishRenditionTextFixture(t, s, cfg, node)
 			}
-			resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+			resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
 			frozen := decodeReply[map[string]any](t, http.StatusOK, resp, body)
 			require.Equal(t, "unprocessed", frozen["state"])
 			require.Empty(t, frozen["attachment_id"])

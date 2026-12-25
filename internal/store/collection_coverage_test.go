@@ -85,6 +85,26 @@ func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	require.Empty(t, hits, "legacy native text stops serving after a rendition generation activates")
 }
 
+func TestCollectionCoverageOtherProfileCannotSupplyNativeText(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	original := mustFile(t, s, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain")
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: original.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+
+	// The copy shares the cache, but another profile publishes before its queued text extraction runs.
+	duplicate, err := s.IngestFileExact(t.Context(), run, s.RootID(), "copy.txt", original.BlobHash, original.Size, original.MimeType, "copy.txt", "")
+	require.NoError(t, err)
+	collectionCoveragePublish(t, s, duplicate, profile, "complete")
+	other := catalogProcessingProfile(t, true)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", other.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Unprocessed: 1}, *got.Collection.Coverage.Counts)
+}
+
 func TestCollectionCoverageSelectionAndUnavailableStates(t *testing.T) {
 	t.Parallel()
 	s, run, _, profile := collectionCoverageFixture(t, 1)
