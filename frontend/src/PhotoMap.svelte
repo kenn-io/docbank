@@ -43,6 +43,13 @@
   let offset = 0;
   // True until a map opened with no saved view has been fitted or moved.
   let unfitted = false;
+  let resizing = false;
+  // Taking a new size can pan the map back inside the world, which is not the user moving it.
+  function resize() {
+    resizing = true;
+    map?.invalidateSize();
+    resizing = false;
+  }
   // Geoapify's terms ask for links to it and OpenStreetMap in the credit line.
   const creditLinks: Record<string, string> = {
     Geoapify: "https://www.geoapify.com/",
@@ -80,6 +87,7 @@
       row.latitude == null || row.longitude == null ? [] : [[row.latitude, row.longitude]],
     );
     if (!located.length) return;
+    resize(); // photos can arrive before the resize observer reports the size
     unfitted = false;
     map.fitBounds(located, { maxZoom: 12, padding: [24, 24], animate: false });
   }
@@ -180,9 +188,12 @@
       maxZoom: tiles.max_zoom,
       maxBounds: bounds,
       maxBoundsViscosity: 1,
+      trackResize: false, // the observer below covers window resizes
     }).setView(view ? [view.lat, view.lng] : [20, 0], view?.zoom ?? 2);
     unfitted = !view;
-    map.once("movestart", () => (unfitted = false));
+    map.on("movestart", () => {
+      if (!resizing) unfitted = false;
+    });
     const attribution = document.createElement("span");
     attribution.textContent = tiles.attribution;
     const tileKey = ({ coords }: L.TileEvent) => `${coords.z}/${coords.x}/${coords.y}`;
@@ -286,7 +297,6 @@
       }
     });
     cluster.addTo(map);
-    build();
     map.on("moveend", () => {
       if (!map) return;
       visible();
@@ -295,12 +305,10 @@
       const center = map.getCenter();
       onview?.({ lat: center.lat, lng: center.lng, zoom: map.getZoom() });
     });
+    build(); // after the listener, so a fit made here is saved
     const observer = new ResizeObserver(() => {
       if (!container.clientWidth || !container.clientHeight) return;
-      // Resizing can pan the map back inside the world, which is not the user moving it.
-      const waiting = unfitted;
-      map?.invalidateSize();
-      unfitted = waiting;
+      resize();
       fit();
     });
     observer.observe(container);

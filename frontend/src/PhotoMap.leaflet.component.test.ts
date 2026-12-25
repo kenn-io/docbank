@@ -1,0 +1,101 @@
+// The fit depends on Leaflet's own size cache and bounds panning, so these run the real library.
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { cleanup, render } from "@testing-library/svelte";
+import { tick } from "svelte";
+import L from "leaflet";
+import { mapPhoto } from "./photo-test-fixtures.js";
+import PhotoMap from "./PhotoMap.svelte";
+
+let map: L.Map, resized: () => void;
+let width: number, height: number;
+L.Map.addInitHook(function (this: L.Map) {
+  map = this;
+});
+beforeEach(() => {
+  width = 390;
+  height = 400;
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => height);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(callback: () => void) {
+        resized = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("fetch", () => new Promise(() => {}));
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const photos = [
+  { ...mapPhoto(1), latitude: 40.7, longitude: -74 },
+  { ...mapPhoto(2), latitude: 34, longitude: -118 },
+  { ...mapPhoto(3), latitude: 41.8, longitude: -87.6 },
+];
+function setup(items: typeof photos) {
+  const props = {
+    items,
+    session: "tab",
+    tiles: {
+      tile_url: "/tiles/{z}/{x}/{y}",
+      host: "tiles.example.org",
+      attribution: "Example",
+      max_zoom: 19,
+      provider: "custom",
+    },
+    onopen: vi.fn(),
+    onvisible: vi.fn(),
+    onview: vi.fn(),
+  };
+  return { props, view: render(PhotoMap, props) };
+}
+function current() {
+  const { lat, lng } = map.getCenter();
+  return { lat, lng, zoom: map.getZoom() };
+}
+// Wide and tall enough that growing it makes Leaflet pan back inside the world.
+async function tallResize() {
+  width = 1200;
+  height = 800;
+  const result = setup([]);
+  await tick();
+  height = 1100;
+  resized();
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  return result;
+}
+
+it("fits photos that arrive after a hidden map is shown but before its resize is reported", async () => {
+  width = height = 0;
+  const { props, view } = setup([]);
+  await tick();
+  width = 390;
+  height = 400;
+  await view.rerender({ ...props, items: photos });
+  expect(props.onvisible).toHaveBeenLastCalledWith(photos);
+});
+it("saves nothing when a resize pans the map before photos arrive", async () => {
+  const { props } = await tallResize();
+  expect(props.onview).not.toHaveBeenCalled();
+});
+it("keeps a move made after that resize", async () => {
+  const { props, view } = await tallResize();
+  map.setView([-30, 100], 4, { animate: false });
+  await view.rerender({ ...props, items: photos });
+  expect({ zoom: map.getZoom(), lng: Math.round(map.getCenter().lng) }).toEqual({
+    zoom: 4,
+    lng: 100,
+  });
+});
+it("saves the fitted view when photos are loaded at mount", async () => {
+  const { props } = setup(photos);
+  await tick();
+  expect(props.onview).toHaveBeenLastCalledWith(current());
+});

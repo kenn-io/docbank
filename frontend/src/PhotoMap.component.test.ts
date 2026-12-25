@@ -23,7 +23,6 @@ const mocks = vi.hoisted(() => {
     getCenter: () => ({ lat: 10, lng: 20 }),
     getMaxZoom: () => 0,
     on: vi.fn(),
-    once: vi.fn(),
     invalidateSize: vi.fn(),
     remove: vi.fn(),
     setView: vi.fn(),
@@ -237,7 +236,7 @@ it("fits the first located photos once when there is no saved view", async () =>
 });
 it("keeps a map the user moved before the photos arrived", async () => {
   const { props, view } = setup([]);
-  mocks.map.once.mock.calls.find(([name]) => name === "movestart")![1]();
+  mocks.map.on.mock.calls.find(([name]) => name === "movestart")![1]();
   await view.rerender({ ...props, items: [mapPhoto(1)] });
   expect(mocks.map.fitBounds).not.toHaveBeenCalled();
 });
@@ -260,7 +259,7 @@ it("fits a map that mounted hidden once it is shown", () => {
   width.mockReturnValue(390);
   // Leaflet can pan while taking the new size.
   mocks.map.invalidateSize.mockImplementationOnce(() =>
-    mocks.map.once.mock.calls.find(([name]) => name === "movestart")![1](),
+    mocks.map.on.mock.calls.find(([name]) => name === "movestart")![1](),
   );
   resized();
   resized();
