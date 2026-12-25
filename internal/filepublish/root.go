@@ -36,6 +36,19 @@ func CreateRootStage(root *os.Root) (*RootStage, error) {
 	return &RootStage{File: file, root: root, name: name, info: info, syncDirectory: syncRootDirectory}, nil
 }
 
+// Close ends writing and records which file was written. FAT and exFAT drives on
+// macOS give a file another inode number at its first write, so the one seen at
+// creation would not match the published file.
+func (s *RootStage) Close() error {
+	info, err := s.File.Stat()
+	err = errors.Join(err, s.File.Close())
+	s.File = nil
+	if err == nil {
+		s.info = info
+	}
+	return err
+}
+
 // MakeParentDirectories makes each ancestor durable before a file can be published.
 func (s *RootStage) MakeParentDirectories(destination string) error {
 	if !filepath.IsLocal(destination) {
