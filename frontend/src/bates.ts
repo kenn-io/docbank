@@ -213,14 +213,30 @@ export async function listBatesNamespaces(
   session: string,
   signal?: AbortSignal,
 ): Promise<BatesNamespace[]> {
-  const page = record(await generated.listBatesNamespaces({ limit: 250 }, { session, signal }));
-  valid(
-    Array.isArray(page.items) &&
-      safeInteger(page.total) &&
-      page.items.length <= 250 &&
-      page.items.length <= page.total,
-  );
-  return page.items.map(readNamespace);
+  const namespaces: BatesNamespace[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = record(
+      await generated.listBatesNamespaces(cursor ? { limit: 250, cursor } : { limit: 250 }, {
+        session,
+        signal,
+      }),
+    );
+    valid(
+      Array.isArray(page.items) &&
+        safeInteger(page.total) &&
+        page.items.length <= 250 &&
+        page.items.length <= page.total,
+    );
+    valid(
+      page.next_cursor === undefined ||
+        (typeof page.next_cursor === "string" && page.next_cursor !== cursor),
+      "The namespace list did not advance.",
+    );
+    namespaces.push(...page.items.map(readNamespace));
+    cursor = page.next_cursor as string | undefined;
+  } while (cursor);
+  return namespaces;
 }
 
 export async function createBatesNamespace(

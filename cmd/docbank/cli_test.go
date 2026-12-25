@@ -1505,6 +1505,16 @@ func TestSearchCLIReportsTruncation(t *testing.T) {
 	assert.Contains(t, err.Error(), "search query is required")
 }
 
+func TestSearchCLIAtTheMaximumLimitDoesNotAskForMore(t *testing.T) {
+	command := &cobra.Command{}
+	var out bytes.Buffer
+	command.SetOut(&out)
+	require.NoError(t, writeSearchReport(command, api.SearchReport{Limit: maxSearchLimit, Truncated: true,
+		Hits: []api.SearchHit{{Node: api.Node{ID: 1}, Path: "/report.txt", Match: "name"}}}, "", ""))
+	assert.Contains(t, out.String(), "narrow the query")
+	assert.NotContains(t, out.String(), "increase --limit")
+}
+
 func TestTrashEmpty(t *testing.T) {
 	setupVaultHome(t)
 	src := writeSourceFile(t, "a.txt", "alpha")

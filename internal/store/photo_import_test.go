@@ -1432,6 +1432,11 @@ func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
 	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
 	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
+	trashedRAW := []PhotoFile{
+		{ID: "1", Role: PhotoRoleRAW, previewable: true, trashed: true},
+		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
+	}
+	require.Equal(t, "2", *selectPhotoDisplay(trashedRAW, nil, nil).FileID)
 }
 
 // checkPhotoJoiningFileFillsOnlyMissingDecisions joins a RAW to a rated JPEG by

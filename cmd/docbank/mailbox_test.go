@@ -32,6 +32,7 @@ func TestMailboxImportReusesSourceWithSeparateJob(t *testing.T) {
 		command.SetErr(io.Discard)
 		command.SetArgs(append([]string{"import", source, "--id", "source"}, flags...))
 		require.NoError(t, command.ExecuteContext(t.Context()))
+		require.True(t, bytes.HasSuffix(out.Bytes(), []byte("\n")), "output must end its line")
 		var job store.MailboxJob
 		require.NoError(t, json.Unmarshal(out.Bytes(), &job))
 		jobs = append(jobs, job)
