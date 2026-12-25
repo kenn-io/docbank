@@ -287,7 +287,7 @@ func (lexer *expressionLexer) word() (expressionToken, error) {
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
 		r, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') || (r == '«' && lexer.atPhrase()) {
+		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') || (strings.ContainsRune("«“„", r) && lexer.atPhrase()) {
 			break
 		}
 		if r == '\\' {
