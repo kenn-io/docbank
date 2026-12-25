@@ -400,6 +400,27 @@ func TestContentReadsReportDisconnectedStore(t *testing.T) {
 	}
 }
 
+// A file that is really gone or damaged names the check to run next.
+func TestContentReadsSayToVerifyDamagedFiles(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	for _, tc := range []struct {
+		code   string
+		damage func(string) error
+	}{
+		{"content_missing", os.Remove},
+		{"content_corrupt", func(path string) error { return os.Truncate(path, 1) }},
+	} {
+		node := createFileWithContent(t, ts, s, "/"+tc.code+".txt", "synthetic "+tc.code)
+		path := filepath.Join(s.BlobsDir, node.BlobHash[:2], node.BlobHash)
+		require.NoError(t, os.Chmod(path, 0o600))
+		require.NoError(t, tc.damage(path))
+		_, body := get(t, ts, fmt.Sprintf("/api/v1/nodes/%d/content", node.ID), nil)
+		assert.Contains(t, body, `"code":"`+tc.code+`"`)
+		assert.Contains(t, body, "docbank vault verify")
+	}
+}
+
 func createFileWithChecksum(t *testing.T, s *testStore, name, content string) store.Node {
 	t.Helper()
 	receipt, err := s.Blobs.WriteDetailedContext(t.Context(), strings.NewReader(content))
