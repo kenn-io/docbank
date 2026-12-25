@@ -24,8 +24,10 @@ import (
 type PhotoImportCandidate struct {
 	Path string
 	Kind store.PhotoSourceKind
-	// CaptureTime is this picture's date from its Google Takeout .json file.
+	// CaptureTime is this picture's date from its Google Takeout .json file,
+	// and DateFile is that file's path.
 	CaptureTime string
+	DateFile    string
 	// scanned identifies the file the folder scan saw, so that a date read
 	// then isn't given to a replacement.
 	scanned localFileFingerprint
@@ -161,7 +163,8 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		candidates[i].CaptureTime = jsonDates[cmp.Or(dates[candidates[i].Path]...)]
+		candidates[i].DateFile = cmp.Or(dates[candidates[i].Path]...)
+		candidates[i].CaptureTime = jsonDates[candidates[i].DateFile]
 	}
 	matched := map[string]bool{}
 	for _, files := range dates {
@@ -481,6 +484,9 @@ func (ing *Ingester) importPhotoGroup(
 				}
 				initial := observations[candidate.Path]
 				if !fresh.fingerprint.matches(initial.fingerprint) || fresh.hash != initial.hash || fresh.hash != members[i].BlobHash || fresh.fingerprint.size != members[i].Size {
+					return ErrSourceChanged
+				}
+				if candidate.DateFile != "" && readTakeoutDate(candidate.DateFile) != candidate.CaptureTime {
 					return ErrSourceChanged
 				}
 			}

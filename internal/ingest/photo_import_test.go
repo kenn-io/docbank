@@ -313,6 +313,33 @@ func TestPhotoImportPairReplacedDuringScan(t *testing.T) {
 	assert.True(t, strings.HasPrefix(*captured, day), *captured)
 }
 
+// The picture can be replaced before the scan records it and its .json only
+// after the scan has read the old date.
+func TestPhotoImportPairReplacedAroundScan(t *testing.T) {
+	t.Parallel()
+	picture := "a-very-long-picture-name-from-a-chat-application.jpg"
+	dateFile := picture[:46] + ".json"
+	root := writeTree(t, map[string]string{
+		picture: "old", dateFile: `{"photoTakenTime":{"timestamp":"1436011200"}}`,
+	})
+	ctx := &hookedContext{Context: t.Context(), at: 4, hook: func() {
+		require.NoError(t, os.WriteFile(filepath.Join(root, picture), []byte("replaced picture"), 0o600))
+	}}
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(ctx, root, "/photos", PhotoImportOptions{
+		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+			if done != 0 {
+				return nil
+			}
+			return os.WriteFile(filepath.Join(root, dateFile),
+				[]byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`), 0o600)
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Changed)
+	assert.Zero(t, report.Receipt.Added)
+}
+
 func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
