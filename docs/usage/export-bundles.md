@@ -434,7 +434,8 @@ as workspace queries.
 Role-specific behavior:
 
 - **Text and pages.** Text roles export retained, verified sanitized Markdown
-  and record the actual processing profile, attachment, and build. Set
+  and record the actual processing profile fingerprint, attachment, and build,
+  without the profile's settings. Set
   `profile_fingerprint` to pick a specific profile. Page roles select one
   complete retained page-image recipe, and the export includes its physical
   frames and the recipe itself. Set `recipe_sha256` to pin the selected recipe.
@@ -443,8 +444,8 @@ Role-specific behavior:
   fingerprint that has text (except for PDFs, below). Unavailable roles have no
   file and no placeholder.
 - **PDF text.** Without `profile_fingerprint`, a PDF exports every reading that
-  has text, as `text.md`, `text-2.md`, and so on, and `bundle.json` records which
-  reader made each file. File order carries no meaning, and a page that two
+  has text, as `text.md`, `text-2.md`, and so on. A version whose readings found
+  no text has no text to export. File order carries no meaning, and a page that two
   readers read appears in both. Naming a profile exports only its text. Readings
   whose text wasn't saved aren't exported.
 - **Email PDFs.** Email PDF roles require either `profile_fingerprint` or

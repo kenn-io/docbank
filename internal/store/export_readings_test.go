@@ -6,7 +6,9 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"uuid"
@@ -48,19 +50,21 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 		name                string
 		lowEmpty, highEmpty bool
 		named, plainText    bool
-		// Large settings are about 40 KiB: one such reading fits an export
-		// document record, two do not.
-		lowLarge, highLarge bool
-		want                []string
-		wantErr             error
+		allowUnavailable    bool
+		// Large settings are about 40 KiB each, too big for two to share a
+		// 64 KiB export document record.
+		large   bool
+		want    []string
+		wantErr error
 	}{
 		{name: "both", want: []string{"text.md low", "text-2.md high"}},
 		{name: "lower fingerprint empty", lowEmpty: true, want: []string{"text.md high"}},
 		{name: "higher fingerprint empty", highEmpty: true, want: []string{"text.md low"}},
+		{name: "both empty", lowEmpty: true, highEmpty: true, wantErr: bundle.ErrUnavailable},
+		{name: "both empty and unavailable allowed", lowEmpty: true, highEmpty: true, allowUnavailable: true},
 		{name: "named profile", named: true, want: []string{"text.md high"}},
 		{name: "not a PDF", plainText: true, want: []string{"text.md low"}},
-		{name: "large settings that fit", highLarge: true, want: []string{"text.md low", "text-2.md high"}},
-		{name: "document record too large", lowLarge: true, highLarge: true, wantErr: bundle.ErrLimit},
+		{name: "large settings", large: true, want: []string{"text.md low", "text-2.md high"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
@@ -72,15 +76,12 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			node, err := s.CreateFile(t.Context(), s.RootID(), name, sourceHash, 20, mediaType)
 			require.NoError(t, err)
 
-			// Settings size changes the fingerprint, so pick the seeds that
-			// keep "low" sorting before "high".
-			var low, high store.ProcessingProfileRecord
-			for i := 0; i == 0 || high.Fingerprint < low.Fingerprint; i++ {
-				low = readingProfile(t, fmt.Sprintf("low %d", i), tc.lowLarge)
-				high = readingProfile(t, fmt.Sprintf("high %d", i), tc.highLarge)
+			low, high := readingProfile(t, "first", tc.large), readingProfile(t, "second", tc.large)
+			if high.Fingerprint < low.Fingerprint {
+				low, high = high, low
 			}
-			if tc.highLarge {
-				require.Greater(t, len(high.CanonicalProfile), 32<<10)
+			if tc.large {
+				require.Greater(t, len(low.CanonicalProfile), 32<<10)
 			}
 			hashes := map[string]string{}
 			profiles := map[string]string{"low": low.Fingerprint, "high": high.Fingerprint}
@@ -92,7 +93,7 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 			require.NoError(t, err)
-			policy := bundle.RolePolicy{Role: "text"}
+			policy := bundle.RolePolicy{Role: "text", AllowUnavailable: tc.allowUnavailable}
 			if tc.named {
 				policy.ProfileFingerprint = high.Fingerprint
 			}
@@ -113,6 +114,11 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			assert.Equal(t, 1, preview.Total)
 			require.Len(t, preview.Roles, 1)
 			assert.Equal(t, len(tc.want), preview.Roles[0].Files)
+			if tc.allowUnavailable {
+				assert.Equal(t, []bundle.Role{{Role: "text", Status: "unavailable"}}, documents[0].Roles)
+				assert.Equal(t, 1, preview.Roles[0].UnavailableMembers)
+				return
+			}
 			assert.Equal(t, 1, preview.Roles[0].AvailableMembers)
 			require.Len(t, documents[0].Roles, len(tc.want))
 			base := fmt.Sprintf("documents/%d/%s/", node.ID, node.CurrentVersionID)
@@ -121,11 +127,11 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 				role := documents[0].Roles[i]
 				assert.Equal(t, base+file, role.Path)
 				assert.Equal(t, hashes[kind], role.SHA256)
-				var recipe struct {
-					Profile string `json:"profile_fingerprint"`
-				}
-				require.NoError(t, json.Unmarshal(role.Recipe, &recipe))
-				assert.Equal(t, profiles[kind], recipe.Profile)
+				var recipe map[string]string
+				require.NoError(t, json.Unmarshal(role.Recipe, &recipe), "the record names the reader without its settings")
+				assert.Equal(t, profiles[kind], recipe["profile_fingerprint"])
+				assert.ElementsMatch(t, []string{"attachment_id", "build_id", "profile_fingerprint",
+					"rendition_request_fingerprint", "evidence_lexical_fingerprint"}, slices.Collect(maps.Keys(recipe)))
 			}
 		})
 	}
