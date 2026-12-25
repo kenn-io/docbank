@@ -107,11 +107,21 @@ photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
 
-Case never matters. Latin and Greek letters match with or without accents, `ё`
-matches `е`, `ß` matches `ss`, `ø`, `đ`, and `ł` match `o`, `d`, and `l`, and
-full-width letters and digits match normal ones. Letters such as `й` and `и`
-stay different. The same rule covers people search, photo text, the tag picker,
-and Find in document; saved highlight terms don't change. A name typed in Chinese, Japanese, or Korean also matches inside a person's name.
+You can ignore case and accents when you type. For example, `muller` finds
+`Müller`, and `MÜLLER` finds `muller`. These letters also match each other:
+
+- `ß` and `ss`, as in `Straße` and `strasse`.
+- `ø` and `o`, `đ` and `d`, and `ł` and `l`.
+- Russian `ё` and `е`. Other Cyrillic letters, such as `й` and `и`, stay
+  different.
+- Full-width letters and digits, such as `Ａ` and `１`, and the usual `A` and `1`.
+
+Accents are optional only on Latin and Greek letters. The same rules apply when
+you search people or photo text, pick a tag, or use Find in document. Saved
+highlight sets ignore case, but their accents must match.
+
+People search matches the start of any word in a name. If you type Chinese,
+Japanese, or Korean, it matches anywhere in the name.
 
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
@@ -274,10 +284,11 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. The exact name wins, ignoring case. When nobody has it,
-the whole name is compared by the [word-matching rules](#how-do-words-match-in-lexical-search),
-so `person:"Anna Muller"` finds Anna Müller. A name that fits several people
-requires an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. Type the full name; case doesn't matter.
+Docbank looks for that spelling first. If nobody has it, Docbank
+[ignores accents](#how-do-words-match-in-lexical-search) too, so
+`person:"Anna Muller"` finds Anna Müller. If several people match, use an ID.
+The ID of a merged person finds the person you kept.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match
