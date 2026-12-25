@@ -418,7 +418,7 @@ func (service *Service) failMediaProcessing(
 	}
 	return service.mediaMutation(context.WithoutCancel(ctx), func() error {
 		_, updateErr := service.catalog.FailMediaProcessing(context.WithoutCancel(ctx),
-			continuation.OperationID, continuation.ProcessingPrincipal)
+			continuation.OperationID, continuation.ProcessingPrincipal, continuation.JobID)
 		return updateErr
 	})
 }
