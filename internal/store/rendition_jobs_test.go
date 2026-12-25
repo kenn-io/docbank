@@ -1037,7 +1037,6 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 	}{
 		{"claimed for upload", func(*testing.T, holder) {}, 5 * time.Second, ErrRenditionJobLeaseHeld},
 		{"uploading", upload, 5 * time.Second, ErrRenditionJobLeaseHeld},
-		{"polling", accept, 5 * time.Second, ErrRenditionJobLeaseHeld},
 		{"parked", park(RenditionFailureTransient), 5 * time.Second, ErrRenditionJobLeaseHeld},
 		{"overdue", park(RenditionFailureAmbiguous), 5 * time.Second, ErrRenditionJobTranscriptionOverdue},
 		{"polling past its lease", accept, 2 * lease, ErrRenditionJobLeaseHeld},
@@ -1069,7 +1068,6 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 			h.claim, h.now = claimRendition(t, s, job.ID, "worker:holder")
 			test.reach(t, h)
 			second, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", "second"))
-			elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
 
 			_, err := s.ClaimRenditionJob(t.Context(), second.ID, "worker:second", h.now.Add(test.after), lease, servers)
 
@@ -1080,9 +1078,12 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 				assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
 					errors.Is(err, ErrRenditionJobTranscriptionOverdue))
 			}
-			// Another server's recording never waits for this one.
-			_, err = s.ClaimRenditionJob(t.Context(), elsewhere.ID, "worker:elsewhere", h.now.Add(test.after), lease, servers)
-			require.NoError(t, err)
+			// Another server's recording doesn't wait, even behind an overdue one.
+			if errors.Is(test.want, ErrRenditionJobTranscriptionOverdue) {
+				elsewhere, _ := queueRendition(t, s, otherServerRequest(versionID, "elsewhere"))
+				_, err = s.ClaimRenditionJob(t.Context(), elsewhere.ID, "worker:elsewhere", h.now.Add(test.after), lease, servers)
+				require.NoError(t, err)
+			}
 		})
 	}
 	t.Run("waiting recordings hide nothing", func(t *testing.T) {

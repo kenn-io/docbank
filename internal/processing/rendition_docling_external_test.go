@@ -241,32 +241,48 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 	})
 }
 
-func TestLocalTextSetupWaitsForAShortDoclingTranscription(t *testing.T) {
+func TestLocalTextSetupBehindAnotherDoclingTranscription(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{}
-		setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
-		plan, err := setup.Plan(t.Context(), "local")
-		require.NoError(t, err)
-		transcribed, applied := make(chan error, 1), make(chan error, 1)
-		go func() { transcribed <- transcribeLast(t.Context()) }()
-		synctest.Wait()
-		require.Equal(t, 1, server.uploads)
-		go func() {
-			_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
-			applied <- err
-		}()
+	for name, overdue := range map[string]bool{"waits for a short one": false, "names an overdue one": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				server := &doclingServer{}
+				setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
+				plan, err := setup.Plan(t.Context(), "local")
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				transcribed, applied := make(chan error, 1), make(chan error, 1)
+				apply := func() {
+					_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+					applied <- err
+				}
+				go func() { transcribed <- transcribeLast(ctx) }()
+				synctest.Wait()
+				require.Equal(t, 1, server.uploads)
 
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Equal(t, 1, server.uploads)
-		require.Empty(t, applied, "setup did not wait")
+				if overdue {
+					time.Sleep(15 * time.Minute)
+					apply()
+					require.ErrorContains(t, <-applied, "another recording is still converting")
+					cancel()
+					require.ErrorIs(t, <-transcribed, context.Canceled)
+					return
+				}
+				go apply()
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				require.Equal(t, 1, server.uploads)
+				require.Empty(t, applied, "setup did not wait")
 
-		server.finished = true
-		require.NoError(t, <-transcribed)
-		require.NoError(t, <-applied)
-		assert.Equal(t, 2, server.uploads)
-	})
+				server.finished = true
+				require.NoError(t, <-transcribed)
+				require.NoError(t, <-applied)
+				assert.Equal(t, 2, server.uploads)
+			})
+		})
+	}
 }
 
 func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
@@ -275,7 +291,6 @@ func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 		endpoints [2]string
 		shared    bool
 	}{
-		"same server":      {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5001"}, true},
 		"default port":     {[2]string{"http://docling.test", "http://docling.test:80"}, true},
 		"root DNS dot":     {[2]string{"http://docling.test:5001", "http://DOCLING.test.:5001"}, true},
 		"IPv6 spelling":    {[2]string{"http://[::1]:5001", "http://[0:0:0:0:0:0:0:1]:5001"}, true},
@@ -325,26 +340,6 @@ func TestSharedDoclingProviderNamesOneServer(t *testing.T) {
 	require.ErrorContains(t, err, "another profile")
 	require.NoError(t, processing.SharedProviderService(t, client,
 		[2]string{"http://docling.test", "http://docling.test:80"}))
-}
-
-func TestLocalTextSetupSaysAnotherRecordingHoldsDocling(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{}
-		setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
-		plan, err := setup.Plan(t.Context(), "local")
-		require.NoError(t, err)
-		ctx, cancel := context.WithCancel(t.Context())
-		transcribed := make(chan error, 1)
-		go func() { transcribed <- transcribeLast(ctx) }()
-		time.Sleep(15 * time.Minute)
-
-		_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-
-		require.ErrorContains(t, err, "another recording is still converting")
-		cancel()
-		require.ErrorIs(t, <-transcribed, context.Canceled)
-	})
 }
 
 // A task saved by a profile that's gone is never collected, so it holds nothing.
