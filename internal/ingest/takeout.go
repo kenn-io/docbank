@@ -45,7 +45,8 @@ func takeoutSplit(file string) (string, string) {
 
 // TakeoutDateFiles maps each picture to the Google Takeout .json files in its
 // folder that name it, the best first. A whole name wins over a shortened one,
-// and a .json that fits two pictures is used for neither; edited copies inherit.
+// and a .json that fits two pictures is used for neither. An edited copy also
+// gets its original's files, after its own.
 func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 	whole, cut := map[takeoutKey][]string{}, map[takeoutKey][]string{}
 	add := func(folder, name, number, photo string) {
@@ -85,6 +86,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		exact := len(fits) > 0
 		// Another picture's shortened name can be this whole name too.
 		fits = append(fits, cut[takeoutKey{folder, stem, number}]...)
+		// An edited copy takes its original's files below, so it doesn't compete.
 		all := slices.Clone(fits)
 		fits = slices.DeleteFunc(fits, func(photo string) bool { return slices.Contains(all, originals[photo]) })
 		if len(fits) != 1 {
@@ -92,7 +94,10 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		}
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
 	}
-	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int { return cmp.Compare(len(norm.NFC.String(a)), len(norm.NFC.String(b))) }) {
+	// Shortest first in NFC, so an original is dated before an edited copy reads it.
+	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int {
+		return cmp.Compare(len(norm.NFC.String(a)), len(norm.NFC.String(b)))
+	}) {
 		if files := slices.Concat(dates[photo], dates[originals[photo]]); len(files) > 0 {
 			dates[photo] = files
 		}
@@ -148,6 +153,14 @@ func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, er
 	return takeoutCaptureTime(data), nil
 }
 
+// keepTakeoutDate records the date of a .json file by its path.
+func keepTakeoutDate(dates map[string]string, file string) {
+	if !strings.EqualFold(filepath.Ext(file), ".json") {
+		return
+	}
+	dates[file] = readTakeoutDate(file)
+}
+
 // readTakeoutDate reads the date of a .json file. One that can't be read, or is
 // past the limit, gives none.
 func readTakeoutDate(file string) string {
@@ -161,4 +174,14 @@ func readTakeoutDate(file string) string {
 		return ""
 	}
 	return takeoutCaptureTime(data)
+}
+
+// currentTakeoutDate returns the current Takeout date from the discovered .json files.
+func currentTakeoutDate(discovered []string) string {
+	for _, file := range discovered {
+		if date := readTakeoutDate(file); date != "" {
+			return date
+		}
+	}
+	return ""
 }

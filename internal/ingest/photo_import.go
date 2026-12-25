@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,8 @@ type PhotoImportCandidate struct {
 	Kind store.PhotoSourceKind
 	// CaptureTime is this picture's date from its Google Takeout .json file.
 	CaptureTime string
+	dateFiles   []string
 	scanned     localFileFingerprint
-	folder      *takeoutFolder
 }
 
 type PhotoImportGroup struct {
@@ -58,12 +59,6 @@ type PhotoImportReport struct {
 	Total     int
 	Cancelled bool
 	Errors    []FileError
-}
-
-type takeoutFolder struct {
-	photos, jsons []string
-	stamp         [2]int64
-	dates         map[string][]string
 }
 
 // GroupPhotoCandidates returns deterministic same-folder, same-stem groups,
@@ -184,7 +179,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	folders := map[string]*takeoutFolder{}
+	var photos, others []string
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -197,86 +192,47 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			return fs.SkipDir
 		}
 		if entry.IsDir() {
-			if info, err := entry.Info(); err == nil {
-				folders[path] = &takeoutFolder{stamp: [2]int64{info.ModTime().UnixNano(), info.Size()}}
-			}
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return nil
 		}
-		folder := folders[filepath.Dir(path)]
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
-			if folder != nil && strings.EqualFold(filepath.Ext(entry.Name()), ".json") {
-				folder.jsons = append(folder.jsons, path)
-			}
+			others = append(others, path)
 			return nil
 		}
-		if source.Kind != store.PhotoSourceSidecar && folder != nil {
-			folder.photos = append(folder.photos, path)
+		if source.Kind != store.PhotoSourceSidecar {
+			photos = append(photos, path)
 		}
 		scanned, _ := observeScannedPhoto(path)
-		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned, folder: folder})
+		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned})
 		return nil
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
 	jsonDates, matched := map[string]string{}, map[string]bool{}
-	for _, f := range folders {
-		slices.Sort(f.jsons)
-		for _, file := range f.jsons {
-			if err := check(); err != nil {
-				return nil, 0, err
-			}
-			jsonDates[file] = readTakeoutDate(file)
+	for _, file := range others {
+		if err := check(); err != nil {
+			return nil, 0, err
 		}
-		f.dates = TakeoutDateFiles(f.photos, f.jsons)
+		keepTakeoutDate(jsonDates, file)
 	}
+	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		if f := candidates[i].folder; f != nil {
-			for _, file := range f.dates[candidates[i].Path] {
-				if date := jsonDates[file]; date != "" {
-					candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
-					matched[file] = true
-				}
+		candidates[i].dateFiles = dates[candidates[i].Path]
+		for _, file := range candidates[i].dateFiles {
+			if date := jsonDates[file]; date != "" {
+				candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
+				matched[file] = true
 			}
 		}
 	}
 	report.Receipt.DateFiles = int64(len(matched))
 	unsupported -= report.Receipt.DateFiles
 	return candidates, unsupported, nil
-}
-
-func (f *takeoutFolder) currentDate(path string) string {
-	dir := filepath.Dir(path)
-	if info, err := os.Stat(dir); f == nil || err != nil || !info.IsDir() {
-		return ""
-	} else if stamp := [2]int64{info.ModTime().UnixNano(), info.Size()}; stamp != f.stamp {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return ""
-		}
-		var jsons []string
-		for _, e := range entries {
-			if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".json") {
-				jsons = append(jsons, filepath.Join(dir, e.Name()))
-			}
-		}
-		slices.Sort(jsons)
-		if !slices.Equal(jsons, f.jsons) {
-			f.jsons, f.dates = jsons, TakeoutDateFiles(f.photos, jsons)
-		}
-		f.stamp = stamp
-	}
-	for _, file := range f.dates[path] {
-		if date := readTakeoutDate(file); date != "" {
-			return date
-		}
-	}
-	return ""
 }
 
 func observeScannedPhoto(path string) (localFileFingerprint, error) {
@@ -584,7 +540,7 @@ func (ing *Ingester) importPhotoGroup(
 					return ErrSourceChanged
 				}
 				if candidate.CaptureTime != "" {
-					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || candidate.folder.currentDate(candidate.Path) != candidate.CaptureTime {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.dateFiles) != candidate.CaptureTime {
 						return ErrSourceChanged
 					}
 				}

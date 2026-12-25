@@ -442,8 +442,8 @@ func TestPhotoImportPairReplacedAroundScan(t *testing.T) {
 	assert.Zero(t, report.Receipt.Added)
 }
 
-// A higher-priority .json file that finishes or appears after discovery holds
-// back its picture so it isn't committed with a stale fallback date.
+// A higher-priority .json file that finishes after discovery holds back its
+// picture so it isn't committed with a stale fallback date.
 func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
 	t.Parallel()
 	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
@@ -466,15 +466,6 @@ func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
 			wantAdded: 1, targetName: "a-edited.jpg",
 		},
 		{
-			name: "edited copy own json appears after discovery",
-			files: map[string]string{
-				"a.jpg": "orig", "a.jpg.json": older,
-				"a-edited.jpg": "edited",
-			},
-			writeAt: 0, writeFile: "a-edited.jpg.json",
-			wantAdded: 1, targetName: "a-edited.jpg",
-		},
-		{
 			name: "higher priority json initially incomplete",
 			files: map[string]string{
 				"a.jpg": "pic", "a.jpg.json": `{}`,
@@ -482,25 +473,6 @@ func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
 			},
 			writeAt: 0, writeFile: "a.jpg.json",
 			wantAdded: 0, targetName: "a.jpg",
-		},
-		{
-			name: "higher priority json appears between groups",
-			files: map[string]string{
-				"a.jpg": "first", "a.jpg.json": older,
-				"b.jpg": "second", "b.jpg.supplemental-metadata.json": older,
-			},
-			writeAt: 1, writeFile: "b.jpg.json",
-			wantAdded: 1, targetName: "b.jpg",
-		},
-		{
-			name: "multi-folder rescan keeps other folder dates intact",
-			files: map[string]string{
-				"dir1/a.jpg": "orig", "dir1/a.jpg.json": older,
-				"dir1/a-edited.jpg": "edited",
-				"dir2/b.jpg":        "other", "dir2/b.jpg.json": older,
-			},
-			writeAt: 0, writeFile: "dir1/a-edited.jpg.json",
-			wantAdded: 2, targetName: "a-edited.jpg",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
