@@ -74,9 +74,10 @@ var (
 	// ErrRenditionJobTranscriptionOverdue refuses a recording while Docling
 	// still has one that has outlasted its wait limit.
 	ErrRenditionJobTranscriptionOverdue = fmt.Errorf("%w: a transcription is past its wait limit", ErrRenditionJobLeaseHeld)
-	// ErrRenditionJobUnfinished refuses a request under changed settings while an
-	// earlier job is still unfinished. Only the settings that queued it can run
-	// that job, so nothing else joins it; the published result is reused later.
+	// ErrRenditionJobUnfinished refuses a request under changed settings while the
+	// provider still holds a conversion, or while a Docling recording is still
+	// queued under the previous settings. Only the settings that sent or queued it
+	// can run that job, so nothing else joins it; the published result is reused later.
 	ErrRenditionJobUnfinished = errors.New("a file is still converting; try again later")
 )
 
@@ -355,14 +356,15 @@ func (s *Store) EnqueueRenditionJob(
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
 			err := func() (retErr error) {
+				heldSQL := `j.state IN ('queued','running','retry_wait') AND (j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL OR ` + s.doclingRecordingSQL() + `)`
 				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint,
- j.state IN ('queued','running','retry_wait') AS held
+ `+heldSQL+` AS held
  FROM rendition_jobs j
  WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
  AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
  AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
    WHERE h.content_version_id=$5 AND a.build_id=j.job_id)
-  OR j.state IN ('queued','running','retry_wait')
+  OR `+heldSQL+`
    AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6 AND state<>'failed'))
  ORDER BY held,j.job_id`,
 					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,

@@ -103,12 +103,7 @@ func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open f
 	versions := seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
 	baseRequest := renditionJobTestRequest(versions[0], profile)
-	fail := func(jobID string) {
-		claim, now := claimRendition(t, s, jobID, "worker:separate")
-		require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now.Add(time.Second)))
-	}
 	first, _ := queueRendition(t, s, baseRequest)
-	fail(first.ID)
 
 	mutations := map[string]func(*document.RenditionExecutionIdentityV1){
 		"capability checksum": func(identity *document.RenditionExecutionIdentityV1) {
@@ -130,13 +125,13 @@ func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open f
 			mutate(&request.ExecutionIdentity)
 			second, _ := mustEnqueueRendition(t, s, request)
 			require.NotEqual(t, first.ID, second.ID)
-			fail(second.ID)
 		})
 	}
 }
 
 // A profile change alone moves the capability checksum. Its request must not
-// join an unfinished job (queued or already sent), which only the first profile can run.
+// join a job the provider still holds or a queued Docling recording, which only
+// the first profile can run; a queued non-Docling job does not block it.
 func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -144,21 +139,49 @@ func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T
 	versions := seedRenditionCatalogVersions(t, s)
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	first, firstWaiter := queueRendition(t, s, request)
+
+	beforeAccept := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
+	beforeAccept.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("queued-capability"))
+	beforeAccept.ExecutionIdentity.Authorization.CapabilityRecordChecksum = beforeAccept.ExecutionIdentity.Upload.CapabilityRecordChecksum
+	separate, _ := queueRendition(t, s, beforeAccept)
+	assert.NotEqual(t, first.ID, separate.ID)
+
+	claim, now := claimRendition(t, s, first.ID, "worker:first-profile")
+	beginRendition(t, s, claim, firstWaiter.ID, request, now)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
+
 	moved := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
 	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
 
 	_, _, err := s.EnqueueRenditionJob(t.Context(), moved)
 	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
-
-	claim, now := claimRendition(t, s, first.ID, "worker:first-profile")
-	beginRendition(t, s, claim, firstWaiter.ID, request, now)
-	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
-
-	_, _, err = s.EnqueueRenditionJob(t.Context(), moved)
-	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
 	job, _ := queueRendition(t, s, request)
 	assert.Equal(t, first.ID, job.ID)
+
+	doclingProfile := func(withEmbedding bool) ProcessingProfileRecord {
+		return catalogProcessingProfileWith(t, withEmbedding, func(profile *document.ProcessingProfileV1) {
+			profile.Rendition.Descriptor.ID = document.DoclingProviderID
+		})
+	}
+	doclingAudio := func(profile ProcessingProfileRecord, capability string) RenditionJobRequest {
+		req := renditionJobTestRequest(versions[0], profile)
+		req.ExecutionIdentity.Upload.MediaFamily, req.ExecutionIdentity.Upload.MediaType = "audio", "audio/mpeg"
+		req.ExecutionIdentity.Authorization.MediaFamily, req.ExecutionIdentity.Authorization.MediaType = "audio", "audio/mpeg"
+		req.ExecutionIdentity.Authorization.ProviderID = document.DoclingProviderID
+		if capability != "" {
+			req.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte(capability))
+			req.ExecutionIdentity.Authorization.CapabilityRecordChecksum = req.ExecutionIdentity.Upload.CapabilityRecordChecksum
+		}
+		return req
+	}
+	recording := doclingAudio(doclingProfile(false), "")
+	queuedRecording, _ := queueRendition(t, s, recording)
+	movedRecording := doclingAudio(doclingProfile(true), "moved-docling-capability")
+	_, _, err = s.EnqueueRenditionJob(t.Context(), movedRecording)
+	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	sameRecording, _ := queueRendition(t, s, recording)
+	assert.Equal(t, queuedRecording.ID, sameRecording.ID)
 }
 
 // Reopening a failed job uploads again, so it must also find a job the
