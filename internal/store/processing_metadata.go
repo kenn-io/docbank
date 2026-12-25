@@ -868,10 +868,8 @@ func validateMetadataRenditionJob(value metadataRenditionJob) error {
 			(!value.ProviderStarted || value.ExecutionSnapshot == nil)) {
 		return errors.New("rendition job provider boundary is inconsistent")
 	}
-	if value.FailureCode != nil {
-		if !validRenditionFailureCode(*value.FailureCode) {
-			return errors.New("rendition job failure code is invalid")
-		}
+	if value.FailureCode != nil && !validRenditionFailureCode(*value.FailureCode) || !possibleTextSizes(value) {
+		return errors.New("rendition job failure is invalid")
 	}
 	for field, timestamp := range map[string]string{
 		"rendition job available_at": value.AvailableAt,
@@ -886,6 +884,17 @@ func validateMetadataRenditionJob(value metadataRenditionJob) error {
 		return validateMetadataTime("rendition job lease_expires_at", *value.LeaseExpiresAt)
 	}
 	return nil
+}
+
+// possibleTextSizes reports whether a failure can have recorded these sizes:
+// none, or an over-limit pair.
+func possibleTextSizes(value metadataRenditionJob) bool {
+	characters, limit := value.FailureCharacters, value.FailureCharacterLimit
+	if characters == nil || limit == nil {
+		return characters == limit
+	}
+	return value.FailureCode != nil && *value.FailureCode == RenditionFailureDocumentCharsExceeded &&
+		*limit > 0 && *characters > *limit
 }
 
 func validateMetadataRenditionJobWaiter(

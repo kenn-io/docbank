@@ -352,6 +352,11 @@ describe("processing dialog", () => {
       "Rename or convert the file, then try again.",
     ],
     [
+      "provider_rejected",
+      "Failed: The provider refused this file.",
+      "Check the provider's size and page limits, then try again.",
+    ],
+    [
       "document_chars_exceeded",
       "Failed: The text is longer than this profile's max_document_chars.",
       "Raise it, then try again.",

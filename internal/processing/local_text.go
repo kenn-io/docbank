@@ -560,9 +560,7 @@ func sortedSkipped(failures map[string]LocalTextSkipped) []LocalTextSkipped {
 
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string, started time.Time) (map[string]LocalTextSkipped, error) {
 	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true, started: started}
-	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-	err := errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	err := errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
 	return fill.failures, err
 }
 
@@ -632,15 +630,36 @@ func (setup *LocalTextSetup) activate(
 	}()
 	if plan.Profile != config.LocalTextProfile {
 		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true, started: store.Now()}
-		pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-			List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-		err = errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
+		err = errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
 		if err != nil {
 			return nil, err
 		}
 		failures = fill.failures
 	}
 	return failures, setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
+}
+
+// drain converts each target for an explicit setup, and sends nothing more
+// once the provider rejects the API key.
+func (setup *LocalTextSetup) drain(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var rejected error
+	process := func(ctx context.Context, item store.DocumentSummary) error {
+		err := setup.process(ctx, item)
+		if errors.Is(err, ErrConversionKeyRejected) {
+			rejected = err
+			stop()
+		}
+		return err
+	}
+	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
+		List: setup.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: process}
+	err := pass.Run(ctx)
+	if rejected != nil {
+		return rejected
+	}
+	return err
 }
 
 func (setup *LocalTextSetup) targets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {

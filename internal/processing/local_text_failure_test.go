@@ -18,6 +18,30 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+// docbank#2497: one rejected key stops setup before it sends another file.
+func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.textForSource = true
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
+		for i := range 8 {
+			written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(append(mediatest.PDF(), []byte("\n% doc "+strconv.Itoa(i))...)))
+			mustFile(t, fixture.catalog, fixture.catalog.RootID(), "f"+strconv.Itoa(i)+".pdf", written.Hash, written.Size,
+				"application/pdf", processingBlobPhysical(t, written))
+		}
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+		saved := "previous"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		move, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
+		require.ErrorIs(t, err, ErrConversionKeyRejected)
+		require.Equal(t, 1, renderer.calls)
+		require.Equal(t, "previous", saved)
+	})
+}
+
 func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -193,6 +217,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					require.Equal(t, 1, renderer.calls, "a rejected key is not sent again")
 					// With the key corrected, the same setup converts the file.
 					renderer.renderErr = nil
+					time.Sleep(time.Second)
 					plan, err = setup.PlanTarget(t.Context(), target)
 					require.NoError(t, err)
 					applied, err := setup.ApplyTarget(t.Context(), target, plan.Fingerprint)

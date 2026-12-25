@@ -269,6 +269,7 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 		},
 		{"failed", "provider_authentication", store.ErrRenditionJobTerminal, "correct the key, then build again"},
 		{"failed", "unsupported_input", store.ErrRenditionJobTerminal, "rename or convert the file, then build again"},
+		{"failed", "provider_rejected", store.ErrRenditionJobTerminal, "size and page limits, then build again"},
 		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal, "max_document_chars; raise it, then build again"},
 		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal,
 			"the text is 131900 characters and this profile's max_document_chars is 100000"},

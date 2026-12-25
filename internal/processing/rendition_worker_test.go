@@ -891,7 +891,8 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 		{name: "rejected key", cause: document.RenditionErrorAuthentication, want: store.RenditionFailureProviderAuthentication},
 		{name: "unsupported type", cause: document.RenditionErrorUnsupportedInput, want: store.RenditionFailureUnsupportedInput},
 		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: store.RenditionFailureDocumentCharsExceeded},
-		{name: "other refusal", cause: document.RenditionErrorPolicyRejected, want: store.RenditionFailureTerminal},
+		{name: "refused request", cause: document.RenditionErrorPolicyRejected, want: "provider_rejected"},
+		{name: "other failure", cause: document.RenditionErrorMalformedEvidence, want: store.RenditionFailureTerminal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)

@@ -3,6 +3,7 @@ package processing
 import (
 	"bytes"
 	"context"
+	"errors"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -642,6 +643,63 @@ func TestMediaRetryReopensFailedRecording(t *testing.T) {
 	require.Equal(t, "queued", retried.OperationState)
 	require.NoError(t, f.run(t, retried.JobID))
 	require.Equal(t, 2, f.provider.calls)
+}
+
+// The background pass can pick up a retry before the retry has recorded its
+// job. Its refusal to resend must not fail the receipt once the retry has.
+func TestBackgroundAdmissionKeepsRetriedRecording(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	service := f.service
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+	failed := mustSubmitSuppliedMedia(t, service,
+		f.suppliedRequest("00000000-0000-4000-8000-000000000741", &MediaProcessingRequest{Profile: "speech"}))
+	require.NoError(t, f.run(t, failed.JobID))
+	f.provider.renderErr = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := service.gate
+	service.gate = &cancelMediaAfterCommitGate{processingOperationGate: gate, cancel: cancel}
+	_, err := service.RetryMedia(ctx, "00000000-0000-4000-8000-000000000742", failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	require.ErrorIs(t, err, context.Canceled)
+	service.gate = gate
+	// The recording's first receipt is also still listed; take the retry's.
+	retried := func() store.MediaPublicationReceipt {
+		targets := mustMediaTargets(t, service)
+		at := slices.IndexFunc(targets, func(receipt store.MediaPublicationReceipt) bool {
+			return receipt.OperationID == "00000000-0000-4000-8000-000000000742"
+		})
+		require.GreaterOrEqual(t, at, 0, "the retried receipt stays queued")
+		return targets[at]
+	}
+	stale := retried()
+	require.Empty(t, stale.JobID)
+
+	// The retry binds its job between the background refusal and its write.
+	service.gate = &afterRefusalGate{processingOperationGate: gate, then: func() {
+		_, retryErr := service.completeMediaAdmission(t.Context(), stale, true)
+		require.NoError(t, retryErr)
+	}}
+	require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), stale), ErrRenditionFailed)
+	require.NotEmpty(t, retried().JobID)
+}
+
+type afterRefusalGate struct {
+	processingOperationGate
+
+	then func()
+}
+
+func (gate *afterRefusalGate) MutateContext(ctx context.Context, fn func() error) error {
+	err := gate.processingOperationGate.MutateContext(ctx, fn)
+	if errors.Is(err, store.ErrRenditionJobTerminal) && gate.then != nil {
+		then := gate.then
+		gate.then = nil
+		then()
+	}
+	return err
 }
 
 // TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill catches a

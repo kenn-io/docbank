@@ -60,11 +60,12 @@ const (
 	RenditionFailureStaleAuthority      RenditionFailureCode = "stale_authority"
 	RenditionFailurePDFPasswordRequired RenditionFailureCode = "pdf_password_required"
 	RenditionFailureProviderTaskFailed  RenditionFailureCode = "provider_task_failed"
-	// RenditionFailureProviderAuthentication and the next two name a cause the
-	// user can fix.
+	// RenditionFailureProviderAuthentication and the next three name a cause
+	// the user can fix.
 	RenditionFailureProviderAuthentication RenditionFailureCode = "provider_authentication"
 	RenditionFailureUnsupportedInput       RenditionFailureCode = "unsupported_input"
 	RenditionFailureDocumentCharsExceeded  RenditionFailureCode = "document_chars_exceeded"
+	RenditionFailureProviderRejected       RenditionFailureCode = "provider_rejected"
 )
 
 var (
@@ -428,7 +429,7 @@ func (s *Store) EnqueueRenditionJob(
 				authorization_revocation_fence=NULL,failure_code=NULL,
 				failure_characters=NULL,failure_character_limit=NULL,updated_at=$2
 				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
-				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded')
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded','provider_rejected')
 				  AND ($4='' OR updated_at<$4)`,
 				now, now, jobID, before); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
@@ -1351,7 +1352,7 @@ func (s *Store) MarkRenditionJobFailed(
 	switch code {
 	case RenditionFailureTerminal, RenditionFailureConsent, RenditionFailureStaleAuthority,
 		RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded:
+		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
 	default:
 		return errors.New("rendition job failure class is not terminal")
 	}
@@ -2204,7 +2205,7 @@ func validRenditionFailureCode(value RenditionFailureCode) bool {
 	switch value {
 	case RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
 		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed,
-		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded:
+		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
 		return true
 	default:
 		return false

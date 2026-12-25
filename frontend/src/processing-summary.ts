@@ -184,6 +184,10 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
     what: "The provider doesn't accept this file type.",
     remedy: "Rename or convert the file, then try again.",
   },
+  provider_rejected: {
+    what: "The provider refused this file.",
+    remedy: "Check the provider's size and page limits, then try again.",
+  },
   document_chars_exceeded: {
     what: "The text is longer than this profile's max_document_chars.",
     remedy: "Raise it, then try again.",

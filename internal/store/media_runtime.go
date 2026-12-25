@@ -427,14 +427,22 @@ func (s *Store) SetMediaProcessingJob(
 
 // FailMediaProcessing marks only the requested provider action unavailable;
 // retained source and occurrence authority remain successful and readable.
+// jobID is the job the caller saw, empty when the receipt had none.
 func (s *Store) FailMediaProcessing(
-	ctx context.Context, operationID, principal string,
+	ctx context.Context, operationID, principal, jobID string,
 ) (MediaPublicationReceipt, error) {
-	return s.updateMediaProcessingReceipt(ctx, operationID, principal, func(receipt *MediaPublicationReceipt) error {
-		receipt.OperationState = MediaOperationFailed
-		receipt.CoverageState = mediaCoverageUnavailable
+	return s.updateMediaProcessingReceipt(ctx, operationID, principal, failReceiptOfJob(jobID))
+}
+
+// failReceiptOfJob leaves a receipt bound to another job since it was read.
+func failReceiptOfJob(jobID string) func(*MediaPublicationReceipt) error {
+	return func(receipt *MediaPublicationReceipt) error {
+		if receipt.JobID == jobID {
+			receipt.OperationState = MediaOperationFailed
+			receipt.CoverageState = mediaCoverageUnavailable
+		}
 		return nil
-	})
+	}
 }
 
 // FinishMediaProcessing records the terminal rendition/embedding projection

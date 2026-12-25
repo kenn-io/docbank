@@ -421,6 +421,7 @@ var codeToTypedErr = map[string]error{
 	"provider_authentication":         fmt.Errorf("%w; the conversion provider rejected the API key; correct the key, then build again", store.ErrRenditionJobTerminal),
 	"unsupported_input":               fmt.Errorf("%w; the conversion provider does not accept this file type; rename or convert the file, then build again", store.ErrRenditionJobTerminal),
 	"document_chars_exceeded":         fmt.Errorf("%w; the text is longer than this profile's max_document_chars; raise it, then build again", store.ErrRenditionJobTerminal),
+	"provider_rejected":               fmt.Errorf("%w; the conversion provider refused this file; check the provider's size and page limits, then build again", store.ErrRenditionJobTerminal),
 	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
 	"search_query_required":           store.ErrSearchQueryRequired,
 	"not_found":                       store.ErrNotFound,

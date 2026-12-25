@@ -40,7 +40,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	job, waiter := queueRendition(t, s, request)
 	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded} {
+		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, "provider_rejected"} {
 		at := time.Now().UTC().Add(time.Second)
 		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
 		require.NoError(t, err)

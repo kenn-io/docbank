@@ -997,18 +997,20 @@ func (worker *RenditionWorker) markConversionFailed(
 	})
 }
 
+// providerFailureCodes names the provider refusals a user can act on.
+var providerFailureCodes = map[document.RenditionErrorCode]store.RenditionFailureCode{
+	document.RenditionErrorAuthentication:   store.RenditionFailureProviderAuthentication,
+	document.RenditionErrorUnsupportedInput: store.RenditionFailureUnsupportedInput,
+	document.RenditionErrorPolicyRejected:   store.RenditionFailureProviderRejected,
+}
+
 // renditionFailureCode names the causes a user can fix; all others are terminal.
 func renditionFailureCode(cause error) store.RenditionFailureCode {
 	if errors.Is(cause, document.ErrEvidenceDocumentTooLong) {
 		return store.RenditionFailureDocumentCharsExceeded
 	}
 	if providerError, ok := errors.AsType[*document.RenditionProviderError](cause); ok {
-		switch providerError.Code() { //nolint:exhaustive // other classes are terminal
-		case document.RenditionErrorAuthentication:
-			return store.RenditionFailureProviderAuthentication
-		case document.RenditionErrorUnsupportedInput:
-			return store.RenditionFailureUnsupportedInput
-		}
+		return cmp.Or(providerFailureCodes[providerError.Code()], store.RenditionFailureTerminal)
 	}
 	return store.RenditionFailureTerminal
 }
