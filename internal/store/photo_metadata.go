@@ -254,7 +254,7 @@ const photoAuthoredStorageSchemaVersion = 32
 
 // photoSidecarDateStorageSchemaVersion is the first schema with dates from
 // Takeout .json files.
-const photoSidecarDateStorageSchemaVersion = 54
+const photoSidecarDateStorageSchemaVersion = 55
 
 type metadataPhotoSidecarDate struct {
 	Type        string `json:"type"`

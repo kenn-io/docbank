@@ -30,7 +30,7 @@ const (
 // schemas. Each version older than the current schema needs a cutover adapter.
 // Add the current version in the change that bumps past it. A release needs no
 // entry of its own: until the bump, the schema contract freezes the layout.
-var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53}
+var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these
 // tables verbatim so queued imports, placements, evacuations, and pending
@@ -185,6 +185,17 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
 			return exportReleasedMetadataSnapshot(ctx, source, dst, 53)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		version: 54, release: "nightly schema v54", backupSuffix: ".schema-v54.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v54", schemaV54Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 54)
 		},
 		restoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
@@ -2829,3 +2840,9 @@ const schemaV52Layout = `{
 var schemaV53Layout = strings.Replace(schemaV52Layout,
 	`"watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]`,
 	`"watch_sources": ["blob_hash", "node_id", "pending_version_id", "size", "source_ref", "watch_name"]`, 1)
+
+// schemaV54Layout freezes the nightly schema that folded full-text search.
+var schemaV54Layout = strings.Replace(schemaV53Layout,
+	`"content_versions": [`,
+	`"content_index": ["blob_hash", "extractor", "row_id", "text"],
+  "content_versions": [`, 1)
