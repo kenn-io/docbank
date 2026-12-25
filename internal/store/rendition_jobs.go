@@ -430,18 +430,16 @@ func (s *Store) EnqueueRenditionJob(
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}
-		var state RenditionJobState
-		var failed RenditionJobFailedError
-		if err := tx.QueryRowContext(ctx, `SELECT state,COALESCE(failure_code,''),COALESCE(failure_characters,0),
-			COALESCE(failure_character_limit,0) FROM rendition_jobs WHERE job_id=$1`,
-			jobID).Scan(&state, &failed.Code, &failed.Characters, &failed.CharacterLimit); err != nil {
+		current, err := loadRenditionJobTx(ctx, tx, jobID)
+		if err != nil {
 			return fmt.Errorf("checking rendition job join state: %w", err)
 		}
-		switch state {
+		switch current.State {
 		case RenditionJobOperatorRequired:
 			return ErrRenditionJobOperatorRequired
 		case RenditionJobFailed:
-			return &failed
+			return &RenditionJobFailedError{Code: current.FailureCode,
+				Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
 		case RenditionJobQueued, RenditionJobRunning, RenditionJobRetryWait,
 			RenditionJobCompleted:
 		}
