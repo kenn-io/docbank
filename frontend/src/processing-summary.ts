@@ -180,6 +180,11 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
     what: "Docbank couldn't finish converting this file and won't send it again. Check the daemon log, then add a re-exported copy to convert it.",
     remedy: "",
   },
+  provider_task_failed: {
+    what: "the worker couldn't process this file.",
+    remedy:
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
+  },
   provider_authentication: {
     what: "The provider rejected the API key.",
     remedy: "Correct the key, restart Docbank, then try again.",

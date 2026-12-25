@@ -78,6 +78,8 @@ func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case "operator_required":
 		return "Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it"
+	case "provider_task_failed":
+		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":
 		return "the text is longer than this profile's max_document_chars; raise it, restart Docbank, then run setup again"
 	}
