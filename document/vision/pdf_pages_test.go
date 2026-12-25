@@ -405,7 +405,8 @@ func TestPDFPagesReaderFailure(t *testing.T) {
 	}{
 		{"refused request", 2, status(http.StatusBadRequest, 1, ""), document.RenditionErrorPolicyRejected, untimed, 0, 0, 0},
 		{"brief rate limit", 2, status(http.StatusTooManyRequests, 1, ""), "", 30 * time.Second, 0, 0, 0},
-		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, time.Minute, 0, 0, 0},
+		// Nothing was charged, so the page hands the job back without waiting.
+		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, 0, 0, 0, 1},
 		{"rate limit after a reply", 2, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorTransient, time.Minute, 0, 0, 0},
 		{"rate limit past the authorization", 1, status(http.StatusTooManyRequests, 1, "3600"), document.RenditionErrorRateLimited, 0, time.Hour, 0, 0},
 		{"unavailable with a dropped body", 1, unavailableThenDropped, document.RenditionErrorCapacity, 0, time.Hour, 0, 1},

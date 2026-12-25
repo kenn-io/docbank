@@ -247,12 +247,13 @@ of tries, the job waits and reads the PDF again from the first page.
   charged reply, it doesn't count: the job retries until the reader is back,
   about once a minute unless `Retry-After` says otherwise.
 - For an HTTP 429, Docbank waits for the reader's `Retry-After`, or 30 seconds,
-  before trying the page again. If the limit lasts and the attempt had no charged
-  reply, such as a limit on the first page, the attempt doesn't count: the job
-  retries until the limit lifts, no sooner than a minute later unless
-  `Retry-After` says otherwise. If the reader had already answered a page or a
-  try, a lasting 429, 503, or refused connection counts like a lost reply, so you
-  aren't billed for the same pages without end.
+  before trying the page again. An attempt with no charged reply, such as a limit
+  on the first page, doesn't wait without a `Retry-After`: the job stops at once
+  so other files can go ahead. Such an attempt doesn't count, and the job retries
+  until the limit lifts, no sooner than a minute later unless `Retry-After` says
+  otherwise. If the reader had already answered a page or a try, a lasting 429,
+  503, or refused connection counts like a lost reply, so you aren't billed for
+  the same pages without end.
 - If every scanned page's reply is cut off, the job ends as `failed` after one
   attempt.
 - A scan that takes longer than its 10-minute authorization ends as `failed`.

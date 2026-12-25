@@ -270,7 +270,9 @@ If such an error ends the job's third or a later counted attempt, the job ends a
 `failed` with no operator step. A page that can't be drawn within memory or time
 limits counts the same way. A 429, 503, or refused connection costs nothing:
 while the attempt has no charged reply, it doesn't count, and the job retries no
-sooner than a minute later unless `Retry-After` says otherwise. Once an attempt has a charged reply, a 429, 503, or refused
+sooner than a minute later unless `Retry-After` says otherwise. An attempt with
+no charged reply gives up the job at once on a 429 without `Retry-After`, so the
+worker moves on to other files. Once an attempt has a charged reply, a 429, 503, or refused
 connection that outlasts the page's tries counts and can end the job. A scan whose replies are all cut off fails after one attempt. A scan that
 outlasts its authorization also ends as `failed`. A build that a person asks
 for, unlike a restart or the background scan, reopens a failed scanned PDF job

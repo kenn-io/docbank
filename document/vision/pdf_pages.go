@@ -158,9 +158,12 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 					delay = 30 * time.Second
 				}
 			}
+			// With nothing charged, rereading is free, so an unstated limit hands the
+			// job back instead of holding the worker from other files.
+			release := limited && !billed && classified.RetryAfter() <= 0
 			// A wait past the authorization would lose the reader's answer, so the job waits instead.
 			deadline, _ := ctx.Deadline()
-			if attempt < 2 && delay < time.Until(deadline) {
+			if !release && attempt < 2 && delay < time.Until(deadline) {
 				if !errors.Is(err, errPageUnreadable) {
 					readerErr = err
 				}

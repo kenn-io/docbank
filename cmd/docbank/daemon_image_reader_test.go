@@ -585,6 +585,21 @@ func TestPDFReaderOutlastsAnUnavailableReader(t *testing.T) {
 	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
 }
 
+func TestPDFReaderReleasesAScanRateLimitedBeforeAnyPage(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
+	provider, _, _, stop := startRetryingPDFReader(t, http.StatusTooManyRequests, 1)
+	defer stop()
+	// The worker gives the job up after one refusal instead of waiting on the page.
+	require.EqualValues(t, 1, provider.photos.Load())
+	advancePDFRetry(t, 30*time.Second)
+	require.EqualValues(t, 1, provider.photos.Load())
+	advancePDFRetry(t, time.Minute)
+	require.EqualValues(t, 3, provider.photos.Load())
+	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
+}
+
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	if !isolatedPDFTextRuntime(t) {
 		return
