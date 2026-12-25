@@ -74,22 +74,25 @@
       (row) =>
         row.latitude != null &&
         row.longitude != null &&
-        bounds.contains(map!.project([row.latitude, row.longitude])),
+        // Until the first fit, every located photo counts as in view: the fit will show it.
+        (unfitted || bounds.contains(map!.project([row.latitude, row.longitude]))),
     );
     inView = append ? [...inView, ...hits] : hits;
     scanned = items;
     onvisible(inView);
   }
   function fit() {
-    // A hidden map has no size to fit into; the resize observer retries when it is shown.
-    if (!map || !unfitted || !container.clientWidth || !container.clientHeight) return;
+    const padding = 24;
+    // A hidden or sliver map has no room to fit into; the resize observer retries.
+    if (!map || !unfitted || Math.min(container.clientWidth, container.clientHeight) <= 2 * padding)
+      return;
     const located = items.flatMap((row): L.LatLngTuple[] =>
       row.latitude == null || row.longitude == null ? [] : [[row.latitude, row.longitude]],
     );
     if (!located.length) return;
     resize(); // photos can arrive before the resize observer reports the size
     unfitted = false;
-    map.fitBounds(located, { maxZoom: 12, padding: [24, 24], animate: false });
+    map.fitBounds(located, { maxZoom: 12, padding: [padding, padding], animate: false });
   }
   function build(photos = items) {
     if (!cluster || !map) return;

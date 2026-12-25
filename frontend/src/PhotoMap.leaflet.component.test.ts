@@ -99,3 +99,30 @@ it("saves the fitted view when photos are loaded at mount", async () => {
   await tick();
   expect(props.onview).toHaveBeenLastCalledWith(current());
 });
+it.each([
+  [390, 30],
+  [30, 400],
+  [390, 48],
+])("waits to fit until a %ix%i map has room for the padding", async (narrow, short) => {
+  width = narrow;
+  height = short;
+  const { props } = setup(photos);
+  await tick();
+  expect(props.onview).not.toHaveBeenCalled();
+  width = 390;
+  height = 400;
+  resized();
+  expect(props.onview).toHaveBeenLastCalledWith(current());
+  expect(current().zoom).toBeLessThan(12);
+  expect(props.onvisible).toHaveBeenLastCalledWith(photos);
+});
+it("lists photos that arrive while the map is hidden", async () => {
+  const { props, view } = setup([]);
+  await tick();
+  width = height = 0;
+  resized();
+  await view.rerender({ ...props, items: photos.slice(0, 2) });
+  expect(props.onvisible).toHaveBeenLastCalledWith(photos.slice(0, 2));
+  await view.rerender({ ...props, items: photos, appendedFrom: photos.slice(0, 2) });
+  expect(props.onvisible).toHaveBeenLastCalledWith(photos);
+});
