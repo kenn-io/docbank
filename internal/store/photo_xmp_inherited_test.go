@@ -1,7 +1,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -53,4 +55,43 @@ func TestPhotoXMPReceiptDropsSpentCopy(t *testing.T) {
 		return s.settlePhotoXMPTx(t.Context(), tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Reason: "synced"})
 	}))
 	require.NotContains(t, receipt(), `"inherited"`)
+}
+
+type capturedQuery struct {
+	metadataQuerier
+
+	query string
+	args  []any
+}
+
+func (c *capturedQuery) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	c.query, c.args = query, args
+	return c.metadataQuerier.QueryContext(ctx, query, args...)
+}
+
+// Each RAW that joins a photo at import looks up its delivered name.
+func TestPhotoDeliveredNameReadsOnlyItsPhoto(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	asset, _ := inheritedPair(t, s)
+	file := fileByRole(asset.Files, PhotoRoleImage)
+	node, err := s.NodeByID(t.Context(), file.NodeID)
+	require.NoError(t, err)
+	captured := &capturedQuery{metadataQuerier: s.db}
+	extension, err := s.photoDeliveredExtensionTx(t.Context(), captured, file, node)
+	require.NoError(t, err)
+	require.Equal(t, "jpg", extension)
+
+	rows, err := s.db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+captured.query, captured.args...)
+	require.NoError(t, err)
+	defer func() { _ = rows.Close() }()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	require.NoError(t, rows.Err())
+	require.Regexp(t, `SEARCH f USING (COVERING )?INDEX photo_files_asset`, strings.Join(plan, "\n"))
 }

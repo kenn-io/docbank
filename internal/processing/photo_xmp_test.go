@@ -2587,6 +2587,36 @@ func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
 	}
 }
 
+// Rejoining copies only what the RAW still lacks, and the earlier copy still yields.
+func TestPhotoXMPFirstSidecarBeatsValueCopiedBeforeRejoin(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newXMPStore(t)
+		jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+		e.assetID = e.importFiles(jpg).Asset.ID
+		e.extract()
+		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
+		e.importFiles(jpg, raw)
+		e.extract()
+
+		joined := e.raw()
+		_, err := e.catalog.DetachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.ID, store.PhotoDetachOptions{})
+		require.NoError(t, err)
+		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Label: new("red")})
+		_, err = e.catalog.AttachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.NodeID, store.PhotoRoleRAW, nil)
+		require.NoError(t, err)
+
+		sidecar := xmpSidecar(` xmp:Rating="3"`, "")
+		sidecar.name = xmpRaw + ".xmp"
+		e.importFiles(jpg, raw, sidecar)
+		e.drain()
+		e.state("synced")
+		assert.Equal(t, 3, e.raw().Rating)
+		assert.Equal(t, "red", e.raw().Label)
+	})
+}
+
 // A sync history that only fits without the copy still reports its conflict.
 func TestPhotoXMPFullReceiptStillSyncs(t *testing.T) {
 	t.Parallel()

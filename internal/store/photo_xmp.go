@@ -173,7 +173,7 @@ type photoXMPInherited struct {
 // yielding returns the copied fields the file's first outside XMP may
 // replace: none once the file has changed or an outside XMP has been compared.
 func (r *photoXMPReceipt) yielding(revision int64) PhotoAuthoredFields {
-	if r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
+	if r == nil || r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
 		return 0
 	}
 	return r.Inherited.Fields
@@ -845,13 +845,14 @@ func (s *Store) recordPhotoXMPDetachedTx(ctx context.Context, tx *sql.Tx, fileID
 	return s.settlePhotoXMPTx(ctx, tx, w, outcome)
 }
 
-// recordPhotoXMPInheritedTx remembers the fields the file copied.
-func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, fileID string, fields PhotoAuthoredFields) error {
-	w, err := s.loadPhotoXMPWorkTx(ctx, tx, fileID)
+// recordPhotoXMPInheritedTx remembers the fields the file copied, along with any
+// an earlier copy left yielding at the revision the file had before this one.
+func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, before PhotoFile, fields PhotoAuthoredFields) error {
+	w, err := s.loadPhotoXMPWorkTx(ctx, tx, before.ID)
 	if err != nil || w.receiptErr {
 		return err
 	}
-	copied := &photoXMPInherited{Revision: w.Original.Revision, Fields: fields}
+	copied := &photoXMPInherited{Revision: w.Original.Revision, Fields: fields | w.receipt.yielding(before.Revision)}
 	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: copied})
 }
 
