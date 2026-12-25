@@ -157,6 +157,10 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
 	filler := strings.Repeat("filler words here ", 60)
+	var many strings.Builder
+	for i := range 17000 {
+		fmt.Fprintf(&many, "café%d ", i)
+	}
 	for i, test := range []struct {
 		name, text, query string
 		marked            []string
@@ -167,6 +171,8 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 		{"Cyrillic", filler + "ОТЧЁТ", "отчет", []string{"\x01ОТЧЁТ\x02"}},
 		{"combining mark", filler + "Mu\u0308ller", "muller", []string{"\x01Mu\u0308ller\x02"}},
 		{"phrase", "Anna Schmidt " + filler + "Anna Müller", `"anna muller"`, []string{"\x01Anna\x02 \x01Müller\x02"}},
+		{"more spellings than one query holds", many.String(), "cafe", []string{"\x01café"}},
+		{"hyphenated", "Müller-Smith met Smith", "muller", []string{"\x01Müller\x02"}},
 		{"typed spelling", "Straße and Strasse", "Straße", []string{"\x01Straße\x02 and \x01Strasse\x02"}},
 	} {
 		name := fmt.Sprintf("excerpt-%d.txt", i)
@@ -181,5 +187,6 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 		for _, marked := range test.marked {
 			require.Contains(t, excerpts[0], marked, test.name)
 		}
+		require.NotContains(t, excerpts[0], "\x01Smith", test.name)
 	}
 }
