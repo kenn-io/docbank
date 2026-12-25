@@ -1916,11 +1916,11 @@ it.each(["dismisses a resume still hashing", "replaces before Add is clicked"] a
 );
 
 // A drawer that has planned one group, and whose upload lasts until `finish`.
-async function plannedTab(vaultID: string) {
+async function plannedTab(vaultID: string, callbacks = {}) {
   let receive!: (receipt: PhotoGroupReceipt) => void;
   const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (receive = resolve)));
   const channel = transport({ import_id: "running" }, upload);
-  const view = render(PhotoImportDrawer, drawerProps(channel, vaultID));
+  const view = render(PhotoImportDrawer, drawerProps(channel, vaultID, callbacks));
   const tab = within(view.container);
   await enabled();
   await chooseFiles([files()[0]]);
@@ -2053,6 +2053,23 @@ it("does not offer a new selection while this tab is still dismissing", async ()
     remove!();
     await enabled();
     expect(savedImports.has("slow-dismiss")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("imports for the session when the browser refuses Web Locks", async () => {
+  const refuse = () => Promise.reject(new DOMException("Access is denied", "SecurityError"));
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: { request: refuse, query: refuse },
+  });
+  try {
+    const a = await plannedTab("refused-locks");
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    a.finish();
+    await a.tab.findByText("Added: 1");
   } finally {
     Reflect.deleteProperty(navigator, "locks");
   }

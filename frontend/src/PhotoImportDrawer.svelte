@@ -286,7 +286,7 @@
   async function runsElsewhere(): Promise<boolean> {
     const name = importLock;
     if (typeof navigator.locks === "undefined") return false;
-    const { held } = await navigator.locks.query();
+    const { held } = await navigator.locks.query().catch(() => ({ held: [] }));
     if (!held?.some((lock) => lock.name === name)) return false;
     elsewhere = true;
     return true;
@@ -300,11 +300,11 @@
     if (typeof navigator.locks === "undefined") return () => {};
     // A release takes effect later; without this wait the tab could find its own lock held.
     await lockRequest.catch(() => {});
-    return new Promise((resolve, reject) => {
+    return new Promise((resolve) => {
       lockRequest = navigator.locks.request(importLock, { ifAvailable: true }, (lock) =>
         lock ? new Promise<void>((release) => resolve(release)) : resolve(undefined),
       );
-      lockRequest.catch(reject);
+      lockRequest.catch(() => resolve(() => {}));
     });
   }
 
