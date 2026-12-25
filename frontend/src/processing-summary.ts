@@ -176,7 +176,6 @@ export function ineligibleSentence(reason: string): string {
 }
 
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
-  // The skipped-file list shows only `what`, so it names the next step too.
   operator_required: {
     what: "Docbank couldn't finish converting this file and won't send it again. Check the daemon log, then add a re-exported copy to convert it.",
     remedy: "",

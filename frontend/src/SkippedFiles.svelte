@@ -9,7 +9,8 @@
   <p>Not converted:</p>
   <ul>
     {#each files as file (file.path)}
-      <li>{file.path}: {conversionFailures[file.code]?.what ?? "Couldn't convert this file."}</li>
+      {@const failure = conversionFailures[file.code]}
+      <li>{file.path}: {failure?.what ?? "Couldn't convert this file."} {failure?.remedy}</li>
     {/each}
   </ul>
 </div>
@@ -26,7 +27,7 @@
   }
 
   ul {
-    max-height: 9rem;
+    max-height: 18rem;
     overflow: auto;
     padding-left: var(--space-6);
   }
