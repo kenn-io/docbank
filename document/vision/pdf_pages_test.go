@@ -350,3 +350,42 @@ func TestPDFPagesSkipsAnUnreadablePage(t *testing.T) {
 		})
 	}
 }
+
+func TestPDFPagesLaterPageFailure(t *testing.T) {
+	status := func(code, failures int) func(http.ResponseWriter, int) bool {
+		return func(w http.ResponseWriter, try int) bool {
+			if try > failures {
+				return false
+			}
+			w.WriteHeader(code)
+			return true
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		reply func(http.ResponseWriter, int) bool
+		want  document.RenditionErrorCode
+		wait  time.Duration
+	}{
+		{"refused request", status(http.StatusBadRequest, 1), document.RenditionErrorPolicyRejected, 0},
+		{"brief rate limit", status(http.StatusTooManyRequests, 1), "", 30 * time.Second},
+		{"lasting rate limit", status(http.StatusTooManyRequests, 3), document.RenditionErrorRateLimited, time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, upload, auth := pageTwoServer(t, 2, tc.reply)
+				start := time.Now()
+				result, err := document.RenderRendition(t.Context(), p, upload, auth)
+				require.Equal(t, tc.wait, time.Since(start))
+				if tc.want == "" {
+					require.NoError(t, err)
+					require.Len(t, result.Evidence.Units, 2)
+					return
+				}
+				var failure *document.RenditionProviderError
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, tc.want, failure.Code())
+			})
+		})
+	}
+}

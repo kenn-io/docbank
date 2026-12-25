@@ -761,6 +761,48 @@ func resubmitsDefinitiveTransientWithFreshSealedAuthority(t *testing.T) {
 	assert.Equal(t, 2, current.ProviderAttempts)
 }
 
+func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name  string
+		code  document.RenditionErrorCode
+		waits []time.Duration
+		state store.RenditionJobState
+	}{
+		{"rate limit never ends the job", document.RenditionErrorRateLimited,
+			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait},
+		{"transient failures wait longer each time", document.RenditionErrorTransient,
+			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				fixture := newPublicationFixture(t)
+				provider := newWorkerProvider(t)
+				descriptor := provider.descriptor
+				descriptor.ID = document.PDFPagesProviderID
+				provider.descriptor = mustRenditionDescriptor(t, descriptor)
+				provider.renderErr = workerProviderError(t, test.code)
+				profile := workerProcessingProfile(t, provider.Descriptor(), func(p *document.ProcessingProfileV1) {
+					p.Rendition.AdapterContract = document.PDFPagesAdapterContract
+				})
+				request := workerJobRequest(fixture.versionID, profile, provider.Descriptor())
+				grantWorkerConsent(t, fixture.catalog, request)
+				job, _ := mustEnqueueRendition(t, fixture.catalog, request)
+				worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider}})
+				require.True(t, mustRunRendition(t, worker))
+				for _, wait := range test.waits {
+					time.Sleep(wait - time.Second)
+					require.False(t, mustRunRendition(t, worker))
+					time.Sleep(time.Second)
+					require.True(t, mustRunRendition(t, worker))
+				}
+				assert.Equal(t, len(test.waits)+1, provider.calls)
+				assert.Equal(t, test.state, mustRenditionJob(t, fixture.catalog, job.ID).State)
+			})
+		})
+	}
+}
+
 // Each runtime below hands the worker an execution that must never reach the provider.
 func TestRenditionWorkerRefusesUnsealableExecutionBeforeEgress(t *testing.T) {
 	t.Parallel()

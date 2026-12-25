@@ -1443,7 +1443,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
+		// Background setup always sets run options; a person's start sets none.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

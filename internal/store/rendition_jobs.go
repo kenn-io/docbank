@@ -105,8 +105,9 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks a photo description requested by an explicit start,
-	// which may replace another profile's dismissed suggestion.
+	// ExplicitStart marks a build a person asked for. A photo description may
+	// then replace another profile's dismissed suggestion, and a failed
+	// scanned PDF is read again.
 	ExplicitStart bool
 }
 
@@ -387,6 +388,12 @@ func (s *Store) EnqueueRenditionJob(
 			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing retained worker task: %w", err)
 		}
+		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase='provider' AND failure_code='terminal'`, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
+			}
+		}
 		var state RenditionJobState
 		if err := tx.QueryRowContext(ctx,
 			`SELECT state FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state); err != nil {
@@ -425,7 +432,7 @@ func (s *Store) EnqueueRenditionJob(
 		if err != nil {
 			return fmt.Errorf("joining rendition job: %w", err)
 		}
-		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
+		if derived && request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID != document.FaceDetectionProviderID {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO photo_description_explicit_waiters(waiter_id) VALUES($1) ON CONFLICT DO NOTHING`, waiterID); err != nil {
 				return fmt.Errorf("recording explicit start: %w", err)
 			}

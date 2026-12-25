@@ -237,9 +237,18 @@ without a second build. You can interrupt `processing build` while it waits; the
 keeps the job, and `processing status <job-id>` shows its progress.
 
 A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
-tries of a page fail and any of them lost its reply or got an HTTP 503, even if
-the last try couldn't connect. Earlier attempts that couldn't connect count toward that
-limit.
+tries of a page fail and any of them lost its reply or got an HTTP 500 or 503, even
+if the last try couldn't connect. Earlier attempts that couldn't connect or were
+rate limited count toward that limit. Docbank waits at least one minute after the
+first such attempt and two after the second.
+
+An HTTP 429 doesn't count toward that limit. Docbank waits on the page for the
+reader's `Retry-After`, or 30 seconds between tries, and if the limit lasts, retries
+the job no sooner than a minute later unless `Retry-After` says otherwise.
+
+Run `processing build` again to retry a failed scanned PDF, for example after you
+fix a rejected token. Restarts and the background scan leave it failed, because
+reading it again can bill you again.
 
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact

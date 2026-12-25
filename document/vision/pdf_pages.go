@@ -134,13 +134,18 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			}
 		}
 		if classified, ok := errors.AsType[*document.RenditionProviderError](err); ok && document.IsRenditionProviderErrorRetryable(err) {
-			if possiblySent {
+			limited := classified.Code() == document.RenditionErrorRateLimited
+			if possiblySent && !limited {
 				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", classified.RetryAfter(), err)
 			}
 			if attempt < 2 {
 				delay := classified.RetryAfter()
 				if delay <= 0 {
 					delay = 100 * time.Millisecond
+					if limited {
+						// Waiting here avoids rereading earlier pages under a per-minute limit.
+						delay = 30 * time.Second
+					}
 				}
 				if waitErr := operation.Wait(delay); waitErr != nil {
 					return "", waitErr

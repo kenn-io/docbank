@@ -946,6 +946,15 @@ func (worker *RenditionWorker) classifyProviderError(
 		if delay <= 0 {
 			delay = renditionProviderRetryDelay(providerAttempt)
 		}
+		if work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+			// Each retry rereads the PDF, so wait long enough for the reader to recover.
+			switch {
+			case providerError.Code() == document.RenditionErrorTransient:
+				delay = max(delay, time.Duration(providerAttempt)*time.Minute)
+			case providerError.Code() == document.RenditionErrorRateLimited && providerError.RetryAfter() <= 0:
+				delay = max(delay, time.Minute)
+			}
+		}
 		return worker.markRetry(
 			ctx, claim, store.RenditionFailureTransient, now, now.Add(delay))
 	}

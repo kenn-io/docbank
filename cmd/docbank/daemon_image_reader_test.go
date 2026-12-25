@@ -553,9 +553,9 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 	}
 	// Each job attempt makes up to three requests for the first page.
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
-	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, time.Minute)
 	require.EqualValues(t, 6, provider.photos.Load())
-	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, 2*time.Minute)
 	require.EqualValues(t, 8, provider.photos.Load())
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
@@ -571,8 +571,8 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 		return
 	}
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
-	advancePDFRetry(t, 10*time.Second)
-	advancePDFRetry(t, 10*time.Second)
+	advancePDFRetry(t, time.Minute)
+	advancePDFRetry(t, 2*time.Minute)
 	require.EqualValues(t, 9, provider.photos.Load())
 	advancePDFRetry(t, time.Minute)
 	require.EqualValues(t, 9, provider.photos.Load())
@@ -595,4 +595,11 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	wakeDaemon(t)
 	settleDaemon(t)
 	require.EqualValues(t, 9, provider.photos.Load())
+
+	args := []string{"processing", "build", "/scans/candidate.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+	var processingPlan api.ProcessingPlan
+	require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+	mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+	require.EqualValues(t, 11, provider.photos.Load(), "building again reads both pages")
+	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
 }
