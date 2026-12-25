@@ -281,7 +281,7 @@ func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 				if shared {
 					endpoints[1] = endpoints[0]
 				}
-				transcribe := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
+				transcribe, _ := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
 					doclingASRClientAt(t, stalled, endpoints[0], 100_000),
 					doclingASRClientAt(t, other, endpoints[1], 50_000),
 				}, endpoints)
@@ -310,6 +310,37 @@ func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A task saved by a profile that's gone is never collected, so it holds nothing.
+func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		removed, kept := &doclingServer{}, &doclingServer{finished: true}
+		const endpoint = "http://127.0.0.1:5001"
+		transcribe, removeFirst := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
+			doclingASRClientAt(t, removed, endpoint, 100_000),
+			doclingASRClientAt(t, kept, endpoint, 50_000),
+		}, [2]string{endpoint, endpoint})
+		ctx, cancel := context.WithCancel(t.Context())
+		first, second := make(chan error, 1), make(chan error, 1)
+		go func() { first <- transcribe[0](ctx) }()
+		synctest.Wait()
+		require.Equal(t, 1, removed.uploads)
+		time.Sleep(time.Minute)
+		cancel()
+		require.ErrorIs(t, <-first, context.Canceled)
+		removeFirst()
+
+		ctx, cancel = context.WithCancel(t.Context())
+		go func() { second <- transcribe[1](ctx) }()
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+
+		require.Equal(t, 1, kept.uploads)
+		require.NoError(t, <-second)
+		cancel()
+	})
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {

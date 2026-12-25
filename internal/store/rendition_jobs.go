@@ -83,14 +83,16 @@ func (s *Store) doclingRecordingSQL() string {
 }
 
 // RenditionServers names the server each rendition descriptor sends files to.
-// A descriptor it doesn't name may share any server.
+// When it's empty, every descriptor may share one server.
 type RenditionServers map[string]string
 
-// separate reports that two descriptors are known to use different servers.
+// separate reports that a recording for first needn't wait for one that second
+// sent: they use different servers, or second is no longer configured and its
+// task may never be collected.
 func (servers RenditionServers) separate(first, second string) bool {
 	a, knownA := servers[first]
 	b, knownB := servers[second]
-	return knownA && knownB && a != b
+	return len(servers) > 0 && (!knownB || knownA && a != b)
 }
 
 func (s *Store) descriptorFingerprintSQL() string {

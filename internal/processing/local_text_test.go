@@ -1548,8 +1548,9 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
 
 // TwoServerRecordings returns, for two profiles with their own providers and
 // endpoints, a call each that transcribes that profile's own recording.
+// removeFirst restarts the service without the first profile.
 func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, endpoints [2]string) (
-	transcribe [2]func(context.Context) error,
+	transcribe [2]func(context.Context) error, removeFirst func(),
 ) {
 	t.Helper()
 	fixture := newPublicationFixture(t)
@@ -1563,10 +1564,15 @@ func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, 
 		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
 			RenditionDisclosure: RuntimeDisclosure{Endpoint: endpoints[i]}}
 	}
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
-		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
-	require.NoError(t, err)
-	t.Cleanup(service.Stop)
+	var service *Service
+	start := func() {
+		var err error
+		service, err = NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+	}
+	start()
 	for i, name := range names {
 		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
 		recording := mediatest.WAV()
@@ -1582,5 +1588,9 @@ func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, 
 			return err
 		}
 	}
-	return transcribe
+	return transcribe, func() {
+		service.Stop()
+		delete(profiles, names[0])
+		start()
+	}
 }
