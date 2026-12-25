@@ -2488,9 +2488,12 @@ and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
 restart. To grant that consent, find the recording with
-`docbank document tree /media`, run
-`docbank processing plan <path-or-id> --profile <profile>`, and then
-`docbank processing build` with its `--plan-fingerprint` and `--consent`. In
+`docbank document tree /media --json`: its `current_version_id` is the
+`content_version_id` in the media receipt. Run
+`docbank processing plan <path-or-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. In
 `media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
