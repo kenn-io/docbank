@@ -292,6 +292,12 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 			} else {
 				require.NoError(t, err, out.String())
 			}
+			if tc.binary != "" {
+				// The reason text is the OS's own, so match it through the chain.
+				var startErr *os.PathError
+				require.ErrorAs(t, err, &startErr)
+				assert.Contains(t, err.Error(), startErr.Err.Error())
+			}
 			for _, want := range tc.wantOut {
 				assert.Contains(t, out.String(), want)
 			}
