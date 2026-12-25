@@ -280,8 +280,16 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	root := filepath.Join(t.TempDir(), "cam")
 	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw")
 	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	// The RAW joins a JPEG that is already marked.
+	alone := mustIngestGroup(t, s, run, photoImportTestGroup(jpeg)).Nodes[0]
+	eve := mustPerson(t, s, "Eve", "operator")
+	mustMarkPerson(t, s, alone.CurrentVersionID, eve.PersonID, "")
 	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
+	_, _, _, joined, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
+	require.NoError(t, err)
+	require.Equal(t, []PhotoFacePerson{{PersonID: eve.PersonID, DisplayName: "Eve", State: "curated", CreatedAt: eve.CreatedAt}}, joined)
+	mustRetirePerson(t, s, eve.PersonID, eve.Revision)
 	ada := mustPerson(t, s, "Ada", "operator")
 	grace := mustPerson(t, s, "Grace", "operator")
 	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
@@ -289,8 +297,9 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: ada.CreatedAt}
 	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated", CreatedAt: grace.CreatedAt}
 	earlier := func() []PhotoFacePerson {
-		_, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
+		faces, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
 		require.NoError(t, err)
+		require.Empty(t, faces)
 		return people
 	}
 	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
@@ -350,26 +359,6 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	shown = superseded
 	require.Empty(t, earlier())
-}
-
-func checkPhotoFacePeopleWhenRAWJoins(t *testing.T, newStore func(*testing.T) *Store) {
-	t.Helper()
-	t.Parallel()
-	s := newStore(t)
-	run := mustIngestRun(t, s, "photo-import", t.TempDir())
-	root := filepath.Join(t.TempDir(), "cam")
-	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw"), "image/x-sony-arw")
-	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
-	alone := mustIngestGroup(t, s, run, photoImportTestGroup(jpeg)).Nodes[0]
-	maria := mustPerson(t, s, "Maria", "operator")
-	mustPhotoFace(t, s, alone.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, maria.PersonID)
-	rawNode := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[0]
-	asset := mustAssetOf(t, s, rawNode.ID)
-	require.Equal(t, new(fileByRole(asset.Files, PhotoRoleRAW).ID), asset.DisplayFileID)
-	faces, _, _, earlier, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
-	require.NoError(t, err)
-	require.Empty(t, faces)
-	require.Equal(t, []PhotoFacePerson{{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated", CreatedAt: maria.CreatedAt}}, earlier)
 }
 
 func checkPhotoFaceMergeRetargetsDuplicateAssertions(t *testing.T, newStore func(*testing.T) *Store) {
