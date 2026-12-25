@@ -73,7 +73,7 @@ var (
 	// ErrRenditionJobUnfinished refuses a request under changed settings while the
 	// provider still holds the conversion. Only the settings that sent it can run
 	// that job, so nothing else joins it; the published result is reused later.
-	ErrRenditionJobUnfinished = errors.New("a file is still converting; run setup again later")
+	ErrRenditionJobUnfinished = errors.New("a file is still converting; try again later")
 )
 
 // RenditionJobErrorRetryable reports whether err is a transient catalog
@@ -279,7 +279,7 @@ func (s *Store) EnqueueRenditionJob(
  FROM rendition_jobs j
  WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
  AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$5)
+ AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$5 AND state<>'failed')
  AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
    WHERE h.content_version_id=$6 AND a.build_id=j.job_id)
   OR j.state IN ('queued','running','retry_wait')

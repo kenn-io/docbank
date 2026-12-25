@@ -2570,6 +2570,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t, newPostgresQueryStore)
 		}},
+		{"EnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished", func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkEnqueueRenditionJobRefusesReopenWhileAnotherProfileIsUnfinished(t, newPostgresQueryStore)
+		}},
 		{"EnqueueRenditionJobReusesAndRootsExistingSharedBuild", func(t *testing.T) {
 			t.Helper()
 			checkEnqueueRenditionJobReusesAndRootsExistingSharedBuild(t, newTestStore)
