@@ -1049,9 +1049,9 @@ func TestPhotoImportCaptureIdentityExtractorPaths(t *testing.T) {
 	assert.Equal(t, firstNode.ID, editedNode.ID)
 	assert.NotEqual(t, firstNode.BlobHash, editedNode.BlobHash)
 
-	// Changed bytes when prior blob cannot be read fail safe by adding a new photo instead of overwriting.
+	// If the current photo cannot be read, even bytes from its own history add a new photo instead of overwriting it.
 	blobErr = errors.New("prior blob temporarily offline")
-	require.NoError(t, os.WriteFile(path, []byte("shot-1-offline-check"), 0o600))
+	require.NoError(t, os.WriteFile(path, []byte("shot-1"), 0o600))
 	offline, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", opts)
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), offline.Receipt.Added)
