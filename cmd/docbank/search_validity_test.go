@@ -10,12 +10,13 @@ import (
 func TestSearchValidityCLIReasons(t *testing.T) {
 	cmd, out := processingTestCommand()
 	report := api.DocumentSearchReport{AsOf: "2025-01-01", Results: []api.DocumentSearchResult{
-		{NodeID: 2, Rank: 1, Path: "/new.txt", Validity: &api.DocumentResultValidity{State: "current"}},
+		{NodeID: 2, Rank: 1, Path: "/new.txt", Excerpt: "first\nsecond", Validity: &api.DocumentResultValidity{State: "current"}},
 		{NodeID: 1, Rank: 2, Path: "/old.txt", Validity: &api.DocumentResultValidity{State: "superseded", SupersededBy: []api.DocumentValiditySuccessor{{NodeID: 2, Path: "/new.txt"}}}},
 		{NodeID: 3, Rank: 3, Path: "/expired.txt", Validity: &api.DocumentResultValidity{State: "expired"}},
 		{NodeID: 4, Rank: 4, Path: "/future.txt", Validity: &api.DocumentResultValidity{State: "not_yet_effective"}},
 	}}
 	require.NoError(t, writeDocumentSearchReport(cmd, report, false, true, nil))
+	require.Contains(t, out.String(), "first\nsecond\n")
 	require.Contains(t, out.String(), "/old.txt (superseded by /new.txt)")
 	require.Contains(t, out.String(), "/expired.txt (expired)")
 	require.Contains(t, out.String(), "/future.txt (not yet effective)")

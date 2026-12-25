@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"text/tabwriter"
 	"uuid"
 
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 func documentFactsCommand(kind string) *cobra.Command {
@@ -100,7 +102,7 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 	if _, err := fmt.Fprintf(out, "State: %s\n", result.State); err != nil {
 		return fmt.Errorf("writing people state: %w", err)
 	}
-	w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
+	var rows [][]string
 	type personRow struct{ role, name, reason string }
 	seen := make(map[personRow]bool)
 	writeRow := func(row personRow) {
@@ -108,7 +110,7 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 			return
 		}
 		seen[row] = true
-		_, _ = fmt.Fprintf(w, "%s\t%q\t%s\n", row.role, row.name, row.reason)
+		rows = append(rows, []string{row.role, strconv.Quote(row.name), row.reason})
 	}
 	for _, edge := range result.Edges {
 		writeRow(personRow{documentFactLabel(edge.Role), edge.DisplayName, documentFactLabel(edge.Basis)})
@@ -124,7 +126,7 @@ func writeVersionPeopleTable(out io.Writer, result *apiclient.VersionPeople) err
 	for _, unresolved := range result.Unresolved {
 		writeRow(personRow{documentFactLabel(unresolved.Role), unresolved.RawLabel, "unresolved"})
 	}
-	if err := w.Flush(); err != nil {
+	if err := termtext.WriteTable(out, rows); err != nil {
 		return fmt.Errorf("writing people table: %w", err)
 	}
 	return nil

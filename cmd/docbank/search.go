@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const (
@@ -633,13 +634,18 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		}
 	}
 	if len(report.Results) > 0 {
-		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
+		var table strings.Builder
+		_, _ = fmt.Fprintln(&table, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
 		for _, result := range report.Results {
-			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
+			_, _ = fmt.Fprintf(&table, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
 				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
 		}
-		if err := w.Flush(); err != nil {
+		// An excerpt keeps its own tabs and lines, so split the rows as text.
+		var rows [][]string
+		for line := range strings.Lines(strings.ReplaceAll(table.String(), "\f", "\n")) {
+			rows = append(rows, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+		}
+		if err := termtext.WriteTable(out, rows); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
 		}
 	}

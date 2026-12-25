@@ -3,12 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var (
@@ -44,9 +44,9 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 		if formatsJSON {
 			return writeCLIJSON(cmd.OutOrStdout(), response)
 		}
-		writer := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
+		var rows [][]string
 		if len(response.Formats) != 0 {
-			_, _ = fmt.Fprintln(writer, "FORMAT\tCAPABILITY\tSTATE\tREASON")
+			rows = append(rows, []string{"FORMAT", "CAPABILITY", "STATE", "REASON"})
 			for _, format := range response.Formats {
 				for _, capability := range document.AllCapabilityKeys() {
 					state := format.Capabilities[capability]
@@ -57,13 +57,12 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 					if reason == "" {
 						reason = "-"
 					}
-					_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n",
-						format.ID, capability, state.State, reason)
+					rows = append(rows, []string{format.ID, string(capability), string(state.State), reason})
 				}
 			}
 		}
 		if len(response.Formats) == 0 && response.Lookup != nil {
-			_, _ = fmt.Fprintln(writer, "QUERY\tMATCH\tDETAIL")
+			rows = append(rows, []string{"QUERY", "MATCH", "DETAIL"})
 			lookup := response.Lookup
 			switch lookup.Match {
 			case document.FormatLookupFormat:
@@ -72,17 +71,15 @@ States: qualified, unqualified, unsupported, not_applicable.`,
 					detail = fmt.Sprintf("Matched %s in family %s; excluded by --family %s.",
 						lookup.Format.ID, lookup.Format.QueryFamily, formatsFamily)
 				}
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s\n", lookup.Query, lookup.Match, detail)
+				rows = append(rows, []string{lookup.Query, string(lookup.Match), detail})
 			case document.FormatLookupPending:
-				_, _ = fmt.Fprintf(writer, "%s\t%s\t%s: %s\n",
-					lookup.Query, lookup.Match,
-					lookup.Pending.Label, lookup.Pending.Note)
+				rows = append(rows, []string{lookup.Query, string(lookup.Match),
+					lookup.Pending.Label + ": " + lookup.Pending.Note})
 			case document.FormatLookupUnknown:
-				_, _ = fmt.Fprintf(writer, "%s\t%s\tNo catalog or pending format matched.\n",
-					lookup.Query, lookup.Match)
+				rows = append(rows, []string{lookup.Query, string(lookup.Match), "No catalog or pending format matched."})
 			}
 		}
-		return writer.Flush()
+		return termtext.WriteTable(cmd.OutOrStdout(), rows)
 	},
 }
 

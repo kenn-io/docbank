@@ -5,12 +5,12 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 var watchCmd = &cobra.Command{
@@ -52,11 +52,8 @@ func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
 		}
 		return nil
 	}
-	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw,
-		"NAME\tSTATUS\tCAPTURE\tSOURCE\tDESTINATION\tTAGS\tSETTLE\tMINIMUM AGE\tSCAN\tEXCLUDES\tERROR\tPROCESSING"); err != nil {
-		return fmt.Errorf("writing watched-inbox header: %w", err)
-	}
+	rows := [][]string{{"NAME", "STATUS", "CAPTURE", "SOURCE", "DESTINATION", "TAGS",
+		"SETTLE", "MINIMUM AGE", "SCAN", "EXCLUDES", "ERROR", "PROCESSING"}}
 	for _, item := range items {
 		status, problem := "unavailable", "-"
 		if item.Job != nil {
@@ -94,14 +91,11 @@ func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
 		if len(parts) > 0 {
 			processing = strings.Join(parts, ", ")
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
-			item.Name, status, capture, strconv.QuoteToASCII(item.Source),
-			strconv.QuoteToASCII(item.Destination), tags, item.SettleTime,
-			item.MinimumAge, item.ScanInterval, len(item.Exclude)+len(item.ExcludePatterns), problem, processing); err != nil {
-			return fmt.Errorf("writing watched-inbox row: %w", err)
-		}
+		rows = append(rows, []string{item.Name, status, capture, strconv.QuoteToASCII(item.Source),
+			strconv.QuoteToASCII(item.Destination), tags, item.SettleTime, item.MinimumAge, item.ScanInterval,
+			strconv.Itoa(len(item.Exclude) + len(item.ExcludePatterns)), problem, processing})
 	}
-	if err := tw.Flush(); err != nil {
+	if err := termtext.WriteTable(w, rows); err != nil {
 		return fmt.Errorf("writing watched-inbox list: %w", err)
 	}
 	return nil
