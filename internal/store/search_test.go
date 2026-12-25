@@ -1295,6 +1295,8 @@ func checkSearchPreparedWordsAndPhrases(t *testing.T, open func(*testing.T) *Sto
 		{"cafe", 0, []string{"café-receipt.pdf"}, []string{"cafe"}},
 		{"the invoice absent", 0, nil, []string{"invoice", "absent"}},
 		{`"tax 2026"`, 0, []string{"tax 2026.pdf"}, []string{`"tax 2026"`}},
+		{`«tax 2026»`, 0, []string{"tax 2026.pdf"}, []string{`"tax 2026"`}},
+		{`“tax 2026”`, 0, []string{"tax 2026.pdf"}, []string{`"tax 2026"`}},
 		{`"tax 2026" absent`, 0, nil, []string{"absent", `"tax 2026"`}},
 		{`"the invoices`, 0, nil, []string{`"the`, "invoices"}},
 		{"the refunds", 0, []string{"memo.txt"}, []string{"refunds"}},

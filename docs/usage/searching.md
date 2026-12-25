@@ -130,7 +130,8 @@ For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
 match in the same name or text segment. Quoted phrases require adjacent words in order.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
-Boolean operators. Use balanced quotes to delimit phrases.
+Boolean operators. Use balanced quotes to delimit phrases: `"…"`, `“…”`, or
+`«…»`.
 
 Name matches appear before content-only matches. Within each group, Docbank
 ranks results with BM25, a text-relevance score, and then breaks ties
