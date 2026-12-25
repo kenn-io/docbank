@@ -152,10 +152,9 @@ func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID
 	return service.PDFPagesWithoutText(ctx, buildID)
 }
 
-// PDFPageGaps reads bounded page omissions for the exact source fence: pages
-// without a text layer for built-in extraction, or pages the reader could not read.
-func (service *Service) PDFPageGaps(ctx context.Context, profileName string, fence SourceFence) ([]PageTextGap, string, bool, error) {
-	profile, ids, err := service.profileFence(profileName, fence)
+// PDFPageGaps reads bounded page omissions for the exact source fence.
+func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]PageTextGap, string, bool, error) {
+	profile, ids, err := service.profileFence(PDFTextProfileName, fence)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -163,13 +162,7 @@ func (service *Service) PDFPageGaps(ctx context.Context, profileName string, fen
 	if err != nil {
 		return nil, "", false, err
 	}
-	read := service.PDFPagesWithoutText
-	if profileName != PDFTextProfileName {
-		read = func(ctx context.Context, buildID string) ([]int, error) {
-			return service.pdfOmittedPages(ctx, buildID, "page_unreadable")
-		}
-	}
-	return readPDFCoveragePage(ctx, ids, builds, read)
+	return readPDFCoveragePage(ctx, ids, builds, service.PDFPagesWithoutText)
 }
 
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.

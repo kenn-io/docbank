@@ -105,9 +105,7 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks a build a person asked for. A photo description may
-	// then replace another profile's dismissed suggestion, and a failed
-	// scanned PDF is read again.
+	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
 }
 
@@ -274,10 +272,9 @@ func (s *Store) EnqueueRenditionJob(
  FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
  JOIN rendition_jobs j ON j.job_id=a.build_id
  WHERE h.content_version_id=$1 AND j.source_sha256=$2 AND j.rendition_request_fingerprint=$3
- AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6) ORDER BY j.job_id`,
+ AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5 ORDER BY j.job_id`,
 					request.ContentVersionID, sourceSHA256, profile.RenditionRequestFingerprint,
-					profile.EvidenceLexicalFingerprint, policyFingerprint, jobID)
+					profile.EvidenceLexicalFingerprint, policyFingerprint)
 				if err != nil {
 					return err
 				}
@@ -293,6 +290,7 @@ func (s *Store) EnqueueRenditionJob(
 					}
 					stored.Upload.CapabilityRecordChecksum, stored.Upload.ProviderMetadataChecksum = request.ExecutionIdentity.Upload.CapabilityRecordChecksum, request.ExecutionIdentity.Upload.ProviderMetadataChecksum
 					stored.Authorization.CapabilityRecordChecksum, stored.Authorization.ProviderMetadataChecksum = request.ExecutionIdentity.Authorization.CapabilityRecordChecksum, request.ExecutionIdentity.Authorization.ProviderMetadataChecksum
+					stored.Upload.Rereads = "" // a reread of the head's build must not match it
 					_, matchingFingerprint, err := document.CanonicalRenditionExecutionIdentityV1(stored)
 					if err != nil {
 						return err

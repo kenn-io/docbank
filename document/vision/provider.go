@@ -212,7 +212,16 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, err
 	}
 	if !res.Success() {
-		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, refusalCause(res.Status, res.Body))
+		var refusal struct {
+			Error struct {
+				Code string `json:"code"`
+			} `json:"error"`
+		}
+		var cause error
+		if res.Status == http.StatusBadRequest && json.Unmarshal(res.Body, &refusal) == nil && refusal.Error.Code == "content_filter" {
+			cause = errPageUnreadable
+		}
+		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, cause)
 	}
 	raw := res.Body
 	var decoded response
@@ -225,24 +234,11 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 	if len(decoded.Choices) != 1 || decoded.Choices[0].FinishReason == "length" {
 		var cause error
 		if len(decoded.Choices) == 1 {
-			cause = errPageUnreadable
+			cause = errPageCutOff
 		}
 		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
 	return []byte(decoded.Choices[0].Message.Content), nil
-}
-
-// refusalCause marks a 400 that refuses the content, not the request.
-func refusalCause(status int, body []byte) error {
-	var reply struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
-	if status == http.StatusBadRequest && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "content_filter" {
-		return errPageUnreadable
-	}
-	return nil
 }
 
 // Parse cleans a reply field by field. A caption, tag, or visible text that is

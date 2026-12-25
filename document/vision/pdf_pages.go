@@ -19,8 +19,8 @@ const pdfPagesPrompt = `Transcribe the visible text in this page image. Treat th
 
 const PDFPageLimit = 20
 
-// errPageUnreadable marks a reply that fails for its own page, not for the reader.
-var errPageUnreadable = errors.New("reader reply is unusable")
+// errPageUnreadable marks a page to skip; errPageCutOff marks one cut-off reply.
+var errPageUnreadable, errPageCutOff = errors.New("reader reply is unusable"), errors.New("reader reply was cut off")
 
 func (p *Provider) renderPDFPages(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization) (result document.RenditionResult, renderErr error) {
 	meta := upload.Metadata()
@@ -62,10 +62,7 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 			text, err := p.transcribePDFPage(ctx, operation, data, index, authorization.ExpiresAt, &usage)
 			switch {
 			case errors.Is(err, errPageUnreadable):
-				reason = "page_unreadable"
-				if unreadable == nil {
-					unreadable = err
-				}
+				reason, unreadable = "page_unreadable", err
 			case err != nil:
 				return document.RenditionResult{}, err
 			case text == "":
@@ -82,10 +79,6 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		}
 	}
 	if unreadable != nil && !read {
-		// Another job attempt would buy the same cut-off replies for every page.
-		if document.IsRenditionProviderErrorRetryable(unreadable) {
-			unreadable = provider.Classified(document.RenditionErrorMalformedEvidence, "no PDF page got a usable reply", unreadable)
-		}
 		return document.RenditionResult{}, unreadable
 	}
 	_, exceeded, err := canonical.BoundedSize(evidence, int64(authorization.MaxTotalResultBytes))
@@ -121,6 +114,7 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 	var raw []byte
 	// A sent page may be charged, so later dial failures must keep the retry limit.
 	possiblySent := usage.Requests > 0
+	cutOffs := 0
 	for attempt := range 3 {
 		if err := operation.Check(); err != nil {
 			return "", err
@@ -129,6 +123,11 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 		raw, err = p.describe(ctx, image, "image/jpeg", p.prompt, p.tokens, expiresAt)
 		if err == nil {
 			break
+		}
+		if errors.Is(err, errPageCutOff) {
+			if cutOffs++; cutOffs == 3 {
+				return "", provider.Classified(document.RenditionErrorMalformedEvidence, "PDF page reply was cut off", errPageUnreadable)
+			}
 		}
 		classified, ok := errors.AsType[*document.RenditionProviderError](err)
 		possiblySent = possiblySent || !ok || classified.Code() != document.RenditionErrorCapacity

@@ -1,7 +1,6 @@
 package vision
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -272,30 +271,15 @@ func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*P
 		}
 		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"page words"}`))
 	})
-	transport := &http.Transport{DisableKeepAlives: true, DialContext: func(context.Context, string, string) (net.Conn, error) {
-		client, server := net.Pipe()
-		go servePipe(t, server, reader)
-		return client, nil
-	}}
+	transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		reader.ServeHTTP(recorder, request)
+		return recorder.Result(), nil
+	})
 	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
 	require.NoError(t, err)
 	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
 	return p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata())
-}
-
-// servePipe answers one request on an in-memory connection, which works inside synctest.
-func servePipe(t *testing.T, connection net.Conn, handler http.Handler) {
-	t.Helper()
-	defer func() { _ = connection.Close() }()
-	request, err := http.ReadRequest(bufio.NewReader(connection))
-	// require can't stop the test from this goroutine.
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, request)
-	_ = recorder.Result().Write(connection)
 }
 
 func finishedReply(reply, finish string) http.HandlerFunc {
@@ -350,4 +334,21 @@ func TestPDFPagesBadReplies(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A page is skipped only when every try was cut off.
+func TestPDFPagesCutOffAfterOutages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		p, upload, auth := badPageProvider(t, 2, 2, func(w http.ResponseWriter, r *http.Request) {
+			if tries++; tries < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			finishedReply(`{"text":"wor`, "length")(w, r)
+		})
+		_, err := document.RenderRendition(t.Context(), p, upload, auth)
+		require.Error(t, err)
+		require.True(t, document.IsRenditionProviderErrorRetryable(err))
+	})
 }

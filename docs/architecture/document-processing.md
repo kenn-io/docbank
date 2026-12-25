@@ -273,8 +273,9 @@ background scan, reopens a failed scanned PDF job with its attempt count cleared
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
-job fails only if no scanned page gets a usable reply. Processing coverage for
-the scanned-PDF profile lists these pages. Any other error ends the attempt.
+job fails only if no scanned page gets a usable reply. Any other error ends the
+attempt. A build that a person asks for replaces a result with such an omission
+with a new build, whose execution identity names the one it rereads.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.
 

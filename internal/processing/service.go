@@ -1849,9 +1849,8 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 	}
 	report := Coverage{VaultUID: service.catalog.VaultID(), ProfileFingerprint: profile.record.Fingerprint,
 		State: "complete", Renditions: CoverageClass{Name: "rendition", State: "not_required", Total: len(ids)}}
-	if profileName == PDFTextProfileName || profile.portable.Rendition != nil &&
-		profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
-		pages, state, unavailable, err := service.PDFPageGaps(ctx, profileName, fence)
+	if profileName == PDFTextProfileName {
+		pages, state, unavailable, err := service.PDFPageGaps(ctx, fence)
 		if err != nil {
 			return Coverage{}, err
 		}
@@ -2824,9 +2823,9 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	if err != nil {
 		return RenditionExecution{}, err
 	}
-	if work.ExecutionIdentity.Upload.InputBinding != "" {
+	if identity := work.ExecutionIdentity.Upload; identity.InputBinding != "" || identity.Rereads != "" {
 		metadata := prepared.Upload.Metadata()
-		metadata.InputBinding = work.ExecutionIdentity.Upload.InputBinding
+		metadata.InputBinding, metadata.Rereads = identity.InputBinding, identity.Rereads
 		prepared.Upload = &boundAuthorizedUpload{AuthorizedUpload: prepared.Upload, metadata: metadata}
 	}
 	execution := RenditionExecution{Provider: runtime.provider, Upload: prepared.Upload,

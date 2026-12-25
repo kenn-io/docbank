@@ -245,9 +245,6 @@ Run `processing build` again to retry a failed scanned PDF, for example after yo
 fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
-`processing coverage <version-uuid> --profile <name>` with the Scanned PDFs
-profile lists the pages the reader couldn't read.
-
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact
 disclosure, and track the attempt with `media status`. After a transient or
@@ -954,8 +951,9 @@ consent separate from photo descriptions.
 
 Docbank skips a scanned page if the reader filters it, answers outside the
 requested format or with more than 16 KiB, or cuts its answer off on all three
-tries. The other pages become searchable, and a later build doesn't send the
-skipped page again. The job fails only if no scanned page gets a usable answer.
+tries. The other pages become searchable. Running `processing build` again reads
+all the scanned pages again and keeps the current text until it succeeds. The job
+fails only if no scanned page gets a usable answer.
 
 Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a

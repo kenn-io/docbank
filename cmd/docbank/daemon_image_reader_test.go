@@ -385,11 +385,29 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
 			if tc.unreadable {
-				profile := config.ImageReaderProfile + "-pdf-pages"
-				var processingPlan api.ProcessingPlan
-				require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", "/scans/scan.pdf", "--profile", profile, "--json")), &processingPlan))
-				coverage := mustCLI(t, "processing", "coverage", processingPlan.Selector.ContentVersionID, "--profile", profile)
-				require.Contains(t, coverage, "pages without text: [1]")
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, 0, 5000, 1600)
+				require.NoError(t, err)
+				provider.mu.Lock()
+				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"REPAIRED"}`
+				provider.mu.Unlock()
+				wakeDaemon(t)
+				settleDaemon(t)
+				require.EqualValues(t, 2, provider.photos.Load(), "background work doesn't resend")
+
+				args := []string{"processing", "build", "/scans/scan.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+				build := func() {
+					var processingPlan api.ProcessingPlan
+					require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+					mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+					wakeDaemon(t)
+					settleDaemon(t)
+				}
+				build()
+				require.EqualValues(t, 4, provider.photos.Load(), "building again reads both pages")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+				build()
+				require.EqualValues(t, 4, provider.photos.Load(), "a whole scan isn't read again")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
 			}
 		})
 	}
