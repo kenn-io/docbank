@@ -268,15 +268,21 @@ func (s *Store) EnqueueRenditionJob(
 			return fmt.Errorf("%w: rendition execution identity does not match exact source authority", ErrRenditionJobStaleAuthority)
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
+			// The capability checksum seals the processing profile, so a profile
+			// change alone must still find published work, and work in progress.
 			err := func() (retErr error) {
 				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint
- FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
- JOIN rendition_jobs j ON j.job_id=a.build_id
- WHERE h.content_version_id=$1 AND j.source_sha256=$2 AND j.rendition_request_fingerprint=$3
- AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5
- AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6) ORDER BY j.job_id`,
-					request.ContentVersionID, sourceSHA256, profile.RenditionRequestFingerprint,
-					profile.EvidenceLexicalFingerprint, policyFingerprint, jobID)
+ FROM rendition_jobs j
+ WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
+ AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
+ AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$5)
+ AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+   WHERE h.content_version_id=$6 AND a.build_id=j.job_id)
+  OR j.state IN ('queued','running','retry_wait') AND EXISTS(SELECT 1 FROM rendition_job_waiters w
+   WHERE w.job_id=j.job_id AND w.state='waiting' AND w.profile_fingerprint<>$7))
+ ORDER BY j.state<>'completed',j.job_id`,
+					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,
+					policyFingerprint, jobID, request.ContentVersionID, profile.Fingerprint)
 				if err != nil {
 					return err
 				}
@@ -1801,8 +1807,11 @@ func mediaInputBindingVisibleForSourceTx(
 }
 
 func renditionWaitingIDsTx(ctx context.Context, tx *sql.Tx, jobID string) (_ []string, retErr error) {
-	rows, err := tx.QueryContext(ctx, `SELECT waiter_id FROM rendition_job_waiters
-		WHERE job_id=$1 AND state='waiting' ORDER BY waiter_id`, jobID)
+	// The job's execution identity seals the capability checksum of the profile
+	// that started it, so that profile's waiters run the job.
+	rows, err := tx.QueryContext(ctx, `SELECT waiter_id FROM rendition_job_waiters w
+		WHERE job_id=$1 AND state='waiting' ORDER BY (SELECT MIN(o.created_at) FROM rendition_job_waiters o
+		WHERE o.job_id=w.job_id AND o.profile_fingerprint=w.profile_fingerprint),waiter_id`, jobID)
 	if err != nil {
 		return nil, fmt.Errorf("reading rendition waiters: %w", err)
 	}

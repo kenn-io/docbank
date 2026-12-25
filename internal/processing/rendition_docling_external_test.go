@@ -208,6 +208,42 @@ func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 	})
 }
 
+// Setup changes the processing profile, so it must find the conversion that
+// the previous profile already sent.
+func TestLocalTextSetupWaitsOnConversionAlreadySent(t *testing.T) {
+	t.Parallel()
+	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
+		t.Helper()
+		synctest.Test(t, func(t *testing.T) {
+			setup, _ := processing.TwoFileLocalText(t, client())
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
+			time.Sleep(15 * time.Minute)
+			synctest.Wait()
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+			require.Equal(t, 2, server.uploads)
+
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			apply := func() error {
+				_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+				return err
+			}
+			require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
+			require.Equal(t, 2, server.uploads)
+
+			server.finished = true
+			time.Sleep(time.Minute)
+			plan, err = setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			require.NoError(t, apply())
+			require.Equal(t, 2, server.uploads)
+		})
+	})
+}
+
 func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 	t.Parallel()
 	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
