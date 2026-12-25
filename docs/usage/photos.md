@@ -47,7 +47,7 @@ Identical RAW, image, and video content returns as already in vault. A recovered
 
 If cookies or checkpoint storage are unavailable, a notice lets you import for this session. The vault can still find the newest import if it's unfinished. Authentication failures, progress changed in another tab, and unsupported saved formats still block import and preserve the saved selection.
 
-Web imports run inside the open tab, and you control them from the drawer. To finish the current group and then stop, choose **Stop after this group**. Keep the tab open until the import completes; closing the drawer asks before stopping the import. This works both locally and when you sign in to hosted Docbank with an API key. For large camera cards that are already on the daemon's computer, use `docbank photos import` instead.
+Web imports run inside the open tab, and you control them from the drawer. To finish the current group and then stop, choose **Stop after this group**. Keep the tab open until the import completes; closing the drawer asks before stopping the import. This works both locally and when you sign in to hosted Docbank with an API key. While one tab is importing, **Add photos** in another tab says **An import is running in another tab** and can't change it. Browsers can't check this when you reach Docbank over plain HTTP from another computer. For large camera cards that are already on the daemon's computer, use `docbank photos import` instead.
 
 ## Record faces and people
 
