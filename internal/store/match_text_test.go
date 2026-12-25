@@ -96,6 +96,30 @@ func checkMatchExamplesInPeople(t *testing.T, newStore func(*testing.T) *Store) 
 	}
 }
 
+// PostgreSQL can't fold a name holding NUL, so both databases match its exact
+// letters.
+func checkPersonNamesWithNULMatchExactly(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	s := newStore(t)
+	person, err := s.CreatePerson(t.Context(), "Zoë\x00Müller", "operator")
+	require.NoError(t, err)
+	for query, want := range map[string]int{
+		"zoë": 1, "müller": 1, "zoë\x00mü": 1, "zoe": 0, "muller": 0, "zoe\x00mu": 0,
+	} {
+		for _, recent := range []bool{false, true} {
+			people, _, err := s.PeopleByDisplayName(t.Context(), query, "", "", 10, false, PeopleSearchOptions{RecentFirst: recent})
+			require.NoError(t, err)
+			assert.Len(t, people, want, "%+q recent=%v", query, recent)
+		}
+	}
+	resolver := queryResolver{q: s.db, postgres: s.postgresSchema != ""}
+	ref, err := resolver.Resolve(t.Context(), query.ReferencePerson, "ZOË\x00MÜLLER", false)
+	require.NoError(t, err)
+	assert.Equal(t, person.PersonID, ref.Dependency.ID)
+	_, err = resolver.Resolve(t.Context(), query.ReferencePerson, "Zoe\x00Muller", false)
+	require.ErrorIs(t, err, query.ErrUnknownReference)
+}
+
 // person: takes the exact name first, then any one name equal under the
 // matching rule.
 func checkPersonFilterFollowsMatchRule(t *testing.T, newStore func(*testing.T) *Store) {
@@ -177,6 +201,9 @@ func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
 		"decomposed Greek":       norm.NFD.String("τοῦτο"),
 		"underlined letters":     "a\u0332b\u0332",
 		"Arabic mark on a Latin": "x\u064eb",
+		"stressed Cyrillic":      "за\u0301мок",
+		"pointed Hebrew":         "ש\u05c1ם",
+		"vowelled Arabic":        "ك\u064eت\u064eب\u064e",
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newTestStore(t)
@@ -195,21 +222,92 @@ func TestSearchExcerptsFindTheWordAfterMarkedLetters(t *testing.T) {
 
 			// A published rendition replaces extracted text in search.
 			s = newTestStore(t)
-			seedRenditionCatalogVersions(t, s)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "rendition.pdf", catalogSourceHash, 20, "application/pdf")
-			require.NoError(t, err)
-			profile := catalogProcessingProfile(t, false)
-			build := lexicalSearchBuild(s, profile, catalogBuildID, text)
-			require.NoError(t, s.StageRenditionBuild(t.Context(), build))
-			generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("marked-letters"))
-			require.NoError(t, err)
-			attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
-				ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
-			require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
-				ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
-				AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
+			publishRenditionText(t, s, text)
 			assert.Contains(t, excerpt(), "zebra", "rendition text")
 		})
+	}
+}
+
+// publishRenditionText publishes a searchable rendition of a new PDF.
+func publishRenditionText(t *testing.T, s *Store, text string) Node {
+	t.Helper()
+	seedRenditionCatalogVersions(t, s)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "rendition.pdf", catalogSourceHash, 20, "application/pdf")
+	require.NoError(t, err)
+	profile := catalogProcessingProfile(t, false)
+	build := lexicalSearchBuild(s, profile, catalogBuildID, text)
+	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
+	generation, err := s.StageLexicalGeneration(t.Context(), hashVectorIndexTest("marked-letters"))
+	require.NoError(t, err)
+	attachment := RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: s.VaultID(),
+		ContentVersionID: node.CurrentVersionID, BuildID: build.ID, Profile: profile, AttachedAt: embeddingCatalogTime}
+	require.NoError(t, s.PublishRenditionAndLexicalHeads(t.Context(), attachment, RenditionHeadRecord{
+		ContentVersionID: node.CurrentVersionID, ProcessingProfileFingerprint: profile.Fingerprint,
+		AttachmentID: attachment.ID, PublishedAt: embeddingCatalogTime}, generation.ID))
+	return node
+}
+
+// A mark the rule keeps stays part of its word in every full-text index.
+func TestSearchKeepsTheRulesMarks(t *testing.T) {
+	t.Parallel()
+	for _, dc := range walkTestDrivers() {
+		for name, tc := range map[string]struct{ word, other string }{
+			"stressed Cyrillic": {"за\u0301мок", "замок"},
+			"pointed Hebrew":    {"ש\u05c1", "ש\u05c2"},
+			"vowelled Arabic":   {"ك\u064eت\u064eب\u064e", "ك ت ب"},
+		} {
+			t.Run(dc.name+"/"+name, func(t *testing.T) {
+				s := newTestStoreWithDriver(t, dc.driver)
+				named := mustFile(t, s, s.RootID(), tc.word+".txt", testSHA256([]byte("named")), 1, "text/plain")
+				body := mustFile(t, s, s.RootID(), "body.bin", testSHA256([]byte("body")), 1, "text/plain")
+				require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: body.BlobHash,
+					Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: tc.word}))
+
+				authored := albumAsset(t, s, "one.jpg")
+				_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
+					Revision: authored.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new(tc.word)}}})
+				require.NoError(t, err)
+				tagged := albumAsset(t, s, "two.jpg")
+				tag, err := s.CreateTag(t.Context(), tc.word)
+				require.NoError(t, err)
+				node := mustNode(t, s, tagged.Files[0].NodeID)
+				mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
+				suggested := albumAsset(t, s, "three.jpg")
+				putPhotoSuggestion(t, s, suggested, document.PhotoDescription{Caption: tc.word})
+				camera := albumAsset(t, s, "four.jpg")
+				browsePhotoMetadata(t, s, mustNode(t, s, camera.Files[0].NodeID), "camera",
+					photoMetadataField("image.exif.camera_make", "image.exif", "Make", photoString(tc.word)))
+
+				documents := func(query string) []int64 {
+					hits, _, err := s.SearchPage(t.Context(), query, 100)
+					require.NoError(t, err)
+					ids := []int64{}
+					for _, hit := range hits {
+						ids = append(ids, hit.Node.ID)
+					}
+					return ids
+				}
+				assert.Subset(t, documents(tc.word), []int64{named.ID, body.ID}, "name and extracted text")
+				assert.Empty(t, documents(tc.other), "name and extracted text")
+
+				photos := func(query string) []string {
+					page := mustBrowse(t, s, PhotoBrowseRequest{Query: snapshotTestQuery(t,
+						`{"syntax":"simple","text":"`+query+`","sort":{"field":"name","direction":"asc"}}`)}, nil)
+					ids := []string{}
+					for _, item := range page.Items {
+						ids = append(ids, item.AssetID)
+					}
+					return ids
+				}
+				assert.ElementsMatch(t, []string{authored.ID, tagged.ID, suggested.ID, camera.ID}, photos(tc.word))
+				assert.Empty(t, photos(tc.other))
+
+				// A published rendition replaces extracted text in search.
+				rendition := publishRenditionText(t, s, tc.word)
+				assert.Contains(t, documents(tc.word), rendition.ID, "rendition text")
+				assert.Empty(t, documents(tc.other), "rendition text")
+			})
+		}
 	}
 }
 

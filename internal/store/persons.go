@@ -326,11 +326,11 @@ type PeopleSearchOptions struct {
 func (s *Store) peopleCandidatesSQL(prefix string, photosOnly, unlocked bool) (string, []any) {
 	clause, args := "", []any{}
 	if prefix != "" {
-		// Stored names keep accents, so both sides take the matching rule here.
-		// An ASCII name is already in that form, so most misses skip the calls.
+		// Stored names keep accents, so both sides take the matching rule here; an
+		// ASCII miss skips the calls. Names holding NUL match exact letters.
 		folded := textmatch.Fold(prefix)
 		clause, args = `(instr(persons.display_name_folded, $1) > 0 OR length(persons.display_name_folded) <> octet_length(persons.display_name_folded))
- AND docbank_person_name_starts_with_word_v1(docbank_match_text_v1(persons.display_name_folded), $1) AND `, []any{folded}
+ AND docbank_person_name_starts_with_word_v1(iif(instr(persons.display_name_folded, char(0)), persons.display_name_folded, docbank_match_text_v1(persons.display_name_folded)), iif(instr(persons.display_name_folded, char(0)), $2, $1)) AND `, []any{folded, prefix}
 		if s.postgresSchema != "" {
 			start := personWordStartPostgres
 			if query.PersonNameMatchesAnywhere(prefix) {

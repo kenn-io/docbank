@@ -1094,10 +1094,12 @@ text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
 function prepares both indexed text and queries. It calls `match_text`, a SQL
 copy of Kit's `search/textmatch.Fold`, to remove case and accent differences,
-then replaces punctuation with spaces. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+then replaces punctuation with spaces. PostgreSQL leaves a few rare characters
+unfolded; `matchTextExceptions` in `match_text_postgres_test.go` lists them.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1306,12 +1308,12 @@ PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
 the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
 matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
 
 A `person:` filter looks for the exact case-folded name first. If nobody has it,
 the filter compares whole names after `match_text` on PostgreSQL or
-`docbank_match_text_v1` on SQLite. On PostgreSQL, a name containing NUL matches
-only exactly.
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 

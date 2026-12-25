@@ -152,7 +152,7 @@ func (r queryResolver) peopleNamed(ctx context.Context, name string) (count int,
 	}
 	switch {
 	case !r.postgres:
-		err = read("docbank_match_text_v1(display_name_folded)=$1", textmatch.Fold(name))
+		err = read("instr(display_name_folded,char(0))=0 AND docbank_match_text_v1(display_name_folded)=$1", textmatch.Fold(name))
 	case !strings.ContainsRune(name, 0):
 		// PostgreSQL TEXT can't hold NUL, so such names only match exactly.
 		err = read(`CASE WHEN position('\x00'::bytea in display_name_folded)=0

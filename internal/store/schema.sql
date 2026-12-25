@@ -579,7 +579,7 @@ CREATE INDEX IF NOT EXISTS photo_technical_metadata_location
 -- Generation terms give delete triggers an indexed lookup.
 CREATE VIRTUAL TABLE IF NOT EXISTS photo_metadata_fts USING fts5(
     generation_id, text,
-    tokenize='unicode61'
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 CREATE TRIGGER IF NOT EXISTS photo_metadata_fts_insert AFTER INSERT ON photo_technical_metadata BEGIN
     INSERT INTO photo_metadata_fts(generation_id,text) VALUES(new.generation_id,
@@ -1676,7 +1676,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS rendition_lexical_fts USING fts5(
     text,
     content='rendition_lexical_index',
     content_rowid='row_id',
-    tokenize="unicode61 categories 'L* N* Co M*'"
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS rendition_lexical_index_insert
@@ -2254,13 +2254,13 @@ CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(
     text,
     content='content_index',
     content_rowid='row_id',
-    tokenize="unicode61 categories 'L* N* Co M*'"
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 
 -- Full-text triggers index docbank_match_text_v1 of the text, so case and
 -- accents don't matter; external-content tables keep the original for excerpts.
--- content_fts and rendition_lexical_fts count marks as letters: snippet() splits
--- the original text and must find the same words the index holds.
+-- Every full-text table counts marks as letters and leaves dropping them to the
+-- rule: snippet() must split the original text into the words the index holds.
 CREATE TRIGGER IF NOT EXISTS content_index_insert
 AFTER INSERT ON content_index BEGIN
     INSERT INTO content_fts(rowid, blob_hash, extractor, text)
@@ -2278,7 +2278,8 @@ END;
 CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(
     name,
     content='nodes',
-    content_rowid='id'
+    content_rowid='id',
+    tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'"
 );
 
 CREATE TRIGGER IF NOT EXISTS nodes_fts_insert AFTER INSERT ON nodes BEGIN
@@ -2564,7 +2565,7 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_head_update AFTER UPDATE ON source_m
     WHERE v.blob_hash = NEW.source_sha256;
 END;
 
-CREATE VIRTUAL TABLE IF NOT EXISTS photo_authored_fts USING fts5(caption, creator, copyright, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS photo_authored_fts USING fts5(caption, creator, copyright, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS photo_authored_fts_insert AFTER INSERT ON photo_files
 WHEN new.role<>'sidecar' AND (new.caption<>'' OR new.creator<>'' OR new.copyright<>'') BEGIN
     INSERT INTO photo_authored_fts(rowid,caption,creator,copyright) VALUES(new.node_id,docbank_match_text_v1(new.caption),docbank_match_text_v1(new.creator),docbank_match_text_v1(new.copyright));
@@ -3219,7 +3220,7 @@ CREATE TABLE IF NOT EXISTS photo_suggestions (
 
 -- Pending text only. Tags join with a private-use token (char(57344)) so a
 -- phrase cannot span two tags.
-CREATE VIRTUAL TABLE IF NOT EXISTS photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS photo_suggestion_fts USING fts5(caption, tags, visible_text, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS photo_suggestion_fts_insert AFTER INSERT ON photo_suggestions
 WHEN new.caption<>'' OR new.tags_json<>'[]' OR new.visible_text<>'' BEGIN
     INSERT INTO photo_suggestion_fts(rowid,caption,tags,visible_text)
@@ -3238,7 +3239,7 @@ END;
 -- Tag names, so a photo matches text search by any tag assigned to it. Rows
 -- key on the tag ID because SQLite does not guarantee the implicit rowid of tags
 -- stays stable across VACUUM.
-CREATE VIRTUAL TABLE IF NOT EXISTS tag_fts USING fts5(name, tag_id UNINDEXED, tokenize='unicode61');
+CREATE VIRTUAL TABLE IF NOT EXISTS tag_fts USING fts5(name, tag_id UNINDEXED, tokenize="unicode61 remove_diacritics 0 categories 'L* N* Co M*'");
 CREATE TRIGGER IF NOT EXISTS tag_fts_insert AFTER INSERT ON tags BEGIN
     INSERT INTO tag_fts(name,tag_id) VALUES(docbank_match_text_v1(new.name),new.id);
 END;
