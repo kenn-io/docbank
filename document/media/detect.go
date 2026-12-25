@@ -472,7 +472,7 @@ type mp4SampleToChunk struct {
 // an M4A recording, that has a sound track and no picture track. It returns nil
 // for any other input or when the header records no time.
 func AudioCreationTime(data []byte) *time.Time {
-	if !isMP4(data) {
+	if int64(len(data)) > MaxBytes || !isMP4(data) {
 		return nil
 	}
 	info := mp4Info{audioInspection: true}

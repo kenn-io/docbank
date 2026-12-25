@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -143,6 +144,25 @@ func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 			assert.Empty(t, metadata.Warnings)
 		})
 	}
+}
+
+// Compacting a fragmented MP4 appends an 8-byte marker, which can push the
+// compacted metadata past the media reader's input limit.
+func TestExtractLargeSourceMetadataRejectsCompactedM4AOverReaderLimit(t *testing.T) {
+	t.Parallel()
+	fixture := qualifiedM4AMetadataFixture(t)
+	ftyp := fixture[:binary.BigEndian.Uint32(fixture)]
+	moov := fixture[bytes.Index(fixture, []byte("moov"))-4:]
+	padding := mediatest.Box("free", make([]byte, int(maxSourceMetadataWindowBytes)-len(ftyp)-len(moov)-8))
+	payload := slices.Concat(ftyp, mediatest.Box("moov", slices.Concat(moov[8:], padding)), mediatest.Box("moof", nil))
+
+	metadata, err := extractLargeSourceMetadata(
+		t.Context(), bytes.NewReader(payload), int64(len(payload)), sourceMetadataTestSpool(t))
+	require.NoError(t, err)
+	_, found := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, found)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
 }
 
 func TestExtractSourceMetadataReadsTIFFPhotoFacts(t *testing.T) {
