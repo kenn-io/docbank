@@ -70,7 +70,26 @@ var (
 	ErrRenditionJobTerminal         = errors.New("rendition job is terminal")
 	ErrRenditionJobStaleAuthority   = errors.New("rendition job authority is stale")
 	ErrRenditionJobWaiterReselected = errors.New("rendition job waiter authority was reselected")
+	// ErrRenditionJobTranscriptionOverdue refuses a recording while Docling
+	// still has one that has outlasted its wait limit.
+	ErrRenditionJobTranscriptionOverdue = fmt.Errorf("%w: a transcription is past its wait limit", ErrRenditionJobLeaseHeld)
 )
+
+// doclingRecordingSQL matches a job that transcribes a recording through Docling.
+func (s *Store) doclingRecordingSQL() string {
+	d := metadataJSONDialect{s.postgresSchema != ""}
+	return d.text("execution_identity_json", "authorization.provider_id") + `='` + document.DoclingProviderID + `' AND ` +
+		d.text("execution_identity_json", "authorization.media_family") + ` IN ('audio','video')`
+}
+
+// doclingBusySQL matches a recording Docling still has: one with a saved task,
+// or one being uploaded under a lease that is live at the now placeholder.
+// Docling can fail either recording when it gets a second one meanwhile.
+func (s *Store) doclingBusySQL(now string) string {
+	return s.doclingRecordingSQL() + ` AND (phase='provider' AND provider_resume_handle IS NOT NULL
+		AND state IN ('queued','running','retry_wait')
+		OR phase IN ('queued','provider') AND state='running' AND lease_expires_at>` + now + `)`
+}
 
 // RenditionJobErrorRetryable reports whether err is a transient catalog
 // failure that can be retried. Workers may retry these errors while their fenced lease
@@ -701,6 +720,23 @@ func (s *Store) ClaimRenditionJob(
 		if available.After(at) {
 			return ErrRenditionJobLeaseHeld
 		}
+		// Only an upload waits; a saved task is always collected.
+		if phase == RenditionPhaseQueued {
+			var busy, overdue int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*),
+				COALESCE(SUM(CASE WHEN state='retry_wait' AND failure_code='ambiguous' THEN 1 ELSE 0 END),0)
+				FROM rendition_jobs WHERE `+s.doclingBusySQL("$1")+`
+				AND EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$2 AND `+s.doclingRecordingSQL()+`)`,
+				at.Format(timestampLayout), jobID).Scan(&busy, &overdue); err != nil {
+				return fmt.Errorf("checking for a transcription in progress: %w", err)
+			}
+			if overdue > 0 {
+				return ErrRenditionJobTranscriptionOverdue
+			}
+			if busy > 0 {
+				return ErrRenditionJobLeaseHeld
+			}
+		}
 		epoch++
 		result, err := tx.ExecContext(ctx, `
 			UPDATE rendition_jobs SET state='running',claim_owner=$1,claim_epoch=$2,
@@ -740,10 +776,14 @@ func (s *Store) ClaimRenditionJob(
 func (s *Store) ClaimNextRenditionJob(
 	ctx context.Context, owner string, at time.Time, lease time.Duration,
 ) (RenditionJobClaim, bool, error) {
+	// Waiting recordings are left out here so they can't fill the limit and hide
+	// other jobs, including the transcription they wait for.
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT job_id FROM rendition_jobs
-		WHERE (state IN ('queued','retry_wait') AND available_at<=$1)
-		   OR (state='running' AND lease_expires_at<=$2)
+		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
+		   OR (state='running' AND lease_expires_at<=$2))
+		  AND NOT (phase='queued' AND `+s.doclingRecordingSQL()+`
+		   AND EXISTS(SELECT 1 FROM rendition_jobs WHERE `+s.doclingBusySQL("$2")+`))
 		ORDER BY available_at,job_id LIMIT 64`,
 		at.UTC().Format(timestampLayout), at.UTC().Format(timestampLayout))
 	if err != nil {

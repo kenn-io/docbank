@@ -2610,6 +2610,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t, newPostgresQueryStore)
 		}},
+		{"RenditionJobsHoldDoclingRecordings", func(t *testing.T) { t.Helper(); checkRenditionJobsHoldDoclingRecordings(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkRenditionJobsHoldDoclingRecordings(t, newPostgresQueryStore)
+		}},
 		{"ReopenableStagedFailureRetainsBuildAcrossDerivativeSweep", func(t *testing.T) {
 			t.Helper()
 			checkReopenableStagedFailureRetainsBuildAcrossDerivativeSweep(t, newTestStore)

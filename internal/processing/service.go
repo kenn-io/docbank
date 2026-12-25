@@ -1491,11 +1491,12 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		if err != nil {
+		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
-			current.FailureCode == store.RenditionFailureAmbiguous {
+		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous) {
 			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.

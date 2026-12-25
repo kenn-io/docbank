@@ -150,15 +150,20 @@ func TestLocalTextBackfillMovesPastUnfinishedDoclingConversion(t *testing.T) {
 	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
 		t.Helper()
 		synctest.Test(t, func(t *testing.T) {
-			setup, indexed := processing.TwoFileLocalText(t, client())
+			setup, indexed, _ := processing.TwoFileLocalText(t, client())
+			// Docling gets one recording at a time, and documents all at once.
+			sent, ready := 2, 1
+			if server.asr {
+				sent, ready = 1, 0
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
 
 			time.Sleep(15 * time.Minute)
 			synctest.Wait()
-			require.Equal(t, 2, server.uploads)
-			require.Equal(t, 1, indexed())
+			require.Equal(t, sent, server.uploads)
+			require.Equal(t, ready, indexed())
 
 			server.finished = true
 			time.Sleep(15 * time.Minute)
@@ -177,7 +182,11 @@ func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
 		t.Helper()
 		synctest.Test(t, func(t *testing.T) {
-			setup, indexed := processing.TwoFileLocalText(t, client())
+			setup, indexed, _ := processing.TwoFileLocalText(t, client())
+			sent, ready := 2, 1
+			if server.asr {
+				sent, ready = 1, 0
+			}
 			apply := func() error {
 				plan, err := setup.Plan(t.Context(), "local")
 				require.NoError(t, err)
@@ -197,8 +206,8 @@ func TestLocalTextSetupStopsAtUnfinishedDoclingConversion(t *testing.T) {
 			}
 
 			require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
-			require.Equal(t, 2, server.uploads)
-			require.Equal(t, 1, indexed())
+			require.Equal(t, sent, server.uploads)
+			require.Equal(t, ready, indexed())
 
 			server.finished = true
 			require.NoError(t, apply())
@@ -214,7 +223,7 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 		t.Helper()
 		synctest.Test(t, func(t *testing.T) {
 			server.busy, server.finished = true, true
-			setup, indexed := processing.TwoFileLocalText(t, client())
+			setup, indexed, _ := processing.TwoFileLocalText(t, client())
 			plan, err := setup.Plan(t.Context(), "local")
 			require.NoError(t, err)
 
@@ -224,6 +233,34 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 			assert.Equal(t, 2, indexed())
 			assert.Equal(t, 3, server.uploads)
 		})
+	})
+}
+
+func TestLocalTextSetupWaitsForAShortDoclingTranscription(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{}
+		setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		transcribed, applied := make(chan error, 1), make(chan error, 1)
+		go func() { transcribed <- transcribeLast(t.Context()) }()
+		synctest.Wait()
+		require.Equal(t, 1, server.uploads)
+		go func() {
+			_, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+			applied <- err
+		}()
+
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, 1, server.uploads)
+		require.Empty(t, applied, "setup did not wait")
+
+		server.finished = true
+		require.NoError(t, <-transcribed)
+		require.NoError(t, <-applied)
+		assert.Equal(t, 2, server.uploads)
 	})
 }
 

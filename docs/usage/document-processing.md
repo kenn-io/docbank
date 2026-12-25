@@ -966,10 +966,15 @@ Docling finishes, fails, or no longer has the task. `processing build` stays
 open until the job ends, which can take hours. Background indexing moves on to
 other files and comes back to this one.
 
+Docbank sends audio and video recordings to Docling one at a time. A waiting
+recording shows `queued`. Documents wait while Docbank waits on a transcription,
+up to the limit above, then keep converting.
+
 Local text search setup for that Docling profile waits for the same limit. If a
-file is still converting, setup sends the other files and then stops with an
-error. Your previous choice stays active. Run setup again later. It doesn't
-send that file a second time.
+file is still converting, setup sends the other documents and then stops with an
+error, and recordings that haven't been sent stay `queued`. Your previous choice
+stays active. Those recordings are transcribed in the background. Run setup
+again once they finish. It doesn't send a file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected

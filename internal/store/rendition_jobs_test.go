@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"errors"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -967,6 +968,132 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 		t.Context(), freshClaim, now.Add(3*time.Second))
 	require.ErrorIs(t, err, ErrProcessingConsentRequired)
 	require.Empty(t, work.Waiter.ID)
+}
+
+// checkRenditionJobsHoldDoclingRecordings covers sending Docling one recording
+// at a time.
+func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	const lease = time.Minute
+	type holder struct {
+		s        *Store
+		claim    RenditionJobClaim
+		waiterID string
+		request  RenditionJobRequest
+		profile  ProcessingProfileRecord
+		now      time.Time
+	}
+	doclingProfile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Descriptor.ID = document.DoclingProviderID
+	})
+	// Each seed is its own build of the same synthetic source.
+	doclingRequest := func(versionID, family, mediaType, seed string) RenditionJobRequest {
+		request := renditionJobTestRequest(versionID, doclingProfile)
+		identity := &request.ExecutionIdentity
+		identity.Upload.MediaFamily, identity.Upload.MediaType = family, mediaType
+		identity.Authorization.MediaFamily, identity.Authorization.MediaType = family, mediaType
+		identity.Authorization.ProviderID = document.DoclingProviderID
+		identity.Authorization.PolicyFingerprint = testSHA256([]byte(seed))
+		return request
+	}
+	upload := func(t *testing.T, h holder) {
+		t.Helper()
+		beginRendition(t, h.s, h.claim, h.waiterID, h.request, h.now)
+	}
+	accept := func(t *testing.T, h holder) {
+		t.Helper()
+		upload(t, h)
+		require.NoError(t, h.s.CheckpointRenditionProvider(t.Context(), h.claim, "task-1", h.now.Add(2*time.Second)))
+	}
+	park := func(code RenditionFailureCode) func(*testing.T, holder) {
+		return func(t *testing.T, h holder) {
+			t.Helper()
+			accept(t, h)
+			require.NoError(t, h.s.MarkRenditionJobRetry(t.Context(), h.claim, code,
+				h.now.Add(3*time.Second), h.now.Add(time.Hour)))
+		}
+	}
+	for _, test := range []struct {
+		name  string
+		reach func(*testing.T, holder)
+		after time.Duration // when the second recording is claimed
+		want  error
+	}{
+		{"claimed for upload", func(*testing.T, holder) {}, 5 * time.Second, ErrRenditionJobLeaseHeld},
+		{"uploading", upload, 5 * time.Second, ErrRenditionJobLeaseHeld},
+		{"polling", accept, 5 * time.Second, ErrRenditionJobLeaseHeld},
+		{"parked", park(RenditionFailureTransient), 5 * time.Second, ErrRenditionJobLeaseHeld},
+		{"overdue", park(RenditionFailureAmbiguous), 5 * time.Second, ErrRenditionJobTranscriptionOverdue},
+		{"polling past its lease", accept, 2 * lease, ErrRenditionJobLeaseHeld},
+		{"upload lease expired", upload, 2 * lease, nil},
+		{"transcribed", func(t *testing.T, h holder) {
+			t.Helper()
+			accept(t, h)
+			stageRenditionBuild(t, h.s, h.claim, h.profile, h.now)
+		}, 5 * time.Second, nil},
+		{"failed", func(t *testing.T, h holder) {
+			t.Helper()
+			accept(t, h)
+			require.NoError(t, h.s.MarkRenditionJobFailed(t.Context(), h.claim, RenditionFailureTerminal, h.now.Add(3*time.Second)))
+		}, 5 * time.Second, nil},
+		{"needs an operator", func(t *testing.T, h holder) {
+			t.Helper()
+			upload(t, h)
+			require.NoError(t, h.s.MarkRenditionJobOperatorRequired(t.Context(), h.claim, h.now.Add(3*time.Second)))
+		}, 5 * time.Second, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			s := open(t)
+			versionID := seedRenditionCatalogVersions(t, s)[0]
+			h := holder{s: s, profile: doclingProfile,
+				request: doclingRequest(versionID, "audio", "audio/wav", "holder")}
+			job, waiter := queueRendition(t, s, h.request)
+			h.waiterID = waiter.ID
+			h.claim, h.now = claimRendition(t, s, job.ID, "worker:holder")
+			test.reach(t, h)
+			second, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", "second"))
+
+			_, err := s.ClaimRenditionJob(t.Context(), second.ID, "worker:second", h.now.Add(test.after), lease)
+
+			if test.want == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
+			assert.Equal(t, errors.Is(test.want, ErrRenditionJobTranscriptionOverdue),
+				errors.Is(err, ErrRenditionJobTranscriptionOverdue))
+		})
+	}
+	t.Run("waiting recordings hide nothing", func(t *testing.T) {
+		t.Parallel()
+		s := open(t)
+		versionID := seedRenditionCatalogVersions(t, s)[0]
+		holderRequest := doclingRequest(versionID, "audio", "audio/wav", "holder")
+		parked, waiter := queueRendition(t, s, holderRequest)
+		claim, now := claimRendition(t, s, parked.ID, "worker:holder")
+		beginRendition(t, s, claim, waiter.ID, holderRequest, now)
+		require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "task-1", now.Add(2*time.Second)))
+		// More than ClaimNextRenditionJob reads at once, all ready before the rest.
+		for i := range 64 {
+			mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", strconv.Itoa(i)))
+		}
+		pdf, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "pdf", "application/pdf", "pdf"))
+		require.NoError(t, s.MarkRenditionJobRetry(t.Context(), claim, RenditionFailureAmbiguous,
+			now.Add(3*time.Second), now.Add(time.Minute)))
+
+		var claimed []string
+		for range 3 {
+			next, found, err := s.ClaimNextRenditionJob(t.Context(), "worker:next", now.Add(2*time.Minute), time.Minute)
+			require.NoError(t, err)
+			if found {
+				claimed = append(claimed, next.JobID)
+			}
+		}
+
+		assert.ElementsMatch(t, []string{pdf.ID, parked.ID}, claimed)
+	})
 }
 
 func TestRenditionJobMetadataRoundTripPreservesActiveStagedBuildRoot(t *testing.T) {

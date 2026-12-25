@@ -1479,8 +1479,11 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 }
 
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
-// provider, and counts the files it has queued for embedding.
-func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*LocalTextSetup, func() int) {
+// provider. indexed counts the files it has queued for embedding, and
+// transcribeLast processes, outside setup, the file setup reaches last.
+func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (
+	_ *LocalTextSetup, indexed func() int, transcribeLast func(context.Context) error,
+) {
 	t.Helper()
 	fixture := newPublicationFixture(t)
 	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
@@ -1521,7 +1524,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 		Startup:   func(context.Context, bool, string) error { return nil },
 		Save:      func(string, string) error { return nil },
 	}
-	return setup, func() (count int) {
+	indexed = func() (count int) {
 		for _, node := range nodes {
 			queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
 				service.profiles["pdf"].record.Fingerprint)
@@ -1530,4 +1533,15 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 		}
 		return count
 	}
+	last := slices.MaxFunc(nodes, func(a, b store.Node) int { return strings.Compare(a.CurrentVersionID, b.CurrentVersionID) })
+	transcribeLast = func(ctx context.Context) error {
+		selector := Selector{Profile: "pdf", NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
+		plan, err := service.Plan(ctx, selector)
+		if err != nil {
+			return err
+		}
+		_, err = service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+		return err
+	}
+	return setup, indexed, transcribeLast
 }
