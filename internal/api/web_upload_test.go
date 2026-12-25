@@ -743,8 +743,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`)}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`)}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -760,16 +760,22 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}))
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
-		assert.Equal(t, [][]int{{1, 0}}, message.Groups)
+		require.Len(t, message.Groups, 1)
+		assert.Equal(t, [][]int{{1, 3, 0}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
 	}
+	planned := plan(false)
+	var declared []string
+	for _, index := range planned.Groups[0] {
+		declared = append(declared, hashes[index])
+	}
 	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
-		"import_id": plan(false).ImportID, "group": 0, "hashes": []string{hashes[1], hashes[0]}}))
-	for _, content := range [][]byte{contents[1], contents[0]} {
+		"import_id": planned.ImportID, "group": 0, "hashes": declared}))
+	for _, index := range planned.Groups[0] {
 		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
-		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, content))
+		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
 		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
 	}
 	reply := readPhotoResponse(t, conn)

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -745,13 +746,13 @@ func webUploadProof(secret [sha256.Size]byte, token, nonce string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// planWebPhotos groups the photo files and reports which selected .json file
-// dates each picture, keyed by the picture's index. It lists those files as
+// planWebPhotos groups the photo files and reports which selected .json files
+// may date each picture, keyed by the picture's index. It lists those files as
 // unsupported until the caller adds them to their groups.
 func planWebPhotos(
 	requestID string, files []webPhotoFile,
-) ([][]int, []int, map[int]string, map[int]int, *Error) {
-	invalid := func() ([][]int, []int, map[int]string, map[int]int, *Error) {
+) ([][]int, []int, map[int]string, map[int][]int, *Error) {
+	invalid := func() ([][]int, []int, map[int]string, map[int][]int, *Error) {
 		return nil, nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
 			"invalid photo import declaration")
 	}
@@ -813,17 +814,25 @@ func planWebPhotos(
 		}
 		groups = append(groups, members)
 	}
-	dates := make(map[int]int)
-	for photo, file := range ingest.TakeoutDateFiles(photos, jsons) {
-		dates[indexes[photo]] = jsonIndexes[file]
+	dates := make(map[int][]int)
+	for photo, files := range ingest.TakeoutDateFiles(photos, jsons) {
+		dates[indexes[photo]] = lookupIndexes(jsonIndexes, files)
 	}
 	return groups, unsupported, skipReasons, dates, nil
 }
 
+func lookupIndexes(indexes map[string]int, names []string) []int {
+	found := make([]int, len(names))
+	for i, name := range names {
+		found[i] = indexes[name]
+	}
+	return found
+}
+
 type webPhotoImport struct {
-	// dates maps a picture's file index to its Takeout .json file's index,
-	// and dateFiles holds those .json indexes.
-	dates       map[int]int
+	// dates maps a picture's file index to its Takeout .json files' indexes,
+	// the best first, and dateFiles holds all those .json indexes.
+	dates       map[int][]int
 	dateFiles   map[int]bool
 	done        map[int]bool
 	id          string
@@ -973,7 +982,7 @@ func handleWebPhotoPlan(
 	var groups [][]int
 	var unsupported []int
 	var skipReasons map[int]string
-	var dates map[int]int
+	var dates map[int][]int
 	if problem == nil {
 		groups, unsupported, skipReasons, dates, problem = planWebPhotos(begin.RequestID, begin.Files)
 	}
@@ -1036,7 +1045,7 @@ func handleWebPhotoPlan(
 	photoImport.dateFiles = make(map[int]bool, len(dates))
 	for i, group := range groups {
 		for _, index := range group {
-			if file, ok := dates[index]; ok {
+			for _, file := range dates[index] {
 				groups[i] = append(groups[i], file)
 				delete(skipReasons, file)
 				photoImport.dateFiles[file] = true
@@ -1139,8 +1148,8 @@ func handleWebPhotoGroup(
 				paths = append(paths, photoImport.paths[index])
 				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
 				date := ""
-				if file, ok := photoImport.dates[index]; ok {
-					date = taken[file]
+				for _, file := range photoImport.dates[index] {
+					date = cmp.Or(date, taken[file])
 				}
 				captureTimes = append(captureTimes, date)
 			}

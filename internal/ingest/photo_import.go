@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -147,7 +148,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		candidates[i].CaptureTime = jsonDates[dates[candidates[i].Path]]
+		candidates[i].CaptureTime = jsonDates[cmp.Or(dates[candidates[i].Path]...)]
 	}
 	unsupported -= int64(len(dates))
 	return candidates, unsupported, nil

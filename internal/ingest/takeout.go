@@ -41,10 +41,10 @@ func takeoutSplit(file string) (string, string) {
 	return folder, norm.NFC.String(name)
 }
 
-// TakeoutDateFiles maps each picture to the Google Takeout .json file in its
-// folder that names it. A whole name wins over a shortened one, and a .json
-// that fits two pictures is used for neither.
-func TakeoutDateFiles(photos, jsons []string) map[string]string {
+// TakeoutDateFiles maps each picture to the Google Takeout .json files in its
+// folder that name it, the best first. A whole name wins over a shortened one,
+// and a .json that fits two pictures is used for neither.
+func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 	whole, cut := map[takeoutKey][]string{}, map[takeoutKey][]string{}
 	add := func(folder, name, number, photo string) {
 		key := takeoutKey{folder, name, number}
@@ -62,7 +62,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 			add(folder, parts[1]+parts[3], parts[2], photo)
 		}
 	}
-	dates, wholeName := map[string]string{}, map[string]bool{}
+	dates, wholeNames := map[string][]string{}, map[string]int{}
 	for _, file := range slices.Sorted(slices.Values(jsons)) {
 		folder, name := takeoutSplit(file)
 		stem := name[:len(name)-len(path.Ext(name))]
@@ -78,11 +78,20 @@ func TakeoutDateFiles(photos, jsons []string) map[string]string {
 		if len(fits) != 1 {
 			continue
 		}
-		if photo := fits[0]; dates[photo] == "" || exact && !wholeName[photo] {
-			dates[photo], wholeName[photo] = file, exact
-		}
+		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
 	}
 	return dates
+}
+
+// addTakeoutDateFile adds file to a picture's date files, keeping those with its
+// whole name, counted in wholeNames, ahead of the rest.
+func addTakeoutDateFile(dates map[string][]string, wholeNames map[string]int, photo, file string, exact bool) {
+	at := len(dates[photo])
+	if exact {
+		at = wholeNames[photo]
+		wholeNames[photo]++
+	}
+	dates[photo] = slices.Insert(dates[photo], at, file)
 }
 
 // takeoutCaptureTime returns photoTakenTime from a Takeout .json file as a UTC
