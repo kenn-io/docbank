@@ -6,8 +6,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -113,7 +111,7 @@ var daemonStatusCmd = &cobra.Command{
 				out["search_by_meaning"] = meaning
 			}
 			if !ok && !live {
-				if path := newestDaemonLog(layout); path != "" {
+				if path := daemonconn.NewestServiceLog(layout); path != "" {
 					out["log"] = path
 				}
 			}
@@ -123,7 +121,7 @@ var daemonStatusCmd = &cobra.Command{
 			return err
 		case !daemonStatusJSON && !ok:
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
-			if path := newestDaemonLog(layout); path != "" {
+			if path := daemonconn.NewestServiceLog(layout); path != "" {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "log: "+path)
 			}
 			return errors.New("daemon not running")
@@ -153,22 +151,6 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
 	},
-}
-
-// newestDaemonLog returns the service's latest daily log, or "" without one.
-func newestDaemonLog(layout home.Layout) string {
-	// ReadDir sorts by name, so the last dated log is the newest.
-	entries, err := os.ReadDir(layout.LogsDir())
-	if err != nil {
-		return ""
-	}
-	for _, entry := range slices.Backward(entries) {
-		// The pattern is constant and valid, so Match cannot fail.
-		if ok, _ := filepath.Match(daemonLogPrefix+"-????-??-??.log", entry.Name()); ok {
-			return filepath.Join(layout.LogsDir(), entry.Name())
-		}
-	}
-	return ""
 }
 
 func reportDaemonReady(cmd *cobra.Command) error {
