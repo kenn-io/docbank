@@ -49,6 +49,10 @@ describe("application shortcut suppression", () => {
     expect(
       isAppShortcutSuppressed(new KeyboardEvent("keydown", { key: "j", isComposing: true }), false),
     ).toBe(true);
+    // Safari's key after composition ends.
+    expect(
+      isAppShortcutSuppressed(new KeyboardEvent("keydown", { key: "j", keyCode: 229 }), false),
+    ).toBe(true);
     expect(isAppShortcutSuppressed(keydown(plain), true)).toBe(true);
 
     const dialog = document.body.appendChild(document.createElement("div"));
