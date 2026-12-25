@@ -553,7 +553,7 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	var notificationFailure, inventoryFailure error
 	report := func() {
 		w.clearTagHold(ctx)
-		w.reportAdmission(ctx, notificationFailure, inventoryFailure, w.scanFailure, w.tagHold)
+		w.reportAdmission(ctx, w.tagHold, notificationFailure, inventoryFailure, w.scanFailure)
 	}
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {

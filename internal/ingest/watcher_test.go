@@ -1659,7 +1659,7 @@ func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
 			// The unreadable file's summary doesn't hide the tag.
 			unreadable := next()
 			require.Contains(t, unreadable.Error, unavailable)
-			require.Equal(t, watchBlockedFilesSummary+" "+summary, unreadable.ErrorSummary)
+			require.Equal(t, summary+" "+watchBlockedFilesSummary, unreadable.ErrorSummary)
 			require.NoError(t, os.Chmod(renamed, 0o600))
 		}
 		require.Equal(t, unavailable, next().Error)

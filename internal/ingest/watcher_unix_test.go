@@ -5,6 +5,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -178,6 +179,36 @@ func TestWatcherRetriesUnreadableFile(t *testing.T) {
 		synctest.Wait()
 		require.Empty(t, s.Snapshot()[0].Error)
 		mustNodeAt(t, ing.Store, "/archive/unreadable.txt")
+		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
+	})
+}
+
+func TestWatcherTagHoldSurvivesManyUnreadableFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 files")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		files := map[string]string{"readable.txt": "readable"}
+		for i := range 40 {
+			files[fmt.Sprintf("unreadable-%02d.txt", i)] = "unreadable"
+		}
+		source := writeTree(t, files)
+		for name := range files {
+			if name == "readable.txt" {
+				continue
+			}
+			blocked := filepath.Join(source, name)
+			require.NoError(t, os.Chmod(blocked, 0))
+			t.Cleanup(func() { require.NoError(t, os.Chmod(blocked, 0o600)) })
+		}
+		watcher := mustWatcher(t, newTestIngester(t), t.TempDir(), config.WatchConfig{
+			Name: "access", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			ScanInterval: config.Duration(time.Second),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		s := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		require.NoError(t, s.Start("watch:access", watcher.Run))
+		synctest.Wait()
+		require.Contains(t, s.Snapshot()[0].Error, `tag "receipts" is unavailable`)
 		require.NoError(t, s.Shutdown(context.WithoutCancel(t.Context())))
 	})
 }
