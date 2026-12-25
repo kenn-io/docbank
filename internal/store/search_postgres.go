@@ -194,9 +194,9 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq,
  regexp_replace((`+folded.SQL+`)::text,'&|<[^>]*>','|','g')::tsquery AS anyterm)
  SELECT ts_headline('pg_catalog.simple',i.search_text,coalesce(q.tsq || (
-  SELECT string_agg(plainto_tsquery('pg_catalog.simple',token)::text,'|')::tsquery
+  SELECT string_agg(nullif(plainto_tsquery('pg_catalog.simple',token)::text,''),'|')::tsquery
   FROM (SELECT token FROM (SELECT DISTINCT token FROM ts_parse('pg_catalog.default',i.search_text)
-    WHERE tokid NOT IN (15,17) AND octet_length(token)<>length(token)) words
+    WHERE tokid NOT IN (13,15,17) AND octet_length(token)<>length(token)) words
    WHERE to_tsvector('pg_catalog.simple',lexical_text(token)) @@ q.anyterm LIMIT 1000) matched), q.tsq),
  'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))
  FROM json_array_elements_text($`+strconv.Itoa(len(args))+`::json) WITH ORDINALITY picked(id,position)

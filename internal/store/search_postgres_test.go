@@ -173,6 +173,8 @@ func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
 		{"phrase", "Anna Schmidt " + filler + "Anna Müller", `"anna muller"`, []string{"\x01Anna\x02 \x01Müller\x02"}},
 		{"more spellings than one query holds", many.String(), "cafe", []string{"\x01café"}},
 		{"hyphenated", "Müller-Smith met Smith", "muller", []string{"\x01Müller\x02"}},
+		{"markup tag", "<Müller> Müller GmbH", "muller", []string{"\x01Müller\x02"}},
+		{"word too long to index", "jalapeño jalape" + strings.Repeat("ñ", 1100), "jalape", []string{"\x01jalapeño\x02"}},
 		{"typed spelling", "Straße and Strasse", "Straße", []string{"\x01Straße\x02 and \x01Strasse\x02"}},
 	} {
 		name := fmt.Sprintf("excerpt-%d.txt", i)
