@@ -240,21 +240,26 @@ Docbank tries each page of a scanned PDF up to three times. When a page runs out
 of tries, the job waits and reads the PDF again from the first page.
 
 - If a try lost its reply or got an HTTP 408 or 5xx, the job waits at least one
-  minute for each attempt already made. It ends as `failed` if this happens on
-  its third or a later attempt. Every earlier attempt counts, including ones that
-  couldn't connect or were rate limited.
+  minute for each counted attempt. It ends as `failed` if this happens on its
+  third or a later counted attempt. Attempts that couldn't connect count too.
 - For an HTTP 429, Docbank waits for the reader's `Retry-After`, or 30 seconds,
   before trying the page again. If the limit lasts and the attempt had no charged
-  reply, such as a limit on the first page, the job retries until the limit lifts,
-  no sooner than a minute later unless `Retry-After` says otherwise. If the reader
-  had already answered a page or a try, the attempt counts like a lost reply, so
-  you aren't billed for the same pages without end.
+  reply, such as a limit on the first page, the attempt doesn't count: the job
+  retries until the limit lifts, no sooner than a minute later unless
+  `Retry-After` says otherwise. If the reader had already answered a page or a
+  try, a lasting 429 or a refused connection counts like a lost reply, so you
+  aren't billed for the same pages without end.
+- If every scanned page's reply is cut off, the job ends as `failed` after one
+  attempt.
 - A rejected token ends the job at once.
 - A scan that takes longer than its 10-minute authorization ends as `failed`.
 
 Run `processing build` again to retry a failed scanned PDF, for example after you
 fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
+
+`processing coverage <version-uuid> --profile <name>` with the Scanned PDFs
+profile lists the pages the reader couldn't read.
 
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact

@@ -1849,8 +1849,9 @@ func (service *Service) Coverage(ctx context.Context, profileName string, fence 
 	}
 	report := Coverage{VaultUID: service.catalog.VaultID(), ProfileFingerprint: profile.record.Fingerprint,
 		State: "complete", Renditions: CoverageClass{Name: "rendition", State: "not_required", Total: len(ids)}}
-	if profileName == PDFTextProfileName {
-		pages, state, unavailable, err := service.PDFPageGaps(ctx, fence)
+	if profileName == PDFTextProfileName || profile.portable.Rendition != nil &&
+		profile.portable.Rendition.AdapterContract == document.PDFPagesAdapterContract {
+		pages, state, unavailable, err := service.PDFPageGaps(ctx, profileName, fence)
 		if err != nil {
 			return Coverage{}, err
 		}

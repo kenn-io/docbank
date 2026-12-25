@@ -307,10 +307,11 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		own, encrypted bool
+		name                       string
+		own, encrypted, unreadable bool
 	}{
-		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+		{"managed", false, false, false}, {"own reader", true, false, false}, {"encrypted", false, true, false},
+		{"unreadable page", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !isolatedPDFTextRuntime(t) {
@@ -336,6 +337,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
 				require.NoError(t, err)
 				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+				if tc.unreadable && index == 0 {
+					provider.pageReplies[sha256.Sum256(pixels)] = "not JSON"
+				}
 			}
 			provider.mu.Unlock()
 			if tc.encrypted {
@@ -380,6 +384,13 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			provider.mu.Unlock()
 			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
+			if tc.unreadable {
+				profile := config.ImageReaderProfile + "-pdf-pages"
+				var processingPlan api.ProcessingPlan
+				require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", "/scans/scan.pdf", "--profile", profile, "--json")), &processingPlan))
+				coverage := mustCLI(t, "processing", "coverage", processingPlan.Selector.ContentVersionID, "--profile", profile)
+				require.Contains(t, coverage, "pages without text: [1]")
+			}
 		})
 	}
 }

@@ -101,6 +101,7 @@ func TestPDFPagesRejectsBadReplies(t *testing.T) {
 		{"malformed", `not JSON`, ""},
 		{"missing text", `{"other":"value"}`, ""},
 		{"filtered", `{"text":"words"}`, "content_filter"},
+		{"cut off", `{"text":"wor`, "length"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -119,7 +120,7 @@ func TestPDFPagesRejectsBadReplies(t *testing.T) {
 			var failure *document.RenditionProviderError
 			require.ErrorAs(t, err, &failure)
 			want := document.RenditionErrorMalformedEvidence
-			if tc.finish != "" {
+			if tc.finish == "content_filter" {
 				want = document.RenditionErrorPolicyRejected
 			}
 			require.Equal(t, want, failure.Code())
@@ -349,6 +350,33 @@ func TestPDFPagesSkipsAnUnreadablePage(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A refused connection costs nothing, but the cut-off replies after it were charged.
+func TestPDFPagesRefusedThenCutOff(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		finishedReply(`{"text":"wor`, "length")(w, calls)
+	}))
+	defer server.Close()
+	dials := 0
+	transport := &http.Transport{DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+		dials++
+		if dials == 1 {
+			return nil, errors.New("dial failed")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}}
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+	var failure *document.RenditionProviderError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, document.RenditionErrorTransient, failure.Code())
+	require.Equal(t, 2, calls)
 }
 
 func TestPDFPagesReaderFailure(t *testing.T) {

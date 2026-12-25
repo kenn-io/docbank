@@ -769,12 +769,14 @@ func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
 		waits []time.Duration
 		state store.RenditionJobState
 		slow  time.Duration
+		// attempts is how many of the job's three tries are used up.
+		attempts int
 	}{
 		{"rate limit never ends the job", document.RenditionErrorRateLimited,
-			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0},
+			[]time.Duration{time.Minute, time.Minute, time.Minute, time.Minute}, store.RenditionJobRetryWait, 0, 0},
 		{"transient failures wait longer each time", document.RenditionErrorTransient,
-			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed, 0},
-		{"a scan outlasting its authorization fails", "", nil, store.RenditionJobFailed, time.Hour},
+			[]time.Duration{time.Minute, 2 * time.Minute}, store.RenditionJobFailed, 0, 3},
+		{"a scan outlasting its authorization fails", "", nil, store.RenditionJobFailed, time.Hour, 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -808,7 +810,9 @@ func TestRenditionWorkerSpacesScannedPDFRetries(t *testing.T) {
 					require.True(t, mustRunRendition(t, worker))
 				}
 				assert.Equal(t, len(test.waits)+1, provider.calls)
-				assert.Equal(t, test.state, mustRenditionJob(t, fixture.catalog, job.ID).State)
+				current := mustRenditionJob(t, fixture.catalog, job.ID)
+				assert.Equal(t, test.state, current.State)
+				assert.Equal(t, test.attempts, current.ProviderAttempts)
 			})
 		})
 	}

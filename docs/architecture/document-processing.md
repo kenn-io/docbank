@@ -265,18 +265,20 @@ The worker schedules a retry.
 A 503 reply or a failure after connecting still leaves these submissions
 ambiguous, and so does any failed Reducto parse request, even when its
 connection was refused. Scanned PDF pages are the exception: Docbank retries a
-lost reply, a 408, or any 5xx, waiting at least one minute per attempt already
-made. If such an error ends the job's third or a later attempt, the job ends as
-`failed` with no operator step. Every earlier attempt counts toward that limit,
-including ones that never connected or were rate limited. A 429 that outlasts
-the page's tries counts too once the attempt has a charged reply. Before that it
-never ends the job. A scan that outlasts its authorization also ends as
-`failed`. A build that a person asks for, unlike a restart or the background
-scan, reopens a failed scanned PDF job with its attempt count cleared.
+lost reply, a 408, or any 5xx, waiting at least one minute per counted attempt.
+If such an error ends the job's third or a later counted attempt, the job ends as
+`failed` with no operator step. Attempts that never connected count toward that
+limit. A rate-limited attempt with no charged reply doesn't. Once an attempt has
+a charged reply, a 429 or refused connection that outlasts the page's tries
+counts. A scan whose replies are all cut off fails after one attempt. A scan that
+outlasts its authorization also ends as `failed`. A build that a person asks
+for, unlike a restart or the background scan, reopens a failed scanned PDF job
+with its attempt count cleared.
 
 A scanned page whose reply was filtered, unusable, or cut off on all three tries
 is recorded as a `page_unreadable` omission, and the other pages are kept. The
-job fails only if no scanned page gets a usable reply. Any other error ends the
+job fails only if no scanned page gets a usable reply. Processing
+coverage for the scanned-PDF profile lists these pages. Any other error ends the
 attempt.
 
 Within a vault, identical ordered rendered inputs reuse retained vectors when the binding, input fingerprint, and vector space match, and also the input keys, headings, and spans for providers that receive them. Concurrent builds for the same inputs in one process wait for the first.

@@ -82,6 +82,10 @@ func (p *Provider) renderPDFPages(ctx context.Context, upload document.Authorize
 		}
 	}
 	if unreadable != nil && !read {
+		// Another job attempt would buy the same cut-off replies for every page.
+		if document.IsRenditionProviderErrorRetryable(unreadable) {
+			unreadable = provider.Classified(document.RenditionErrorMalformedEvidence, "no PDF page got a usable reply", unreadable)
+		}
 		return document.RenditionResult{}, unreadable
 	}
 	_, exceeded, err := canonical.BoundedSize(evidence, int64(authorization.MaxTotalResultBytes))
@@ -167,8 +171,10 @@ func (p *Provider) transcribePDFPage(ctx context.Context, operation *provideruti
 			if readerErr != nil && errors.Is(err, errPageUnreadable) {
 				err = readerErr
 			}
-			// A 429 after charged replies counts toward the limit, so they aren't bought forever.
-			if last, ok := errors.AsType[*document.RenditionProviderError](err); ok && billed && last.Code() == document.RenditionErrorRateLimited {
+			// Rate limits and refused connections don't count toward the limit, so
+			// after charged replies they must, or those replies are bought forever.
+			if last, ok := errors.AsType[*document.RenditionProviderError](err); ok && billed &&
+				(last.Code() == document.RenditionErrorRateLimited || last.Code() == document.RenditionErrorCapacity) {
 				err = providerutil.ClassifiedError(string(provider), document.RenditionErrorTransient, "PDF page request failed", last.RetryAfter(), err)
 			}
 		}

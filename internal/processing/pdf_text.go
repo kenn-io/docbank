@@ -115,6 +115,10 @@ func NewPDFTextProfile() (string, ProfileConfig, error) {
 
 // PDFPagesWithoutText reads omissions from one retained build.
 func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string) ([]int, error) {
+	return service.pdfOmittedPages(ctx, buildID, "no_text_layer")
+}
+
+func (service *Service) pdfOmittedPages(ctx context.Context, buildID, reason string) ([]int, error) {
 	build, err := service.catalog.RenditionBuild(ctx, buildID)
 	if err != nil {
 		return nil, err
@@ -126,7 +130,7 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 	var pages []int
 	if evidence.Family == "pdf" {
 		for _, omission := range evidence.Omissions {
-			if omission.Reason == "no_text_layer" && omission.Locator != nil {
+			if omission.Reason == reason && omission.Locator != nil {
 				pages = append(pages, int(omission.Locator.Start))
 			}
 		}
@@ -148,9 +152,10 @@ func (service *Service) PDFSourcePagesWithoutText(ctx context.Context, versionID
 	return service.PDFPagesWithoutText(ctx, buildID)
 }
 
-// PDFPageGaps reads bounded page omissions for the exact source fence.
-func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]PageTextGap, string, bool, error) {
-	profile, ids, err := service.profileFence(PDFTextProfileName, fence)
+// PDFPageGaps reads bounded page omissions for the exact source fence: pages
+// without a text layer for built-in extraction, or pages the reader could not read.
+func (service *Service) PDFPageGaps(ctx context.Context, profileName string, fence SourceFence) ([]PageTextGap, string, bool, error) {
+	profile, ids, err := service.profileFence(profileName, fence)
 	if err != nil {
 		return nil, "", false, err
 	}
@@ -158,7 +163,13 @@ func (service *Service) PDFPageGaps(ctx context.Context, fence SourceFence) ([]P
 	if err != nil {
 		return nil, "", false, err
 	}
-	return readPDFCoveragePage(ctx, ids, builds, service.PDFPagesWithoutText)
+	read := service.PDFPagesWithoutText
+	if profileName != PDFTextProfileName {
+		read = func(ctx context.Context, buildID string) ([]int, error) {
+			return service.pdfOmittedPages(ctx, buildID, "page_unreadable")
+		}
+	}
+	return readPDFCoveragePage(ctx, ids, builds, read)
 }
 
 // PDFTextRunner admits automatic PDFs through the shared rendition lifecycle.

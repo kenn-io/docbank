@@ -214,6 +214,8 @@ type renditionWorkerCatalog interface {
 	RequeueRenditionJob(ctx context.Context, claim store.RenditionJobClaim, at time.Time) error
 	MarkRenditionJobRetry(ctx context.Context, claim store.RenditionJobClaim,
 		failure store.RenditionFailureCode, at, availableAt time.Time) error
+	MarkRenditionJobRetryUncharged(ctx context.Context, claim store.RenditionJobClaim,
+		at, availableAt time.Time) error
 	MarkRenditionJobOperatorRequired(ctx context.Context, claim store.RenditionJobClaim,
 		at time.Time) error
 	MarkRenditionJobFailed(ctx context.Context, claim store.RenditionJobClaim,
@@ -957,6 +959,14 @@ func (worker *RenditionWorker) classifyProviderError(
 				delay = max(delay, time.Duration(providerAttempt)*time.Minute)
 			case providerError.Code() == document.RenditionErrorRateLimited && providerError.RetryAfter() <= 0:
 				delay = max(delay, time.Minute)
+			}
+			// The page reader reports a rate limit only if nothing was charged.
+			if providerError.Code() == document.RenditionErrorRateLimited {
+				return worker.mutate(ctx, func() error {
+					return worker.retryCatalog(ctx, func() error {
+						return worker.catalog.MarkRenditionJobRetryUncharged(ctx, claim, now, now.Add(delay))
+					})
+				})
 			}
 		}
 		return worker.markRetry(
