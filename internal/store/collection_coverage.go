@@ -125,7 +125,16 @@ coverage_serving AS MATERIALIZED (
 ),
 coverage_native AS (
  SELECT v.version_id FROM coverage_versions v CROSS JOIN coverage_selection p
- WHERE p.profile<>'' AND p.generation=''
+ WHERE p.profile<>'' AND (p.generation='' OR EXISTS(
+  SELECT 1 FROM rendition_heads h
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_attachments a ON a.attachment_id=h.attachment_id
+   AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_builds b ON b.build_id=a.build_id
+   AND b.vault_uid=a.vault_uid AND b.source_sha256=v.blob_hash
+  ` + orderedSQLiteJoin(d.postgres) + ` rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
+  WHERE h.content_version_id=v.version_id AND gb.generation_id=p.generation
+   AND b.provider_operation_id=` + storedStringSQL(d.postgres, "'"+legacyPlainTextProvider+"'") + `
+   AND ` + renditionHasSearchableTextSQL("b.build_id", d.postgres) + `))
  AND EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
  AND EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=v.blob_hash AND e.status='ok' AND ` + nonemptyLegacyTextSQL("e.text", d.postgres) + `)
 ),
