@@ -213,7 +213,7 @@ type RenditionMutationGate interface {
 
 type renditionWorkerCatalog interface {
 	ClaimNextRenditionJob(ctx context.Context, owner string, at time.Time, lease time.Duration,
-		servers ...store.RenditionServers) (
+		servers store.RenditionServers) (
 		store.RenditionJobClaim, bool, error)
 	RenditionJobWorkByClaim(ctx context.Context, claim store.RenditionJobClaim, at time.Time) (
 		store.RenditionJobWork, error)
@@ -245,7 +245,7 @@ type renditionWorkerCatalog interface {
 
 type targetedRenditionWorkerCatalog interface {
 	ClaimRenditionJob(ctx context.Context, jobID, owner string, at time.Time,
-		lease time.Duration, servers ...store.RenditionServers) (store.RenditionJobClaim, error)
+		lease time.Duration, servers store.RenditionServers) (store.RenditionJobClaim, error)
 }
 
 // RenditionWorkerConfig binds the provider-neutral state machine to one vault.

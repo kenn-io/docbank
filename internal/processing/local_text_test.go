@@ -1555,15 +1555,7 @@ func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, 
 	t.Helper()
 	fixture := newPublicationFixture(t)
 	names := [2]string{"first", "second"}
-	profiles := make(map[string]ProfileConfig, len(names))
-	for i, name := range names {
-		var portable document.ProcessingProfileV1
-		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, providers[i].Descriptor()).CanonicalProfile, &portable))
-		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
-		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
-		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
-			RenditionDisclosure: RuntimeDisclosure{Endpoint: endpoints[i]}}
-	}
+	profiles := twoServerProfiles(t, providers, endpoints)
 	var service *Service
 	start := func() {
 		var err error
@@ -1593,4 +1585,32 @@ func TwoServerRecordings(t *testing.T, providers [2]document.RenditionProvider, 
 		delete(profiles, names[0])
 		start()
 	}
+}
+
+func twoServerProfiles(t *testing.T, providers [2]document.RenditionProvider, endpoints [2]string) map[string]ProfileConfig {
+	t.Helper()
+	profiles := make(map[string]ProfileConfig, len(providers))
+	for i, name := range [2]string{"first", "second"} {
+		var portable document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, providers[i].Descriptor()).CanonicalProfile, &portable))
+		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
+		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
+		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: endpoints[i]}}
+	}
+	return profiles
+}
+
+// SharedProviderService starts a service whose two profiles use one provider
+// and disclose it at endpoints.
+func SharedProviderService(t *testing.T, provider document.RenditionProvider, endpoints [2]string) error {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: twoServerProfiles(t, [2]document.RenditionProvider{provider, provider}, endpoints)})
+	if err == nil {
+		service.Stop()
+	}
+	return err
 }

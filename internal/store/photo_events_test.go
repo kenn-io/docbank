@@ -225,7 +225,7 @@ func TestPhotoEventsSignalRenditionHeartbeat(t *testing.T) {
 	grantRenditionJobConsent(t, s, request)
 	job, _ := mustEnqueueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	events := watchPhotoChanges(t, s)
 	_, err = s.RenewRenditionJobClaim(t.Context(), claim, at.Add(time.Second), time.Minute)

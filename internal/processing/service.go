@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"mime"
+	"net"
 	"net/url"
 	"path/filepath"
 	"reflect"
@@ -535,7 +536,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	if service.mediaMaxBytes < 1 || service.mediaMaxBytes > media.MaxMediaSourceBytes {
 		return nil, fmt.Errorf("processing service media byte limit must be between 1 and %d", media.MaxMediaSourceBytes)
 	}
-	registeredRenditions := make(map[string]document.RenditionProvider)
+	registeredRenditions := make(map[string]*providerRenditionRuntime)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
 	for name, supplied := range config.Profiles {
@@ -598,15 +599,15 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 				catalog: config.Catalog, blobs: config.Blobs, spoolDirectory: config.SpoolDirectory, clock: config.Clock,
 				mediaMaxBytes: service.mediaMaxBytes, visionReadiness: service.requireVisionFingerprint,
 				visionProviderFailed: service.invalidateVisionReadiness, service: service,
-				server: configured.renderDisclosure.Endpoint}
+				server: serverIdentity(configured.renderDisclosure.Endpoint)}
 			if existing, exists := registeredRenditions[descriptor.Fingerprint]; !exists {
 				if err := service.renditions.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q: %w", name, err)
 				}
-				registeredRenditions[descriptor.Fingerprint] = supplied.RenditionProvider
-			} else if !sameProvider(existing, supplied.RenditionProvider) {
+				registeredRenditions[descriptor.Fingerprint] = runtime
+			} else if !sameProvider(existing.provider, supplied.RenditionProvider) || existing.server != runtime.server {
 				return nil, fmt.Errorf("processing profile %q rendition provider %q conflicts with "+
-					"another profile's provider for the same descriptor", name, descriptor.ID)
+					"another profile's provider or endpoint for the same descriptor", name, descriptor.ID)
 			}
 		}
 		for _, binding := range profile.Embeddings {
@@ -724,8 +725,8 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		}
 	}
 	descriptors := make([]document.RenditionDescriptor, 0, len(registeredRenditions))
-	for _, provider := range registeredRenditions {
-		descriptors = append(descriptors, provider.Descriptor())
+	for _, registered := range registeredRenditions {
+		descriptors = append(descriptors, registered.provider.Descriptor())
 	}
 	slices.SortFunc(descriptors, func(left, right document.RenditionDescriptor) int {
 		return strings.Compare(left.Fingerprint, right.Fingerprint)
@@ -1498,13 +1499,21 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		}
 		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
 			current.FailureCode == store.RenditionFailureAmbiguous) {
-			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
+			return renditionRun{}, runtimeUnavailable(stillConverting(overdue))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
 			return renditionRun{}, err
 		}
 	}
+}
+
+// stillConverting says whether another recording is what setup waits for.
+func stillConverting(another bool) error {
+	if another {
+		return errors.New("another recording is still converting on that Docling server; run setup again later")
+	}
+	return errors.New("a file is still converting; run setup again later")
 }
 
 func (service *Service) renditionResult(ctx context.Context, waiterID string) (renditionRun, error) {
@@ -3353,6 +3362,23 @@ func canonicalDisclosureEndpoint(raw, trustBoundary string) (string, error) {
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
 	parsed.Host = strings.ToLower(parsed.Host)
 	return strings.TrimSuffix(parsed.String(), "/"), nil
+}
+
+// serverIdentity spells endpoints that reach one server the same way.
+func serverIdentity(endpoint string) string {
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Host == "" {
+		return endpoint
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if address := net.ParseIP(host); address != nil {
+		host = address.String()
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[parsed.Scheme]
+	}
+	return parsed.Scheme + "://" + net.JoinHostPort(host, port) + parsed.EscapedPath()
 }
 
 func canonicalDisclosureClasses(values []string) ([]string, error) {

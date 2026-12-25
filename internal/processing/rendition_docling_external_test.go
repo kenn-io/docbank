@@ -99,11 +99,11 @@ func doclingClient(t *testing.T, server *doclingServer, profile docling.Profile)
 // doclingASRClient is the real direct transcription client talking to server.
 func doclingASRClient(t *testing.T, server *doclingServer) *docling.ASRClient {
 	t.Helper()
-	return doclingASRClientAt(t, server, "http://127.0.0.1:5001", 100_000)
+	return doclingASRClientAt(t, server, 100_000)
 }
 
 // Each transcript limit is its own descriptor, as each profile's is.
-func doclingASRClientAt(t *testing.T, server *doclingServer, origin string, maxChars int) *docling.ASRClient {
+func doclingASRClientAt(t *testing.T, server *doclingServer, maxChars int) *docling.ASRClient {
 	t.Helper()
 	server.asr = true
 	fingerprint, err := docling.ASRPolicyFingerprint(maxChars)
@@ -120,7 +120,7 @@ func doclingASRClientAt(t *testing.T, server *doclingServer, origin string, maxC
 	})
 	require.NoError(t, err)
 	client, err := docling.NewASR(docling.ASRProfile{
-		Origin: origin, Descriptor: descriptor,
+		Origin: "http://127.0.0.1:5001", Descriptor: descriptor,
 		MaxTranscriptChars: maxChars,
 	}, nil, &http.Client{Transport: server})
 	require.NoError(t, err)
@@ -271,19 +271,25 @@ func TestLocalTextSetupWaitsForAShortDoclingTranscription(t *testing.T) {
 
 func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 	t.Parallel()
-	for name, shared := range map[string]bool{"same server": true, "separate servers": false} {
+	for name, test := range map[string]struct {
+		endpoints [2]string
+		shared    bool
+	}{
+		"same server":      {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5001"}, true},
+		"default port":     {[2]string{"http://docling.test", "http://docling.test:80"}, true},
+		"root DNS dot":     {[2]string{"http://docling.test:5001", "http://DOCLING.test.:5001"}, true},
+		"IPv6 spelling":    {[2]string{"http://[::1]:5001", "http://[0:0:0:0:0:0:0:1]:5001"}, true},
+		"separate servers": {[2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"}, false},
+	} {
+		shared, endpoints := test.shared, test.endpoints
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				// The first server never finishes its first task.
 				stalled, other := &doclingServer{}, &doclingServer{finished: true}
-				endpoints := [2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"}
-				if shared {
-					endpoints[1] = endpoints[0]
-				}
 				transcribe, _ := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
-					doclingASRClientAt(t, stalled, endpoints[0], 100_000),
-					doclingASRClientAt(t, other, endpoints[1], 50_000),
+					doclingASRClientAt(t, stalled, 100_000),
+					doclingASRClientAt(t, other, 50_000),
 				}, endpoints)
 				ctx, cancel := context.WithCancel(t.Context())
 				first, second := make(chan error, 1), make(chan error, 1)
@@ -312,6 +318,35 @@ func TestRecordingsWaitOnlyForTheirOwnDoclingServer(t *testing.T) {
 	}
 }
 
+func TestSharedDoclingProviderNamesOneServer(t *testing.T) {
+	t.Parallel()
+	client := doclingASRClient(t, &doclingServer{})
+	err := processing.SharedProviderService(t, client, [2]string{"http://127.0.0.1:5001", "http://127.0.0.1:5002"})
+	require.ErrorContains(t, err, "another profile")
+	require.NoError(t, processing.SharedProviderService(t, client,
+		[2]string{"http://docling.test", "http://docling.test:80"}))
+}
+
+func TestLocalTextSetupSaysAnotherRecordingHoldsDocling(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{}
+		setup, _, transcribeLast := processing.TwoFileLocalText(t, doclingASRClient(t, server))
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		ctx, cancel := context.WithCancel(t.Context())
+		transcribed := make(chan error, 1)
+		go func() { transcribed <- transcribeLast(ctx) }()
+		time.Sleep(15 * time.Minute)
+
+		_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+
+		require.ErrorContains(t, err, "another recording is still converting")
+		cancel()
+		require.ErrorIs(t, <-transcribed, context.Canceled)
+	})
+}
+
 // A task saved by a profile that's gone is never collected, so it holds nothing.
 func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 	t.Parallel()
@@ -319,8 +354,8 @@ func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 		removed, kept := &doclingServer{}, &doclingServer{finished: true}
 		const endpoint = "http://127.0.0.1:5001"
 		transcribe, removeFirst := processing.TwoServerRecordings(t, [2]document.RenditionProvider{
-			doclingASRClientAt(t, removed, endpoint, 100_000),
-			doclingASRClientAt(t, kept, endpoint, 50_000),
+			doclingASRClientAt(t, removed, 100_000),
+			doclingASRClientAt(t, kept, 50_000),
 		}, [2]string{endpoint, endpoint})
 		ctx, cancel := context.WithCancel(t.Context())
 		first, second := make(chan error, 1), make(chan error, 1)

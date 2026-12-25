@@ -37,12 +37,12 @@ func checkRenditionJobsDeduplicateSharedBuildAndFenceLeaseTheft(t *testing.T, op
 	firstClaim, now := claimRendition(t, s, first.ID, "worker-a")
 	assert.Equal(t, int64(1), firstClaim.Epoch)
 
-	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-a", now.Add(time.Second), time.Minute)
+	_, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-a", now.Add(time.Second), time.Minute, nil)
 	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
-	_, err = s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(time.Second), time.Minute)
+	_, err = s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(time.Second), time.Minute, nil)
 	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
 
-	secondClaim, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(2*time.Minute), time.Minute)
+	secondClaim, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker-b", now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), secondClaim.Epoch)
 	require.ErrorIs(t,
@@ -372,7 +372,7 @@ func checkEnqueueCompletedRenditionJobRestoresSupersededHeadWithoutProviderEgres
 			assert.Equal(t, RenditionJobQueued, requeued.State)
 			assert.Equal(t, RenditionPhaseBuildStaged, requeued.Phase)
 			republishClaim, err := s.ClaimRenditionJob(
-				t.Context(), job.ID, "worker:head-reconciliation", now.Add(6*time.Second), time.Minute)
+				t.Context(), job.ID, "worker:head-reconciliation", now.Add(6*time.Second), time.Minute, nil)
 			require.NoError(t, err)
 			_, err = s.StageRenditionJobGeneration(
 				t.Context(), republishClaim,
@@ -598,7 +598,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), retryAt))
 			}
 			reclaimed, err := s.ClaimRenditionJob(
-				t.Context(), job.ID, "worker-b", retryAt, time.Minute)
+				t.Context(), job.ID, "worker-b", retryAt, time.Minute, nil)
 			if test.checkpoint {
 				require.NoError(t, err)
 				assert.Equal(t, "provider-issued-handle", reclaimed.ResumeHandle)
@@ -608,7 +608,7 @@ func checkRenditionJobsRecoverAmbiguousProviderWork(t *testing.T, open func(*tes
 				}
 				require.ErrorIs(t, s.RequeueRenditionJob(t.Context(), claim, retryAt), ErrRenditionJobFenced)
 				require.NoError(t, s.RequeueRenditionJob(t.Context(), reclaimed, retryAt))
-				fresh, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-c", retryAt, time.Minute)
+				fresh, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-c", retryAt, time.Minute, nil)
 				require.NoError(t, err)
 				require.Empty(t, fresh.ResumeHandle)
 				require.Equal(t, 1, fresh.ProviderAttempts)
@@ -663,7 +663,7 @@ func TestRenditionJobsRestartAfterThirdOCRAttempt(t *testing.T) {
 
 			restart := now.Add(2 * time.Second)
 			require.NoError(t, s.ExpireInterruptedRenditionLeases(t.Context(), restart))
-			_, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", restart, time.Minute)
+			_, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-b", restart, time.Minute, nil)
 			require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
 		})
 	}
@@ -680,7 +680,7 @@ func TestRenditionJobsQuarantineProviderStartedWorkInQueuedPhase(t *testing.T) {
 	mustExec(t, s.db, `UPDATE rendition_jobs SET phase='queued' WHERE job_id=?`, job.ID)
 
 	_, err := s.ClaimRenditionJob(
-		t.Context(), job.ID, "worker-b", now.Add(2*time.Minute), time.Minute)
+		t.Context(), job.ID, "worker-b", now.Add(2*time.Minute), time.Minute, nil)
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired)
 	current, err := s.RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
@@ -897,7 +897,7 @@ func TestRenditionJobMetadataRoundTripPreservesSealedDurableResumeAuthority(t *t
 	_, _, err = restored.EnqueueRenditionJob(t.Context(), request)
 	require.ErrorIs(t, err, ErrProcessingConsentRequired)
 	restoredClaim, err := restored.ClaimRenditionJob(
-		t.Context(), job.ID, "worker:restored-without-consent", now.Add(5*time.Second), time.Minute)
+		t.Context(), job.ID, "worker:restored-without-consent", now.Add(5*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = restored.RenditionJobWorkByClaim(
 		t.Context(), restoredClaim, now.Add(5*time.Second))
@@ -915,7 +915,7 @@ func TestRenditionJobMetadataRoundTripPreservesSealedDurableResumeAuthority(t *t
 		resumeAt = current
 	}
 	restoredClaim, err = restored.ClaimRenditionJob(
-		t.Context(), job.ID, "worker:restored-resume", resumeAt, time.Minute)
+		t.Context(), job.ID, "worker:restored-resume", resumeAt, time.Minute, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "restored-provider-handle", restoredClaim.ResumeHandle)
 	work, err := restored.RenditionJobWorkByClaim(
@@ -962,7 +962,7 @@ func checkRenditionJobNoHandleRetryKeepsAdmissionAuthority(t *testing.T, open fu
 	revokeConsentFor(t, s, request.Authorization)
 	grantRenditionJobConsent(t, s, request)
 	freshClaim, err := s.ClaimRenditionJob(
-		t.Context(), job.ID, "worker:fresh-authority", now.Add(3*time.Second), time.Minute)
+		t.Context(), job.ID, "worker:fresh-authority", now.Add(3*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	work, err := s.RenditionJobWorkByClaim(
 		t.Context(), freshClaim, now.Add(3*time.Second))
@@ -1140,7 +1140,7 @@ func TestRenditionJobMetadataRoundTripPreservesActiveStagedBuildRoot(t *testing.
 	}
 
 	restoredClaim, err := restored.ClaimRenditionJob(
-		t.Context(), job.ID, "worker:restored-staged-no-consent", now.Add(2*time.Minute), time.Minute)
+		t.Context(), job.ID, "worker:restored-staged-no-consent", now.Add(2*time.Minute), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = restored.RenditionJobWorkByClaim(
 		t.Context(), restoredClaim, now.Add(2*time.Minute))
@@ -1153,7 +1153,7 @@ func TestRenditionJobMetadataRoundTripPreservesActiveStagedBuildRoot(t *testing.
 	assert.Equal(t, RenditionPhaseBuildStaged, restoredJob.Phase)
 	rescuedClaim, err := restored.ClaimRenditionJob(
 		t.Context(), job.ID, "worker:restored-staged-consented",
-		now.Add(2*time.Minute+2*time.Second), time.Minute)
+		now.Add(2*time.Minute+2*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = restored.RenditionJobWorkByClaim(
 		t.Context(), rescuedClaim, now.Add(2*time.Minute+2*time.Second))
@@ -1273,7 +1273,7 @@ func TestRenditionJobStagedBuildRootSurvivesLeaseExpiryUntilTerminalState(t *tes
 		job, waiter := queueRendition(t, s, request)
 		started := time.Now().UTC()
 		claim, err := s.ClaimRenditionJob(
-			t.Context(), job.ID, "worker:crash-before-reclaim", started, time.Second)
+			t.Context(), job.ID, "worker:crash-before-reclaim", started, time.Second, nil)
 		require.NoError(t, err)
 		_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
 			started.Add(100*time.Millisecond), renditionJobTestSnapshot(request))
@@ -1457,7 +1457,7 @@ func queueRendition(t *testing.T, s *Store, request RenditionJobRequest) (Rendit
 func claimRendition(t *testing.T, s *Store, jobID, worker string) (RenditionJobClaim, time.Time) {
 	t.Helper()
 	now := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), jobID, worker, now, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), jobID, worker, now, time.Minute, nil)
 	require.NoError(t, err)
 	return claim, now
 }
@@ -1557,14 +1557,14 @@ func checkPublishRenditionJobFencesLeaseTheft(t *testing.T, open func(*testing.T
 	request := renditionJobTestRequest(versions[0], profile)
 	job, waiter := queueRendition(t, s, request)
 	now := time.Now().UTC().Add(time.Second)
-	staleClaim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-a", now, 5*time.Second)
+	staleClaim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker-a", now, 5*time.Second, nil)
 	require.NoError(t, err)
 	beginRendition(t, s, staleClaim, waiter.ID, request, now)
 	stageRenditionBuild(t, s, staleClaim, profile, now)
 	stageRenditionGeneration(t, s, staleClaim, "lease-theft-generation", now)
 
 	winningClaim, err := s.ClaimRenditionJob(
-		t.Context(), job.ID, "worker-b", now.Add(6*time.Second), time.Minute)
+		t.Context(), job.ID, "worker-b", now.Add(6*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	_, err = s.PublishRenditionJob(t.Context(), staleClaim, now.Add(7*time.Second))
 	require.ErrorIs(t, err, ErrRenditionJobFenced)
@@ -1595,7 +1595,7 @@ func checkRenditionJobPublishesCurrentLexicalGenerationWithoutRepeatingEgress(t 
 	require.NotEqual(t, firstJob.ID, secondJob.ID)
 	firstClaim, now := claimRendition(t, s, firstJob.ID, "worker:first-generation")
 	secondClaim, err := s.ClaimRenditionJob(
-		t.Context(), secondJob.ID, "worker:second-generation", now, time.Minute)
+		t.Context(), secondJob.ID, "worker:second-generation", now, time.Minute, nil)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(
 		t.Context(), firstClaim, firstWaiter.ID, now.Add(time.Second),
@@ -1663,7 +1663,7 @@ func checkRenditionJobPublicationCollectsSupersededGenerations(t *testing.T, ope
 		request.CapturedArtifactPolicy = policy
 		job, waiter := queueRendition(t, s, request)
 		at := now.Add(time.Duration(index) * time.Minute)
-		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker:collect", at, time.Minute)
+		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker:collect", at, time.Minute, nil)
 		require.NoError(t, err)
 		_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID,
 			at.Add(time.Second), renditionJobTestSnapshot(request))
@@ -1889,7 +1889,7 @@ func checkPublishRenditionJobPersistsRejectionsOnFailure(t *testing.T, open func
 				grantRenditionJobConsent(t, s, first)
 				mustEnqueueRendition(t, s, first)
 				now = now.Add(2 * time.Minute)
-				claim, err = s.ClaimRenditionJob(ctx, job.ID, "reopened-publication-test", now, time.Minute)
+				claim, err = s.ClaimRenditionJob(ctx, job.ID, "reopened-publication-test", now, time.Minute, nil)
 				require.NoError(t, err)
 				_, err = s.RenditionJobWorkByClaim(ctx, claim, now)
 				require.NoError(t, err)

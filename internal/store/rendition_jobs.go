@@ -707,19 +707,11 @@ func (s *Store) ExpireInterruptedRenditionLeases(ctx context.Context, at time.Ti
 	})
 }
 
-// renditionServers reads the optional servers argument of the claim methods.
-func renditionServers(servers []RenditionServers) RenditionServers {
-	if len(servers) == 0 {
-		return nil
-	}
-	return servers[0]
-}
-
 // ClaimRenditionJob claims or reclaims one exact job. An expired provider
 // phase without a durable provider handle is quarantined unless its immutable
 // binding qualifies for replay-safe preparation.
 func (s *Store) ClaimRenditionJob(
-	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, servers ...RenditionServers,
+	ctx context.Context, jobID, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, error) {
 	if err := validateCatalogSHA256(jobID, "rendition job ID"); err != nil {
 		return RenditionJobClaim{}, err
@@ -801,7 +793,7 @@ func (s *Store) ClaimRenditionJob(
 		}
 		// Only an upload waits; a saved task is always collected.
 		if phase == RenditionPhaseQueued {
-			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(timestampLayout), renditionServers(servers)); err != nil {
+			if err := s.requireDoclingFreeTx(ctx, tx, jobID, at.Format(timestampLayout), servers); err != nil {
 				return err
 			}
 		}
@@ -842,7 +834,7 @@ func (s *Store) ClaimRenditionJob(
 // ClaimRenditionJob; an ambiguous expired candidate is quarantined and the
 // scan continues without preventing unrelated work from progressing.
 func (s *Store) ClaimNextRenditionJob(
-	ctx context.Context, owner string, at time.Time, lease time.Duration, servers ...RenditionServers,
+	ctx context.Context, owner string, at time.Time, lease time.Duration, servers RenditionServers,
 ) (RenditionJobClaim, bool, error) {
 	now := at.UTC().Format(timestampLayout)
 	busy, err := s.doclingBusy(ctx, s.db, now)
@@ -853,7 +845,7 @@ func (s *Store) ClaimNextRenditionJob(
 	// other jobs, including the transcription they wait for.
 	waiting, args := "", []any{now, now}
 	if len(busy) != 0 {
-		known := renditionServers(servers)
+		known := servers
 		free := []string{}
 		for descriptor := range known {
 			if !slices.ContainsFunc(busy, func(other doclingTranscription) bool {
@@ -894,7 +886,7 @@ func (s *Store) ClaimNextRenditionJob(
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
 	for _, id := range ids {
-		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease, servers...)
+		claim, err := s.ClaimRenditionJob(ctx, id, owner, at, lease, servers)
 		if err == nil {
 			return claim, true, nil
 		}
