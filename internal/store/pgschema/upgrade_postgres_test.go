@@ -66,9 +66,24 @@ func TestMatchTextUpgradeRecomputesStoredTextPostgres(t *testing.T) {
 
 	_, err = pgschema.Setup(ctx, db, cfg)
 	require.NoError(t, err)
+	nameIndexed := func(word string) (has bool) {
+		tx, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.ExecContext(ctx, `SET LOCAL enable_seqscan=off`)
+		require.NoError(t, err)
+		require.NoError(t, tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM documents.nodes
+			WHERE to_tsvector('pg_catalog.simple', documents.lexical_text(name)) @@ plainto_tsquery('pg_catalog.simple', $1)
+		)`, word).Scan(&has))
+		return has
+	}
 	assert.NotContains(t, found("мои"), mine.ID)
 	assert.Contains(t, found("мой"), mine.ID)
 	assert.Contains(t, found("\u03bcm"), mine.ID)
+	assert.False(t, nameIndexed("мои"), "nodes_search is recomputed")
+	assert.True(t, nameIndexed("мой"), "nodes_search keeps й")
+	assert.True(t, nameIndexed("\u03bcm"), "nodes_search folds micro sign to Greek mu")
 	for _, table := range []string{"extracted_text", "rendition_lexical_index"} {
 		assert.False(t, indexed(table, "мои"), "%s is recomputed", table)
 		assert.True(t, indexed(table, "мой"), table)

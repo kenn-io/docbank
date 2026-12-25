@@ -61,7 +61,7 @@ func TestMatchTextFollowsFold(t *testing.T) {
 		var same bool
 		require.NoError(t, rows.Scan(&text, &same))
 		seen++
-		if !same && !strings.ContainsAny(text, matchTextNewMarks) {
+		if !same && !(strings.ContainsAny(text, matchTextNewMarks) && strings.ContainsAny(text, "\u0301\u0308")) {
 			diffs = append(diffs, text)
 		}
 	}

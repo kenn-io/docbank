@@ -6,4 +6,8 @@ RETURN CASE WHEN octet_length(value) = char_length(value) OR value COLLATE "und-
 
 UPDATE {{schema}}.extracted_text SET search_text=search_text WHERE octet_length(search_text)<>char_length(search_text);
 UPDATE {{schema}}.rendition_lexical_index SET search_text=search_text WHERE octet_length(search_text)<>char_length(search_text);
-REINDEX INDEX {{schema}}.nodes_search;
+-- Drop and recreate nodes_search instead of REINDEX: PostgreSQL's relcache
+-- retains the prior inlined SQL body of match_text across REINDEX in the same
+-- session/transaction after CREATE OR REPLACE FUNCTION.
+DROP INDEX {{schema}}.nodes_search;
+CREATE INDEX nodes_search ON {{schema}}.nodes USING GIN (to_tsvector('pg_catalog.simple', {{schema}}.lexical_text(name)));
