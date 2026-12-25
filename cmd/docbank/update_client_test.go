@@ -47,8 +47,13 @@ func runnableReleaseBinary(t *testing.T) []byte {
 	return content
 }
 
-func buildRelease(t *testing.T, version string, content []byte) (assetName string, archive []byte, sum string) {
+func buildRelease(t *testing.T, version, binary string) (assetName string, archive []byte, sum string) {
 	t.Helper()
+	// Install runs the new binary before replacing the installed one.
+	content := []byte(binary)
+	if binary == "" {
+		content = runnableReleaseBinary(t)
+	}
 	var buf bytes.Buffer
 	ext := ".tar.gz"
 	if runtime.GOOS == "windows" {
@@ -80,16 +85,10 @@ func buildRelease(t *testing.T, version string, content []byte) (assetName strin
 // "latest" redirect, the tag landing page it lands on (fetchLatestReleaseFromWeb
 // requires a 200 there), a HEAD+GET download asset, and a SHA256SUMS file.
 // It must be TLS: kit's AllowUnsignedChecksums path requires https base URLs.
-func fakeReleaseServer(t *testing.T, version string) (ts *httptest.Server, checksum string) {
+// An empty binary releases one that runs.
+func fakeReleaseServer(t *testing.T, version, binary string) (ts *httptest.Server, checksum string) {
 	t.Helper()
-	// Install runs the new binary before replacing the installed one.
-	return serveRelease(t, version, runnableReleaseBinary(t))
-}
-
-// serveRelease is fakeReleaseServer with content as the release's binary.
-func serveRelease(t *testing.T, version string, content []byte) (ts *httptest.Server, checksum string) {
-	t.Helper()
-	asset, archive, sum := buildRelease(t, version, content)
+	asset, archive, sum := buildRelease(t, version, binary)
 	tag := "v" + version
 	mux := http.NewServeMux()
 	mux.HandleFunc("/kenn-io/docbank/releases/latest", func(w http.ResponseWriter, r *http.Request) {
@@ -137,7 +136,7 @@ func withoutDaemon(o updateOptions) updateOptions {
 }
 
 func TestUpdateInstallsFromFakeRelease(t *testing.T) {
-	ts, sum := fakeReleaseServer(t, "9.9.9")
+	ts, sum := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -166,7 +165,7 @@ func TestUpdateCoordinatesDaemonUnderLaunchLock(t *testing.T) {
 
 func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails bool) {
 	t.Helper()
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 	root := t.TempDir()
 	dest := filepath.Join(t.TempDir(), "docbank")
@@ -250,13 +249,7 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 			if tc.distribution != "" {
 				packagedBy(t, tc.distribution)
 			}
-			release := cmp.Or(tc.release, "9.9.9")
-			var ts *httptest.Server
-			if tc.binary != "" {
-				ts, _ = serveRelease(t, release, []byte(tc.binary))
-			} else {
-				ts, _ = fakeReleaseServer(t, release)
-			}
+			ts, _ := fakeReleaseServer(t, cmp.Or(tc.release, "9.9.9"), tc.binary)
 			c := newFakeClient(t, ts, cmp.Or(tc.current, "0.0.1"))
 			dest := filepath.Join(t.TempDir(), "docbank")
 			require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
@@ -291,7 +284,7 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 // stale check cache is present: kit's Check bypasses the cache under Force,
 // so the primed cache file must not short-circuit the install.
 func TestUpdateForcedDevBuildInstall(t *testing.T) {
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	cacheDir := t.TempDir()
 	cache := struct {
 		CheckedAt time.Time `json:"checked_at"`
@@ -334,7 +327,7 @@ func packagedBy(t *testing.T, distribution string) {
 // themselves exactly like an unstamped build.
 func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	packagedBy(t, "kenn")
-	ts, _ := fakeReleaseServer(t, "9.9.9")
+	ts, _ := fakeReleaseServer(t, "9.9.9", "")
 	c := newFakeClient(t, ts, "0.0.1")
 
 	dest := filepath.Join(t.TempDir(), "docbank")
