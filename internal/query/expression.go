@@ -11,6 +11,8 @@ import (
 const (
 	maxExpressionNodes = 512
 	maxExpressionDepth = 32
+	// phraseQuotes open and close a phrase interchangeably.
+	phraseQuotes = `"“”„`
 )
 
 // ExpressionKind identifies one node in a parsed search expression.
@@ -182,6 +184,9 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	}
 
 	start := lexer.pos
+	if lexer.atPhrase() {
+		return lexer.phrase()
+	}
 	switch lexer.text[lexer.pos] {
 	case '(':
 		lexer.pos++
@@ -198,8 +203,6 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	case ':':
 		lexer.pos++
 		return expressionToken{kind: expressionTokenColon, start: start, end: lexer.pos}, nil
-	case '"':
-		return lexer.phrase()
 	case '*':
 		lexer.pos++
 		return expressionToken{}, expressionError(start, lexer.pos, "star requires a preceding term or phrase")
@@ -208,13 +211,30 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 	}
 }
 
+// atPhrase reports whether a phrase opens at the current position: a quote
+// mark, or a « whose » comes before any quote mark or other guillemet.
+func (lexer *expressionLexer) atPhrase() bool {
+	rest := lexer.text[lexer.pos:]
+	if inner, ok := strings.CutPrefix(rest, "«"); ok {
+		end := strings.IndexAny(inner, "«»"+phraseQuotes)
+		return end >= 0 && strings.HasPrefix(inner[end:], "»")
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return strings.ContainsRune(phraseQuotes, r)
+}
+
 func (lexer *expressionLexer) phrase() (expressionToken, error) {
 	start := lexer.pos
-	lexer.pos++
+	open, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
+	closers := phraseQuotes
+	if open == '«' {
+		closers = "»"
+	}
+	lexer.pos += size
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
 		r, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-		if r == '"' {
+		if strings.ContainsRune(closers, r) {
 			lexer.pos += size
 			prefix := false
 			if lexer.pos < len(lexer.text) && lexer.text[lexer.pos] == '*' {
@@ -253,7 +273,7 @@ func (lexer *expressionLexer) word() (expressionToken, error) {
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
 		r, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') {
+		if unicode.IsSpace(r) || isExpressionDelimiter(r) || (lexer.commaSeparates && r == ',') || (r == '«' && lexer.atPhrase()) {
 			break
 		}
 		if r == '\\' {
@@ -327,7 +347,7 @@ func (lexer *expressionLexer) atTokenBoundary() bool {
 }
 
 func isExpressionDelimiter(r rune) bool {
-	return r == '(' || r == ')' || r == ':' || r == '"'
+	return r == '(' || r == ')' || r == ':' || strings.ContainsRune(phraseQuotes, r)
 }
 
 type expressionParser struct {

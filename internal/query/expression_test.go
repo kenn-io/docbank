@@ -136,6 +136,21 @@ func TestParseExpressionAdvancedPhraseNearAndEscapes(t *testing.T) {
 	assert.Equal(t, 0, expr.Distance)
 }
 
+func TestParseExpressionAdvancedReadsOtherQuoteMarksAsPhrases(t *testing.T) {
+	for _, text := range []string{`“alpha beta”`, `„alpha beta“`, `"alpha beta”`, `«alpha beta»`} {
+		expr, err := ParseExpression(text, "advanced")
+		require.NoError(t, err, text)
+		assert.Equal(t, ExpressionPhrase, expr.Kind, text)
+		assert.Equal(t, "alpha beta", expr.Value, text)
+		assert.Equal(t, len(text), expr.End, text)
+	}
+	for _, text := range []string{`»`, `«alpha`, `«“alpha”`} {
+		expr, err := ParseExpression(text, "advanced")
+		require.NoError(t, err, text)
+		assert.NotEqual(t, "alpha", expr.Value, text)
+	}
+}
+
 func TestParseExpressionAdvancedDecodesOnlyEscapedSyntax(t *testing.T) {
 	tests := []struct {
 		text   string
