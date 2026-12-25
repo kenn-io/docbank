@@ -27,6 +27,8 @@ type PhotoImportCandidate struct {
 	Kind store.PhotoSourceKind
 	// CaptureTime is this picture's date from its Google Takeout .json file.
 	CaptureTime string
+	dateFiles   []string
+	scanned     localFileFingerprint
 }
 
 type PhotoImportGroup struct {
@@ -186,7 +188,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	photos, jsonDates := []string(nil), map[string]string{}
+	var photos, others []string
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -207,24 +209,43 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
-			keepTakeoutDate(jsonDates, path)
+			others = append(others, path)
 			return nil
 		}
 		if source.Kind != store.PhotoSourceSidecar {
 			photos = append(photos, path)
 		}
-		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind})
+		scanned, _ := observeScannedPhoto(path)
+		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned})
 		return nil
 	})
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
+	jsonDates, matched := map[string]string{}, map[string]bool{}
+	for _, file := range others {
+		if err := check(); err != nil {
+			return nil, 0, err
+		}
+		keepTakeoutDate(jsonDates, file)
+	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		candidates[i].CaptureTime = jsonDates[cmp.Or(dates[candidates[i].Path]...)]
+		candidates[i].dateFiles = dates[candidates[i].Path]
+		for _, file := range candidates[i].dateFiles {
+			if date := jsonDates[file]; date != "" {
+				candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
+				matched[file] = true
+			}
+		}
 	}
-	unsupported -= int64(len(dates))
+	report.Receipt.DateFiles = int64(len(matched))
+	unsupported -= report.Receipt.DateFiles
 	return candidates, unsupported, nil
+}
+
+func observeScannedPhoto(path string) (localFileFingerprint, error) {
+	return observeLocalFileFingerprintWith(func() (*os.File, error) { return blob.OpenNoFollow(path) }, true)
 }
 
 type photoImportObservation struct {
@@ -534,6 +555,11 @@ func (ing *Ingester) importPhotoGroup(
 				initial := observations[candidate.Path]
 				if !fresh.fingerprint.matches(initial.fingerprint) || fresh.hash != initial.hash || fresh.hash != members[i].BlobHash || fresh.fingerprint.size != members[i].Size {
 					return ErrSourceChanged
+				}
+				if candidate.CaptureTime != "" {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.dateFiles) != candidate.CaptureTime {
+						return ErrSourceChanged
+					}
 				}
 			}
 			var err error
