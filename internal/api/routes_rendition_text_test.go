@@ -651,7 +651,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	for _, want := range []struct {
 		node    store.Node
 		profile string
-	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}} {
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, pagesName}} {
 		name, state = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
 	}
@@ -663,6 +663,44 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NoError(t, err)
 	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
+}
+
+func TestRenditionTextHTTPKeepsDefaultProfilesThatReadPDFs(t *testing.T) {
+	t.Parallel()
+	var cfg config.Config
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		var err error
+		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		d.Cfg = cfg
+		_, textProfile, err := processing.NewPDFTextProfile()
+		require.NoError(t, err)
+		photo, err := vision.New(vision.Profile{DescriptorID: vision.ProviderID, Origin: "http://127.0.0.1:4100", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, http.DefaultClient)
+		require.NoError(t, err)
+		photoProfile := processingTestProfile(photo.Descriptor())
+		photoProfile.Rendition.Name = config.ImageReaderProfile
+		photoProfile.Rendition.AdapterContract = vision.AdapterContract
+		photoProfile.Rendition.DiscloseFilename = false
+		photoProfile.RetentionDisclosure.RetainSanitizedMarkdown = false
+		d.Gate = api.NewOperationGate()
+		d.Processing, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{
+			"archive":                 textProfile,
+			config.ImageReaderProfile: {Profile: photoProfile, RenditionProvider: photo, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: "http://127.0.0.1:4100"}},
+		}})
+		require.NoError(t, err)
+		t.Cleanup(d.Processing.Stop)
+	})
+	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
+	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Contains(t, body, `"name":"archive"`)
+
+	cfg.ProcessingProfiles["binder"] = cfg.ProcessingProfiles["archive"]
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Contains(t, body, `"state":"profile_required"`)
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {

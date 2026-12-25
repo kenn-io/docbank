@@ -131,9 +131,9 @@ func absentRenditionState(coverage string) string {
 }
 
 // A PDF request that named no profile leaves out default profiles that cannot read PDFs, such as an
-// image reader's photo profile. With none left it reads the built-in PDF text, or the scanned PDF
-// reader's when that has text for more pages. A saved result that recorded no rendition under such a
-// default is answered the same way.
+// image reader's photo profile. With none left it reads the scanned PDF reader's text when there is
+// any, else the built-in PDF text. A saved result that recorded no rendition under such a default is
+// answered the same way.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
 	if request.Profile != "" || version.MimeType != "application/pdf" {
 		return request, selection, nil
@@ -144,11 +144,12 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 	}
 	profiles := d.Processing.Profiles()
 	defaults := defaultCollectionProfiles(d.Cfg, selection.Names)
-	readable := slices.DeleteFunc(slices.Clone(defaults), func(name string) bool {
+	count := len(defaults)
+	readable := slices.DeleteFunc(defaults, func(name string) bool {
 		return slices.ContainsFunc(profiles, func(p processing.ProfileSummary) bool { return p.Name == name && p.TextSkipsPDFs })
 	})
 	// Two or more readers left is still the user's choice.
-	if len(readable) == len(defaults) || len(readable) > 1 {
+	if len(readable) == count || len(readable) > 1 {
 		return request, selection, nil
 	}
 	if len(readable) == 1 {
@@ -161,15 +162,11 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		return request, selection, nil
 	}
 	if scanned := scannedPDFProfileFingerprint(d); scanned != "" {
-		builtinPages, err := renditionPages(ctx, d, version.ID, fingerprint)
+		found, err := renditionHasText(ctx, d, version.ID, scanned)
 		if err != nil {
 			return request, selection, err
 		}
-		scannedPages, err := renditionPages(ctx, d, version.ID, scanned)
-		if err != nil {
-			return request, selection, err
-		}
-		if scannedPages > builtinPages {
+		if found {
 			name, fingerprint = d.PDFReader.Profile, scanned
 		}
 	}
@@ -177,16 +174,16 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 	return request, selection.configured(name, fingerprint), nil
 }
 
-// renditionPages counts the pages with text in a profile's active rendition.
-func renditionPages(ctx context.Context, d Deps, versionID, fingerprint string) (int, error) {
+// renditionHasText reports whether a profile's active rendition has any text.
+func renditionHasText(ctx context.Context, d Deps, versionID, fingerprint string) (bool, error) {
 	view, err := d.Store.ActiveRendition(ctx, versionID, fingerprint)
 	if errors.Is(err, store.ErrNotFound) {
-		return 0, nil
+		return false, nil
 	}
 	if err != nil {
-		return 0, FromStoreError(err)
+		return false, FromStoreError(err)
 	}
-	return len(view.Build.Units), nil
+	return len(view.Build.Units) > 0, nil
 }
 
 // A recording request keeps an active rendition for the selected profile, else reads supplied text.

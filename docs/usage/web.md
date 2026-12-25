@@ -782,11 +782,12 @@ entries as described in the
 ## Process a version and read its text
 
 A PDF's text layer appears in the **Text** tab without setup, including when an
-image reader is available. With **Scanned PDFs** on, the tab shows what the
-reader read instead when that covers more pages. For other
-formats, configure a [processing profile](../configuration.md) to extract and
-store text. With a configured embedding service, processing also prepares
-documents for search by meaning.
+image reader is available. With **Scanned PDFs** on, the tab shows the text the
+reader read, when there is any, in place of the text layer. That covers only the
+pages it read. For other formats, configure a
+[processing profile](../configuration.md) to extract and store text. With a
+configured embedding service, processing also prepares documents for search by
+meaning.
 
 1. Select a document and choose **Extract text** beside its name. This action
    appears when a configured profile includes text extraction. The processing

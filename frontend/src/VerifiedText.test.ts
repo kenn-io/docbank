@@ -182,7 +182,7 @@ const sentence = "PDFs aren't covered by search by meaning yet.";
 const body = "Total due 42.";
 const bodyHash = createHash("sha256").update(body).digest("hex");
 
-// The daemon as it answers a PDF: only its own PDF reader has text.
+// The daemon as it answers a PDF: only a request that names no profile has text.
 function stubPDFDaemon(current: SelectedSource) {
   vi.spyOn(rendition, "readVerifiedRenditionText").mockResolvedValue(body);
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
@@ -190,7 +190,7 @@ function stubPDFDaemon(current: SelectedSource) {
       profile?: string;
       observed?: { profile_fingerprint: string };
     };
-    const ready = request.profile === "docbank-pdf-text";
+    const ready = request.profile === undefined;
     return Response.json({
       state: ready
         ? "ready"
@@ -249,7 +249,7 @@ it.each([
   render(VerifiedText, { ...currentProps, source: pdf, profileName });
   expect(await screen.findByText(body)).toBeTruthy();
   expect(screen.queryAllByText(sentence)).toHaveLength(sentences);
-  expect(sent(fetchMock).profile).toBe("docbank-pdf-text");
+  expect(sent(fetchMock).profile).toBeUndefined();
 });
 
 const savedFingerprint = "c".repeat(64);
