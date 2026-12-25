@@ -755,7 +755,9 @@ it.each(["face", "mark"])("confirms %s removal with the captured revision", asyn
   await fireEvent.click(screen.getByRole("button", { name: label }));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain(
-    target === "face" ? "You can't undo this here." : "Clear the whole-photo mark for Ada on this file?",
+    target === "face"
+      ? "You can't undo this here."
+      : "Clear the whole-photo mark for Ada on this file?",
   );
   faces.faces = faces.faces.map((row) => ({ ...row, revision: 90 }));
   faces.assertions = faces.assertions.map((row) => ({ ...row, revision: 90 }));
