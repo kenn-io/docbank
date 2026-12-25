@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -439,7 +439,7 @@ func TestScheduledPackRunnerKeepsDeferringWhenBacklogCheckFails(t *testing.T) {
 		var logOutput bytes.Buffer
 		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.NewTextHandler(&logOutput, nil)))
 		report, err := runPass(t.Context())
-		require.ErrorIs(t, err, processing.ErrPackDeferred)
+		require.ErrorIs(t, err, maintenance.ErrPackDeferred)
 		assert.True(t, report.More, "a failed backlog check must assume loose content waits")
 		assert.Contains(t, logOutput.String(), "level=WARN")
 		assert.Contains(t, logOutput.String(), `msg="automatic packing deferral backlog check failed; continuing to defer"`)
@@ -567,7 +567,7 @@ func TestScheduledPackDefersWhileStorageIsHeldAndPacksAfter(t *testing.T) {
 				release := tt.hold(t, d, g)
 
 				type passResult struct {
-					report processing.PackReport
+					report maintenance.PackReport
 					err    error
 					at     time.Time
 				}
@@ -578,8 +578,8 @@ func TestScheduledPackDefersWhileStorageIsHeldAndPacksAfter(t *testing.T) {
 				schedulerDone := make(chan error, 1)
 				started := time.Now()
 				go func() {
-					schedulerDone <- processing.RunPackSchedule(schedulerCtx, time.Hour,
-						func(runCtx context.Context) (processing.PackReport, error) {
+					schedulerDone <- maintenance.RunPackSchedule(schedulerCtx, time.Hour,
+						func(runCtx context.Context) (maintenance.PackReport, error) {
 							report, err := runPass(runCtx)
 							passes <- passResult{report: report, err: err, at: time.Now()}
 							return report, err
@@ -587,7 +587,7 @@ func TestScheduledPackDefersWhileStorageIsHeldAndPacksAfter(t *testing.T) {
 				}()
 
 				deferred := <-passes
-				require.ErrorIs(t, deferred.err, processing.ErrPackDeferred)
+				require.ErrorIs(t, deferred.err, maintenance.ErrPackDeferred)
 				assert.True(t, deferred.report.More, "the deferred pass reports the waiting loose blob")
 				assert.Zero(t, deferred.at.Sub(started), "busy storage must defer the pass without waiting")
 				if tt.releasesGate {

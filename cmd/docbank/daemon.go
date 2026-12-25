@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/recordtime"
 	kitdaemon "go.kenn.io/kit/daemon"
 	kitlogging "go.kenn.io/kit/logging"
@@ -764,12 +765,12 @@ func listenLocalDiscovery(ctx context.Context, listener net.Listener) (net.Liste
 var repackNow func() time.Time
 
 func daemonRepackPage(
-	ctx context.Context, s *store.Store, blobs *blob.Store, opts processing.RepackOptions,
-) (processing.RepackReport, error) {
+	ctx context.Context, s *store.Store, blobs *blob.Store, opts maintenance.RepackOptions,
+) (maintenance.RepackReport, error) {
 	if repackNow != nil {
 		opts.Now = repackNow()
 	}
-	return processing.Repack(ctx, s, blobs, opts)
+	return maintenance.Repack(ctx, s, blobs, opts)
 }
 
 // renditionWorkerClock is the rendition workers' clock; nil means the current
