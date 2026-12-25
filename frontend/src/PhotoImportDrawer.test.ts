@@ -2095,3 +2095,26 @@ it("lets another tab import while the library refreshes after the last upload", 
     Reflect.deleteProperty(navigator, "locks");
   }
 });
+
+it("frees the lock and saves nothing when closed while planning", async () => {
+  useLocks();
+  try {
+    let planned!: (plan: Plan) => void;
+    const slow = {
+      planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+      uploadPhotoGroup: vi.fn(),
+    };
+    const view = render(PhotoImportDrawer, drawerProps(slow, "closed-planning"));
+    await enabled();
+    await chooseFiles([files()[0]]);
+    await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+    view.unmount();
+    openTab("closed-planning");
+    await enabled();
+    planned({ import_id: "late", groups: [[0]], unsupported: [] });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(savedImports.has("closed-planning")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});

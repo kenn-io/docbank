@@ -423,6 +423,8 @@
         elsewhere = true;
         return;
       }
+      if (active.signal.aborted) return;
+      active.signal.addEventListener("abort", release);
       const { digest } = photoImportManifest(files);
       const resumed = resumes ? recovery?.sourceID : undefined;
       if (
@@ -475,12 +477,8 @@
       hashProgress = undefined;
       nextSourceID = plan.source_id ?? nextSourceID;
       if (next && next.sourceID !== nextSourceID) next = { ...next, sourceID: nextSourceID };
-      if (
-        reconnect &&
-        (active.signal.aborted || destroyed || channel !== planChannel || destination !== target)
-      )
-        return;
-      if (!reconnect && !sessionOnly) {
+      if (reconnect && channel !== planChannel) return;
+      if (!reconnect && !sessionOnly && !active.signal.aborted) {
         try {
           await currentStorage.replace(plan.groups.length ? next : undefined, expected);
         } catch (cause) {
