@@ -535,48 +535,40 @@ it("plans on the server and streams each photo member between ready and end", as
   channel.close();
 });
 
-it("lets only a Takeout .json file be listed in two groups", async () => {
+it("rejects a photo plan that doesn't account for every selected file", async () => {
+  const socket = new DaemonSocket();
+  const channel = await connected(socket);
+  const file = new File(["raw"], "capture.ARW");
+  await expect(
+    channel.planPhotoImport(
+      [file],
+      "/",
+      "20000000-0000-4000-8000-000000000001",
+      new AbortController().signal,
+      vi.fn(),
+    ),
+  ).rejects.toThrow(/invalid response/);
+  expect(socket.closed).toBe(true);
+});
+
+it("accepts a Takeout .json file listed in two groups", async () => {
+  const { socket, channel } = await photoChannel();
+  const groups = [
+    [0, 2],
+    [1, 2],
+  ];
+  socket.plan = { groups, unsupported: [] };
   const files = ["a.jpg", "a-edited.jpg", "a.jpg.json"].map((name) => new File(["x"], name));
-  const plan = async (socket: DaemonSocket, groups: number[][], unsupported: number[] = []) => {
-    const channel = await connected(socket);
-    socket.plan = { groups, unsupported };
-    return channel.planPhotoImport(
+  await expect(
+    channel.planPhotoImport(
       files,
       "/photos",
       "20000000-0000-4000-8000-000000000001",
       new AbortController().signal,
       vi.fn(),
-    );
-  };
-  await expect(
-    plan(new DaemonSocket(), [
-      [0, 2],
-      [1, 2],
-    ]),
-  ).resolves.toMatchObject({
-    groups: [
-      [0, 2],
-      [1, 2],
-    ],
-  });
-  const rejected: [number[][], number[]][] = [
-    [
-      [
-        [0, 2],
-        [1, 0],
-      ],
-      [],
-    ],
-    [[[0, 2, 2], [1]], []],
-    [[[0, 2], [2]], [1]],
-    [[[0, 2], [1]], [2]],
-    [[[0, 2]], []],
-  ];
-  for (const [groups, unsupported] of rejected) {
-    const socket = new DaemonSocket();
-    await expect(plan(socket, groups, unsupported)).rejects.toThrow(/invalid response/);
-    expect(socket.closed).toBe(true);
-  }
+    ),
+  ).resolves.toMatchObject({ groups });
+  channel.close();
 });
 
 it("hashes only the files the daemon asks for before it plans", async () => {

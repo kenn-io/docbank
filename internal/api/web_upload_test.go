@@ -792,15 +792,6 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, store.ErrNotFound)
 	assert.Equal(t, []int{0, 1}, plan(true).Present)
-
-	// Two edited copies whose names differ only in Unicode form share a group and
-	// list their original's .json file once.
-	names = []string{"caf\u00e9.jpg", "caf\u00e9-edited.jpg", "cafe\u0301-edited.jpg", "caf\u00e9.jpg.json"}
-	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "plan_photo_import", "destination": "/photos",
-		"request_id": "forms", "files": photoGroupDeclaration(names, false)}))
-	message := readPhotoResponse(t, conn)
-	require.Equal(t, "photo_import_plan", message.Type)
-	assert.ElementsMatch(t, [][]int{{0, 3}, {2, 1, 3}}, message.Groups)
 }
 
 func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {

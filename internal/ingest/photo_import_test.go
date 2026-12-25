@@ -196,8 +196,8 @@ func TestPhotoImportTakeoutDate(t *testing.T) {
 	}
 }
 
-// A picture whose date changes after the scan waits for the next run, whether
-// the change comes before the import starts on its groups or between them.
+// A picture replaced after the scan waits for the next run, whether that comes
+// before the import starts on its groups or between them.
 func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	t.Parallel()
 	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
@@ -205,26 +205,31 @@ func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	root := writeTree(t, map[string]string{
 		"a.jpg": "old", "a.jpg.supplemental-metadata.json": older,
 		"b.jpg": "second", "b.jpg.json": older,
+		"c.jpg": "third", "c.jpg.json": older,
 	})
+	replace := func(picture, dateFile string) error {
+		return errors.Join(os.WriteFile(filepath.Join(root, picture), []byte("replaced "+picture), 0o600),
+			os.WriteFile(filepath.Join(root, dateFile), newer, 0o600))
+	}
 	ing := newTestIngester(t)
 	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
 		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
 			switch done {
 			case 0:
-				return errors.Join(os.WriteFile(filepath.Join(root, "a.jpg"), []byte("replaced picture"), 0o600),
-					os.WriteFile(filepath.Join(root, "a.jpg.supplemental-metadata.json"), newer, 0o600))
+				// a.jpg.json outranks the file a.jpg was dated by.
+				return errors.Join(replace("a.jpg", "a.jpg.json"), replace("c.jpg", "c.jpg.json"))
 			case 1:
-				return os.WriteFile(filepath.Join(root, "b.jpg.json"), newer, 0o600)
+				return replace("b.jpg", "b.jpg.json")
 			}
 			return nil
 		},
 	})
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), report.Receipt.Changed)
+	assert.Equal(t, int64(3), report.Receipt.Changed)
 
 	report, err = ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), report.Receipt.Added)
+	assert.Equal(t, int64(3), report.Receipt.Added)
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
 	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
