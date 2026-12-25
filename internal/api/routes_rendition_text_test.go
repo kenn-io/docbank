@@ -661,6 +661,17 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
 	}
 
+	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
+	data, err := os.ReadFile("../../document/testdata/scanassessment/image-only.pdf")
+	require.NoError(t, err)
+	hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(append(data, '\n')))
+	require.NoError(t, err)
+	unread, err := s.CreateFile(t.Context(), s.RootID(), "unread.pdf", hash, size, "application/pdf")
+	require.NoError(t, err)
+	process(unread, pagesName)
+	name, state = text(unread, nil)
+	assert.Equal(t, []string{processing.PDFTextProfileName, "unprocessed"}, []string{name, state})
+
 	// A search result's saved coverage names the photo reader, which recorded no rendition.
 	resolved, err := cfg.ProcessingProfile(config.ImageReaderProfile)
 	require.NoError(t, err)
@@ -672,7 +683,10 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 	t.Parallel()
-	var service *processing.Service
+	var (
+		cfg     config.Config
+		service *processing.Service
+	)
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		var err error
@@ -687,6 +701,7 @@ func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 		photoProfile.Rendition.AdapterContract = vision.AdapterContract
 		photoProfile.Rendition.DiscloseFilename = false
 		photoProfile.RetentionDisclosure.RetainSanitizedMarkdown = false
+		cfg = d.Cfg
 		d.Gate = api.NewOperationGate()
 		d.Processing, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{
 			processing.PDFTextProfileName: textProfile,
@@ -714,6 +729,11 @@ func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
 		assert.Contains(t, body, `"name":"docbank-pdf-text"`)
 	}
+	publishRenditionTextFixture(t, s, cfg, node)
+	delete(request, "observed")
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Contains(t, body, `"name":"archive"`)
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {

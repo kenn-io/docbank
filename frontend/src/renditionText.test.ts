@@ -120,6 +120,15 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
   await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
     "profile does not match",
   );
+  // Only an answer from a reader can stand in for the saved one.
+  reply.profile = {
+    name: "notes-pdf-pages",
+    configuration: "profile_required",
+    fingerprint: "9".repeat(64),
+  };
+  await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
 });
 
 it("accepts the worker's bounded digest-form artifact identity", async () => {

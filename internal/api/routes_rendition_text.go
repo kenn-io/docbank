@@ -147,45 +147,44 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 			(o.Configuration != selection.Coverage.Configuration || o.ProfileFingerprint != selection.Coverage.ProfileFingerprint)) {
 		return request, selection, nil
 	}
-	if !slices.ContainsFunc(defaultCollectionProfiles(d.Cfg, selection.Names), func(name string) bool {
+	skips := func(name string) bool {
 		return slices.ContainsFunc(profiles, func(p processing.ProfileSummary) bool { return p.Name == name && p.TextSkipsPDFs })
-	}) {
+	}
+	defaults := defaultCollectionProfiles(d.Cfg, selection.Names)
+	if !slices.ContainsFunc(defaults, skips) {
 		return request, selection, nil
 	}
-	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
-	if scanned := scannedPDFProfileFingerprint(d); scanned != "" {
-		read, err := textPages(ctx, d, version.ID, scanned)
+	// The one other default reader wins if it has processed the file.
+	if other := slices.DeleteFunc(defaults, skips); request.Observed == nil && len(other) == 1 {
+		selected, err := selectCollectionProfile(d, other[0], false)
 		if err != nil {
 			return request, selection, err
 		}
-		if len(read) > 0 {
-			layer, err := textPages(ctx, d, version.ID, fingerprint)
-			if err != nil {
-				return request, selection, err
-			}
-			if !slices.ContainsFunc(layer, func(page int64) bool { return !slices.Contains(read, page) }) {
-				name, fingerprint = d.PDFReader.Profile, scanned
-			}
+		_, err = d.Store.ActiveRenditionMetadata(ctx, version.ID, selected.Coverage.ProfileFingerprint)
+		if !errors.Is(err, store.ErrNotFound) {
+			return request, selected, FromStoreError(err)
+		}
+	}
+	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
+	scanned := scannedPDFProfileFingerprint(d)
+	read, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return request, selection, FromStoreError(err)
+	}
+	if len(read.Build.Units) > 0 {
+		layer, err := d.Store.ActiveRendition(ctx, version.ID, fingerprint)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return request, selection, FromStoreError(err)
+		}
+		// A text layer not read yet may have pages the scanned reading lacks.
+		if err == nil && !slices.ContainsFunc(layer.Build.Units, func(typed store.RenditionUnitRecord) bool {
+			return !slices.ContainsFunc(read.Build.Units, func(u store.RenditionUnitRecord) bool { return u.Locator.Start == typed.Locator.Start })
+		}) {
+			name, fingerprint = d.PDFReader.Profile, scanned
 		}
 	}
 	request.Observed = nil
 	return request, selection.configured(name, fingerprint), nil
-}
-
-// textPages lists the pages with text in a profile's active rendition.
-func textPages(ctx context.Context, d Deps, versionID, fingerprint string) ([]int64, error) {
-	view, err := d.Store.ActiveRendition(ctx, versionID, fingerprint)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, FromStoreError(err)
-	}
-	pages := make([]int64, 0, len(view.Build.Units))
-	for _, unit := range view.Build.Units {
-		pages = append(pages, unit.Locator.Start)
-	}
-	return pages, nil
 }
 
 // A recording request keeps an active rendition for the selected profile, else reads supplied text.
