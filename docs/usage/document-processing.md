@@ -960,15 +960,12 @@ saved task handle resumes instead, without sending the file again.
 
 Docbank waits for a Docling conversion until `total_timeout` or 10 minutes,
 whichever is shorter, after Docling accepted it. If the conversion takes longer,
-the job shows `retry_wait`, whether or not the daemon restarted. Docbank then
-checks about every 30 seconds until Docling finishes, fails, or no longer has
-the task. `processing build` stays open until the job ends, which can take
-hours. You can interrupt it; the daemon keeps the job, and
-`processing status <job-id>` shows its progress.
+the job shows `retry_wait`. Docbank then checks about every 30 seconds until
+Docling finishes, fails, or no longer has the task. `processing build` stays
+open until the job ends, which can take hours.
 
-Docbank does not send the file again while Docling has the task. If Docling no
-longer has it, Docbank sends the file again only if it has made fewer than three
-attempts. Revoking processing consent stops the checks. A missing or rejected
+If Docling no longer has the task, Docbank sends the file again only if it has
+made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
 Docling credential, or another permanent error, ends the job, and building again
 does not reopen it.
 
