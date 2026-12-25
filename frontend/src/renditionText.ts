@@ -120,8 +120,7 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
-// The daemon may answer a saved result that recorded no rendition with supplied recording text,
-// or with PDF text when the request named no profile.
+// A saved result that recorded no rendition may get supplied recording text or unnamed PDF text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,

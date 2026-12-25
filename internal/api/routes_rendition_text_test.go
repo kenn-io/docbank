@@ -672,6 +672,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 	t.Parallel()
+	var service *processing.Service
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
 		var err error
@@ -693,10 +694,19 @@ func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
 		}})
 		require.NoError(t, err)
 		t.Cleanup(d.Processing.Stop)
+		service = d.Processing
 	})
 	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}} {
+	// A search that picked the photo reader saved its fingerprint.
+	var photoPrint string
+	for _, summary := range service.Profiles() {
+		if summary.Name == config.ImageReaderProfile {
+			photoPrint = summary.Fingerprint
+		}
+	}
+	picked := map[string]any{"configuration": "configured", "profile_fingerprint": photoPrint, "coverage_state": "unprocessed"}
+	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}, picked} {
 		if observed != nil {
 			request["observed"] = observed
 		}

@@ -83,9 +83,8 @@
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
-  // A live PDF under a reader that can't read it names none, so the daemon picks its PDF text.
-  // A saved result keeps what it recorded, including no text.
-  const requestProfile = $derived(isPDF && textSkipsPDFs && !observed ? "" : profileName);
+  // A PDF under a reader that can't read it names none, so the daemon picks its PDF text.
+  const requestProfile = $derived(isPDF && textSkipsPDFs ? "" : profileName);
   const loadKey = $derived(
     [
       session,
