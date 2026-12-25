@@ -157,12 +157,14 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		if err != nil {
 			return request, selection, err
 		}
-		layer, err := textPages(ctx, d, version.ID, fingerprint)
-		if err != nil {
-			return request, selection, err
-		}
-		if len(read) > 0 && !slices.ContainsFunc(layer, func(page int64) bool { return !slices.Contains(read, page) }) {
-			name, fingerprint = d.PDFReader.Profile, scanned
+		if len(read) > 0 {
+			layer, err := textPages(ctx, d, version.ID, fingerprint)
+			if err != nil {
+				return request, selection, err
+			}
+			if !slices.ContainsFunc(layer, func(page int64) bool { return !slices.Contains(read, page) }) {
+				name, fingerprint = d.PDFReader.Profile, scanned
+			}
 		}
 	}
 	request.Observed = nil
