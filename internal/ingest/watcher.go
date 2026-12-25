@@ -302,6 +302,7 @@ type Watcher struct {
 	ing              *Ingester
 	vaultRoot        string
 	vaultDirs        []fs.FileInfo
+	skipDir          string
 	config           config.WatchConfig
 	excludes         exclusions
 	mutate           func(context.Context, func() error) error
@@ -1670,6 +1671,15 @@ func (w *Watcher) scanDirectory(
 					continue
 				}
 				return fmt.Errorf("checking directory %q identity: %w", rel, infoErr)
+			}
+			if isDirectory(childInfo, w.skipDir) {
+				_ = child.Close()
+				if w.excluded != nil {
+					if err := w.excluded(ctx, rel); err != nil {
+						return err
+					}
+				}
+				continue
 			}
 			if matchesWatchDirectory(childInfo, w.vaultDirs) {
 				_ = child.Close()

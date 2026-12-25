@@ -15,7 +15,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	request := renditionJobTestRequest(versions[0], profile)
 	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC()
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
 	require.NoError(t, err)
@@ -23,7 +23,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureProviderTaskFailed, at))
 	retried, _ := mustEnqueueRendition(t, s, request)
 	require.Equal(t, job.ID, retried.ID)
-	claim, err = s.ClaimRenditionJob(t.Context(), job.ID, "retry", time.Now().UTC().Add(time.Second), time.Minute)
+	claim, err = s.ClaimRenditionJob(t.Context(), job.ID, "retry", time.Now().UTC().Add(time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	require.Empty(t, claim.ResumeHandle)
 	work, err := s.RenditionJobWorkByClaim(t.Context(), claim, time.Now().UTC().Add(time.Second))
@@ -42,7 +42,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
 		RenditionFailureUnsupportedInput, "provider_rejected", RenditionFailureDocumentCharsExceeded} {
 		at := time.Now().UTC().Add(time.Second)
-		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
+		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
 		require.NoError(t, err)
 		_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
 		require.NoError(t, err)
