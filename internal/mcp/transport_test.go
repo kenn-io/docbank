@@ -916,11 +916,12 @@ func TestInvalidConfigDiagnosticAtStartupAndToolCall(t *testing.T) {
 			})))
 			content := objectField(t, result, "structuredContent")
 			assert.Equal(t, "daemon_unavailable", content["code"])
-			assert.Equal(t, tc.diagnostic.Error(), content["message"])
+			const answer = "Docbank can't open this vault because an unreleased development build created it. Run docbank daemon status to find the log."
+			assert.Equal(t, answer, content["message"])
 			resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
 				"uri": canonicalTestRenditionURI(),
 			})))
-			assert.Equal(t, tc.diagnostic.Error(), resourceErr.Message)
+			assert.Equal(t, answer, resourceErr.Message)
 		})
 	}
 }

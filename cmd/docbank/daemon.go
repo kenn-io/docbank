@@ -55,11 +55,45 @@ var daemonRunCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		err := runServe(cmd.Context())
 		if err != nil && os.Getenv(daemonconn.EnvBackgroundDaemon) == "1" {
+			logRunFailure(err)
 			_ = daemonconn.WriteDaemonStartProblem(cmd.ErrOrStderr(), err)
 		}
 		return err
 	},
 }
+
+// logRunFailure keeps a background daemon's error in the service log, which
+// outlives the starter's temporary output. It creates no log folder.
+func logRunFailure(runErr error) {
+	// Another process owns the folder, and its log is not ours to write.
+	if errors.Is(runErr, home.ErrVaultLocked) {
+		return
+	}
+	layout, err := home.Resolve()
+	if err != nil {
+		return
+	}
+	if _, err := os.Stat(layout.LogsDir()); err != nil {
+		return
+	}
+	logger, result, err := kitlogging.NewLogger(kitlogging.Options{
+		// The starter already gets the error on stderr.
+		Stderr: io.Discard,
+		File: kitlogging.FileOptions{
+			Enabled:         true,
+			Dir:             layout.LogsDir(),
+			DailyFilePrefix: daemonLogPrefix,
+		},
+	})
+	if err != nil {
+		return
+	}
+	defer func() { _ = result.Close() }()
+	logger.Error("daemon stopped with an error", "error", runErr)
+}
+
+// daemonLogPrefix names the service's daily log files.
+const daemonLogPrefix = "docbank"
 
 type embeddingRuntimeReadiness interface{ Ready() bool }
 
@@ -1330,7 +1364,7 @@ func buildServeLogger(
 		File: kitlogging.FileOptions{
 			Enabled:         background,
 			Dir:             layout.LogsDir(),
-			DailyFilePrefix: "docbank",
+			DailyFilePrefix: daemonLogPrefix,
 		},
 	})
 	if err != nil {

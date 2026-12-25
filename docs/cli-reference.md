@@ -2322,6 +2322,10 @@ docbank daemon stop
 schedule can't be read and no other reason is known, they print
 `Idle exit unknown`.
 
+When no daemon is running, `daemon status` prints `daemon not running`, followed
+by `log: <path>` naming the newest service log if one exists. A background daemon
+writes the reason it failed to start there.
+
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
 launch intent is recorded, and `idle_timeout` as the effective duration string

@@ -522,8 +522,8 @@ func domainToolError(err error) (*sdkmcp.CallToolResult, bool) {
 	if ok && facts.BatesRefusal != "" {
 		return toolErrorResultWithLimit(toolErrorOutput{Code: facts.Code, Message: facts.BatesRefusal}, maxToolResponseBytes/4)
 	}
-	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
-		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: err.Error()})
+	if message := daemonStartMessage(err); message != "" {
+		return toolErrorResult(toolErrorOutput{Code: "daemon_unavailable", Message: message})
 	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return toolErrorResult(toolErrorOutput{Code: "daemon_version_order", Message: versionErr.Error()})
@@ -901,7 +901,7 @@ func domainErrorMessage(code string) string {
 	case "processing_outcome_unknown":
 		return "The initial processing outcome is unknown and has no MCP job ID; do not retry blindly."
 	case "daemon_unavailable":
-		return "The local Docbank daemon is unavailable; check the daemon and retry."
+		return "The local Docbank daemon is unavailable. Run docbank daemon status, then retry."
 	case "scope_too_large":
 		return "The exact source scope exceeds the supported limit; narrow the source scope."
 	case "changes_cursor_expired":
@@ -955,9 +955,27 @@ func domainErrorMessage(code string) string {
 	}
 }
 
+// daemonStartMessage names why the daemon can't start, for the causes a client
+// may see. The daemon's own text can carry vault paths, so it stays local.
+func daemonStartMessage(err error) string {
+	switch {
+	case errors.Is(err, daemonconn.ErrDaemonDatabaseDamaged):
+		return "Docbank can't start because its database is damaged. Run docbank daemon status to find the log."
+	case errors.Is(err, daemonconn.ErrDaemonPortInUse):
+		return "Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."
+	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
+		return "Docbank can't open this vault because an unreleased development build created it. Run docbank daemon status to find the log."
+	default:
+		return ""
+	}
+}
+
 func sanitizedRPCError(err error) *jsonrpc.Error {
-	if errors.Is(err, store.ErrUnsupportedDevelopmentSchema) {
-		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: err.Error()}
+	if message := daemonStartMessage(err); message != "" {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: message}
+	}
+	if errors.Is(err, errDaemonUnavailable) {
+		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: domainErrorMessage("daemon_unavailable")}
 	}
 	if versionErr, ok := errors.AsType[*daemonconn.VersionOrderError](err); ok {
 		return &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: versionErr.Error()}

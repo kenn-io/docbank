@@ -6,7 +6,10 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
@@ -116,6 +119,9 @@ var daemonStatusCmd = &cobra.Command{
 			return err
 		case !daemonStatusJSON && !ok:
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "daemon not running")
+			if path := newestDaemonLog(layout); path != "" {
+				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "log: "+path)
+			}
 			return errors.New("daemon not running")
 		case !daemonStatusJSON:
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "running: pid %d at %s (%s), up %s\n", rec.PID, rec.Address, info.Version, time.Since(rec.StartedAt).Round(time.Second))
@@ -143,6 +149,22 @@ var daemonStatusCmd = &cobra.Command{
 		}
 		return json.MarshalEncode(jsontext.NewEncoder(cmd.OutOrStdout(), jsontext.WithIndent("  ")), out)
 	},
+}
+
+// newestDaemonLog returns the service's latest daily log, or "" without one.
+func newestDaemonLog(layout home.Layout) string {
+	// ReadDir sorts by name, so the last dated log is the newest.
+	entries, err := os.ReadDir(layout.LogsDir())
+	if err != nil {
+		return ""
+	}
+	for _, entry := range slices.Backward(entries) {
+		name := entry.Name()
+		if strings.HasPrefix(name, daemonLogPrefix+"-") && strings.HasSuffix(name, ".log") {
+			return filepath.Join(layout.LogsDir(), name)
+		}
+	}
+	return ""
 }
 
 func reportDaemonReady(cmd *cobra.Command) error {

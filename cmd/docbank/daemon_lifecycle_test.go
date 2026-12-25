@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -287,6 +288,48 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	out, err = run(oldBin, "ls", "/")
 	require.Error(t, err, out)
 	assert.Contains(t, out, "is newer than this docbank v0.18.0")
+}
+
+func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
+	bin := buildDocbank(t)
+	root := t.TempDir()
+	run := func(args ...string) (string, error) { return docbankIn(t, root, bin, args...) }
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
+	out, err := run("daemon", "start")
+	require.NoError(t, err, out)
+	out, err = run("daemon", "stop")
+	require.NoError(t, err, out)
+	database := (home.Layout{Root: root}).DBPath()
+	require.NoError(t, os.WriteFile(database, bytes.Repeat([]byte("damaged "), 1024), 0o600))
+	for _, sidecar := range []string{database + "-wal", database + "-shm"} {
+		if err := os.Remove(sidecar); !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+	}
+
+	out, err = run("document", "list")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "file is not a database")
+	assert.Equal(t, 1, strings.Count(out, "hint:"), out)
+	assert.Contains(t, out, `hint: run "docbank document list --help"`)
+
+	logs, err := filepath.Glob(filepath.Join(root, "logs", "docbank-*.log"))
+	require.NoError(t, err)
+	for _, path := range logs {
+		require.NoError(t, os.Remove(path))
+	}
+	// The web page's restart runs this command with nobody reading its output.
+	restart := exec.CommandContext(t.Context(), bin, "daemon", "restart", "--keep-lifetime")
+	restart.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+	require.Error(t, restart.Run())
+
+	out, err = run("daemon", "status")
+	require.Error(t, err, out)
+	named := regexp.MustCompile(`(?m)^log: (.+?)\r?$`).FindStringSubmatch(out)
+	require.Len(t, named, 2, out)
+	logged, err := os.ReadFile(named[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), "file is not a database")
 }
 
 func daemonLifetimeCLI(t *testing.T) (string, func(...string) string) {

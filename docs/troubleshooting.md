@@ -19,7 +19,11 @@ return a non-zero status, while HTTP errors include a machine-readable `code`.
 
 ## The daemon does not start
 
-Run the daemon in the foreground to see the startup error directly:
+Run `docbank daemon status`. When no daemon is running, the `log:` line names the
+service log, which holds why the last background start failed, including a
+restart from the web page.
+
+You can also run the daemon in the foreground to see the startup error directly:
 
 ```bash
 DOCBANK_LOG_LEVEL=debug docbank daemon run
