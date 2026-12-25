@@ -40,6 +40,7 @@ import (
 )
 
 func serveLocalTextVectors(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
 	var req struct {
 		Model string   `json:"model"`
 		Input []string `json:"input"`
@@ -50,6 +51,7 @@ func serveLocalTextVectors(t *testing.T, w http.ResponseWriter, r *http.Request)
 }
 
 func writeLocalTextVectors(t *testing.T, w http.ResponseWriter, model string, count int) {
+	t.Helper()
 	vector := make([]float32, 768)
 	if model == embedlocal.Granite30MModel {
 		vector = vector[:384]
