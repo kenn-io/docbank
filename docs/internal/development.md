@@ -1111,9 +1111,7 @@ rebuilds that same projection; exports keep their existing bytes.
 
 On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
 before indexing it. The query builders fold search terms the same way. Excerpts
-come from the original text, so they keep its case and accents. PostgreSQL
-excerpts don't mark a word whose accents differ from the query: `muller` finds
-`Müller`, but the excerpt leaves it unmarked.
+come from the original text, so they keep its case and accents.
 
 Both databases store folded text in their indexes. If a dependency update
 changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`

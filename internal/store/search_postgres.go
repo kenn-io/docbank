@@ -176,7 +176,8 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 	if err != nil {
 		return nil, err
 	}
-	// Headlines read the original text, so mark words as stored: folded or as typed.
+	// Headlines read the original text, so mark words as stored: folded, as typed,
+	// or any of the document's own spellings that folds to a query word.
 	folded := postgresSearchExpression(query, 0)
 	typed := postgresTermsExpression(query, len(folded.Args), "")
 	expression := sqlquery.Predicate{
@@ -188,11 +189,16 @@ func postgresContentExcerpts(ctx context.Context, q metadataQuerier, query, gene
 		table, key = "rendition_lexical_index", "row_id"
 	}
 	args := slices.Concat(expression.Args, []any{string(encoded)})
-	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq)
- SELECT ts_headline('pg_catalog.simple',i.search_text,(SELECT tsq FROM requested_query),
+	rows, err := q.QueryContext(ctx, `WITH requested_query AS(SELECT `+expression.SQL+` AS tsq,
+ regexp_replace((`+folded.SQL+`)::text,'&|<[^>]*>','|','g')::tsquery AS anyterm)
+ SELECT ts_headline('pg_catalog.simple',i.search_text,coalesce(q.tsq || (
+  SELECT string_agg(plainto_tsquery('pg_catalog.simple',token)::text,'|')::tsquery
+  FROM (SELECT DISTINCT token FROM ts_parse('pg_catalog.default',i.search_text)
+   WHERE octet_length(token)<>length(token)) words
+  WHERE to_tsvector('pg_catalog.simple',lexical_text(token)) @@ q.anyterm), q.tsq),
  'MaxWords=24,MinWords=12,StartSel='||chr(1)||',StopSel='||chr(2))
  FROM json_array_elements_text($`+strconv.Itoa(len(args))+`::json) WITH ORDINALITY picked(id,position)
- JOIN `+table+` i ON i.`+key+`=picked.id::bigint ORDER BY picked.position`, args...)
+ JOIN `+table+` i ON i.`+key+`=picked.id::bigint CROSS JOIN requested_query q ORDER BY picked.position`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("reading PostgreSQL content excerpts: %w", err)
 	}
