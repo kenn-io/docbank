@@ -316,9 +316,23 @@ With **Selected documents**, each file you pick counts separately.
 Each import counts separately: if you import the same production twice, each of
 its records counts twice.
 
-Email attachments form families. So do records in a production's load file that
-share a family ID or have parent or attachment links. Selected files from the
-same record also belong to one family.
+Email attachments form families, as do selected files from the same record. In
+an imported production, a `PARENT` or `PARENTID` column links a record to its
+parent. Family ID and attachment ID columns are ignored unless a mapping file
+passed to [`docbank package preflight --map`](../cli-reference.md#docbank-package)
+names them. The web app's **Import load files** takes no mapping file.
+
+A mapping file replaces the recognized column names, so list every column you
+need. This one links records that share a `FAMILYID`:
+
+```json
+{"contract": "loadfile-mapping/v1", "columns": [
+  {"source": "DOCID", "canonical": "loadfile.document.id"},
+  {"source": "NATIVE", "canonical": "loadfile.file.native"},
+  {"source": "FAMILYID", "canonical": "loadfile.family.id"}
+]}
+```
+
 Family expansion stays within your selected source scope and each row's date
 range. If all files of a record are trashed or replaced, the other records in
 its family stay together with incomplete coverage.
