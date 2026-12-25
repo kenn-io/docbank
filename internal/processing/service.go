@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -3380,32 +3381,7 @@ func syntheticFilename(original, mediaType string, disclose bool) string {
 	if disclose && filepath.Base(original) == original && original != "." && original != "" {
 		return original
 	}
-	return "document" + extensionForMediaType(mediaType)
-}
-
-func extensionForMediaType(value string) string {
-	base, _, _ := mime.ParseMediaType(value)
-	// Use the spellings accepted by capability inspection, independent of the
-	// host MIME database's aliases. Sealed identities withhold the source name.
-	if extension := map[string]string{
-		"text/plain": ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
-		"application/x-tex": ".tex", "application/x-ndjson": ".jsonl",
-		"application/xml": ".xml", "application/yaml": ".yaml",
-		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
-		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
-		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/epub+zip": ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
-		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
-		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
-	}[base]; extension != "" {
-		return extension
-	}
-	extensions, _ := mime.ExtensionsByType(base)
-	if len(extensions) == 0 {
-		return ".bin"
-	}
-	sort.Strings(extensions)
-	return extensions[0]
+	return "document" + cmp.Or(media.ExtensionForMediaType(mediaType), ".bin")
 }
 
 func sourceFormat(filename, family, mediaType string) string {

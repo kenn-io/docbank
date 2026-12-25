@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/internal/recordtime"
 )
@@ -215,10 +215,7 @@ type finalResponse struct {
 func (client *Client) submit(run *rendering) (string, error) {
 	filename := run.metadata.Filename
 	if filename == "" {
-		filename = "document"
-		if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
-			filename += extensions[0]
-		}
+		filename = "document" + media.ExtensionForMediaType(run.metadata.MediaType)
 	}
 	if strings.ContainsAny(filename, "\r\n") {
 		return "", provider.Classified(document.RenditionErrorPolicyRejected,

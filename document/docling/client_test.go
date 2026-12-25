@@ -129,6 +129,35 @@ func TestClientAcceptsProviderFilenameWhenDisclosureIsWithheld(t *testing.T) {
 	mustRender(t, client, fixture.upload(), fixture.authorization)
 }
 
+// Docling picks its parser from the upload's file ending, so a withheld name
+// must not take one from the host MIME database.
+func TestClientSendsAcceptedEndingWhenFilenameIsWithheld(t *testing.T) {
+	for mediaType, want := range map[string]string{
+		"text/plain":                    "document.txt",
+		"text/markdown":                 "document.md",
+		"application/x-docbank-unknown": "document",
+	} {
+		t.Run(want, func(t *testing.T) {
+			fixture := newFixture(t, "text", mediaType, "", []byte("synthetic text"))
+			fixture.authorization.DiscloseFilename = false
+			var sent atomic.Value
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				_, header, err := request.FormFile("files")
+				if assert.NoError(t, err) {
+					sent.Store(header.Filename)
+				}
+				response.WriteHeader(http.StatusBadRequest)
+			}))
+			t.Cleanup(server.Close)
+
+			client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
+			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+			require.Error(t, err)
+			assert.Equal(t, want, sent.Load())
+		})
+	}
+}
+
 func TestClientRejectsMultipartFilenameNewlinesBeforeSubmission(t *testing.T) {
 	for _, testCase := range []struct{ name, filename string }{
 		{name: "carriage return", filename: "report\r.pdf"},
@@ -1167,7 +1196,7 @@ func TestClientHandlesPartialSuccessAndSanitizesTerminalFailures(t *testing.T) {
 		want   document.RenditionErrorCode
 	}{
 		{status: "failure", want: document.RenditionErrorMalformedEvidence},
-		{status: "skipped", want: document.RenditionErrorPolicyRejected},
+		{status: "skipped", want: document.RenditionErrorUnsupportedInput},
 	} {
 		t.Run(testCase.status, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
@@ -1593,6 +1622,8 @@ func newFixture(t *testing.T, family, mediaType, filename string, source []byte)
 		SupportedFormats: []document.RenditionFormatCapability{
 			{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "text", MediaType: "text/plain", InputKind: document.RenditionInputOriginalFile},
+			{MediaFamily: "text", MediaType: "text/markdown", InputKind: document.RenditionInputOriginalFile},
+			{MediaFamily: "text", MediaType: "application/x-docbank-unknown", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "word", MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", InputKind: document.RenditionInputOriginalFile},
 		},
 		ReturnsMarkdown: true, ReturnsStructured: true,
