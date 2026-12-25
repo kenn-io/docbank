@@ -122,8 +122,19 @@ func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, er
 	return takeoutCaptureTime(data), nil
 }
 
-// readTakeoutDate reads the date of a matched .json file. One that can't be
-// read, or grew past the limit, leaves its picture undated.
+// keepTakeoutDate records the date of a .json file by its path. One with no
+// date to give is left out, so it stays counted as skipped.
+func keepTakeoutDate(dates map[string]string, file string) {
+	if !strings.EqualFold(filepath.Ext(file), ".json") {
+		return
+	}
+	if date := readTakeoutDate(file); date != "" {
+		dates[file] = date
+	}
+}
+
+// readTakeoutDate reads the date of a .json file. One that can't be read, or is
+// past the limit, gives none.
 func readTakeoutDate(file string) string {
 	f, err := blob.OpenNoFollow(file)
 	if err != nil {

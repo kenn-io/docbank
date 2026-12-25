@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,8 +23,8 @@ import (
 type PhotoImportCandidate struct {
 	Path string
 	Kind store.PhotoSourceKind
-	// DateFile is the Google Takeout .json file that dates this picture.
-	DateFile string
+	// CaptureTime is this picture's date from its Google Takeout .json file.
+	CaptureTime string
 }
 
 type PhotoImportGroup struct {
@@ -110,7 +112,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	var photos, jsons []string
+	photos, jsonDates := []string(nil), map[string]string{}
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -131,10 +133,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 		source := store.ClassifyPhotoSource(entry.Name())
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported++
-			// One with no date to give stays counted as skipped.
-			if strings.EqualFold(filepath.Ext(path), ".json") && readTakeoutDate(path) != "" {
-				jsons = append(jsons, path)
-			}
+			keepTakeoutDate(jsonDates, path)
 			return nil
 		}
 		if source.Kind != store.PhotoSourceSidecar {
@@ -146,9 +145,9 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	if err != nil {
 		return nil, 0, fmt.Errorf("discover photo import sources: %w", err)
 	}
-	dates := TakeoutDateFiles(photos, jsons)
+	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		candidates[i].DateFile = dates[candidates[i].Path]
+		candidates[i].CaptureTime = jsonDates[dates[candidates[i].Path]]
 	}
 	unsupported -= int64(len(dates))
 	return candidates, unsupported, nil
@@ -221,16 +220,12 @@ func (ing *Ingester) readPhotoImportMember(ctx context.Context, candidate PhotoI
 	if content.hash != observation.hash || content.size != observation.fingerprint.size {
 		return store.PhotoImportMember{}, errors.Join(ErrSourceChanged, ing.cleanupLoose(ctx, content.hash))
 	}
-	var captureTime string
-	if candidate.DateFile != "" {
-		captureTime = readTakeoutDate(candidate.DateFile)
-	}
 	source := store.ClassifyPhotoSource(candidate.Path)
 	return store.PhotoImportMember{
 		Name: filepath.Base(candidate.Path), Role: source.Role,
 		BlobHash: content.hash, Size: content.size, MediaType: source.MediaType,
 		OriginalPath: candidate.Path, OriginalMtime: content.mtime, Physical: content.physical,
-		CaptureTime: captureTime,
+		CaptureTime: candidate.CaptureTime,
 	}, nil
 }
 

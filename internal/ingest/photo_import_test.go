@@ -231,6 +231,35 @@ func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	assert.True(t, strings.HasPrefix(*page.Items[0].Fields.CaptureTime, day), *page.Items[0].Fields.CaptureTime)
 }
 
+func TestPhotoImportTakeoutFileRemovedAfterScan(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	photo := filepath.Join(root, "a.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("picture"), 0o600))
+	require.NoError(t, os.WriteFile(photo+".json",
+		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	ing := newTestIngesterWithOptions(t, blob.ManagedOptions())
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+		// The first progress report comes after the scan and before any import.
+		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+			if done == 0 {
+				return os.Remove(photo + ".json")
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Added)
+	expression, err := query.Parse([]byte(`{"filters":{}}`))
+	require.NoError(t, err)
+	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.NotNil(t, page.Items[0].Fields.CaptureTime)
+	day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+	assert.True(t, strings.HasPrefix(*page.Items[0].Fields.CaptureTime, day), *page.Items[0].Fields.CaptureTime)
+}
+
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {
 	t.Helper()
 	node, err := ing.Store.NodeByPath(t.Context(), path)
