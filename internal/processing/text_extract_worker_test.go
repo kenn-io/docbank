@@ -455,14 +455,7 @@ func TestWorkerIndexesWindowsText(t *testing.T) {
 func TestWorkerWakesOnTextAdd(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		dir := t.TempDir()
-		s, err := store.Open(t.Context(), filepath.Join(dir, "docbank.db"))
-		require.NoError(t, err)
-		defer func() { require.NoError(t, s.Close()) }()
-		blobs, err := blob.New(store.NewPackCatalog(s), filepath.Join(dir, "blobs"))
-		require.NoError(t, err)
-		defer func() { require.NoError(t, blobs.Close()) }()
-
+		s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
 		worker, err := NewTextExtractWorker(s, blobs, nil)
 		require.NoError(t, err)
 		supervisor := jobs.New(t.Context(), nil)
@@ -490,14 +483,6 @@ func TestWorkerWakesOnTextAdd(t *testing.T) {
 
 		add("second.md", "second solstice note")
 		synctest.Wait()
-		require.Zero(t, found("solstice"))
-
-		time.Sleep(worker.interval)
-		synctest.Wait()
 		require.Equal(t, 1, found("solstice"))
-
-		add("third.md", "third equinox note")
-		synctest.Wait()
-		require.Equal(t, 1, found("equinox"))
 	})
 }

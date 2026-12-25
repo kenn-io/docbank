@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -169,6 +170,33 @@ func TestTextWakeAfterIngestTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pdfWake, 1)
 	require.Len(t, textWake, 1)
+}
+
+func TestTextWakeRequiresCommittedQueueEntry(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	hash := fakeHash("f2")
+	node := mustFile(t, s, s.RootID(), "note.txt", hash, 4, "text/plain")
+	wake := s.TextAdded()
+	queue := func(tx *sql.Tx) error {
+		return s.queueVersionTextTx(ctx, tx, node.CurrentVersionID, hash, "text/plain", 4)
+	}
+
+	rollback := errors.New("roll back")
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := queue(tx); err != nil {
+			return err
+		}
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	require.Empty(t, wake)
+
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
+	require.NoError(t, err)
+	require.NoError(t, s.withStorageTx(ctx, queue))
+	require.Empty(t, wake)
 }
 
 func TestTextWakeOnReplacement(t *testing.T) {

@@ -57,7 +57,6 @@ type TextExtractWorker struct {
 	blobs         verifiedBlobReader
 	mutate        func(context.Context, func() error) error
 	wake          <-chan struct{}
-	lastWake      time.Time
 	seedBatchSize int
 	interval      time.Duration
 	retry         time.Duration
@@ -132,23 +131,7 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 
 // idle waits for the next scan and reports false once ctx ends.
 func (w *TextExtractWorker) idle(ctx context.Context, found bool) bool {
-	// Batch arrivals for one interval after a wake.
-	wake := w.wake
-	delay := w.interval
-	if !w.lastWake.IsZero() && wake != nil {
-		if remaining := w.interval - time.Since(w.lastWake); remaining > 0 {
-			delay = remaining
-			wake = nil
-		}
-	}
-	wait := jobs.IdleUntil(ctx, delay, found, wake)
-	if wait.Err != nil {
-		return false
-	}
-	if wait.Woke {
-		w.lastWake = time.Now()
-	}
-	return true
+	return jobs.IdleUntil(ctx, w.interval, found, w.wake).Err == nil
 }
 
 // ScanOnce processes one bounded batch and returns the number attempted.
