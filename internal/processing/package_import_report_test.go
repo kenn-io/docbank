@@ -172,7 +172,31 @@ func TestPackageTermReportFamiliesPostgres(t *testing.T) {
 
 func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 	t.Helper()
-	env := importReportRecords(t, open, loadfile.Family{}, loadfile.Family{ParentDocID: "DOC-A"}, loadfile.Family{ParentDocID: "DOC-A"})
+	child, group := loadfile.Family{ParentDocID: "DOC-A"}, loadfile.Family{GroupID: "family-one"}
+	for name, tc := range map[string]struct {
+		families []loadfile.Family
+		parents  int
+	}{
+		"parent links": {[]loadfile.Family{{}, child, child}, 2},
+		"family ID":    {[]loadfile.Family{group, group, group}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkPackageReportFamily(t, importReportRecords(t, open, tc.families...), tc.parents)
+		})
+	}
+}
+
+func declaredParents(relations []report.Relation) (count int) {
+	for _, relation := range relations {
+		if !relation.SharedFamily {
+			count++
+		}
+	}
+	return count
+}
+
+func checkPackageReportFamily(t *testing.T, env *packageImportTestEnv, parents int) {
+	t.Helper()
 	ctx := t.Context()
 	members, err := env.Catalog.SnapshotMembers(ctx, mustPackage(t, env).SnapshotID, 0, 10)
 	require.NoError(t, err)
@@ -200,6 +224,8 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 	result := packageReport(t, env, req)
 	require.Equal(t, int64(1), result.Counts[0].Hits)
 	require.Equal(t, int64(3), result.Counts[0].HitsPlusFamily)
+	require.Len(t, result.Frame.Relations, 2)
+	require.Equal(t, parents, declaredParents(result.Frame.Relations))
 	req.AllDocuments = false
 	req.CollectionIDs = []string{mustPackage(t, env).IngestID}
 	require.Equal(t, int64(3), packageReport(t, env, req).Counts[0].HitsPlusFamily)
@@ -210,7 +236,8 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 		require.Equal(t, int64(2), result.Counts[0].HitsPlusFamily)
 		require.Zero(t, result.Frame.Coverage.IncompleteFamilies)
 	}
-	for i, record := range []int{2, 0} {
+	// The first record goes first, so the other two must stay one family.
+	for i, record := range []int{0, 2} {
 		for _, id := range records[record] {
 			_, _, err := env.Catalog.Trash(ctx, id.NodeID, files[id.VersionID].Revision)
 			require.NoError(t, err)
@@ -218,6 +245,8 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 		result = packageReport(t, env, packageReportRequest(`"document B"`))
 		require.Equal(t, int64(2-i), result.Frame.Coverage.IncompleteFamilies)
 		require.Equal(t, int64(2-i), result.Counts[0].HitsPlusFamily)
+		require.Len(t, result.Frame.Relations, 1-i)
+		require.Zero(t, declaredParents(result.Frame.Relations))
 		result = packageReport(t, env, req)
 		require.Equal(t, int64(2), result.Frame.Coverage.IncompleteFamilies)
 	}

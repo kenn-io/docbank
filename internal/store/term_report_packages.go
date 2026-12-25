@@ -32,38 +32,22 @@ func readTermPackageRecords(ctx context.Context, q metadataQuerier, budget repor
 		return nil, "", err
 	}
 	join := orderedSQLiteJoin(postgres)
-	// Visit missing relatives to flag incomplete families, but never use
-	// a trashed or superseded record to connect surviving records.
-	rows, err := q.QueryContext(ctx, `WITH RECURSIVE captured AS (
-		SELECT DISTINCT r.snapshot_id,r.occurrence_id FROM `+(metadataJSONDialect{postgres}).arrayValues("$1")+`
+	// The reachable versions already span each family, so its number selects
+	// every record, including those with no current file.
+	rows, err := q.QueryContext(ctx, `WITH captured AS (
+		SELECT DISTINCT c.snapshot_id,c.family_id FROM `+(metadataJSONDialect{postgres}).arrayValues("$1")+`
 		`+join+` collection_snapshot_representations r ON r.content_version_id=value
 		JOIN packages p ON p.snapshot_id=r.snapshot_id AND p.direction='received'
-	), links AS (
-		SELECT snapshot_id,occurrence_id,parent_occurrence_id FROM collection_snapshot_members
-		WHERE snapshot_id IN (SELECT snapshot_id FROM captured) AND parent_occurrence_id<>''
-	), edges(snapshot_id,source_id,target_id) AS (
-		SELECT snapshot_id,occurrence_id,parent_occurrence_id FROM links
-		UNION ALL
-		SELECT snapshot_id,parent_occurrence_id,occurrence_id FROM links
-	), records(snapshot_id,occurrence_id) AS (
-		SELECT snapshot_id,occurrence_id FROM captured
-		UNION
-		SELECT e.snapshot_id,e.target_id FROM records s
-		JOIN edges e ON e.snapshot_id=s.snapshot_id AND e.source_id=s.occurrence_id
-		WHERE EXISTS (
-			SELECT 1 FROM collection_snapshot_representations r
-			JOIN content_versions cv ON cv.version_id=r.content_version_id
-			JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
-			WHERE r.snapshot_id=s.snapshot_id AND r.occurrence_id=s.occurrence_id
-				AND n.trashed_at IS NULL AND n.kind='file'
-		)
+		JOIN collection_snapshot_members c ON c.snapshot_id=r.snapshot_id AND c.occurrence_id=r.occurrence_id
 	) SELECT m.snapshot_id,m.occurrence_id,m.canonical_json,m.checksum,
 		COALESCE(n.id,0),COALESCE(n.current_version_id,''),COALESCE(cv.blob_hash,''),COALESCE(r.role,''),COALESCE(r.text_authority,'')
-	FROM records s JOIN collection_snapshot_members m USING(snapshot_id,occurrence_id)
+	FROM collection_snapshot_members m
 	LEFT JOIN collection_snapshot_representations r USING(snapshot_id,occurrence_id)
 	LEFT JOIN content_versions cv ON cv.version_id=r.content_version_id
 	LEFT JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 		AND n.trashed_at IS NULL AND n.kind='file'
+	WHERE m.snapshot_id IN (SELECT snapshot_id FROM captured)
+		AND (m.snapshot_id,m.family_id) IN (SELECT snapshot_id,family_id FROM captured)
 	ORDER BY m.snapshot_id,m.ordinal,n.id`, reachable)
 	if err != nil {
 		return nil, "", err
