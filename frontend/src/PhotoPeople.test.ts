@@ -755,7 +755,9 @@ it.each(["face", "mark"])("confirms %s removal with the captured revision", asyn
   await fireEvent.click(screen.getByRole("button", { name: label }));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain(
-    target === "face" ? "You can't undo this here." : "Remove Ada from this photo?",
+    target === "face"
+      ? "You can't undo this here."
+      : "Clear the whole-photo mark for Ada on this file?",
   );
   faces.faces = faces.faces.map((row) => ({ ...row, revision: 90 }));
   faces.assertions = faces.assertions.map((row) => ({ ...row, revision: 90 }));
@@ -1087,7 +1089,7 @@ it("adds a whole-photo mark for a person marked on an earlier version", async ()
   const faces = new PhotoFaces("session", vi.fn());
   await faces.load("version-a");
   render(PhotoPeople, { faces, session: "session" });
-  screen.getByRole("heading", { name: "Marked on an earlier version" });
+  screen.getByRole("heading", { name: "Marked on another file or version" });
   await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Ada" }));
   await screen.findByRole("button", { name: "Clear whole-photo mark" });
   expect(write).toHaveBeenCalledExactlyOnceWith(
@@ -1096,6 +1098,6 @@ it("adds a whole-photo mark for a person marked on an earlier version", async ()
     expect.objectContaining({ session: "session" }),
   );
   expect(screen.getAllByText("Ada")).toHaveLength(1);
-  expect(screen.queryByRole("heading", { name: "Marked on an earlier version" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Marked on another file or version" })).toBeNull();
   faces.dispose();
 });
