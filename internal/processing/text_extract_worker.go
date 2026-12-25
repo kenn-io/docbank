@@ -103,11 +103,6 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 			seeded = err == nil
 		}
 		if err == nil {
-			// Clear any wake signal already covered by this scan.
-			select {
-			case <-w.wake:
-			default:
-			}
 			processed, err = w.ScanOnce(ctx)
 		}
 		if err != nil {

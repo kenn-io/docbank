@@ -463,26 +463,12 @@ func TestWorkerWakesOnTextAdd(t *testing.T) {
 		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
 		synctest.Wait()
 
-		add := func(name, content string) {
-			t.Helper()
-			hash, size, writeErr := blobs.WriteContext(t.Context(), strings.NewReader(content))
-			require.NoError(t, writeErr)
-			_, createErr := s.CreateFile(t.Context(), s.RootID(), name, hash, size, "text/markdown")
-			require.NoError(t, createErr)
-		}
-		found := func(word string) int {
-			t.Helper()
-			hits, _, searchErr := s.SearchPage(t.Context(), word, 10)
-			require.NoError(t, searchErr)
-			return len(hits)
-		}
-
-		add("first.md", "first aurora note")
+		storeFile(t, s, blobs, "first.md", []byte("first aurora note"), "text/markdown")
 		synctest.Wait()
-		require.Equal(t, 1, found("aurora"))
+		require.Len(t, mustSearchPage(t, s, "aurora"), 1)
 
-		add("second.md", "second solstice note")
+		storeFile(t, s, blobs, "second.md", []byte("second solstice note"), "text/markdown")
 		synctest.Wait()
-		require.Equal(t, 1, found("solstice"))
+		require.Len(t, mustSearchPage(t, s, "solstice"), 1)
 	})
 }
