@@ -629,15 +629,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		durable := durableResume.Load()
-		if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID {
-			// An accepted task whose result is not collected yet is checked
-			// again later. Every other Docling failure stops the job.
-			providerError, classified := errors.AsType[*document.RenditionProviderError](err)
-			durable = durable && (errors.Is(err, document.ErrRenditionAuthorizationExpired) ||
-				classified && providerError.Code() == document.RenditionErrorAmbiguousSubmission)
-		}
-		return true, worker.classifyProviderError(ctx, claim, work, err, durable, providerAttempt)
+		return true, worker.classifyProviderError(ctx, claim, work, err, durableResume.Load(), providerAttempt)
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.
@@ -904,7 +896,10 @@ func (worker *RenditionWorker) classifyProviderError(
 	}
 	providerError, classified := err.(*document.RenditionProviderError) //nolint:errorlint
 	if !classified {
-		if durableResume {
+		// A saved Docling task is checked again only when the upload
+		// authorization expired; its other unclassified errors end the job.
+		if durableResume && (work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID ||
+			errors.Is(err, document.ErrRenditionAuthorizationExpired)) {
 			return worker.markSafeTransient(ctx, claim)
 		}
 		return worker.endProvider(ctx, claim, work, err, true)

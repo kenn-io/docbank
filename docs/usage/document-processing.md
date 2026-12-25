@@ -967,6 +967,11 @@ file again while Docling has the task. Revoking processing consent stops the
 checks. If Docling no longer has the task, Docbank sends the file again only if
 it has made fewer than three attempts.
 
+A check can fail for good, for example when the Docling credential is missing or
+rejected. That ends the job, and building again does not reopen it. A finished
+result must download within `request_timeout`, or Docbank keeps fetching it
+again.
+
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
 
