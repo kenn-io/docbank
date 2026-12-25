@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Button, Notice, Typeahead } from "@kenn-io/kit-ui";
   import {
+    getPerson,
     type PhotoFace,
     type PersonSummary,
     type PhotoFacePerson,
@@ -130,17 +131,21 @@
       if (faces.version === version) await faces.clearMark(captured);
     }
   }
-  // Earlier people who share a name are told apart before one is marked.
+  // Earlier people who share a name are told apart before one is marked. Each is
+  // read by ID, because name search leaves some people out.
   async function chooseEarlier(namesakes: PhotoFacePerson[]) {
+    const offered = faces.earlier;
     const name = namesakes[0]!.display_name;
-    await search("mark", name);
-    const { query, status, error } = searchState;
-    if (query !== name || status === "loading") return;
-    const people = searchState.people.filter((found) =>
-      namesakes.some((person) => person.person_id === found.person_id),
-    );
-    if (people.length) duplicate = { name, newName: name, people };
-    else faces.error = error || `People search can't list ${name} here.`;
+    const found = await Promise.all(namesakes.map(readEarlier)).catch(failEarlier);
+    if (!found || faces.earlier !== offered) return;
+    const people = found.map((person) => ({ ...person, display_name_folded: name }));
+    duplicate = { name, newName: name, people };
+  }
+  const readEarlier = ({ person_id }: PhotoFacePerson) =>
+    getPerson(person_id, { assertion_limit: 1 }, { session });
+  function failEarlier(cause: unknown) {
+    if (!previewFailure(cause))
+      faces.error = cause instanceof Error ? cause.message : String(cause);
   }
   $effect(() => {
     void faces.version;
