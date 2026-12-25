@@ -65,9 +65,6 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 	if c.SHA256 != j.ContainerSHA256 {
 		return store.ErrMailboxConflict
 	}
-	if err = j.Settings.ValidateExecution(); err != nil {
-		return err
-	}
 	entries, reader, err := s.sourceEntries(ctx, c)
 	if err != nil {
 		return err

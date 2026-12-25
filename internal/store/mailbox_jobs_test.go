@@ -181,13 +181,31 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
-func TestMailboxSettingsRefuseChangedDecoderOnResume(t *testing.T) {
+// An upgrade can bring another email decoder. Starting over would import every
+// message again, so a job that exists goes on; a new job needs the current one.
+func TestMailboxJobResumesAfterDecoderChange(t *testing.T) {
 	t.Parallel()
-	settings, err := normalizeMailboxSettings(MailboxSettings{DestinationID: 1})
+	s := newTestStore(t)
+	ctx := t.Context()
+	c := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+	_, err := s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
-	require.NotEmpty(t, settings.Recipe)
-	settings.Recipe = "different-decoder"
-	err = settings.ValidateExecution()
+	require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
+	require.NoError(t, err)
+	job, err := s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	require.NoError(t, err)
+	require.NoError(t, s.CancelMailboxJob(ctx, c.Owner, job.ID))
+	mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,'older-decoder')`, job.Settings.Recipe)
+
+	older := job.MailboxJobRequest
+	older.Settings.Recipe = "older-decoder"
+	resumed, err := s.ResumeMailboxJob(ctx, c.Owner, older, false)
+	require.NoError(t, err)
+	require.Equal(t, mailboxJobQueued, resumed.State)
+	older.ID = "new"
+	_, err = s.BeginMailboxJob(ctx, c.Owner, older)
 	require.ErrorIs(t, err, ErrMailboxConflict)
 }
 

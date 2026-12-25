@@ -67,6 +67,9 @@ func mailboxRecipe() string {
 	return "docbank-mailbox/v1:" + fingerprint
 }
 
+// ValidateExecution checks the recipe of a new job. A job that already exists
+// may finish with a newer decoder: starting over would import its messages
+// twice, and each email records the decoder that read it.
 func (s MailboxSettings) ValidateExecution() error {
 	if s.Recipe != mailboxRecipe() {
 		return ErrMailboxConflict
@@ -425,7 +428,7 @@ func (s *Store) ResumeMailboxJob(ctx context.Context, owner string, r MailboxJob
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(j.MailboxJobRequest, r) || j.ScannedTail || r.Settings.ValidateExecution() != nil {
+		if !reflect.DeepEqual(j.MailboxJobRequest, r) || j.ScannedTail {
 			return ErrMailboxConflict
 		}
 		if err = validateMailboxLabelTagsTx(ctx, tx, r.Settings.LabelTags); err != nil {

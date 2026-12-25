@@ -67,8 +67,9 @@ a job, Docbank reuses the verified entry hashes and continues after the last
 committed message, though compressed entries still require decompression through
 that position.
 
-Mailbox jobs survive a daemon restart. Use `mailbox cancel <id>` to stop a job
-and `mailbox resume <id>` to resume a canceled or failed one. After each
+Mailbox jobs survive a daemon restart and an upgrade of Docbank. Use
+`mailbox cancel <id>` to stop a job and `mailbox resume <id>` to resume a
+canceled or failed one. After each
 100,000 messages, run `mailbox continue <id>` to scan the next segment of the
 same source into the same collection. Job reports separate imported, rejected,
 pending, and canceled occurrences, and a partial report with an unscanned tail
