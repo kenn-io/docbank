@@ -208,15 +208,12 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		Method: http.MethodPost, Path: "/v1/chat/completions", ContentType: providerutil.JSONMediaType, Body: body,
 		// A transport retry would resend the photo after the operation's last check.
 		NoReplay: true})
-	if err != nil {
+	// A 503 whose body was cut off is still the reader declining the request.
+	if err != nil && res.Status != http.StatusServiceUnavailable {
 		return nil, err
 	}
 	if !res.Success() {
-		var cause error
-		if res.Status == http.StatusServiceUnavailable {
-			cause = errReaderUnavailable
-		}
-		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, cause)
+		return nil, provider.StatusError(providerutil.StageResult, res.Status, res.RetryAfter, refusalCause(res.Status, res.Body))
 	}
 	raw := res.Body
 	var decoded response
@@ -234,6 +231,22 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
 	return []byte(decoded.Choices[0].Message.Content), nil
+}
+
+// refusalCause marks a refusal that says more than its status does.
+func refusalCause(status int, body []byte) error {
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	switch {
+	case status == http.StatusServiceUnavailable:
+		return errReaderUnavailable
+	case status == http.StatusBadRequest && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "content_filter":
+		return errPageUnreadable
+	}
+	return nil
 }
 
 // Parse cleans a reply field by field. A caption, tag, or visible text that is

@@ -313,22 +313,32 @@ func finishedReply(reply, finish string) func(http.ResponseWriter, int) bool {
 	}
 }
 
+func refusedReply(code int, body string) func(http.ResponseWriter, int) bool {
+	return func(w http.ResponseWriter, _ int) bool {
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+		return true
+	}
+}
+
 // A bad reply costs only its page, and fails the scan if no page gets a usable one.
 func TestPDFPagesBadReplies(t *testing.T) {
 	for _, tc := range []struct {
-		name, reply, finish string
-		alone               document.RenditionErrorCode
-		skipped             bool
+		name    string
+		bad     func(http.ResponseWriter, int) bool
+		alone   document.RenditionErrorCode
+		skipped bool
 	}{
-		{"oversized", `{"text":"` + strings.Repeat("x", (16<<10)+1) + `"}`, "stop", document.RenditionErrorMalformedEvidence, true},
-		{"plain words", `not JSON`, "stop", document.RenditionErrorMalformedEvidence, true},
-		{"missing text", `{"other":"value"}`, "stop", document.RenditionErrorMalformedEvidence, false},
-		{"filtered", `{"text":"words"}`, "content_filter", document.RenditionErrorPolicyRejected, true},
-		{"cut off", `{"text":"wor`, "length", document.RenditionErrorMalformedEvidence, true},
+		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"plain words", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
+		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
+		{"refused by filter", refusedReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				p, upload, auth := badPageProvider(t, 1, 1, 0, finishedReply(tc.reply, tc.finish))
+				p, upload, auth := badPageProvider(t, 1, 1, 0, tc.bad)
 				_, err := document.RenderRendition(t.Context(), p, upload, auth)
 				var failure *document.RenditionProviderError
 				require.ErrorAs(t, err, &failure)
@@ -336,7 +346,7 @@ func TestPDFPagesBadReplies(t *testing.T) {
 				if !tc.skipped {
 					return
 				}
-				p, upload, auth = badPageProvider(t, 3, 2, 0, finishedReply(tc.reply, tc.finish))
+				p, upload, auth = badPageProvider(t, 3, 2, 0, tc.bad)
 				result, err := document.RenderRendition(t.Context(), p, upload, auth)
 				require.NoError(t, err)
 				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
@@ -372,6 +382,14 @@ func TestPDFPagesReaderFailure(t *testing.T) {
 		}
 		return finishedReply(`{"text":"wor`, "length")(w, try)
 	}
+	// The connection drops before the body its header promised.
+	unavailableThenDropped := func(w http.ResponseWriter, _ int) bool {
+		w.Header().Set("Retry-After", "3600")
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "unavail")
+		return true
+	}
 	// untimed marks a case whose wait is only the default backoff.
 	const untimed = -1
 	for _, tc := range []struct {
@@ -390,6 +408,7 @@ func TestPDFPagesReaderFailure(t *testing.T) {
 		{"rate limit before any reply", 1, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorRateLimited, time.Minute, 0, 0, 0},
 		{"rate limit after a reply", 2, status(http.StatusTooManyRequests, 3, ""), document.RenditionErrorTransient, time.Minute, 0, 0, 0},
 		{"rate limit past the authorization", 1, status(http.StatusTooManyRequests, 1, "3600"), document.RenditionErrorRateLimited, 0, time.Hour, 0, 0},
+		{"unavailable with a dropped body", 1, unavailableThenDropped, document.RenditionErrorCapacity, 0, time.Hour, 0, 1},
 		{"unavailable then cut off", 2, unavailableThenCutOff, document.RenditionErrorTransient, untimed, time.Minute, 0, 0},
 		// The refused connection costs nothing, but the cut-off replies after it were charged.
 		{"refused connection then cut off", 1, finishedReply(`{"text":"wor`, "length"), document.RenditionErrorTransient, untimed, 0, 1, 2},
