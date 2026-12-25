@@ -257,8 +257,7 @@ func TestPhotoImportPictureRewrittenInPlace(t *testing.T) {
 				return nil
 			}
 			rewriteSourceWithRestoredMtime(t, filepath.Join(root, "a.jpg"), []byte("new picture"))
-			return os.WriteFile(filepath.Join(root, "a.jpg.json"),
-				[]byte(`{"photoTakenTime":{"timestamp":"1577880000"}}`), 0o600)
+			return nil
 		},
 	})
 	require.NoError(t, err)
