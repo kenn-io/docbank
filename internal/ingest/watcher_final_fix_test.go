@@ -137,7 +137,7 @@ func TestWatchKnownLeafSymlinkAllowsSiblingAndKeepsArchive(t *testing.T) {
 	require.NoError(t, os.Rename(original, filepath.Join(source, "a.md")))
 	// The moved object already owns a separate cursor. Ordinary cleanup does
 	// not promise a later join back into the occupied original destination.
-	require.ErrorContains(t, watcher.scan(t.Context(), root), "occupied")
+	require.NoError(t, watcher.scan(t.Context(), root))
 	requireWatchArchivedSource(t, ing, originalNode.ID, "a.md", "first")
 	requireWatchArchivedSource(t, ing, savedNode.ID, "saved.md", "first")
 	requireSiblingVersions(t, ing, siblingID, 2)

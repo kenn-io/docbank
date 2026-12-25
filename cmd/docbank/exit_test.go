@@ -16,11 +16,32 @@ import (
 	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/packstore"
 
+	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestQueryProblemExitCode(t *testing.T) {
+	setupVaultHome(t)
+	c, err := daemonconn.Ensure(t.Context())
+	require.NoError(t, err)
+	queryError := func(payload, wantCode string) error {
+		t.Helper()
+		_, err := c.CreateWorkspaceQuery(t.Context(), api.WorkspaceQueryCreateRequest{Query: api.QueryPayload(payload), PageSize: 50})
+		code, _ := daemonconn.ProblemCode(err)
+		require.Equal(t, wantCode, code, "%v", err)
+		return err
+	}
+
+	invalid := queryError(`{"mode":"semantic","text":"sunset"}`, "invalid_query")
+	assert.Equal(t, exitUsage, commandExitCode(invalid, true))
+
+	missing := queryError(`{"syntax":"advanced","text":"path:/missing"}`, "unknown_query_reference")
+	assert.Equal(t, exitNotFound, commandExitCode(missing, true))
+	assert.Equal(t, "hint: check names with docbank tag list and paths in the document tree", commandErrorHint(searchCmd, missing, exitNotFound, true))
+}
 
 func TestCommandExitCode(t *testing.T) {
 	tests := []struct {
@@ -88,6 +109,9 @@ func TestRunProcessDistinguishesUsageAndMissingNodes(t *testing.T) {
 	code = run("search", "term", "--under", "relative")
 	assert.Equal(t, exitUsage, code)
 	assert.Contains(t, stderr.String(), "absolute virtual path or id:")
+
+	code = run("search", "term", "--under", "/missing")
+	assert.Equal(t, exitNotFound, code, stderr.String())
 
 	code = run("search", "term", "--modified-since", "yesterday")
 	assert.Equal(t, exitUsage, code)

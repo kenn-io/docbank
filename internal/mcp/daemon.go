@@ -31,7 +31,13 @@ type daemonBoundaryError struct {
 	diagnostic string
 }
 
-func (e *daemonBoundaryError) Error() string        { return e.message.Error() }
+func (e *daemonBoundaryError) Error() string {
+	if message := daemonStartMessage(e.facts.MappedError); message != "" {
+		return message
+	}
+	return e.message.Error()
+}
+
 func (e *daemonBoundaryError) Unwrap() error        { return e.facts.MappedError }
 func (e *daemonBoundaryError) Is(target error) bool { return target == e.message }
 
@@ -364,6 +370,12 @@ func sanitizedDaemonError(message, cause error) error {
 	}
 	if own, ok := errors.AsType[*hostedError](cause); ok {
 		facts = daemonconn.ProblemFacts{Code: own.code}
+	}
+	// Of the reasons a daemon fails to start, keep only these identities.
+	for _, known := range []error{daemonconn.ErrDaemonPortInUse, daemonconn.ErrDaemonDatabaseDamaged} {
+		if errors.Is(cause, known) {
+			facts = daemonconn.ProblemFacts{MappedError: known}
+		}
 	}
 	diagnostic := "daemon_request_failed"
 	switch {

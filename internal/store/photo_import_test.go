@@ -1119,3 +1119,203 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	require.NoError(t, err)
 	require.Empty(t, candidates)
 }
+
+func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) PhotoAsset {
+	t.Helper()
+	root := t.TempDir()
+	run := mustIngestRun(t, s, "photo-import", root)
+	var members []PhotoImportMember
+	for _, ext := range extensions {
+		name := stem + ext
+		source := ClassifyPhotoSource(name)
+		members = append(members, photoImportTestMember(filepath.Join(root, name), source.Role, browseHash(name), source.MediaType))
+	}
+	return mustIngestGroup(t, s, run, photoImportTestGroup(members...)).Asset
+}
+
+func TestPhotoImportPreviewDisplay(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	cr3 := importDisplayPhoto(t, s, "canon", ".CR3", ".jpg")
+	require.Equal(t, fileByRole(cr3.Files, PhotoRoleImage).ID, *cr3.DisplayFileID)
+	arw := importDisplayPhoto(t, s, "sony", ".ARW", ".jpg")
+	require.Equal(t, fileByRole(arw.Files, PhotoRoleRAW).ID, *arw.DisplayFileID)
+	lone := importDisplayPhoto(t, s, "single", ".CR3")
+	require.Equal(t, lone.Files[0].ID, *lone.DisplayFileID)
+}
+
+func TestPhotoPreviewDisplayOrder(t *testing.T) {
+	t.Parallel()
+	files := []PhotoFile{
+		{ID: "1", Role: PhotoRoleRAW},
+		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
+		{ID: "3", Role: PhotoRoleImage, previewable: photoPreviewable("image/jpeg")},
+	}
+	require.Equal(t, "3", *selectPhotoDisplay(files, nil, nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files[1:], nil, nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("image"), nil).FileID)
+	require.Equal(t, "3", *selectPhotoDisplay(files, new("raw"), nil).FileID)
+	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
+	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
+	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
+}
+
+// checkPhotoJoiningFileFillsOnlyMissingDecisions joins a RAW to a rated JPEG by
+// import, by hand, and into a locked hidden photo.
+func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	root := filepath.Join(t.TempDir(), "camera")
+	run, err := s.BeginIngest(ctx, "photo-import", root)
+	require.NoError(t, err)
+	edit := func(assetID, role string, patch PhotoAuthoredPatch) {
+		t.Helper()
+		file := fileByRole(mustAsset(t, s, assetID).Files, role)
+		_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: patch}})
+		require.NoError(t, err)
+	}
+	importJPEG := func(name string) (PhotoImportMember, string) {
+		t.Helper()
+		member := photoImportTestMember(filepath.Join(root, name+".JPG"), PhotoRoleImage, fakeHash(name+"-jpg"), "image/jpeg")
+		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
+		require.NoError(t, err)
+		return member, result.Asset.ID
+	}
+	importWithRAW := func(name string, jpg PhotoImportMember) PhotoAsset {
+		t.Helper()
+		raw := photoImportTestMember(filepath.Join(root, name+".DNG"), PhotoRoleRAW, fakeHash(name+"-raw"), "image/x-adobe-dng")
+		result, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(jpg, raw))
+		require.NoError(t, err)
+		return result.Asset
+	}
+
+	// Importing the card folder shows the RAW with every decision.
+	jpg, id := importJPEG("IMG_0001")
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
+		Caption: new("Harbor"), Creator: new("Ada"), Copyright: new("2026 Ada"), Rotation: new(90)})
+	rated := fileByRole(mustAsset(t, s, id).Files, PhotoRoleImage).Authored()
+	joined := importWithRAW("IMG_0001", jpg)
+	shown := fileByRole(joined.Files, PhotoRoleRAW)
+	require.Equal(t, shown.ID, *joined.DisplayFileID)
+	require.Equal(t, rated, shown.Authored())
+	for _, filter := range []string{`{"filters":{"rating_min":5}}`, `{"filters":{"flags":["pick"]}}`, `{"filters":{"labels":["red"]}}`} {
+		require.Len(t, browsePhotoPage(t, s, filter).Items, 1, filter)
+	}
+
+	_, id = importJPEG("IMG_0002")
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5)})
+	raw := mustFile(t, s, s.RootID(), "attached.cr2", fakeHash("fill-raw"), 4, "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
+	attached := mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
+	assert.Equal(t, 5, fileByRole(attached.Files, PhotoRoleRAW).Rating)
+
+	// A reattached file keeps its confirmed zero and gains the label it lacks.
+	edit(id, PhotoRoleRAW, PhotoAuthoredPatch{Rating: new(0)})
+	current := mustAsset(t, s, id)
+	mustDetach(t, s, id, current.Revision, fileByRole(current.Files, PhotoRoleRAW).ID, PhotoDetachOptions{})
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Label: new("red")})
+	attached = mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
+	reattached := fileByRole(attached.Files, PhotoRoleRAW)
+	assert.Zero(t, reattached.Rating)
+	assert.Equal(t, "red", reattached.Label)
+
+	// An import reaches a locked hidden photo.
+	jpg, id = importJPEG("IMG_0003")
+	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(4)})
+	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
+	mustHideAsset(t, s, id, mustAsset(t, s, id).Revision, true)
+	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, PhotoRoleRAW).Rating)
+	checkRetentionMetadata(t, s)
+}
+
+func TestPhotoImportCaptureTime(t *testing.T) {
+	t.Parallel()
+	checkPhotoImportCaptureTime(t, newTestStore)
+}
+
+func checkPhotoImportCaptureTime(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	s := open(t)
+	run, err := s.BeginIngest(t.Context(), "photo-import", "takeout")
+	require.NoError(t, err)
+	member := func(path, hash, captured string) PhotoImportMember {
+		m := photoImportTestMember(path, PhotoRoleImage, browseHash(hash), "image/jpeg")
+		m.OriginalMtime, m.CaptureTime = "2026-12-20T12:00:00Z", captured
+		return m
+	}
+	item := func(s *Store, name string) PhotoBrowseRow {
+		t.Helper()
+		for _, row := range browsePhotoPage(t, s, `{}`).Items {
+			if row.Name == name {
+				return row
+			}
+		}
+		require.Fail(t, "photo not listed", name)
+		return PhotoBrowseRow{}
+	}
+	requireCaptured := func(s *Store, name, day string) {
+		t.Helper()
+		row := item(s, name)
+		require.Nil(t, row.FileModifiedTime)
+		require.NotNil(t, row.Fields.CaptureTime)
+		require.Equal(t, day, (*row.Fields.CaptureTime)[:len(day)])
+	}
+	// A .json date shows as the local day of its instant.
+	july4 := time.Date(2015, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
+	exif := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/exif.jpg", "exif", "2015-07-04T12:00:00Z")))
+	mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/chat.jpg", "chat", "2015-07-04T12:00:00Z")))
+	requireCaptured(s, "exif.jpg", july4)
+	requireCaptured(s, "chat.jpg", july4)
+
+	// A date inside the file wins, even when indexed later.
+	browsePhotoMetadata(t, s, exif.Nodes[0], "exif", exifCapture("2010-01-02T12:00:00Z"))
+	requireCaptured(s, "exif.jpg", "2010-01-02")
+	requireCaptured(restoredFromExport(t, s), "chat.jpg", july4)
+
+	// An identical picture elsewhere shares the photo and keeps the first date.
+	mustIngestGroup(t, s, run, photoImportTestGroup(member("/b/chat.jpg", "chat", "2016-08-05T12:00:00Z")))
+	require.Len(t, browsePhotoPage(t, s, `{}`).Items, 2)
+	requireCaptured(s, "chat.jpg", july4)
+
+	// New bytes at the path take only their own date.
+	scan := mustIngestGroup(t, s, run, photoImportTestGroup(member("/a/scan.jpg", "scan", "2015-07-04T12:00:00Z")))
+	requireCaptured(s, "scan.jpg", july4)
+	edited := member("/a/scan.jpg", "edited scan", "")
+	edited.OriginalMtime = "2026-12-21T12:00:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(edited))
+	require.Len(t, browsePhotoPage(t, s, `{}`).Items, 3)
+	row := item(s, "scan.jpg")
+	require.Nil(t, row.Fields.CaptureTime)
+	require.NotNil(t, row.FileModifiedTime)
+
+	// Each version of a file shows the date of its own bytes.
+	july2020 := time.Date(2020, 7, 4, 12, 0, 0, 0, time.UTC).Local().Format(time.DateOnly)
+	later := member("/a/scan.jpg", "later scan", "2020-07-04T12:00:00Z")
+	later.OriginalMtime = "2026-12-22T12:00:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(later))
+	requireCaptured(s, "scan.jpg", july2020)
+	current, err := s.NodeByID(t.Context(), scan.Nodes[0].ID)
+	require.NoError(t, err)
+	reverted, _, _, err := s.RevertContent(t.Context(), current.ID, current.Revision, scan.Nodes[0].CurrentVersionID)
+	require.NoError(t, err)
+	require.Equal(t, current.ID, reverted.ID)
+	requireCaptured(s, "scan.jpg", july4)
+}
+
+func TestPhotoImportCaptureTimeLocalDay(t *testing.T) { //nolint:paralleltest // sets time.Local
+	original := time.Local
+	t.Cleanup(func() { time.Local = original })
+	location, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	time.Local = location
+	s := newTestStore(t)
+	run := mustIngestRun(t, s, "photo-import", "takeout")
+	member := photoImportTestMember("/a/evening.jpg", PhotoRoleImage, browseHash("evening"), "image/jpeg")
+	member.CaptureTime = "2015-07-05T01:30:00Z"
+	mustIngestGroup(t, s, run, photoImportTestGroup(member))
+	page := browsePhotoPage(t, s, `{"filters":{"capture_after":"2015-07-04","capture_before":"2015-07-05"}}`)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, "2015-07-04T21:30:00-04:00", *page.Items[0].Fields.CaptureTime)
+}

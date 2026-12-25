@@ -240,7 +240,7 @@ func (state *resolutionState) resolveLeaf(
 	delete(state.activeSaved, dependency.ID)
 	if err != nil {
 		if nestedExpressionErr, ok := errors.AsType[*ExpressionError](err); ok {
-			return nil, nil, nil, expressionError(syntax.Start, syntax.End, nestedExpressionErr.Message)
+			return nil, nil, nil, &ExpressionError{Offset: syntax.Start, End: syntax.End, Message: nestedExpressionErr.Message, Cause: nestedExpressionErr.Cause}
 		}
 		return nil, nil, nil, err
 	}
@@ -298,7 +298,7 @@ func (state *resolutionState) lookup(
 			if kind == ReferenceTag {
 				message += ": " + key
 			}
-			return Reference{}, expressionError(start, end, message)
+			return Reference{}, &ExpressionError{Offset: start, End: end, Message: message, Cause: ErrUnknownReference}
 		}
 		return Reference{}, fmt.Errorf("resolve %s reference: %w", kind, err)
 	}

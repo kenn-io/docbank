@@ -175,6 +175,10 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	if err := validateInspectionPolicy(policy); err != nil {
 		return CapabilityRecord{}, err
 	}
+	// Only seal approval when inspection actually requires it. A worker
+	// inspecting an ordinary file must reproduce the same checksum without it.
+	allowOfficeReferences := policy.AllowOfficeExternalReferences
+	policy.AllowOfficeExternalReferences = false
 	baseType, _, _ := mime.ParseMediaType(policy.DeclaredMediaType)
 	ext := strings.ToLower(filepath.Ext(policy.Filename))
 	if quickTimeAudioCandidate(policy, baseType, ext) || streamingAudio(baseType, ext) || policy.VideoAudioTrack && baseType == "video/mp4" && ext == ".mp4" {
@@ -205,6 +209,10 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
 		record = inspectZIP(data, ext, baseType, policy)
+		if record.Reason == CapabilityReasonOfficeExternalReference && allowOfficeReferences {
+			policy.AllowOfficeExternalReferences = true
+			record.Eligible, record.Reason = true, CapabilityReasonEligible
+		}
 	case strings.HasPrefix(baseType, "image/") || strings.HasPrefix(baseType, "video/"):
 		record = inspectVisualCapability(data, baseType, policy)
 	case baseType == "application/pdf" || ext == ".pdf":
@@ -528,7 +536,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		record.Reason = CapabilityReasonSemanticUnits
 		return record
 	}
-	if !policy.AllowOfficeExternalReferences && (container.odfReview || container.links.needsReview()) {
+	if container.odfReview || container.links.needsReview() {
 		record.Reason = CapabilityReasonOfficeExternalReference
 		return record
 	}

@@ -307,10 +307,11 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		own, encrypted bool
+		name                       string
+		own, encrypted, unreadable bool
 	}{
-		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+		{"managed", false, false, false}, {"own reader", true, false, false}, {"encrypted", false, true, false},
+		{"unreadable page", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !isolatedPDFTextRuntime(t) {
@@ -336,6 +337,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
 				require.NoError(t, err)
 				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+				if tc.unreadable && index == 0 {
+					provider.pageReplies[sha256.Sum256(pixels)] = "not JSON"
+				}
 			}
 			provider.mu.Unlock()
 			if tc.encrypted {
@@ -380,6 +384,31 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			provider.mu.Unlock()
 			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
+			if tc.unreadable {
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, 0, 5000, 1600)
+				require.NoError(t, err)
+				provider.mu.Lock()
+				provider.pageReplies[sha256.Sum256(pixels)] = `{"text":"REPAIRED"}`
+				provider.mu.Unlock()
+				wakeDaemon(t)
+				settleDaemon(t)
+				require.EqualValues(t, 2, provider.photos.Load(), "background work doesn't resend")
+
+				args := []string{"processing", "build", "/scans/scan.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+				build := func() {
+					var processingPlan api.ProcessingPlan
+					require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+					mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+					wakeDaemon(t)
+					settleDaemon(t)
+				}
+				build()
+				require.EqualValues(t, 4, provider.photos.Load(), "building again reads both pages")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+				build()
+				require.EqualValues(t, 4, provider.photos.Load(), "a whole scan isn't read again")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+			}
 		})
 	}
 }
@@ -392,6 +421,9 @@ func addReaderPDF(t *testing.T, data []byte, name string) {
 }
 
 func TestPDFReaderBacklogAppearsInSearchHints(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	provider := newReaderServer(t, imageReaderKey, "unused")
 	var heldClock atomic.Int64
 	provider.onDown = func() { heldClock.CompareAndSwap(0, time.Now().UTC().UnixNano()) }
@@ -545,6 +577,9 @@ func advancePDFRetry(t *testing.T, delta time.Duration) {
 }
 
 func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	// Each job attempt makes up to three requests for the first page.
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
 	advancePDFRetry(t, 10*time.Second)
@@ -561,6 +596,9 @@ func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
 }
 
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
+	if !isolatedPDFTextRuntime(t) {
+		return
+	}
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
 	advancePDFRetry(t, 10*time.Second)
 	advancePDFRetry(t, 10*time.Second)
@@ -586,4 +624,11 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	wakeDaemon(t)
 	settleDaemon(t)
 	require.EqualValues(t, 9, provider.photos.Load())
+
+	args := []string{"processing", "build", "/scans/candidate.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+	var processingPlan api.ProcessingPlan
+	require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+	mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+	require.EqualValues(t, 11, provider.photos.Load(), "building again reads both pages")
+	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
 }

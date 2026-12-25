@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,19 +127,42 @@ func TestExtractSourceMetadataReadsVisualContainerFacts(t *testing.T) {
 
 func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 	t.Parallel()
-	payload := mediatest.MP4(640, 368, 3500)
-	mvhd := bytes.Index(payload, []byte("mvhd"))
-	require.GreaterOrEqual(t, mvhd, 4)
-	want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)
-	const mp4EpochToUnix = int64(2_082_844_800)
-	binary.BigEndian.PutUint32(payload[mvhd+8:mvhd+12], uint32(want.Unix()+mp4EpochToUnix))
+	for _, testCase := range []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "video", payload: mediatest.MP4(640, 368, 3500)},
+		{name: "audio only", payload: mediatest.AACM4A()},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			payload := withQualifiedCreationTime(t, testCase.payload)
 
-	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			require.NoError(t, err)
+			assertQualifiedCreationTime(t, metadata)
+			assert.Empty(t, metadata.Warnings)
+		})
+	}
+}
+
+// Compacting a fragmented MP4 appends an 8-byte marker, which can push the
+// compacted metadata past the media reader's input limit.
+func TestExtractLargeSourceMetadataRejectsCompactedM4AOverReaderLimit(t *testing.T) {
+	t.Parallel()
+	fixture := qualifiedM4AMetadataFixture(t)
+	ftyp := fixture[:binary.BigEndian.Uint32(fixture)]
+	moov := fixture[bytes.Index(fixture, []byte("moov"))-4:]
+	padding := mediatest.Box("free", make([]byte, int(maxSourceMetadataWindowBytes)-len(ftyp)-len(moov)-8))
+	payload := slices.Concat(ftyp, mediatest.Box("moov", slices.Concat(moov[8:], padding)), mediatest.Box("moof", nil))
+
+	metadata, err := extractLargeSourceMetadata(
+		t.Context(), bytes.NewReader(payload), int64(len(payload)), sourceMetadataTestSpool(t))
 	require.NoError(t, err)
-	created, found := sourceMetadataTimestamp(metadata, "created")
-	require.True(t, found)
-	assert.Equal(t, want.Format(time.RFC3339), created.Normalized)
-	assert.Equal(t, document.SourceMetadataTimezoneUTC, created.Timezone)
+	_, found := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, found)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
 }
 
 func TestExtractSourceMetadataReadsTIFFPhotoFacts(t *testing.T) {
@@ -2092,4 +2116,116 @@ func TestExtractSourceMetadataPDFMention(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, sourceMetadataWarningCodes(metadata), "unsupported_format")
 	}
+}
+
+func TestPDFZeroOffsetTimestamp(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"D:20261224020756Z00'00'", "D:20261224020756+00'00'"} {
+		metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), syntheticMetadataPDFWithInfo(2,
+			"<< /CreationDate ("+raw+") >>"))
+		require.NoError(t, err)
+		stamp, ok := sourceMetadataTimestamp(metadata, "created")
+		require.True(t, ok)
+		instant, err := time.Parse(time.RFC3339, stamp.Normalized)
+		require.NoError(t, err)
+		assert.Equal(t, "2026-12-24T02:07:56Z", instant.UTC().Format(time.RFC3339))
+		assert.Equal(t, raw, stamp.Raw)
+	}
+}
+
+func TestExtractID3RecordingDate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, date, clock, tdrc, want, raw, warning string
+	}{
+		{"date", "1503", "", "", "2024-03-15", "2024 1503", ""},
+		{"minute", "2902", "1420", "", "2024-02-29T14:20", "2024 2902 1420", ""},
+		{"year", "", "", "", "2024", "2024", ""},
+		{"bad day", "3102", "1420", "", "2024", "2024", "TDAT"},
+		{"bad time", "1503", "2560", "", "2024-03-15", "2024 1503", "TIME"},
+		{"preferred date", "1503", "", "2023-12-31", "2023-12-31", "2023-12-31", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var frames []syntheticID3Frame
+			for _, frame := range []struct{ id, text string }{{"TIME", tc.clock}, {"TDAT", tc.date}, {"TYER", "2024"}, {"TDRC", tc.tdrc}} {
+				if frame.text != "" {
+					frames = append(frames, syntheticID3Frame{id: frame.id, text: []byte(frame.text)})
+				}
+			}
+			tag := append(syntheticID3Tag(3, frames...), make([]byte, 10)...)
+			putSynchsafe(tag[6:10], len(tag)-10)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tag)
+			require.NoError(t, err)
+			stamp, found := sourceMetadataTimestamp(metadata, "created")
+			require.True(t, found)
+			assert.Equal(t, tc.want, stamp.Normalized)
+			assert.Equal(t, tc.raw, stamp.Raw)
+			assert.Equal(t, document.SourceMetadataTimezoneOmitted, stamp.Timezone)
+			if tc.warning != "" {
+				require.Len(t, metadata.Warnings, 1)
+				assert.Equal(t, tc.warning, metadata.Warnings[0].SourceField)
+				assert.Equal(t, "unparseable_timestamp", metadata.Warnings[0].Code)
+			} else {
+				assert.Empty(t, metadata.Warnings)
+			}
+			if tc.name == "year" {
+				events, _, _, _, err := metadataAdapter(documentEventInput("audio/mpeg", metadata.Fields))
+				require.NoError(t, err)
+				require.Len(t, events, 1)
+				assert.Equal(t, tc.want, events[0].DateValue)
+			}
+		})
+	}
+}
+
+func TestCalendarDatesOmitted(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name             string
+		count, malformed int
+	}{
+		{"fits", 2, 0},
+		{"overflow", 400, 0},
+		{"full warnings", 400, document.MaxSourceMetadataWarnings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var payload strings.Builder
+			payload.WriteString("BEGIN:VCALENDAR\r\n")
+			for range tc.malformed {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:bad\r\nEND:VEVENT\r\n")
+			}
+			for range tc.count {
+				payload.WriteString("BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nDTEND:20260309T110000Z\r\nEND:VEVENT\r\n")
+			}
+			payload.WriteString("END:VCALENDAR\r\n")
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload.String()))
+			require.NoError(t, err)
+			input := documentEventInput("text/calendar", metadata.Fields)
+			input.Metadata = metadata
+			record, _, err := DeriveDocumentEvents(input)
+			require.NoError(t, err)
+			if tc.count == 400 {
+				require.Len(t, record.Diagnostics, 1)
+				assert.Equal(t, "calendar_dates_omitted", record.Diagnostics[0].Code)
+			} else {
+				assert.Empty(t, record.Diagnostics)
+			}
+		})
+	}
+}
+
+func TestCalendarLegacyFieldLimit(t *testing.T) {
+	t.Parallel()
+	event := "BEGIN:VEVENT\r\nDTSTART:20260309T100000Z\r\nEND:VEVENT\r\n"
+	payload := "BEGIN:VCALENDAR\r\n" + strings.Repeat(event, document.MaxSourceMetadataFields+1) + "END:VCALENDAR\r\n"
+	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), []byte(payload))
+	require.NoError(t, err)
+	require.Equal(t, []string{"field_limit", "calendar_dates_omitted"}, sourceMetadataWarningCodes(metadata))
+	// Older extractions recorded only the field limit.
+	metadata.Warnings = metadata.Warnings[:1]
+	input := documentEventInput("text/calendar", metadata.Fields)
+	input.Metadata = metadata
+	record, _, err := DeriveDocumentEvents(input)
+	require.NoError(t, err)
+	assert.Empty(t, record.Diagnostics)
 }

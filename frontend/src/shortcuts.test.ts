@@ -49,6 +49,10 @@ describe("application shortcut suppression", () => {
     expect(
       isAppShortcutSuppressed(new KeyboardEvent("keydown", { key: "j", isComposing: true }), false),
     ).toBe(true);
+    // Safari's key after composition ends.
+    expect(
+      isAppShortcutSuppressed(new KeyboardEvent("keydown", { key: "j", keyCode: 229 }), false),
+    ).toBe(true);
     expect(isAppShortcutSuppressed(keydown(plain), true)).toBe(true);
 
     const dialog = document.body.appendChild(document.createElement("div"));
@@ -119,6 +123,12 @@ it.each([
   ).toBe(suppressed);
 });
 
+it("suppresses photo metadata shortcuts while an input method composes", () => {
+  // Safari's key after composition ends.
+  const surface = document.body.appendChild(document.createElement("div"));
+  expect(isPhotoShortcutSuppressed(keydown(surface, { key: "0", keyCode: 229 }))).toBe(true);
+});
+
 it("maps Cull keys and leaves modifiers, native controls, and handled Enter alone", () => {
   const mappings: [string, string | number][] = [
     ["P", "pick"],
@@ -139,6 +149,8 @@ it("maps Cull keys and leaves modifiers, native controls, and handled Enter alon
   expect(cullKey(handled)).toBeUndefined();
   for (const modifier of ["ctrlKey", "metaKey", "altKey", "repeat", "isComposing"])
     expect(cullKey(new KeyboardEvent("keydown", { key: "p", [modifier]: true }))).toBeUndefined();
+  // Safari's key after composition ends.
+  expect(cullKey(new KeyboardEvent("keydown", { key: "p", keyCode: 229 }))).toBeUndefined();
   expect(cullKey(new KeyboardEvent("keydown", { key: " " }))).toBeUndefined();
   const event = new KeyboardEvent("keydown", { key: "p" });
   Object.defineProperty(event, "target", { value: document.createElement("input") });

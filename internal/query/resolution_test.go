@@ -169,7 +169,11 @@ func TestResolveQueryNormalizesCopyWithoutMutatingInput(t *testing.T) {
 }
 
 func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.T) {
-	resolver := resolverFunc(func(context.Context, ReferenceKind, string, bool) (Reference, error) {
+	resolver := resolverFunc(func(_ context.Context, kind ReferenceKind, key string, _ bool) (Reference, error) {
+		if kind == ReferenceSaved && key == "review" {
+			nested := lexicalQuery("tag:missing")
+			return Reference{Dependency: Dependency{Kind: kind, ID: savedID, Revision: 1}, Query: &nested}, nil
+		}
 		return Reference{}, fmt.Errorf("lookup: %w", ErrUnknownReference)
 	})
 	excludedTag := lexicalQuery("root")
@@ -181,6 +185,9 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 		end     int
 		message string
 	}{
+		{name: "collection", query: lexicalQuery(`collection:gone`), start: 11, end: 15, message: "unknown collection reference"},
+		{name: "person", query: lexicalQuery(`person:gone`), start: 7, end: 11, message: "unknown person reference"},
+		{name: "missing tag in saved query", query: lexicalQuery("saved:review"), start: 6, end: 12, message: "unknown tag reference: missing"},
 		{name: "negative tag", query: lexicalQuery(`tag:(NOT missing)`), start: 9, end: 16, message: "unknown tag reference: missing"},
 		{name: "deleted saved", query: lexicalQuery(`saved:gone`), start: 6, end: 10, message: "unknown saved reference"},
 		{name: "negative collection facet", query: queryWithExcludedCollection("root", collectionID), message: "unknown collection reference"},
@@ -188,6 +195,7 @@ func TestResolveQueryUnknownReferencesPositionOnlyExpressionOperands(t *testing.
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			_, err := ResolveQuery(context.Background(), testCase.query, resolver)
+			require.ErrorIs(t, err, ErrUnknownReference)
 			expressionErr := requireExpressionError(t, testCase.query.Text, err)
 			assert.Equal(t, testCase.start, expressionErr.Offset)
 			assert.Equal(t, testCase.end, expressionErr.End)

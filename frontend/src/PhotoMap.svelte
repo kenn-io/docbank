@@ -41,6 +41,15 @@
   let built: PhotoMapRow[] = [];
   let pending: PhotoMapRow[] = [];
   let offset = 0;
+  // True until a map opened with no saved view has been fitted or moved.
+  let unfitted = false;
+  let resizing = false;
+  // Taking a new size can pan the map back inside the world, which is not the user moving it.
+  function resize() {
+    resizing = true;
+    map?.invalidateSize();
+    resizing = false;
+  }
   // Geoapify's terms ask for links to it and OpenStreetMap in the credit line.
   const creditLinks: Record<string, string> = {
     Geoapify: "https://www.geoapify.com/",
@@ -65,11 +74,25 @@
       (row) =>
         row.latitude != null &&
         row.longitude != null &&
-        bounds.contains(map!.project([row.latitude, row.longitude])),
+        // Until the first fit, every located photo counts as in view: the fit will show it.
+        (unfitted || bounds.contains(map!.project([row.latitude, row.longitude]))),
     );
     inView = append ? [...inView, ...hits] : hits;
     scanned = items;
     onvisible(inView);
+  }
+  function fit() {
+    const padding = 24;
+    // A hidden or sliver map has no room to fit into; the resize observer retries.
+    if (!map || !unfitted || Math.min(container.clientWidth, container.clientHeight) <= 2 * padding)
+      return;
+    const located = items.flatMap((row): L.LatLngTuple[] =>
+      row.latitude == null || row.longitude == null ? [] : [[row.latitude, row.longitude]],
+    );
+    if (!located.length) return;
+    resize(); // photos can arrive before the resize observer reports the size
+    unfitted = false;
+    map.fitBounds(located, { maxZoom: 12, padding: [padding, padding], animate: false });
   }
   function build(photos = items) {
     if (!cluster || !map) return;
@@ -146,6 +169,7 @@
       }
     }
     if (offset < pending.length) frame = L.Util.requestAnimFrame(batch);
+    fit();
     visible(true);
   }
   $effect(() => {
@@ -167,7 +191,12 @@
       maxZoom: tiles.max_zoom,
       maxBounds: bounds,
       maxBoundsViscosity: 1,
+      trackResize: false, // the observer below covers window resizes
     }).setView(view ? [view.lat, view.lng] : [20, 0], view?.zoom ?? 2);
+    unfitted = !view;
+    map.on("movestart", () => {
+      if (!resizing) unfitted = false;
+    });
     const attribution = document.createElement("span");
     attribution.textContent = tiles.attribution;
     const tileKey = ({ coords }: L.TileEvent) => `${coords.z}/${coords.x}/${coords.y}`;
@@ -271,15 +300,19 @@
       }
     });
     cluster.addTo(map);
-    build();
     map.on("moveend", () => {
       if (!map) return;
       visible();
+      // A resize before the first photos arrive must not save the placeholder view.
+      if (unfitted) return;
       const center = map.getCenter();
       onview?.({ lat: center.lat, lng: center.lng, zoom: map.getZoom() });
     });
+    build(); // after the listener, so a fit made here is saved
     const observer = new ResizeObserver(() => {
-      if (container.clientWidth && container.clientHeight) map?.invalidateSize();
+      if (!container.clientWidth || !container.clientHeight) return;
+      resize();
+      fit();
     });
     observer.observe(container);
     return () => {

@@ -42,7 +42,7 @@ BINDIR ?= bin
 # fastgcl builds custom-gcl: golangci-lint with the plugins in .custom-gcl.yml and a
 # faster engine. Each fastgcl release supports exactly one golangci-lint version,
 # so update both together.
-FASTGCL_VERSION := v0.0.3
+FASTGCL_VERSION := v0.0.4
 CUSTOM_GCL := $(CURDIR)/.cache/golangci-lint/custom-gcl$(if $(filter Windows_NT,$(OS)),.exe)
 
 # Compile without absolute source paths so every checkout and worktree shares
@@ -159,7 +159,7 @@ report-export-browser-test: frontend
 	node frontend/screenshots/report-export.run.mjs
 
 theme-contrast-browser-test: build
-	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast node frontend/node_modules/@playwright/test/cli.js test face-grade-contrast.screenshot.ts tag-error-contrast.screenshot.ts host-theme.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
+	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast node frontend/node_modules/@playwright/test/cli.js test face-grade-contrast.screenshot.ts tag-error-contrast.screenshot.ts host-theme.screenshot.ts vault-upgrade.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium
 	DOCBANK_PLAYWRIGHT_SUITE=report-export-theme-contrast-snapshot DOCBANK_SNAPSHOT_SCREENSHOT_DIR="$(CURDIR)/.superpowers" node frontend/node_modules/@playwright/test/cli.js test snapshot-workspace.screenshot.ts --config frontend/screenshots/playwright.config.ts --project chromium -g 'retries an interrupted send'
 
 .PHONY: bates-recovery-browser-test
@@ -216,13 +216,13 @@ custom-gcl: $(CUSTOM_GCL)
 # fail once one is deleted.
 lint lint-ci: override GOFLAGS := $(filter-out -trimpath -trimpath=%,$(GOFLAGS)) -trimpath=false
 
-lint: $(CUSTOM_GCL) check-timing-suppressions
+lint: $(CUSTOM_GCL) check-install-scripts check-timing-suppressions
 	"$(CUSTOM_GCL)" run --allow-serial-runners --fix ./...
 
 # LINT_GOOS=linux,windows lints for several systems in one run.
 LINT_RUN := $(if $(LINT_GOOS),platforms --goos $(LINT_GOOS) --,run)
 
-lint-ci: $(CUSTOM_GCL) lint-workflow-retries check-timing-suppressions
+lint-ci: $(CUSTOM_GCL) check-install-scripts lint-workflow-retries check-timing-suppressions
 	"$(CUSTOM_GCL)" $(LINT_RUN) --allow-serial-runners ./...
 
 # Tests never wait on the real clock, so the timing analyzers allow no suppressions.
@@ -262,6 +262,10 @@ docs-serve:
 
 help:
 	@echo "Targets: build homebrew install clean test test-pg backend-coverage test-v openapi generate-api generate-photo-policy frontend frontend-test frontend-dev report-export-browser-test redaction-review-browser-test photo-map-browser-test photo-tabs-browser-test docs-screenshots fmt lint lint-ci tidy install-hooks docs-install docs-subpath-test docs-assets-test docs-build docs-serve"
+
+.PHONY: install-scripts check-install-scripts
+install-scripts check-install-scripts:
+	GOOS= GOARCH= go tool kennlint install-scripts $(if $(filter check-install-scripts,$@),-check)
 
 .PHONY: lint-workflow-retries
 lint-workflow-retries:

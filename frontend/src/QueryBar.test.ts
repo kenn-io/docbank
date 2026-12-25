@@ -261,6 +261,13 @@ it.each(["success", "invalid", "backend"])(
 const dateText = "😀 date:2026-03-31..2026-03-01";
 it.each([
   {
+    code: "unknown_query_reference",
+    status: 422,
+    text: "NOT tag:missing",
+    position: { offset: 8, end: 15 },
+    range: [8, 15],
+  },
+  {
     code: "invalid_query",
     status: 422,
     text: "😀x",

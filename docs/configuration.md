@@ -410,7 +410,9 @@ To assign existing tags when a document first arrives, first run
 `tags = ["receipts", "2026"]`. Docbank commits the document and its tags
 together. If a configured tag is missing, Docbank holds new imports while edits
 to existing documents keep recording and preserve manual tag changes. Watch
-status shows the tag error separately from the runner's error. Create the
+status shows the tag error. Once a new file is held, `docbank jobs` and the
+System jobs list also show an error naming the tag, and the log records one
+warning. The job error clears when every configured tag exists. Create the
 missing tag to resume imports on the next scan. If you rename a configured tag,
 update the watch configuration to match.
 
@@ -463,13 +465,24 @@ complete scan resumes the deferred work and clears that signal, while any active
 notification failure remains visible.
 
 If a symlink replaces a known source file, the daemon skips it without following
-its target. If a directory replaces that file, the daemon uses normal confined
-traversal and exact-destination rules. The archived file and durable cursor
-remain, and an occupied old path never authorizes a rename join. If a symlink
+its target. If a directory replaces that file, importing a new file from it
+stops the watch while the archived document
+[holds the folder's name](usage/importing.md#when-a-name-is-taken). The archived
+file and durable cursor remain, and an occupied old path never authorizes a
+rename join. If a symlink
 hides previously observed descendants, a known path becomes another nonregular
 file, or a known path crosses a filesystem boundary, the daemon skips that path
 and restarts the settle window for files below it. Reconciliation is deferred
 the same way, and the path appears in the watch job error until it recovers.
+
+If Docbank isn't allowed to read a file, or the name of a file or folder isn't
+valid UTF-8 (as can happen with old ZIP archives), the watch keeps running and
+imports the other files. `docbank watch list` names what it couldn't read. A
+long list is cut off, and more names appear as you fix the ones shown. Give
+Docbank read access to the file, or rename the file or folder, and a later scan
+imports it without a restart. Until then, Docbank doesn't act on files renamed
+or deleted in the watched folder.
+
 Other permission or native observation failures stop the watch with a job error.
 
 Docbank identifies each watched source by `(name, relative source path)`. If you
@@ -592,15 +605,18 @@ destination, tags, capture mode (`settled` or `prompt`), settle window, minimum
 source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
 as `idle` and an ingesting watcher as `running`. While a watcher waits to read
-its folder, it shows `checking`. If access is refused, the failure explains how
-to allow access and restart Docbank. If the folder is missing at startup, the
-failure says to check the path or reconnect the drive, then restart Docbank.
+its folder, it shows `checking`. If access to a folder is refused, the failure
+explains how to allow access and restart Docbank. If the folder is missing at
+startup, the failure says to check the path or reconnect the drive, then restart
+Docbank.
 `EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
 permanent source, destination, or read failure puts the named job in the failed
 state and records the reason; restart the daemon after correcting the problem.
+A file Docbank isn't allowed to read, or a name that isn't valid UTF-8, doesn't
+stop the job or need a restart.
 Per-file successes are written to the daemon log.
 
 Prompt notifications are best effort: coalesced events and slow ingestion can
@@ -915,6 +931,10 @@ requests. The daemon reads its environment variable only when sending a request,
 and a missing secret fails that attempt without sending the document. The
 endpoint must be an absolute root origin, and the client refuses redirects and
 ambient proxies.
+
+For document conversion and audio or video transcription, `total_timeout` and
+`max_poll_attempts` limit one wait, not the whole conversion. Docbank
+[keeps checking an unfinished task](usage/document-processing.md#ocr).
 
 HTTP requires `trust_boundary = "operator_network"`. At that boundary, every
 `allowed_cidrs` prefix must fit entirely inside a loopback, private, or shared
@@ -1234,8 +1254,9 @@ about 4/3 of the PNG's size. Size `max_response_bytes` for approximately
 1080p/4K frame sizes depend on content and need deployment qualification. A
 response beyond the bound fails without retaining a partial transcript.
 Set `max_document_bytes` for the largest movie (default 64 MiB, at most 1 GiB);
-the client buffers uploads in memory. Set `total_timeout` and
-`max_poll_attempts × poll_interval` for the full transcription. Recognition
+the client buffers uploads in memory. A transcription that outlasts
+`total_timeout` or `max_poll_attempts` is
+[checked again](usage/document-processing.md#ocr) until it finishes. Recognition
 accuracy depends on the deployment. Qualify it with synthetic speech before
 authorizing real recordings.
 
@@ -1391,7 +1412,7 @@ transport policy, or environment binding, restart the daemon.
 | Runtime field | Meaning |
 | --- | --- |
 | `endpoint` | Absolute root Docling Serve origin. |
-| `request_timeout`, `total_timeout` | Per-request and complete operation limits, each positive and at most 24 hours. |
+| `request_timeout`, `total_timeout` | Limits for one request and for one wait, not the whole conversion or transcription, each positive and at most 24 hours. |
 | `poll_interval`, `max_poll_attempts` | Delay and count bounds for polling. The interval cannot exceed `total_timeout`, and attempts range from 1 to 10,000. |
 | `allowed_cidrs`, `proxy_mode` | Non-empty IP network allowlist and `proxy_mode = "disabled"`. At `operator_network`, only loopback, private, or shared prefixes are allowed. |
 | `spki_sha256` | Optional lowercase SHA-256 SPKI pins for the provider certificate; requires HTTPS. |
