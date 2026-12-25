@@ -1,4 +1,4 @@
-package processing
+package maintenance
 
 import (
 	"bytes"
@@ -65,7 +65,7 @@ func TestVerifyReportsDamagedRedundantLocation(t *testing.T) {
 	encoding, err := written.EncodingName()
 	require.NoError(t, err)
 	file := mustFile(t, metadata, metadata.RootID(), "document.txt",
-		written.Hash, written.Size, "text/plain",
+		written.Hash, written.Size,
 		store.BlobPhysical{
 			Encoding: encoding, StoredBytes: written.StoredSize,
 			PackEligible: written.PackEligible, Created: written.Created,

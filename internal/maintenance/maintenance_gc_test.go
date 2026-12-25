@@ -1,4 +1,4 @@
-package processing
+package maintenance
 
 import (
 	"bytes"
@@ -116,7 +116,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	originalEncoding, err := original.EncodingName()
 	require.NoError(t, err)
 	mustFile(t, metadata, metadata.RootID(), "original.txt",
-		original.Hash, original.Size, "text/plain", store.BlobPhysical{
+		original.Hash, original.Size, store.BlobPhysical{
 			Encoding: originalEncoding, StoredBytes: original.StoredSize,
 			PackEligible: original.PackEligible, Created: original.Created,
 		})
@@ -241,7 +241,7 @@ func TestPurgeDerivativesRunsLocationAwarePhysicalGC(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 	original := mustWriteBlob(t, blobs, bytes.NewReader([]byte("ordinary pruned original in regret window")))
 	node := mustFile(t, metadata, metadata.RootID(), "ordinary.txt",
-		original.Hash, original.Size, "text/plain")
+		original.Hash, original.Size)
 	replacement := mustWriteBlob(t, blobs, bytes.NewReader([]byte("current ordinary replacement")))
 	node, _ = mustReplace(t, metadata, node.ID, node.Revision,
 		replacement.Hash, replacement.Size, "text/plain")
