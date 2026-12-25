@@ -307,7 +307,7 @@
   {/each}
   {#if faces.earlier.length}<h3>Marked on an earlier version</h3>{/if}
   {#each faces.earlier as person (person.person_id)}
-    <div class="person-row">
+    <div class="person-row earlier">
       <span>{person.display_name}</span>
       <Button
         size="sm"
@@ -376,6 +376,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
+  }
+  .earlier {
+    align-items: center;
   }
   h2,
   h3 {
