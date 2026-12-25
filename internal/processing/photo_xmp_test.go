@@ -2472,11 +2472,14 @@ func TestPhotoXMPCopiedValueStopsYielding(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		edits   []int
-		earlier bool
-		rating  int
+		earlier string
+		// unsynced leaves the earlier sidecar for the same sync as the later one.
+		unsynced bool
+		rating   int
 	}{
 		{name: "edited and set back", edits: []int{4, 5}, rating: 5},
-		{name: "after an earlier sidecar", earlier: true, rating: 5},
+		{name: "after an earlier sidecar", earlier: ` `, rating: 5},
+		{name: "after another sidecar in the same sync", earlier: ` xmp:Rating="5"`, unsynced: true, rating: 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -2497,13 +2500,16 @@ func TestPhotoXMPCopiedValueStopsYielding(t *testing.T) {
 					file := xmpSidecar(attrs, "")
 					file.name = xmpRaw + ".xmp"
 					e.importFilesFrom(folder, jpg, raw, file)
-					e.drain()
 				}
-				if tc.earlier {
-					sidecar("camera", "")
-					e.state("synced")
+				if tc.earlier != "" {
+					sidecar("camera", tc.earlier)
+					if !tc.unsynced {
+						e.drain()
+						e.state("synced")
+					}
 				}
 				sidecar("backup", ` xmp:Rating="3"`)
+				e.drain()
 				e.state("conflict")
 				assert.Equal(t, tc.rating, e.raw().Rating)
 			})
@@ -2535,12 +2541,14 @@ func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
 		later       bool
 		rating      int
 		label       string
+		rotation    int
 	}{
-		{name: "arriving after the RAW", attrs: ` xmp:Rating="3"`, later: true, rating: 3, label: "red"},
-		{name: "rating zero", attrs: ` xmp:Rating="0"`, label: "red"},
-		{name: "empty label", attrs: ` xmp:Label=""`, rating: 5},
+		{name: "arriving after the RAW", attrs: ` xmp:Rating="3"`, later: true, rating: 3, label: "red", rotation: 90},
+		{name: "rating zero", attrs: ` xmp:Rating="0"`, label: "red", rotation: 90},
+		{name: "empty label", attrs: ` xmp:Label=""`, rating: 5, rotation: 90},
 		// Cameras write an orientation into every XMP, so an unrotated one is no clear.
-		{name: "camera orientation", attrs: ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1"`, rating: 5, label: "red"},
+		{name: "camera orientation", attrs: ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1"`, rating: 5, label: "red", rotation: 90},
+		{name: "explicit zero rotation", attrs: ` ts:Rotation="0"`, rating: 5, label: "red"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -2567,8 +2575,11 @@ func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
 				e.state("synced")
 				assert.Equal(t, tc.rating, e.raw().Rating)
 				assert.Equal(t, tc.label, e.raw().Label)
-				assert.Equal(t, 90, e.raw().Rotation)
+				assert.Equal(t, tc.rotation, e.raw().Rotation)
 				_, _, packet := e.packet()
+				if packet.Rotation != nil {
+					assert.Equal(t, tc.rotation, *packet.Rotation)
+				}
 				assert.Equal(t, tc.rating, packet.Rating)
 				assert.Equal(t, tc.label, packet.Label)
 			})

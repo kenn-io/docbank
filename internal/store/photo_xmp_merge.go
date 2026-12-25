@@ -186,7 +186,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 		}
 		first := !known || base.Packet.Ignored&field.bit != 0
 		// A copied value gives way to the first XMP, even a default; cameras always write orientation.
-		inherited := first && w.inherited&field.bit != 0 && field.sameState(&catalog, &original)
+		inherited := first && len(p.Outside) == 0 && w.inherited&field.bit != 0 && field.sameState(&catalog, &original)
 		chosen := 0
 		var accounted bool
 		if managed {
@@ -196,7 +196,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 				equal:       field.equal(&catalog, &incoming.PhotoAuthored),
 				samePacket:  !first && field.samePacket(incoming, base.Packet),
 				sameCatalog: inherited || (known || catalog.Confirmed&field.bit == 0) && field.sameState(&catalog, &base.Catalog),
-				absent:      first && (incoming.Present&field.bit == 0 || !field.nonDefault(&incoming.PhotoAuthored) && (!inherited || field.bit == PhotoConfirmedRotation)),
+				absent:      first && (incoming.Present&field.bit == 0 || !field.nonDefault(&incoming.PhotoAuthored) && (!inherited || field.bit == PhotoConfirmedRotation && incoming.Rotation == nil)),
 				sticky:      conflicts&field.bit != 0,
 				choice:      choice,
 			})
