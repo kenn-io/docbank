@@ -134,21 +134,17 @@ func absentRenditionState(coverage string) string {
 // A PDF request naming no profile, with a default that cannot read PDFs, reads the built-in text, or the
 // scanned reader's if that has every such page. A saved result with no text under such a reader does too.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, error) {
-	// An unparsable type gives an empty media type, which is not PDF.
-	mediaType, _, _ := mime.ParseMediaType(version.MimeType)
-	if request.Profile != "" || mediaType != "application/pdf" {
+	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, nil
 	}
-	profiles := d.Processing.Profiles()
-	if o := request.Observed; o != nil && (o.AttachmentID != "" || o.BuildID != "" ||
-		!slices.ContainsFunc(profiles, func(p processing.ProfileSummary) bool {
-			return p.Fingerprint == o.ProfileFingerprint && p.TextSkipsPDFs
-		}) &&
-			(o.Configuration != selection.Coverage.Configuration || o.ProfileFingerprint != selection.Coverage.ProfileFingerprint)) {
-		return request, selection, nil
+	skips := func(id string) bool { // a profile's name or fingerprint
+		return slices.ContainsFunc(d.Processing.Profiles(), func(p processing.ProfileSummary) bool {
+			return p.TextSkipsPDFs && (p.Name == id || p.Fingerprint == id)
+		})
 	}
-	skips := func(name string) bool {
-		return slices.ContainsFunc(profiles, func(p processing.ProfileSummary) bool { return p.Name == name && p.TextSkipsPDFs })
+	if o := request.Observed; o != nil && (o.AttachmentID != "" || o.BuildID != "" || !skips(o.ProfileFingerprint) &&
+		(o.Configuration != selection.Coverage.Configuration || o.ProfileFingerprint != selection.Coverage.ProfileFingerprint)) {
+		return request, selection, nil
 	}
 	defaults := defaultCollectionProfiles(d.Cfg, selection.Names)
 	if !slices.ContainsFunc(defaults, skips) {
