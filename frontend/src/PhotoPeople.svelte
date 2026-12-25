@@ -123,7 +123,7 @@
     const captured = { ...assertion };
     if (
       await confirmation!.confirm(
-        `Remove ${faces.personLabel(assertion.person_id)} from this photo?`,
+        `Clear the whole-photo mark for ${faces.personLabel(assertion.person_id)} on this file?`,
         "Clear whole-photo mark",
       )
     ) {
