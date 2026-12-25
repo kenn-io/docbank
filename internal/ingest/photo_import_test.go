@@ -60,6 +60,41 @@ func TestBrowserPhotoResumeKeepsOriginal(t *testing.T) {
 	assert.NotEqual(t, first.Asset.Files[0].NodeID, changed.Nodes[0].ID)
 }
 
+func TestBrowserPhotoSplitAmbiguity(t *testing.T) {
+	t.Parallel()
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	destination, err := ing.Store.PrepareIngestDirectory(ctx, "/photos")
+	require.NoError(t, err)
+	run, err := ing.Store.BeginIngest(ctx, "photo-import", "synthetic split selection")
+	require.NoError(t, err)
+	names := []string{"a.ARW", "a.CR2", "a.DNG", "a.JPG", "a.NEF"}
+	const march, june, november = "2023-03-02T10:00:00Z", "2023-06-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	var result store.PhotoImportResult
+	require.NoError(t, ing.Blobs.WithMutation(ctx, func() error {
+		commit := PhotoGroupCommit{Run: run, Destination: &destination,
+			CaptureTimes: []string{march, november, march, june, november}}
+		var prepared []*PreparedUpload
+		for _, name := range names {
+			digest := sha256.Sum256([]byte(name))
+			upload, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, store.ClassifyPhotoSource(name).MediaType,
+				strings.NewReader(name), hex.EncodeToString(digest[:]), int64(len(name)))
+			if err != nil {
+				return err
+			}
+			prepared = append(prepared, upload)
+			commit.Paths = append(commit.Paths, "browser:synthetic/"+name)
+			commit.Mtimes = append(commit.Mtimes, "")
+		}
+		result, err = ing.CommitPhotoGroup(ctx, commit, prepared)
+		return err
+	}))
+	assert.True(t, result.Added)
+	assert.Empty(t, result.Asset.ID)
+	require.NotNil(t, result.Ambiguity)
+	assert.Len(t, result.Ambiguity.Files, 4)
+}
+
 func TestPhotoImportGrouping(t *testing.T) {
 	t.Parallel()
 	t.Run("a basename groups its RAW, JPEG, sidecar, and video", func(t *testing.T) {
@@ -101,6 +136,12 @@ func TestPhotoImportGrouping(t *testing.T) {
 		{"a qualified XMP prefers the exact case of its picture",
 			map[string]string{"a.JPG": march, "a.jpg": november, "a.JPG.xmp": ""},
 			[][]string{{"a.JPG", "a.JPG.xmp"}, {"a.jpg"}}},
+		{"an XMP naming two dates by case stays by itself",
+			map[string]string{"a.JPG": march, "a.jpg": november, "a.JpG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.jpg"}, {"a.JpG.xmp"}}},
+		{"an XMP naming two dates by Unicode form stays by itself",
+			map[string]string{"\u00e9.JPG": march, "e\u0301.JPG": november, "\u00e9.JPG.xmp": ""},
+			[][]string{{"e\u0301.JPG"}, {"\u00e9.JPG"}, {"\u00e9.JPG.xmp"}}},
 		{"RAWs with different dates split",
 			map[string]string{"a.ARW": march, "a.DNG": november},
 			[][]string{{"a.ARW"}, {"a.DNG"}}},

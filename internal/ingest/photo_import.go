@@ -88,11 +88,18 @@ func GroupPhotoCandidates(candidates []PhotoImportCandidate) []PhotoImportGroup 
 }
 
 // splitByCaptureTime gives same-name pictures with different Takeout dates
-// their own groups. An XMP named for a dated picture goes with it. Every other
-// undated file goes with the first dated RAW, else JPEG, else picture.
+// their own groups. An XMP named for a dated picture goes with it, and one whose
+// name fits pictures of two dates stays by itself. Every other undated file goes
+// with the first dated RAW, else JPEG, else picture.
 func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 	byDate := make(map[string]int)
 	byName, byFolded := make(map[string]int), make(map[string]int)
+	claim := func(names map[string]int, name string, index int) {
+		if other, ok := names[name]; ok && other != index {
+			index = -1
+		}
+		names[name] = index
+	}
 	fallback, best := 0, 0
 	for _, member := range members {
 		if member.CaptureTime == "" {
@@ -104,7 +111,8 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 			byDate[member.CaptureTime] = index
 		}
 		name := norm.NFC.String(filepath.Base(member.Path))
-		byName[name], byFolded[strings.ToLower(name)] = index, index
+		claim(byName, name, index)
+		claim(byFolded, strings.ToLower(name), index)
 		source := store.ClassifyPhotoSource(member.Path)
 		rank := 1
 		if source.Kind == store.PhotoSourceRAW {
@@ -130,6 +138,10 @@ func splitByCaptureTime(members []PhotoImportCandidate) []PhotoImportGroup {
 					index = fallback
 				}
 			}
+		}
+		if index < 0 {
+			groups = append(groups, PhotoImportGroup{Members: []PhotoImportCandidate{member}})
+			continue
 		}
 		groups[index].Members = append(groups[index].Members, member)
 	}
@@ -726,7 +738,15 @@ func (ing *Ingester) CommitPhotoGroup(
 		}
 		result.Nodes = append(result.Nodes, saved.Nodes...)
 		result.Added = result.Added || saved.Added
-		result.Ambiguity = cmp.Or(result.Ambiguity, saved.Ambiguity)
+		if result.Ambiguity == nil {
+			result.Ambiguity = saved.Ambiguity
+		} else if saved.Ambiguity != nil {
+			result.Ambiguity.Files = append(result.Ambiguity.Files, saved.Ambiguity.Files...)
+		}
+	}
+	// An ambiguous group names no photo, split or not.
+	if result.Ambiguity != nil {
+		result.Asset = store.PhotoAsset{}
 	}
 	result.Skipped = !result.Added
 	return result, nil
