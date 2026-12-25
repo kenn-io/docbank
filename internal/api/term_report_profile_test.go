@@ -93,4 +93,11 @@ func TestTermReportSkipsPhotoReaderForDefaultCoverage(t *testing.T) {
 	require.NoError(t, json.UnmarshalRead(manifestFile, &manifest))
 	require.Equal(t, "unconfigured", manifest.CoverageSelection.Configuration)
 	require.Empty(t, manifest.CoverageSelection.ProfileFingerprint)
+
+	request.Profile = ""
+	request.Terms[0].Syntax = "advanced"
+	request.Terms[0].Expression = "alpha AND text_coverage:complete"
+	response, body = do(t, ts, http.MethodPost, "/api/v1/search-exports", nil, request)
+	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+	require.Contains(t, body, "invalid_profile")
 }
