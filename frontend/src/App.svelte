@@ -2001,7 +2001,7 @@
   const readerLiveIndex = $derived(loadedFiles.findIndex((row) => row.node.id === selectedID));
   const readerNavigation = $derived.by(() => {
     const source = reader?.source;
-    if (!source || source.key !== selectedSource?.key) return;
+    if (!source || source.nodeID !== selectedSource?.nodeID) return;
     if (source.kind === "snapshot" && snapshotPage && selectedSnapshotPosition !== undefined) {
       return {
         position: selectedSnapshotPosition,

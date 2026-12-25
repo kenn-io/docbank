@@ -138,3 +138,34 @@ it("disables Redact PDF while a reader step is pending", async () => {
     ).toBe(false),
   );
 });
+
+it("keeps the reader steps when a focus refresh brings a new version of the open file", async () => {
+  history.replaceState(null, "", `/#${credentials}`);
+  const items = [
+    { ...listedFile, id: 10, name: "a.pdf", path: "/a.pdf", mime_type: "application/pdf" },
+    { ...listedFile, id: 12, name: "b.pdf", path: "/b.pdf", mime_type: "application/pdf" },
+  ];
+  api((url) => {
+    if (url.includes("/children"))
+      return Response.json({ directory: root, items, total: 2, limit: 1000, offset: 0 });
+    const item = items.find(({ id }) => url === `/api/v1/nodes/${id}`);
+    return item && Response.json(item);
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("cell", { name: "a.pdf" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Open" }));
+  const dialog = await screen.findByRole("dialog", { name: "Read a.pdf" });
+  items[0] = {
+    ...items[0]!,
+    name: "a-v2.pdf",
+    path: "/a-v2.pdf",
+    current_version_id: "11111111-1111-4111-8111-111111111111",
+    revision: items[0]!.revision + 1,
+  };
+  window.dispatchEvent(new Event("focus"));
+  await screen.findByRole("cell", { name: "a-v2.pdf" });
+  const nav = within(within(dialog).getByRole("navigation", { name: "Reader navigation" }));
+  expect(nav.getByText("Document 1 of 2")).toBeTruthy();
+  await fireEvent.click(nav.getByRole("button", { name: "Next" }));
+  await screen.findByRole("dialog", { name: "Read b.pdf" });
+});
