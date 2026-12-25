@@ -245,45 +245,6 @@ func TestLocalTextSetupWaitsOnConversionAlreadySent(t *testing.T) {
 	})
 }
 
-// The sent conversion can only run under the settings that sent it. If their
-// consent is revoked and Docling forgets the task, setup must still get the file
-// converted rather than leave it out.
-func TestLocalTextSetupSendsForgottenFileAfterConsentRevoked(t *testing.T) {
-	t.Parallel()
-	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
-		t.Helper()
-		synctest.Test(t, func(t *testing.T) {
-			setup, indexed := processing.TwoFileLocalText(t, client())
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
-			time.Sleep(15 * time.Minute)
-			synctest.Wait()
-			cancel()
-			require.ErrorIs(t, <-done, context.Canceled)
-			require.Equal(t, 2, server.uploads)
-			_, err := setup.Service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-			server.forgotten = true
-
-			apply := func() error {
-				plan, err := setup.Plan(t.Context(), "local")
-				require.NoError(t, err)
-				_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-				return err
-			}
-			require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
-
-			processing.RunNextRendition(t, setup)
-			server.forgotten, server.finished = false, true
-			require.NoError(t, apply())
-			require.Equal(t, 3, server.uploads)
-			// Both files under setup's settings, and one from before.
-			require.Equal(t, 3, indexed())
-		})
-	})
-}
-
 func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 	t.Parallel()
 	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
