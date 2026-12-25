@@ -353,6 +353,12 @@ CREATE TABLE {{schema}}.photo_files (
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED
 );
 
+-- The date a Google Takeout .json file gave for a picture, keyed by its bytes.
+CREATE TABLE {{schema}}.photo_sidecar_dates (
+    blob_sha256  TEXT COLLATE "C" PRIMARY KEY REFERENCES {{schema}}.blobs(hash) ON DELETE CASCADE DEFERRABLE INITIALLY IMMEDIATE,
+    capture_time TEXT COLLATE "C" NOT NULL
+);
+
 ALTER TABLE {{schema}}.photo_assets ADD FOREIGN KEY (display_file_id) REFERENCES {{schema}}.photo_files(file_id)
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED;
 
