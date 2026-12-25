@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => {
     getCenter: () => ({ lat: 10, lng: 20 }),
     getMaxZoom: () => 0,
     on: vi.fn(),
+    once: vi.fn(),
     invalidateSize: vi.fn(),
     remove: vi.fn(),
     setView: vi.fn(),
@@ -201,6 +202,7 @@ it("restores and reports the map view", () => {
     onview,
   });
   expect(mocks.map.setView).toHaveBeenCalledWith([5, 6], 7);
+  expect(mocks.map.fitBounds).not.toHaveBeenCalled();
   const moved = mocks.map.on.mock.calls.find(([name]) => name === "moveend")![1];
   moved();
   expect(onview).toHaveBeenCalledWith({ lat: 10, lng: 20, zoom: 0 });
@@ -208,6 +210,32 @@ it("restores and reports the map view", () => {
   cleanup();
   expect(() => moved()).not.toThrow();
   expect(onview).not.toHaveBeenCalled();
+});
+it("fits the first located photos once when there is no saved view", async () => {
+  const unlocated = { ...mapPhoto(1), latitude: null, longitude: null },
+    first = { ...mapPhoto(2), latitude: 35, longitude: 139 },
+    later = { ...mapPhoto(3), latitude: -33, longitude: 151 };
+  const onview = vi.fn();
+  const { props, view } = setup([unlocated]);
+  await view.rerender({ ...props, onview });
+  const moved = mocks.map.on.mock.calls.find(([name]) => name === "moveend")![1];
+  moved();
+  expect(onview).not.toHaveBeenCalled();
+  expect(mocks.map.fitBounds).not.toHaveBeenCalled();
+  await view.rerender({ ...props, onview, items: [unlocated, first] });
+  await view.rerender({ ...props, onview, items: [unlocated, first, later] });
+  expect(mocks.map.fitBounds).toHaveBeenCalledExactlyOnceWith(
+    [[35, 139]],
+    expect.objectContaining({ maxZoom: 12 }),
+  );
+  moved();
+  expect(onview).toHaveBeenCalledOnce();
+});
+it("keeps a map the user moved before the photos arrived", async () => {
+  const { props, view } = setup([]);
+  mocks.map.once.mock.calls.find(([name]) => name === "movestart")![1]();
+  await view.rerender({ ...props, items: [mapPhoto(1)] });
+  expect(mocks.map.fitBounds).not.toHaveBeenCalled();
 });
 it("restores focus to a visible parent or the map without moving it", () => {
   const second = { ...mapPhoto(2), latitude: 2, longitude: 2 };
@@ -219,6 +247,7 @@ it("restores focus to a visible parent or the map without moving it", () => {
     expect.objectContaining({ autoPanOnFocus: false }),
   );
   const focus = vi.fn();
+  mocks.map.fitBounds.mockClear();
   mocks.cluster.getVisibleParent.mockReturnValue({ getElement: () => ({ focus }) });
   view.component.focus(second.asset_id);
   expect(mocks.cluster.getVisibleParent).toHaveBeenCalledWith(child);

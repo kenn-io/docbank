@@ -41,6 +41,8 @@
   let built: PhotoMapRow[] = [];
   let pending: PhotoMapRow[] = [];
   let offset = 0;
+  // True until a map opened with no saved view has been fitted or moved.
+  let unfitted = false;
   // Geoapify's terms ask for links to it and OpenStreetMap in the credit line.
   const creditLinks: Record<string, string> = {
     Geoapify: "https://www.geoapify.com/",
@@ -70,6 +72,15 @@
     inView = append ? [...inView, ...hits] : hits;
     scanned = items;
     onvisible(inView);
+  }
+  function fit() {
+    if (!map || !unfitted) return;
+    const located = items.flatMap((row): L.LatLngTuple[] =>
+      row.latitude == null || row.longitude == null ? [] : [[row.latitude, row.longitude]],
+    );
+    if (!located.length) return;
+    unfitted = false;
+    map.fitBounds(located, { maxZoom: 12, padding: [24, 24], animate: false });
   }
   function build(photos = items) {
     if (!cluster || !map) return;
@@ -146,6 +157,7 @@
       }
     }
     if (offset < pending.length) frame = L.Util.requestAnimFrame(batch);
+    fit();
     visible(true);
   }
   $effect(() => {
@@ -168,6 +180,8 @@
       maxBounds: bounds,
       maxBoundsViscosity: 1,
     }).setView(view ? [view.lat, view.lng] : [20, 0], view?.zoom ?? 2);
+    unfitted = !view;
+    map.once("movestart", () => (unfitted = false));
     const attribution = document.createElement("span");
     attribution.textContent = tiles.attribution;
     const tileKey = ({ coords }: L.TileEvent) => `${coords.z}/${coords.x}/${coords.y}`;
@@ -275,6 +289,8 @@
     map.on("moveend", () => {
       if (!map) return;
       visible();
+      // A resize before the first photos arrive must not save the placeholder view.
+      if (unfitted) return;
       const center = map.getCenter();
       onview?.({ lat: center.lat, lng: center.lng, zoom: map.getZoom() });
     });
