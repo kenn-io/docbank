@@ -1675,12 +1675,8 @@
       ? `${webSession}:${snapshot.state.firstPage.snapshot_id}:${snapshot.state.firstPage.query_fingerprint}`
       : "",
   );
-  // A list that measured coverage with another profile than the Text tab's own says nothing
-  // about its text, so the tab reads the file as it would anywhere else.
   const selectedRenditionObservation = $derived<RenditionObservation | undefined>(
-    selectedSnapshot &&
-      snapshotPage &&
-      (snapshot.state.options?.profile || !snapshotPage.coverage.text_default_differs)
+    selectedSnapshot && snapshotPage
       ? {
           configuration: snapshotPage.coverage.configuration,
           ...(snapshotPage.coverage.profile_fingerprint

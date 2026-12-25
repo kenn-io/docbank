@@ -49,7 +49,6 @@ type WorkspaceQueryDependency struct {
 type WorkspaceQueryCoverage struct {
 	Configuration      string `json:"configuration" enum:"configured,unconfigured,profile_required"`
 	ProfileFingerprint string `json:"profile_fingerprint,omitempty" pattern:"^[0-9a-f]{64}$"`
-	TextDefaultDiffers bool   `json:"text_default_differs,omitzero" doc:"Text read with no named profile uses another profile, so do not send this coverage as the observed rendition"`
 }
 
 type WorkspaceQueryGeneration struct {

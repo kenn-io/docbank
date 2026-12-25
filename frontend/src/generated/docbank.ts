@@ -5920,8 +5920,6 @@ export interface WorkspaceQueryCoverage {
   configuration: WorkspaceQueryCoverageConfiguration;
   /** @pattern ^[0-9a-f]{64}$ */
   profile_fingerprint?: string;
-  /** Text read with no named profile uses another profile, so do not send this coverage as the observed rendition */
-  text_default_differs?: boolean;
 }
 
 export type SavedQueryDateSchemaPrecisionsItem = typeof SavedQueryDateSchemaPrecisionsItem[keyof typeof SavedQueryDateSchemaPrecisionsItem];

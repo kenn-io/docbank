@@ -24428,9 +24428,6 @@ components:
         profile_fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
-        text_default_differs:
-          description: Text read with no named profile uses another profile, so do not send this coverage as the observed rendition
-          type: boolean
       required:
         - configuration
       type: object

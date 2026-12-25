@@ -27,8 +27,8 @@ func selectCollectionProfile(d Deps, name string, builtin bool) (collectionProfi
 
 // selectCoverageProfile is selectCollectionProfile for coverage counts, which never
 // default to a photo reader: it cannot read the documents being counted.
-func selectCoverageProfile(d Deps, name string, builtin bool) (collectionProfileSelection, error) {
-	return selectProfile(d, name, builtin, true)
+func selectCoverageProfile(d Deps, name string) (collectionProfileSelection, error) {
+	return selectProfile(d, name, false, true)
 }
 
 func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfileSelection, error) {
@@ -41,15 +41,7 @@ func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfi
 		selected.Names = append(selected.Names, key)
 	}
 	sort.Strings(selected.Names)
-	defaults := defaultCollectionProfiles(cfg, selected.Names)
-	useBuiltin := builtin && len(selected.Names) == 0
-	if coverage {
-		defaults = slices.DeleteFunc(defaults, func(key string) bool {
-			return cfg.RenditionProfiles[cfg.ProcessingProfiles[key].Rendition].AdapterContract == document.VisionAdapterContract
-		})
-		useBuiltin = builtin && len(defaults) == 0
-	}
-	if _, configured := cfg.ProcessingProfiles[name]; !configured && d.Processing != nil && (name != "" || useBuiltin) {
+	if _, configured := cfg.ProcessingProfiles[name]; !configured && d.Processing != nil && (name != "" || builtin && len(selected.Names) == 0) {
 		for _, profile := range d.Processing.Profiles() {
 			if profile.Name == name || name == "" && profile.Name == processing.PDFTextProfileName {
 				selected.Name = profile.Name
@@ -62,6 +54,12 @@ func selectProfile(d Deps, name string, builtin, coverage bool) (collectionProfi
 		}
 	}
 	if name == "" {
+		defaults := defaultCollectionProfiles(cfg, selected.Names)
+		if coverage {
+			defaults = slices.DeleteFunc(defaults, func(key string) bool {
+				return cfg.RenditionProfiles[cfg.ProcessingProfiles[key].Rendition].AdapterContract == document.VisionAdapterContract
+			})
+		}
 		switch len(defaults) {
 		case 0:
 			return selected, nil
@@ -127,7 +125,7 @@ func registerCollectionQualityRoutes(api huma.API, d Deps) {
 		Profile string `query:"profile" maxLength:"128"`
 		Fields  string `query:"fields" maxLength:"256"`
 	}) (*struct{ Body CollectionQuality }, error) {
-		selection, err := selectCoverageProfile(d, in.Profile, false)
+		selection, err := selectCoverageProfile(d, in.Profile)
 		if err != nil {
 			return nil, err
 		}

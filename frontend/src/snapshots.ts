@@ -80,7 +80,6 @@ export interface WorkspaceQueryResponse extends PhotoSearchStatus {
   coverage: {
     configuration: "configured" | "unconfigured" | "profile_required";
     profile_fingerprint?: string;
-    text_default_differs?: boolean;
   };
   observed_at: string;
   page_size: 50 | 100 | 250;
@@ -600,10 +599,7 @@ function parseQueryEvidence(raw: Record<string, unknown>, expectedQuery?: Query)
     malformed("generation authority is inconsistent");
   }
   const coverageRaw = record(raw.coverage, "coverage");
-  keys(coverageRaw, ["configuration"], ["profile_fingerprint", "text_default_differs"], "coverage");
-  const textDefaultDiffers = coverageRaw.text_default_differs;
-  if (textDefaultDiffers !== undefined && typeof textDefaultDiffers !== "boolean")
-    malformed("coverage.text_default_differs is invalid");
+  keys(coverageRaw, ["configuration"], ["profile_fingerprint"], "coverage");
   const configuration = string(coverageRaw.configuration, "coverage.configuration");
   const profileFingerprint = optionalString(
     coverageRaw.profile_fingerprint,
@@ -624,12 +620,10 @@ function parseQueryEvidence(raw: Record<string, unknown>, expectedQuery?: Query)
       generationKind === "native"
         ? { kind: "native" as const }
         : { kind: "rendition" as const, generation_id: generationID! },
-    coverage: {
-      ...(configuration === "configured"
+    coverage:
+      configuration === "configured"
         ? { configuration: "configured" as const, profile_fingerprint: profileFingerprint! }
-        : { configuration: configuration as "unconfigured" | "profile_required" }),
-      ...(textDefaultDiffers ? { text_default_differs: true } : {}),
-    },
+        : { configuration: configuration as "unconfigured" | "profile_required" },
     observed_at: dateTime(raw.observed_at, "observed_at"),
   };
 }

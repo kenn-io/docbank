@@ -327,13 +327,6 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
     50,
   );
   const last = snapshot(initialQuery, [row(51)], { previous_cursor: "previous" }, 51, 50);
-  // Coverage measured with a profile the Text tab does not read by default.
-  first.coverage = last.coverage = {
-    configuration: "configured",
-    profile_fingerprint: "d".repeat(64),
-    text_default_differs: true,
-  };
-  const textRequests: object[] = [];
   const root = {
     id: 1000,
     name: "",
@@ -384,12 +377,10 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
       return json({
         ...snapshot(query, first.rows, { next_cursor: "next" }, 51, 50),
         snapshot_id: first.snapshot_id,
-        coverage: first.coverage,
       });
     }
     if (url === "/api/v1/renditions/text") {
       const request = JSON.parse(String(init?.body));
-      textRequests.push(request);
       return unconfiguredRendition({
         node_id: request.node_id,
         revision: request.revision,
@@ -480,7 +471,6 @@ it("navigates frozen documents across pages and stops at the boundary or expiry"
   // Highlight choices appear only beside readable text; VerifiedPreview covers that menu.
   await screen.findByText("Text extraction isn't set up.");
   expect(highlightSetReads).toBeGreaterThan(0);
-  expect(textRequests.at(-1)).not.toHaveProperty("observed");
 
   first.snapshot_id = "1123456789abcdef0123456789abcdef";
   await fireEvent.click(screen.getByRole("button", { name: "Filter" }));
