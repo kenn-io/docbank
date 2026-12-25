@@ -226,12 +226,16 @@ const browserPhotoPathSQL = `COALESCE(c.original_path, (SELECT p.original_path
 
 // browserPhotoSourceSQL selects the eligible earlier browser photos: live,
 // visible, included, non-sidecar, and claimed by a canonical browser folder.
-// A photo edited in Docbank has no claim, so its import history names the folder.
+// A photo edited in Docbank or a photo checkout has no non-checkout claim,
+// so its import history names the folder.
 func browserPhotoSourceSQL() string {
 	return `
  FROM nodes n JOIN content_versions cv ON cv.node_id=n.id
  JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL AND pf.role<>'sidecar'
  LEFT JOIN photo_source_claims c ON c.file_id=pf.file_id AND c.folder_key IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM provenance cp JOIN ingests ci ON ci.id=cp.ingest_id
+   WHERE cp.node_id=n.id AND cp.original_path=c.original_path AND ci.source_kind='photo-checkout'
+   AND NOT EXISTS (SELECT 1 FROM provenance s WHERE s.supersedes=cp.identity))
  WHERE n.trashed_at IS NULL AND (c.file_id IS NULL OR cv.version_id=n.current_version_id)
  AND substr(` + browserPhotoPathSQL + `, 1, 8)='browser:' AND ` + photoBrowseEligibleMemberPredicate(false)
 }

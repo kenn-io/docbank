@@ -1216,6 +1216,35 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:third/preview.JPG", "browser:third/sibling.JPG"}, resolved)
+	// A photo edited through a photo checkout still lends its browser folder to new pictures.
+	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	checkedOut, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:checkout/preview.JPG", PhotoRoleImage, fakeHash("checkout"), "image/jpeg")))
+	require.NoError(t, err)
+	checkoutEditAsset(t, s, checkedOut.Asset.ID, "checkout-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/Checkout/preview.JPG", BlobHash: fakeHash("checkout")},
+		{OriginalPath: "browser:new/Checkout/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:checkout/preview.JPG", "browser:checkout/sibling.JPG"}, resolved)
+	// A genuine filesystem claim on the current version still takes priority over earlier browser history.
+	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	takenOver, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:taken-over/preview.JPG", PhotoRoleImage, fakeHash("taken-over-v1"), "image/jpeg")))
+	require.NoError(t, err)
+	editImportedNode(t, s, takenOver.Nodes[0].ID, "taken-over-v2")
+	fsRun, err := s.BeginIngest(ctx, "photo-import", "/card")
+	require.NoError(t, err)
+	fsMatch, err := s.IngestPhotoGroup(ctx, fsRun, photoImportTestGroup(photoImportTestMember("/card/taken-over.JPG", PhotoRoleImage, fakeHash("taken-over-v2"), "image/jpeg")))
+	require.NoError(t, err)
+	require.Equal(t, takenOver.Nodes[0].ID, fsMatch.Nodes[0].ID)
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/FS/preview.JPG", BlobHash: fakeHash("taken-over-v1")},
+		{OriginalPath: "browser:new/FS/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:new/FS/preview.JPG", "browser:new/FS/sibling.JPG"}, resolved)
 	// An earlier URL origin must not hide the browser folder after a Docbank edit.
 	urlRun, err := s.BeginIngest(ctx, "url", "https://example.com/photo.jpg")
 	require.NoError(t, err)
@@ -1272,6 +1301,8 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	}
 	eligible := ingest("browser:prior", "eligible.JPG", 11)
 	editImportedNode(t, s, eligible.Nodes[0].ID, "eligible-edit")
+	checkedOut := ingest("browser:prior", "checkout.JPG", 19)
+	checkoutEditAsset(t, s, checkedOut.Asset.ID, "checkout-size-edit")
 	hidden := ingest("browser:prior", "hidden.JPG", 12)
 	_, err := s.SetPhotoAssetHidden(ctx, hidden.Asset.ID, hidden.Asset.Revision, true)
 	require.NoError(t, err)
@@ -1291,12 +1322,30 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(image, sidecar))
 	require.NoError(t, err)
 
-	candidates, err := s.BrowserPhotoSizeCandidates(ctx, []int64{11, 12, 13, 14, 15, 16, 17, 18})
+	candidates, err := s.BrowserPhotoSizeCandidates(ctx, []int64{11, 12, 13, 14, 15, 16, 17, 18, 19})
 	require.NoError(t, err)
-	require.Equal(t, map[int64]bool{11: true, 16: true}, candidates)
+	require.Equal(t, map[int64]bool{11: true, 16: true, 19: true}, candidates)
 	candidates, err = s.BrowserPhotoSizeCandidates(ctx, []int64{18})
 	require.NoError(t, err)
 	require.Empty(t, candidates)
+}
+
+func checkoutEditAsset(t *testing.T, s *Store, assetID, hash string) {
+	t.Helper()
+	ctx := t.Context()
+	c, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{assetID}}, t.TempDir(), "directory-identity", 0)
+	require.NoError(t, err)
+	require.NoError(t, s.ClaimPhotoCheckout(ctx, c.ID, op.ID))
+	entries := mustCheckoutEntries(t, s, c.ID)
+	require.Len(t, entries, 1)
+	require.NoError(t, s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { return true, nil }))
+	require.NoError(t, s.FinishPhotoCheckout(ctx, c.ID, op.ID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
+	c, op, err = s.PreparePhotoCheckoutOperation(ctx, PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutCommit)
+	require.NoError(t, err)
+	_, err = s.ClaimStorageOperation(ctx, op.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, entries[0], fakeHash(hash), 23, "image/jpeg", BlobPhysical{Encoding: "raw", StoredBytes: 23}))
+	require.NoError(t, s.FinishPhotoCheckoutOperation(ctx, c, StorageOperationCompleted, `{"files":1}`, ""))
 }
 
 func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) PhotoAsset {
