@@ -39,6 +39,30 @@ import (
 	"go.kenn.io/kit/embedlocal"
 )
 
+func serveLocalTextVectors(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Model string   `json:"model"`
+		Input []string `json:"input"`
+	}
+	if assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+		writeLocalTextVectors(t, w, req.Model, len(req.Input))
+	}
+}
+
+func writeLocalTextVectors(t *testing.T, w http.ResponseWriter, model string, count int) {
+	vector := make([]float32, 768)
+	if model == embedlocal.Granite30MModel {
+		vector = vector[:384]
+	}
+	vector[0] = 1
+	data := make([]map[string]any, count)
+	for i := range data {
+		data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": model, "data": data}))
+}
+
 func localTextDiscoveryHandler(model string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/ping", kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
@@ -314,20 +338,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				var body struct {
-					Input []string `json:"input"`
-				}
-				if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
-					return
-				}
-				data := make([]map[string]any, len(body.Input))
-				for i := range data {
-					vector := make([]float32, 384)
-					vector[0] = 1
-					data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-				}
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": embedlocal.Granite30MModel, "data": data}))
+				serveLocalTextVectors(t, w, r)
 			}))
 			defer server.Close()
 			defer releaseRequest()
@@ -865,18 +876,7 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 				return
 			}
 		}
-		dimensions := 768
-		if req.Model == embedlocal.Granite30MModel {
-			dimensions = 384
-		}
-		data := make([]map[string]any, len(req.Input))
-		for i := range data {
-			vector := make([]float32, dimensions)
-			vector[0] = 1
-			data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": req.Model, "data": data}))
+		writeLocalTextVectors(t, w, req.Model, len(req.Input))
 	}))
 	defer server.Close()
 	defer releaseRequest()

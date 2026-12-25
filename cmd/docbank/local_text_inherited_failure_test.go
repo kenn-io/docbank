@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/sha256"
-	"encoding/json/v2"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -31,33 +29,14 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	var requests atomic.Int64
 	var embeddings atomic.Int64
-	discovery := localTextDiscoveryHandler(embedlocal.Granite30MModel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/embeddings" {
-			discovery.ServeHTTP(w, r)
+		if r.URL.Path == "/v1/embeddings" {
+			embeddings.Add(1)
+			serveLocalTextVectors(t, w, r)
 			return
 		}
-		embeddings.Add(1)
-		var req struct {
-			Model string   `json:"model"`
-			Input []string `json:"input"`
-		}
-		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
-			return
-		}
-		dimensions := 768
-		if req.Model == embedlocal.Granite30MModel {
-			dimensions = 384
-		}
-		data := make([]map[string]any, len(req.Input))
-		for i := range data {
-			vector := make([]float32, dimensions)
-			vector[0] = 1
-			data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": req.Model, "data": data}))
+		localTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
 	}))
 	defer server.Close()
 	registerLocalRuntime(t, server.URL)
