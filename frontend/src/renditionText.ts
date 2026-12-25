@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import * as generated from "./generated/docbank.js";
 import { readExactBody, digestHeaderMatches } from "./download.js";
+import { parseMediaType } from "./query.js";
 import { parseRenditionMarkdown } from "./receipts.js";
 import type { SelectedSource } from "./selectedSource.js";
 
@@ -119,13 +120,14 @@ function string(value: unknown, field: string): string {
 
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
-// The daemon may answer a saved result that recorded no rendition with supplied recording text.
+// A saved result that recorded no rendition may get supplied recording text or unnamed PDF text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   profileName: string,
+  substituted: boolean,
 ): RenditionObservation | undefined {
   const recorded = observed?.attachmentID || observed?.buildID;
-  return !recorded && suppliedProfiles.has(profileName) ? undefined : observed;
+  return !recorded && (substituted || suppliedProfiles.has(profileName)) ? undefined : observed;
 }
 
 function changedProfile(
@@ -214,7 +216,13 @@ export async function resolveRenditionText(
     "profile.configuration",
   ) as RenditionObservation["configuration"];
   const fingerprint = string(receivedProfile.fingerprint, "profile.fingerprint");
-  const pinned = pinnedObservation(observed, name);
+  // PDF text in place of a saved result's reader always has its own fingerprint.
+  const substituted =
+    !profileName &&
+    parseMediaType(source.mimeType) === "application/pdf" &&
+    configuration === "configured" &&
+    fingerprint !== observed?.profileFingerprint;
+  const pinned = pinnedObservation(observed, name, substituted);
   if (
     !configurations.has(configuration) ||
     (profileName && name !== profileName && !suppliedProfiles.has(name)) ||

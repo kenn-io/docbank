@@ -891,6 +891,10 @@ func (worker *RenditionWorker) classifyProviderError(
 	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.WorkerProviderID {
 		return worker.markSafeTransient(ctx, claim)
 	}
+	// A scan that outlasts its authorization ends failed, so building again retries it.
+	if errors.Is(err, document.ErrRenditionAuthorizationExpired) && work.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {
+		return worker.endProvider(ctx, claim, work, err, false)
+	}
 	if document.IsRenditionAuthorizationPolicyMismatch(err) {
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
