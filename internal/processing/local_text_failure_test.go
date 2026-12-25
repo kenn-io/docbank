@@ -287,6 +287,65 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 	}
 }
 
+// Copies with one name share a conversion, so a later success for one copy
+// converts them all and leaves nothing to report.
+func TestLocalTextSetupOmitsConvertedCopy(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.textForSource = true
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
+		fixture, original := newLocalTextBackfillFixture(t, &failsFirstProvider{renderer})
+		content := append(mediatest.PDF(), []byte("\n% twice")...)
+		storeFile(t, fixture.catalog, fixture.blobs, "report.pdf", content, "application/pdf")
+		folder, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "copies")
+		require.NoError(t, err)
+		written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
+		mustFile(t, fixture.catalog, folder.ID, "report.pdf", written.Hash, written.Size,
+			"application/pdf", processingBlobPhysical(t, written))
+		saved := "previous-profile"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+		require.NoError(t, err)
+		require.Empty(t, applied.Skipped)
+	})
+}
+
+type failsFirstProvider struct{ *workerProvider }
+
+func (provider *failsFirstProvider) Render(
+	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
+) (document.RenditionResult, error) {
+	result, err := provider.workerProvider.Render(ctx, upload, authorization)
+	provider.renderErr = nil
+	return result, err
+}
+
+// A conversion whose result is unknown waits for an operator. Setup lists the
+// file and finishes, on the first run and every later one.
+func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
+		file := storeFile(t, fixture.catalog, fixture.blobs, "unresolved.pdf",
+			append(mediatest.PDF(), []byte("\n% unresolved")...), "application/pdf")
+		saved := "previous-profile"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		for run := range 2 {
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+			require.NoError(t, err, run)
+			require.Contains(t, applied.Skipped,
+				LocalTextSkipped{Path: "/" + file.Name, Code: "rendition_failed"}, run)
+		}
+	})
+}
+
 // docbank#2497: a file that failed under a wrong key converts once the key is
 // fixed and someone builds it again.
 func TestFailedConversionRunsAgainOnRequest(t *testing.T) {

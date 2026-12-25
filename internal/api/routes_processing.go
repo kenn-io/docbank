@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -499,7 +500,7 @@ func processingTerminalEvent(job processing.Job, runErr error, status processing
 		if status.State != "operator_required" {
 			status.State = "failed"
 		}
-		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || status.FailureCode == "" || status.FailureCode == "terminal") {
+		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || slices.Contains([]string{"", "terminal", "stale_authority"}, status.FailureCode)) {
 			status.FailureCode = problem.Code
 		}
 	}

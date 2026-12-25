@@ -557,7 +557,7 @@ func sortedSkipped(failures map[string]LocalTextSkipped) []LocalTextSkipped {
 func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) (map[string]LocalTextSkipped, error) {
 	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
 	err := errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
-	return fill.failures, err
+	return fill.unconverted(ctx), err
 }
 
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
@@ -630,7 +630,7 @@ func (setup *LocalTextSetup) activate(
 		if err != nil {
 			return nil, err
 		}
-		failures = fill.failures
+		failures = fill.unconverted(ctx)
 	}
 	return failures, setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
 }
@@ -1040,7 +1040,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		return nil
 	}
 	// An explicit setup finishes and lists what it could not convert.
-	if errors.Is(err, ErrRenditionFailed) && (setup.retryUnavailable || !setup.strict) {
+	if setup.finishesPast(err) {
 		if setup.retryUnavailable {
 			code, pathErr := setup.recordFailure(ctx, item, err)
 			if pathErr != nil {
@@ -1131,6 +1131,24 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 		}
 	}
 	return false, nil
+}
+
+// finishesPast reports whether this failure leaves the pass running without the
+// file. A background lane keeps retrying one that waits for an operator.
+func (setup *LocalTextSetup) finishesPast(err error) bool {
+	return errors.Is(err, ErrRenditionFailed) && (setup.retryUnavailable || !setup.strict) ||
+		setup.retryUnavailable && errors.Is(err, ErrRenditionOperatorRequired)
+}
+
+// unconverted drops each failed file that a later copy converted, since copies
+// can share one conversion.
+func (setup *LocalTextSetup) unconverted(ctx context.Context) map[string]LocalTextSkipped {
+	profile := setup.Service.profiles[setup.Selected].record.Fingerprint
+	maps.DeleteFunc(setup.failures, func(version string, _ LocalTextSkipped) bool {
+		_, err := setup.Service.catalog.ActiveRenditionMetadata(ctx, version, profile)
+		return err == nil
+	})
+	return setup.failures
 }
 
 // recordFailure keeps a failed file, named by where it is now, for the list

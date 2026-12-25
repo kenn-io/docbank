@@ -108,6 +108,7 @@ func TestProcessingTerminalEventSeparatesStatusReadFailure(t *testing.T) {
 		"unsupported_input":       "unsupported_input",
 		"document_chars_exceeded": "document_chars_exceeded",
 		"terminal":                "rendition_failed",
+		"stale_authority":         "rendition_failed",
 		"":                        "rendition_failed",
 	} {
 		event = processingTerminalEvent(job, processing.ErrRenditionFailed,
