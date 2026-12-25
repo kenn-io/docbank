@@ -45,7 +45,7 @@ type PhotoFacePage struct {
 	People     []PhotoFacePerson      `json:"people" maxItems:"1000"`
 	Faces      []PhotoFace            `json:"faces" maxItems:"1000"`
 	Assertions []PhotoPersonAssertion `json:"assertions" maxItems:"1000"`
-	// EarlierPeople were marked on an earlier version of the file only.
+	// EarlierPeople were marked only on an earlier version of the photo's files.
 	EarlierPeople []PhotoFacePerson `json:"earlier_people,omitzero" maxItems:"1000"`
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -306,6 +307,57 @@ func checkPhotoFaceEarlierPeople(t *testing.T, newStore func(*testing.T) *Store)
 	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
 	_, earlier = read()
 	require.Empty(t, earlier)
+}
+
+func displayedNodes(asset PhotoAsset) []int64 {
+	var nodes []int64
+	for _, file := range asset.Files {
+		if asset.DisplayFileID != nil && file.ID == *asset.DisplayFileID {
+			nodes = append(nodes, file.NodeID)
+		}
+	}
+	return nodes
+}
+
+func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := newStore(t)
+	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
+	run := mustIngestRun(t, s, "photo-import", t.TempDir())
+	root := filepath.Join(t.TempDir(), "cam")
+	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw")
+	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
+	asset := mustPhotoAsset(t, s, first.Nodes[1].ID)
+	require.Equal(t, []int64{first.Nodes[1].ID}, displayedNodes(asset), "the JPEG is displayed")
+	ada := mustPerson(t, s, "Ada", "operator")
+	grace := mustPerson(t, s, "Grace", "operator")
+	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
+	mustMarkPerson(t, s, rawNode.CurrentVersionID, grace.PersonID, "")
+	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated"}
+	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated"}
+	earlier := func() []PhotoFacePerson {
+		_, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
+		require.NoError(t, err)
+		return people
+	}
+	require.Empty(t, earlier())
+
+	raw.BlobHash = fakeHash("raw-v2")
+	edited := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	require.Equal(t, rawNode.ID, edited.Nodes[0].ID)
+	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
+
+	mustMarkPerson(t, s, shown, grace.PersonID, "")
+	require.Equal(t, []PhotoFacePerson{offeredAda}, earlier())
+
+	current := edited.Nodes[0].CurrentVersionID
+	marked := mustMarkPerson(t, s, current, ada.PersonID, "")
+	require.Empty(t, earlier())
+	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+	require.Empty(t, earlier())
 }
 
 func checkPhotoFaceMergeRetargetsDuplicateAssertions(t *testing.T, newStore func(*testing.T) *Store) {

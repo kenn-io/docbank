@@ -1047,10 +1047,12 @@ it("adds a whole-photo mark for a person marked on an earlier version", async ()
   const ada = { person_id: "person-a", display_name: "Ada", state: "curated" };
   const read = vi
     .spyOn(api, "listPhotoFaces")
-    .mockResolvedValue({ faces: [], assertions: [], people: [], earlier_people: [ada] });
+    .mockResolvedValue(
+      photoFacePage({ faces: [], assertions: [], people: [], earlier_people: [ada] }),
+    );
   const write = vi.spyOn(api, "createPhotoFace").mockImplementation(async () => {
     const assertion = photoPersonAssertion({ photo_mark: true });
-    read.mockResolvedValue({ faces: [], assertions: [assertion], people: [ada] });
+    read.mockResolvedValue(photoFacePage({ faces: [], assertions: [assertion] }));
     return { assertion };
   });
   const faces = new PhotoFaces("session", vi.fn());
