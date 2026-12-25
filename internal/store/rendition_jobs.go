@@ -70,6 +70,10 @@ var (
 	ErrRenditionJobTerminal         = errors.New("rendition job is terminal")
 	ErrRenditionJobStaleAuthority   = errors.New("rendition job authority is stale")
 	ErrRenditionJobWaiterReselected = errors.New("rendition job waiter authority was reselected")
+	// ErrRenditionJobUnfinished refuses a request under changed settings while the
+	// provider still holds the conversion. Only the settings that sent it can run
+	// that job, so nothing else joins it; the published result is reused later.
+	ErrRenditionJobUnfinished = errors.New("a file is still converting; run setup again later")
 )
 
 // RenditionJobErrorRetryable reports whether err is a transient catalog
@@ -268,11 +272,8 @@ func (s *Store) EnqueueRenditionJob(
 			return fmt.Errorf("%w: rendition execution identity does not match exact source authority", ErrRenditionJobStaleAuthority)
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
-			// The capability checksum seals the processing profile, so a profile
-			// change alone must still find published work, and work the provider
-			// has already accepted a task for.
 			err := func() (retErr error) {
-				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint
+				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint,j.state
  FROM rendition_jobs j
  WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
  AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
@@ -289,8 +290,8 @@ func (s *Store) EnqueueRenditionJob(
 				}
 				defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 				for rows.Next() {
-					var retainedID, retainedJSON, retainedFingerprint string
-					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint); err != nil {
+					var retainedID, retainedJSON, retainedFingerprint, state string
+					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint, &state); err != nil {
 						return err
 					}
 					stored, err := document.ParseRenditionExecutionIdentityV1([]byte(retainedJSON))
@@ -304,6 +305,9 @@ func (s *Store) EnqueueRenditionJob(
 						return err
 					}
 					if matchingFingerprint == executionFingerprint {
+						if state != string(RenditionJobCompleted) {
+							return ErrRenditionJobUnfinished
+						}
 						jobID, executionJSON, executionFingerprint = retainedID, jsontext.Value(retainedJSON), retainedFingerprint
 						break
 					}
@@ -1808,11 +1812,8 @@ func mediaInputBindingVisibleForSourceTx(
 }
 
 func renditionWaitingIDsTx(ctx context.Context, tx *sql.Tx, jobID string) (_ []string, retErr error) {
-	// The job's execution identity seals the capability checksum of the profile
-	// that started it, so that profile's waiters run the job.
-	rows, err := tx.QueryContext(ctx, `SELECT waiter_id FROM rendition_job_waiters w
-		WHERE job_id=$1 AND state='waiting' ORDER BY (SELECT MIN(o.created_at) FROM rendition_job_waiters o
-		WHERE o.job_id=w.job_id AND o.profile_fingerprint=w.profile_fingerprint),waiter_id`, jobID)
+	rows, err := tx.QueryContext(ctx, `SELECT waiter_id FROM rendition_job_waiters
+		WHERE job_id=$1 AND state='waiting' ORDER BY waiter_id`, jobID)
 	if err != nil {
 		return nil, fmt.Errorf("reading rendition waiters: %w", err)
 	}

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
-	"fmt"
 	"strconv"
 	"testing"
 	"testing/synctest"
@@ -129,10 +128,9 @@ func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open f
 	}
 }
 
-// A profile change alone moves the capability checksum, so it joins a job with
-// a saved task. If that task is forgotten, the profile that started the job
-// still runs it.
-func checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t *testing.T, open func(*testing.T) *Store) {
+// A profile change alone moves the capability checksum. Its request must not
+// join a job the provider still holds, which only the first profile can run.
+func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
@@ -146,21 +144,10 @@ func checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t *testing.T, 
 	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
 
-	// Join until a later waiter sorts ahead of the first one by ID.
-	for i, movedID := 0, "z"; movedID > firstWaiter.ID; i++ {
-		moved.Authorization.Principal = fmt.Sprintf("operator:moved-%d", i)
-		job, waiter := queueRendition(t, s, moved)
-		require.Equal(t, first.ID, job.ID)
-		movedID = waiter.ID
-	}
-
-	retryAt := now.Add(3 * time.Second)
-	require.NoError(t, s.RequeueRenditionJob(t.Context(), claim, retryAt))
-	fresh, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:moved-profile", retryAt, time.Minute)
-	require.NoError(t, err)
-	work, err := s.RenditionJobWorkByClaim(t.Context(), fresh, retryAt)
-	require.NoError(t, err)
-	assert.Equal(t, firstWaiter.ID, work.Waiter.ID)
+	_, _, err := s.EnqueueRenditionJob(t.Context(), moved)
+	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
+	job, _ := queueRendition(t, s, request)
+	assert.Equal(t, first.ID, job.ID)
 }
 
 func checkRenditionJobsUseCapturedPolicyToSeparateRetentionOutputs(t *testing.T, open func(*testing.T) *Store) {

@@ -2563,12 +2563,12 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkEnqueueRenditionJobRejectsFilenameDisclosureIdentityDrift(t, newPostgresQueryStore)
 		}},
-		{"EnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange", func(t *testing.T) {
+		{"EnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange", func(t *testing.T) {
 			t.Helper()
-			checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t, newTestStore)
+			checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t, newTestStore)
 		}, func(t *testing.T) {
 			t.Helper()
-			checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t, newPostgresQueryStore)
+			checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t, newPostgresQueryStore)
 		}},
 		{"EnqueueRenditionJobReusesAndRootsExistingSharedBuild", func(t *testing.T) {
 			t.Helper()

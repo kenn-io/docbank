@@ -1478,6 +1478,17 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 	})
 }
 
+// RunNextRendition runs the next ready conversion, as the daemon's worker does.
+func RunNextRendition(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: setup.Service.catalog, Blobs: setup.Service.blobs,
+		Runtime: setup.Service.renditions, Gate: newWorkerTestGate(), Owner: "daemon-rendition-worker",
+		LeaseDuration: 5 * time.Minute, IdleDelay: time.Second})
+	require.NoError(t, err)
+	_, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+}
+
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
 // provider, and counts the files it has queued for embedding.
 func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*LocalTextSetup, func() int) {
