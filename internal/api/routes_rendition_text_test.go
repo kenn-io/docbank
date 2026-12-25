@@ -624,7 +624,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		process(node, processing.PDFTextProfileName)
 		return node
 	}
-	text := func(node store.Node, observed map[string]any) (string, string) {
+	text := func(node store.Node, observed map[string]any) (string, string, string) {
 		request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
 		if observed != nil {
 			request["observed"] = observed
@@ -633,10 +633,29 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		receipt := decodeReply[struct {
 			State   string `json:"state"`
 			Profile struct {
-				Name string `json:"name"`
+				Name        string `json:"name"`
+				Fingerprint string `json:"fingerprint"`
 			} `json:"profile"`
+			AttachmentID string `json:"attachment_id"`
+			BuildID      string `json:"build_id"`
+			Artifact     struct {
+				ID     string `json:"id"`
+				SHA256 string `json:"sha256"`
+			} `json:"artifact"`
 		}](t, http.StatusOK, resp, body)
-		return receipt.Profile.Name, receipt.State
+		if receipt.State != "ready" {
+			return receipt.Profile.Name, receipt.State, ""
+		}
+		params := url.Values{
+			"node_id": {strconv.FormatInt(node.ID, 10)}, "revision": {strconv.FormatInt(node.Revision, 10)},
+			"version_id": {node.CurrentVersionID}, "blob_hash": {node.BlobHash}, "size": {strconv.FormatInt(node.Size, 10)},
+			"profile_fingerprint": {receipt.Profile.Fingerprint}, "attachment_id": {receipt.AttachmentID},
+			"build_id": {receipt.BuildID}, "artifact_id": {receipt.Artifact.ID},
+		}
+		content, markdown := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
+		require.Equal(t, http.StatusOK, content.StatusCode, markdown)
+		assert.Equal(t, receipt.Artifact.SHA256, content.Header.Get("X-Docbank-Rendition-Sha256"))
+		return receipt.Profile.Name, receipt.State, markdown
 	}
 	fixture := func(name string) store.Node {
 		data, err := os.ReadFile("../../document/testdata/scanassessment/" + name)
@@ -649,22 +668,32 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	// The reader stops after 20 pages; only the text layer has page 21.
 	long := add("long.pdf", mediatest.PDFScanPages(21, append(make([]string, 20), "Typed appendix on the twenty-first page")...))
 
-	name, state := text(scanned, nil)
+	name, state, _ := text(scanned, nil)
 	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
 
 	for _, node := range []store.Node{digital, scanned, mixed, stamped, long} {
 		process(node, pagesName)
 	}
+	const read = "LEASE AGREEMENT scanned words"
 	for _, want := range []struct {
 		node    store.Node
 		profile string
+		shows   []string
 	}{
-		{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {stamped, pagesName},
-		// The reader read none of the typed pages, so its text would hide them.
-		{mixed, processing.PDFTextProfileName}, {long, processing.PDFTextProfileName},
+		{digital, processing.PDFTextProfileName, nil},
+		{scanned, pagesName, []string{read}},
+		{stamped, pagesName, []string{read}},
+		// The reader skips the typed page of one and stops after 20 pages of the other.
+		{mixed, pagesName, []string{read, "Mixed synthetic pages contain readable text."}},
+		{long, pagesName, []string{read, "Typed appendix on the twenty-first page"}},
 	} {
-		name, state = text(want.node, nil)
+		var markdown string
+		name, state, markdown = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
+		for _, words := range want.shows {
+			// Saved Markdown escapes punctuation.
+			assert.Contains(t, strings.ReplaceAll(markdown, `\`, ""), words, want.node.Name)
+		}
 	}
 
 	// A search result's saved coverage names the photo reader, which recorded no rendition.
@@ -672,7 +701,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NoError(t, err)
 	_, fingerprints, err := document.CanonicalProfile(resolved.Document)
 	require.NoError(t, err)
-	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
+	name, state, _ = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 }
 

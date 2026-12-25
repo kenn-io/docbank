@@ -1,10 +1,13 @@
 package processing
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -132,6 +135,84 @@ func (service *Service) PDFPagesWithoutText(ctx context.Context, buildID string)
 		}
 	}
 	return pages, nil
+}
+
+// CombinedPDFText renders a scanned PDF reading with the text-layer pages the reader did not read,
+// from the two saved renditions. It returns nil when the reading has every page the text layer has.
+func (service *Service) CombinedPDFText(ctx context.Context, version store.ContentVersion, reading store.RenditionBuildRecord) ([]byte, error) {
+	profile, ok := service.profiles[PDFTextProfileName]
+	if !ok {
+		return nil, nil
+	}
+	layer, err := service.catalog.ActiveRendition(ctx, version.ID, profile.record.Fingerprint)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	read := make(map[int64]bool, len(reading.Units))
+	for _, unit := range reading.Units {
+		read[unit.Locator.Start] = true
+	}
+	if !slices.ContainsFunc(layer.Build.Units, func(unit store.RenditionUnitRecord) bool { return !read[unit.Locator.Start] }) {
+		return nil, nil
+	}
+	readEvidence, _, err := service.renditionEvidence(ctx, reading)
+	if err != nil {
+		return nil, err
+	}
+	layerEvidence, _, err := service.renditionEvidence(ctx, layer.Build)
+	if err != nil {
+		return nil, err
+	}
+	units := readEvidence.Units
+	for _, unit := range layerEvidence.Units {
+		if !read[unit.Locator.Start] {
+			units = append(units, unit)
+		}
+	}
+	slices.SortStableFunc(units, func(a, b document.NormalizedEvidenceUnitV1) int { return cmp.Compare(a.Locator.Start, b.Locator.Start) })
+	source := document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Family: "pdf",
+		UnitKind: document.EvidenceUnitPage, Completeness: document.EvidenceComplete}
+	shown := make(map[int64]bool, len(units))
+	for order, unit := range units {
+		shown[unit.Locator.Start] = true
+		source.Units = append(source.Units, document.SourceEvidenceUnitV1{Order: order, Text: unit.Text,
+			HeadingPath: unit.HeadingPath, Locator: document.SourceEvidenceLocatorV1(unit.Locator)})
+	}
+	// Pages neither rendition has stay listed as omitted.
+	for _, omission := range readEvidence.Omissions {
+		if omission.Locator == nil || shown[omission.Locator.Start] {
+			continue
+		}
+		locator := document.SourceEvidenceLocatorV1(*omission.Locator)
+		source.Omissions = append(source.Omissions, document.SourceEvidenceOmissionV1{Kind: omission.Kind, Reason: omission.Reason, Locator: &locator})
+		source.Completeness = document.EvidencePartial
+	}
+	// The text layer's limits hold a whole document; the reader's hold only the pages it reads.
+	evidencePolicy, renditionPolicy, err := document.RenditionExecutionPoliciesForProfileV1(profile.portable)
+	if err != nil {
+		return nil, err
+	}
+	evidence, err := document.NormalizeEvidenceV1(source, evidencePolicy)
+	if err != nil {
+		return nil, fmt.Errorf("combining PDF text: %w", err)
+	}
+	rendition, err := document.BuildRenditionV1(evidence, renditionPolicy)
+	if err != nil {
+		return nil, fmt.Errorf("combining PDF text: %w", err)
+	}
+	rendition, _, err = document.EnvelopeRenditionV1(rendition, document.RenditionEnvelopeV1{
+		BuildID: reading.ID, SourceSHA256: reading.SourceSHA256, SourceFormat: "pdf", SourceMediaType: version.MimeType,
+		RenditionRequestFingerprint: reading.RenditionRequestFingerprint,
+		EvidenceLexicalFingerprint:  reading.EvidenceLexicalFingerprint,
+		NormalizedEvidenceContract:  document.NormalizedEvidenceContractV1, UnitKind: document.EvidenceUnitPage,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("combining PDF text: %w", err)
+	}
+	return rendition.Markdown, nil
 }
 
 // PDFSourcePagesWithoutText reads gaps from the built-in profile for a source version.

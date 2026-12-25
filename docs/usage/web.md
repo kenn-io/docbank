@@ -782,10 +782,8 @@ entries as described in the
 ## Process a version and read its text
 
 A PDF's text layer appears in the **Text** tab without setup, including when an
-image reader is available. With **Scanned PDFs** on, the tab shows what the
-reader read instead when that includes every page that has a text layer.
-Otherwise it shows the text layer, so words read from the other pages of a mixed
-PDF don't appear there, though search finds them. For other formats, configure a
+image reader is available. With **Scanned PDFs** on, pages the reader read show
+its text, and the other pages keep their text layer. For other formats, configure a
 [processing profile](../configuration.md) to extract and store text. With a
 configured embedding service, processing also prepares documents for search by
 meaning.
