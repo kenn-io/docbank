@@ -945,6 +945,11 @@ scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
 
+Docbank skips a scanned page if the reader filters it, answers outside the
+requested format or with more than 16 KiB, or cuts its answer off on all three
+tries. The other pages become searchable, and a later build doesn't send the
+skipped page again. The job fails only if no scanned page gets a usable answer.
+
 Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a
 [Mistral OCR profile](../configuration.md#document-ocr-with-mistral), then run

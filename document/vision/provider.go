@@ -220,10 +220,14 @@ func (p *Provider) describe(ctx context.Context, data []byte, mediaType, text st
 		return nil, provider.Classified(document.RenditionErrorTransient, "invalid vision response", err)
 	}
 	if len(decoded.Choices) == 1 && decoded.Choices[0].FinishReason == "content_filter" {
-		return nil, provider.Classified(document.RenditionErrorPolicyRejected, "vision response was filtered", nil)
+		return nil, provider.Classified(document.RenditionErrorPolicyRejected, "vision response was filtered", errPageUnreadable)
 	}
 	if len(decoded.Choices) != 1 || decoded.Choices[0].FinishReason == "length" {
-		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", nil)
+		var cause error
+		if len(decoded.Choices) == 1 {
+			cause = errPageUnreadable
+		}
+		return nil, provider.Classified(document.RenditionErrorTransient, "vision response is incomplete", cause)
 	}
 	return []byte(decoded.Choices[0].Message.Content), nil
 }

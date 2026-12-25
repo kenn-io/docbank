@@ -3,6 +3,7 @@ package vision
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/pdfproduction"
 )
 
 func textOnlyPDF(pages []string) []byte {
@@ -278,6 +280,73 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 			}
 			require.Equal(t, "no_readable_text", result.Evidence.Omissions[0].Reason)
 			require.Equal(t, int64(1), result.Evidence.Omissions[0].Locator.Start)
+		})
+	}
+}
+
+// pageTwoServer answers page 2 of a scan with bad and every other page with its words.
+func pageTwoServer(t *testing.T, pages int, bad func(w http.ResponseWriter, try int) bool) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+	t.Helper()
+	data := mediatest.PDFScanPages(pages)
+	second, err := pdfproduction.RenderPDFPage(t.Context(), data, 1, 5000, 1600)
+	require.NoError(t, err)
+	tries := 0
+	transport := roundTripper(func(r *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		recorder := httptest.NewRecorder()
+		recorder.Header().Set("Content-Type", "application/json")
+		if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(second))) {
+			tries++
+			if bad(recorder, tries) {
+				return recorder.Result(), nil
+			}
+		}
+		_, _ = recorder.Write(mediatest.VisionCompletion(`{"text":"page words"}`))
+		return recorder.Result(), nil
+	})
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	return p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata())
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func finishedReply(reply, finish string) func(http.ResponseWriter, int) bool {
+	return func(w http.ResponseWriter, _ int) bool {
+		_, _ = w.Write(bytes.Replace(mediatest.VisionCompletion(reply), []byte(`"finish_reason":"stop"`), []byte(`"finish_reason":"`+finish+`"`), 1))
+		return true
+	}
+}
+
+func TestPDFPagesSkipsAnUnreadablePage(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		reply func(http.ResponseWriter, int) bool
+	}{
+		{"plain words", finishedReply("not JSON", "stop")},
+		{"filtered", finishedReply(`{"text":"words"}`, "content_filter")},
+		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop")},
+		{"cut off", finishedReply(`{"text":"wor`, "length")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, upload, auth := pageTwoServer(t, 3, tc.reply)
+				result, err := document.RenderRendition(t.Context(), p, upload, auth)
+				require.NoError(t, err)
+				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
+				require.Len(t, result.Evidence.Units, 2)
+				require.Equal(t, int64(1), result.Evidence.Units[0].Locator.Start)
+				require.Equal(t, int64(3), result.Evidence.Units[1].Locator.Start)
+				require.Len(t, result.Evidence.Omissions, 1)
+				require.Equal(t, "page_unreadable", result.Evidence.Omissions[0].Reason)
+				require.Equal(t, int64(2), result.Evidence.Omissions[0].Locator.Start)
+			})
 		})
 	}
 }
