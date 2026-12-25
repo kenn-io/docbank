@@ -474,12 +474,8 @@ func TestDaemonDoclingASRRestoredWork(t *testing.T) {
 	_, restarted, _ := startDaemonASRTest(t, provider, "synthetic-provider-secret", false, root)
 	status, err := restarted.MediaStatus(t.Context(), receipt.SourceID)
 	require.NoError(t, err)
-	// A held claim would last minutes, far past this deadline.
-	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		current, err := restarted.ProcessingStatus(t.Context(), status.JobID)
-		require.NoError(c, err)
-		assert.Equal(c, "completed", current.State, "a saved task is checked at startup")
-	}, 10*time.Second, 50*time.Millisecond)
+	current := settledProcessingStatus(t, restarted, status.JobID)
+	require.Equal(t, "completed", current.State, "a saved task is checked at startup")
 	assert.Equal(t, int64(1), provider.submissions.Load(), "a restart must not replay the upload")
 }
 
