@@ -160,7 +160,7 @@ func readingHash(value string) string {
 func orderedReadingProfiles(t *testing.T, large, lowSave, highSave bool) (low, high store.ProcessingProfileRecord) {
 	t.Helper()
 	low = readingProfile(t, "first", large, lowSave)
-	for i := 0; i < 64; i++ {
+	for i := range 64 {
 		high = readingProfile(t, fmt.Sprintf("second-%d", i), large, highSave)
 		if low.Fingerprint < high.Fingerprint {
 			return low, high
