@@ -258,8 +258,8 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 	// Movie headers record an instant in UTC without the camera's local date.
 	if field.Namespace == "media.container" && stamp.Timezone == document.SourceMetadataTimezoneUTC {
 		if instant, err := time.Parse(time.RFC3339, normalized); err == nil {
-			local := instant.In(time.Local).Format(time.RFC3339)
-			if !strings.HasSuffix(local, "Z") {
+			_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
+			if local := instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339); !strings.HasSuffix(local, "Z") {
 				normalized = local
 				timezone = string(document.SourceMetadataTimezoneOffset)
 				offset = local[len(local)-6:]

@@ -183,6 +183,8 @@ func TestPhotoTechnicalMetadataVideoLocalDay(t *testing.T) { //nolint:parallelte
 		{"America/New_York", "2024-07-05T01:30:00Z", "2024-07-04T21:30:00-04:00", "offset", "-04:00"},
 		{"America/New_York", "2025-01-01T02:00:00Z", "2024-12-31T21:00:00-05:00", "offset", "-05:00"},
 		{"UTC", "2024-07-05T01:30:00Z", "2024-07-05T01:30:00Z", "utc", ""},
+		// Liberia was 44m30s behind UTC, and RFC 3339 cannot write the seconds.
+		{"Africa/Monrovia", "1970-07-05T01:30:00Z", "1970-07-05T00:46:00-00:44", "offset", "-00:44"},
 	} {
 		t.Run(test.zone+"/"+test.utc, func(t *testing.T) {
 			loc, err := time.LoadLocation(test.zone)
