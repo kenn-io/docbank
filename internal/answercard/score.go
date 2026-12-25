@@ -63,7 +63,8 @@ func namesIn(s, other string) bool {
 	first := true
 	for word := range strings.FieldsFuncSeq(norm.NFKC.String(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		initial, _ := utf8.DecodeRuneInString(word)
-		if !first && unicode.IsUpper(initial) && !smallWord(normalize(word)) && !strings.Contains(words, " "+normalize(word)+" ") {
+		acronym := word != "I" && word == strings.ToUpper(word) // "US" and "IT" are names, "Us" and "It" are not.
+		if !first && unicode.IsUpper(initial) && (acronym || !smallWord(normalize(word))) && !strings.Contains(words, " "+normalize(word)+" ") {
 			return false
 		}
 		first = false

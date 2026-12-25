@@ -42,6 +42,7 @@ func TestScore(t *testing.T) {
 		{"Is the travel booking deposit non-refundable?", "Is the travel booking deposit refundable?", 0},
 		{"How do I file the expense report?", "How Do I File An Expense Report?", 1},
 		{"When will my new laptop arrive?", "When Will My New Laptop Arrive?", 1},
+		{"When does the US office lease agreement end?", "When does the IT office lease agreement end?", 0},
 		{"When Does The Oslo Office Lease End?", "When Does The Bergen Office Lease End?", 0},
 		{"When does the Oslo office lease agreement end?", "When does the Bergen office lease agreement end?", 0},
 		{"when does the oslo office lease agreement end", "When does the Bergen office lease agreement end?", 0},
