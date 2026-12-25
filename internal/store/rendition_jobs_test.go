@@ -129,15 +129,19 @@ func checkRenditionJobsSeparateDifferentExecutionIdentities(t *testing.T, open f
 	}
 }
 
-// A profile change alone moves the capability checksum, so it joins the
-// unfinished job, and the profile that started the job still runs it.
+// A profile change alone moves the capability checksum, so it joins a job with
+// a saved task. If that task is forgotten, the profile that started the job
+// still runs it.
 func checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := open(t)
 	versions := seedRenditionCatalogVersions(t, s)
-	profile := catalogProcessingProfile(t, false)
-	first, firstWaiter := queueRendition(t, s, renditionJobTestRequest(versions[0], profile))
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	first, firstWaiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, first.ID, "worker:first-profile")
+	beginRendition(t, s, claim, firstWaiter.ID, request, now)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "provider-issued-handle", now.Add(2*time.Second)))
 	moved := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, true))
 	moved.ExecutionIdentity.Upload.CapabilityRecordChecksum = testSHA256([]byte("moved-capability"))
 	moved.ExecutionIdentity.Authorization.CapabilityRecordChecksum = moved.ExecutionIdentity.Upload.CapabilityRecordChecksum
@@ -150,8 +154,11 @@ func checkEnqueueRenditionJobJoinsUnfinishedJobAfterProfileChange(t *testing.T, 
 		movedID = waiter.ID
 	}
 
-	claim, now := claimRendition(t, s, first.ID, "worker:moved-profile")
-	work, err := s.RenditionJobWorkByClaim(t.Context(), claim, now.Add(time.Second))
+	retryAt := now.Add(3 * time.Second)
+	require.NoError(t, s.RequeueRenditionJob(t.Context(), claim, retryAt))
+	fresh, err := s.ClaimRenditionJob(t.Context(), first.ID, "worker:moved-profile", retryAt, time.Minute)
+	require.NoError(t, err)
+	work, err := s.RenditionJobWorkByClaim(t.Context(), fresh, retryAt)
 	require.NoError(t, err)
 	assert.Equal(t, firstWaiter.ID, work.Waiter.ID)
 }

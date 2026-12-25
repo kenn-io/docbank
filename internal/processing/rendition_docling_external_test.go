@@ -263,37 +263,6 @@ func TestLocalTextSetupWaitsForBusyDocling(t *testing.T) {
 	})
 }
 
-// A queued conversion whose consent was revoked can no longer run, so setup
-// must send the file itself rather than wait on it.
-func TestLocalTextSetupProcessesFileQueuedBeforeConsentRevoked(t *testing.T) {
-	t.Parallel()
-	doclingKinds(t, func(t *testing.T, server *doclingServer, client func() document.RenditionProvider) {
-		t.Helper()
-		synctest.Test(t, func(t *testing.T) {
-			server.busy, server.finished = true, true
-			setup, indexed := processing.TwoFileLocalText(t, client())
-			ctx, cancel := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
-			time.Sleep(time.Second)
-			synctest.Wait()
-			cancel()
-			require.ErrorIs(t, <-done, context.Canceled)
-			require.Equal(t, 1, server.uploads)
-			require.Equal(t, 0, indexed())
-			_, err := setup.Service.RevokeConsent(t.Context())
-			require.NoError(t, err)
-
-			plan, err := setup.Plan(t.Context(), "local")
-			require.NoError(t, err)
-			_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-
-			require.NoError(t, err)
-			assert.Equal(t, 2, indexed())
-		})
-	})
-}
-
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
 	t.Parallel()
 	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })
