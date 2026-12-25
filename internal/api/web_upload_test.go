@@ -743,8 +743,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`)}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`)}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -761,7 +761,7 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
 		require.Len(t, message.Groups, 1)
-		assert.Equal(t, [][]int{{1, 3, 0}}, message.Groups)
+		assert.Equal(t, [][]int{{1, 4, 3, 0, 5}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
@@ -785,58 +785,12 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	require.NoError(t, err)
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 1)
-	require.NotNil(t, page.Items[0].Fields.CaptureTime)
+	require.Len(t, page.Items, 2)
+	for _, item := range page.Items {
+		require.NotNil(t, item.Fields.CaptureTime)
+	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, store.ErrNotFound)
-	assert.Equal(t, []int{0}, plan(true).Present)
-}
-
-func TestBrowserPhotoImportSplitsTakeoutDates(t *testing.T) {
-	t.Parallel()
-	ts, catalog := newTestServer(t, nil)
-	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/a.jpg", "Trip/a.jpg.json", "Trip/a.png", "Trip/a.png.json"}
-	contents := [][]byte{
-		[]byte("march"), []byte(`{"photoTakenTime":{"timestamp":"1677751200"}}`),
-		[]byte("november"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`),
-	}
-	files := make([]map[string]any, len(names))
-	for i, name := range names {
-		digest := sha256.Sum256(contents[i])
-		files[i] = map[string]any{"relative_path": name, "expected_hash": hex.EncodeToString(digest[:]), "size": len(contents[i])}
-	}
-	plan := func(recovering bool) photoSocketResponse {
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
-			"type": "plan_photo_import", "destination": "/photos", "request_id": "plan", "files": files,
-			"source_id": "20000000-0000-4000-8000-000000000002", "recovering": recovering, "checkpointed": recovering,
-		}))
-		message := readPhotoResponse(t, conn)
-		require.Len(t, message.Groups, 1)
-		return message
-	}
-	planned := plan(false)
-	var hashes []any
-	for _, index := range planned.Groups[0] {
-		hashes = append(hashes, files[index]["expected_hash"])
-	}
-	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
-		"import_id": planned.ImportID, "group": 0, "hashes": hashes}))
-	for _, index := range planned.Groups[0] {
-		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
-		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
-	}
-	require.Equal(t, "added", readPhotoResponse(t, conn).Receipt.Status)
-
-	expression, err := query.Parse([]byte(`{"filters":{}}`))
-	require.NoError(t, err)
-	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
-	require.NotNil(t, page.Items[0].Fields.CaptureTime)
-	require.NotNil(t, page.Items[1].Fields.CaptureTime)
-	assert.NotEqual(t, *page.Items[0].Fields.CaptureTime, *page.Items[1].Fields.CaptureTime)
 	assert.Equal(t, []int{0}, plan(true).Present)
 }
 

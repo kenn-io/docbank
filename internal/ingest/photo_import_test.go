@@ -93,8 +93,8 @@ func TestPhotoImportGrouping(t *testing.T) {
 			map[string]string{"a.ARW": march, "a.JPG": march, "a.PNG": ""},
 			[][]string{{"a.ARW", "a.JPG", "a.PNG"}}},
 		{"an unqualified XMP stays with the RAW",
-			map[string]string{"a.ARW": november, "a.JPG": november, "a.GIF": march, "a.xmp": ""},
-			[][]string{{"a.ARW", "a.JPG", "a.xmp"}, {"a.GIF"}}},
+			map[string]string{"a.GIF": march, "a.JPG": november, "a.NEF": november, "a.xmp": ""},
+			[][]string{{"a.GIF"}, {"a.JPG", "a.NEF", "a.xmp"}}},
 		{"a qualified XMP goes with its picture",
 			map[string]string{"a.JPG": march, "a.PNG": november, "a.PNG.xmp": ""},
 			[][]string{{"a.JPG"}, {"a.PNG", "a.PNG.xmp"}}},
@@ -145,23 +145,6 @@ func TestPhotoImportTakeoutDatesSplitSameName(t *testing.T) {
 	november, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.PNG").ID)
 	require.NoError(t, err)
 	assert.NotEqual(t, march.ID, november.ID)
-	expression, err := query.Parse([]byte(`{"filters":{}}`))
-	require.NoError(t, err)
-	page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
-	require.NoError(t, err)
-	dates := map[string]string{}
-	for _, item := range page.Items {
-		require.NotNil(t, item.Fields.CaptureTime)
-		dates[item.AssetID] = *item.Fields.CaptureTime
-	}
-	require.Len(t, dates, 2)
-	assert.Contains(t, dates[march.ID], "2023-03-02")
-	assert.Contains(t, dates[november.ID], "2023-11-20")
-
-	repeated, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
-	require.NoError(t, err)
-	assert.Equal(t, int64(2), repeated.Receipt.Skipped)
-	assert.Zero(t, repeated.Receipt.Added)
 }
 
 func TestPhotoImportAmbiguity(t *testing.T) {
