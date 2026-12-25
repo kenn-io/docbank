@@ -108,7 +108,7 @@ func (c *Connection) BeginMailboxJob(ctx context.Context, r store.MailboxJobRequ
 func (c *Connection) MailboxJob(ctx context.Context, id string) (store.MailboxJob, error) {
 	var out store.MailboxJob
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).GetMailboxJob(runtime.WithStreamingResponse(ctx), &apiclient.GetMailboxJobRequestOptions{PathParams: &apiclient.GetMailboxJobPath{ID: id}})
+	_, err := c.apiWithResponse(&response).GetMailboxJob(runtime.WithStreamingResponse(ctx), &apiclient.GetMailboxJobRequestOptions{PathParams: &apiclient.GetMailboxJobPath{ID: url.PathEscape(id)}})
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
@@ -135,20 +135,20 @@ func (c *Connection) MailboxOccurrences(ctx context.Context, id string, after in
 		return nil, store.ErrMailboxLimit
 	}
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).MailboxOccurrences(runtime.WithStreamingResponse(ctx), &apiclient.MailboxOccurrencesRequestOptions{PathParams: &apiclient.MailboxOccurrencesPath{ID: id}, Query: &apiclient.MailboxOccurrencesQuery{After: &after, Limit: &limit}})
+	_, err := c.apiWithResponse(&response).MailboxOccurrences(runtime.WithStreamingResponse(ctx), &apiclient.MailboxOccurrencesRequestOptions{PathParams: &apiclient.MailboxOccurrencesPath{ID: url.PathEscape(id)}, Query: &apiclient.MailboxOccurrencesQuery{After: &after, Limit: &limit}})
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
 	return out, err
 }
 func (c *Connection) CancelMailboxJob(ctx context.Context, id string) error {
-	_, err := c.API().CancelMailboxJob(ctx, &apiclient.CancelMailboxJobRequestOptions{PathParams: &apiclient.CancelMailboxJobPath{ID: id}})
+	_, err := c.API().CancelMailboxJob(ctx, &apiclient.CancelMailboxJobRequestOptions{PathParams: &apiclient.CancelMailboxJobPath{ID: url.PathEscape(id)}})
 	return err
 }
 func (c *Connection) ResumeMailboxJob(ctx context.Context, r store.MailboxJobRequest, continuation bool) (store.MailboxJob, error) {
 	var out store.MailboxJob
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).ResumeMailboxJob(runtime.WithStreamingResponse(ctx), &apiclient.ResumeMailboxJobRequestOptions{PathParams: &apiclient.ResumeMailboxJobPath{ID: r.ID}, Body: &apiclient.ResumeMailboxJobBody{Request: mailboxJobInput(r), Continuation: continuation}}, limitMailboxRequest)
+	_, err := c.apiWithResponse(&response).ResumeMailboxJob(runtime.WithStreamingResponse(ctx), &apiclient.ResumeMailboxJobRequestOptions{PathParams: &apiclient.ResumeMailboxJobPath{ID: url.PathEscape(r.ID)}, Body: &apiclient.ResumeMailboxJobBody{Request: mailboxJobInput(r), Continuation: continuation}}, limitMailboxRequest)
 	if err == nil {
 		err = decodeMailbox(response, &out, 8<<20)
 	}
