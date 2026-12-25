@@ -10,10 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -1363,7 +1361,6 @@ type resumableWorkerProvider struct {
 
 	resumes       []string
 	sourceUploads int
-	interrupt     context.CancelFunc // stops the daemon after the checkpoint
 }
 
 func (provider *resumableWorkerProvider) RenderResumable(
@@ -1381,10 +1378,6 @@ func (provider *resumableWorkerProvider) RenderResumable(
 		}
 	} else {
 		provider.resumes = append(provider.resumes, resume.Value)
-	}
-	if provider.interrupt != nil {
-		provider.interrupt()
-		return document.RenditionResult{}, ctx.Err()
 	}
 	return provider.Render(ctx, upload, authorization)
 }
@@ -1969,146 +1962,27 @@ func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 	require.Zero(t, describes)
 }
 
-func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
-	t.Parallel()
-	t.Run("first poll", func(t *testing.T) { testForgottenDoclingTask(t, false) })
-	t.Run("after resume", func(t *testing.T) { testForgottenDoclingTask(t, true) })
-}
-
-func testForgottenDoclingTask(t *testing.T, resume bool) {
+// QueuedRenditionWorker queues the provider's rendition of the fixture source for processing_test.
+func QueuedRenditionWorker(t *testing.T, provider document.RenditionProvider) (*RenditionWorker, *store.Store, string) {
 	t.Helper()
-	t.Parallel()
 	fixture := newPublicationFixture(t)
-	provider := &resumableWorkerProvider{workerProvider: newWorkerProvider(t)}
-	provider.descriptor.ID = document.DoclingProviderID
-	provider.descriptor.Fingerprint = ""
-	provider.descriptor = mustRenditionDescriptor(t, provider.descriptor)
 	job := fixture.queueRendition(t, provider.Descriptor())
-	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		// Queued work keeps the timestamps assigned by the real fixture.
-		time.Sleep(time.Until(now))
-		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: resumableWorkerRuntime{provider: provider}})
-	forgotten, err := document.NewRenditionProviderError(document.RenditionErrorUnknownJob, 0, errors.New("task gone"))
-	require.NoError(t, err)
-	for attempt := 1; attempt <= store.RenditionProviderAttemptLimit; attempt++ {
-		if resume {
-			stopped, stop := context.WithCancel(t.Context())
-			provider.interrupt = stop
-			_, err := worker.runOne(stopped)
-			require.ErrorIs(t, err, context.Canceled)
-			provider.interrupt = nil
-			require.Equal(t, attempt, provider.sourceUploads)
-			time.Sleep(2 * time.Minute) // the stopped daemon's claim expires
-		}
-		provider.renderErr = forgotten
-		require.True(t, mustRunRendition(t, worker))
-		if resume {
-			require.Len(t, provider.resumes, attempt)
-		}
-		require.Equal(t, attempt, provider.sourceUploads)
-	}
-	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, store.RenditionFailureTerminal)
-	require.False(t, mustRunRendition(t, worker))
-	})
+	return fixture.worker(t, RenditionWorkerConfig{Runtime: fixedProviderRuntime{provider}}), fixture.catalog, job.ID
 }
 
-// doclingWorkerRuntime runs the real direct Docling client over the synthetic source.
-type doclingWorkerRuntime struct{ client *docling.Client }
+type fixedProviderRuntime struct{ provider document.RenditionProvider }
 
-func (runtime doclingWorkerRuntime) Prepare(
+func (runtime fixedProviderRuntime) Prepare(
 	ctx context.Context, work store.RenditionJobWork, now time.Time,
 ) (RenditionExecution, error) {
-	provider := &workerProvider{descriptor: runtime.client.Descriptor()}
+	provider := &workerProvider{descriptor: runtime.provider.Descriptor()}
 	execution, err := (workerRuntime{provider: provider}).Prepare(ctx, work, now)
-	execution.Provider = runtime.client
+	execution.Provider = runtime.provider
 	return execution, err
 }
 
-func (runtime doclingWorkerRuntime) ResumeProvider(
+func (runtime fixedProviderRuntime) ResumeProvider(
 	context.Context, store.RenditionJobWork, document.RenditionExecutionSnapshotV1,
 ) (document.RenditionProvider, error) {
-	return runtime.client, nil
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (roundTrip roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return roundTrip(request)
-}
-
-// A task that never finishes gets one bounded wait, then waits for an operator.
-func TestRenditionWorkerStopsWaitingForUnfinishedDoclingTask(t *testing.T) {
-	t.Parallel()
-	for name, profile := range map[string]docling.Profile{
-		"poll limit":    {MaxPollAttempts: 2},
-		"total timeout": {TotalTimeout: time.Minute, MaxPollAttempts: 10_000},
-		"upload window": {TotalTimeout: 24 * time.Hour, MaxPollAttempts: 10_000},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			t.Run("first run", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 0) })
-			t.Run("restart soon", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 4*time.Minute) })
-			t.Run("restart overdue", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, time.Hour) })
-		})
-	}
-}
-
-// away is how long the daemon stays stopped during the first wait; zero keeps it running.
-func testUnfinishedDoclingTask(t *testing.T, profile docling.Profile, away time.Duration) {
-	t.Helper()
-	t.Parallel()
-	fixture := newPublicationFixture(t)
-	descriptor := newWorkerProvider(t).descriptor
-	descriptor.ID = document.DoclingProviderID
-	descriptor.TrustBoundary = document.RenditionTrustOperatorNetwork
-	descriptor.Fingerprint = ""
-	descriptor = mustRenditionDescriptor(t, descriptor)
-	job := fixture.queueRendition(t, descriptor)
-	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		// Queued work keeps the timestamps assigned by the real fixture.
-		time.Sleep(time.Until(now))
-		uploads, polls, restart := 0, 0, away > 0
-		var accepted time.Time
-		first, stop := context.WithCancel(t.Context())
-		defer stop()
-		profile.Origin, profile.Descriptor = "http://127.0.0.1:5001", descriptor
-		client, err := docling.New(profile, nil, &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Path == "/v1/convert/file/async" {
-				uploads++
-				accepted = time.Now()
-				_, err := io.Copy(io.Discard, request.Body)
-				if err := errors.Join(err, request.Body.Close()); err != nil {
-					return nil, err
-				}
-			} else if restart {
-				stop()
-			} else {
-				polls++
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
-				Body: io.NopCloser(strings.NewReader(`{"task_id":"task-1","task_type":"convert","task_status":"started"}`)),
-			}, nil
-		})})
-		require.NoError(t, err)
-		worker := fixture.worker(t, RenditionWorkerConfig{Runtime: doclingWorkerRuntime{client: client}})
-		if restart {
-			_, err := worker.runOne(first)
-			require.ErrorIs(t, err, context.Canceled)
-			restart, polls = false, 0
-			time.Sleep(away)
-		}
-		started := time.Now()
-		require.True(t, mustRunRendition(t, worker))
-		// The bound counts from acceptance; an overdue task gets one more check.
-		assert.LessOrEqual(t, time.Since(accepted), max(10*time.Minute, away+2*time.Second))
-		if away == time.Hour || (profile.TotalTimeout > 0 && away >= profile.TotalTimeout) {
-			assert.Equal(t, 1, polls)
-			assert.LessOrEqual(t, time.Since(started), 2*time.Second)
-		}
-		assert.Equal(t, store.RenditionJobOperatorRequired, mustRenditionJob(t, fixture.catalog, job.ID).State)
-		assert.Equal(t, 1, uploads)
-	})
+	return runtime.provider, nil
 }
