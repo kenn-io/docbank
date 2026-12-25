@@ -736,9 +736,23 @@ func checkMediaOperationStateFollowsJob(t *testing.T, newFixture publicationFixt
 	require.NoError(t, err)
 	resumable := f.worker(t)
 	resumable.runtime = resumableWorkerRuntime{provider: &resumableWorkerProvider{workerProvider: f.provider.workerProvider}}
-	_, err = resumable.RunJob(ctx, waiter.JobID)
-	require.NoError(t, err)
-	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider holds the recording")
+	started, release := make(chan struct{}), make(chan struct{})
+	f.provider.renderStarted, f.provider.renderRelease = started, release
+	done := make(chan error, 1)
+	go func() {
+		_, runErr := resumable.RunJob(ctx, waiter.JobID)
+		done <- runErr
+	}()
+	select {
+	case <-started:
+	case runErr := <-done:
+		t.Fatalf("worker did not reach provider: %v", runErr)
+	}
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "provider is working")
+	close(release)
+	require.NoError(t, <-done)
+	f.provider.renderStarted, f.provider.renderRelease = nil, nil
+	require.Equal(t, "running/pending", derive(f.service, receipt(savedTaskJob.ID, "queued")), "waiting to check the provider again")
 
 	f.provider.renderErr = workerProviderError(t, document.RenditionErrorTransient)
 	_ = f.run(t, unreachableJob.ID)
