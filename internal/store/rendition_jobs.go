@@ -83,7 +83,6 @@ func (s *Store) doclingRecordingSQL() string {
 }
 
 // RenditionServers names the server each rendition descriptor sends files to.
-// When it's empty, every descriptor may share one server.
 type RenditionServers map[string]string
 
 // separate reports that a recording for first needn't wait for one that second
@@ -92,7 +91,7 @@ type RenditionServers map[string]string
 func (servers RenditionServers) separate(first, second string) bool {
 	a, knownA := servers[first]
 	b, knownB := servers[second]
-	return len(servers) > 0 && (!knownB || knownA && a != b)
+	return !knownB || knownA && a != b
 }
 
 func (s *Store) descriptorFingerprintSQL() string {
@@ -845,11 +844,10 @@ func (s *Store) ClaimNextRenditionJob(
 	// other jobs, including the transcription they wait for.
 	waiting, args := "", []any{now, now}
 	if len(busy) != 0 {
-		known := servers
 		free := []string{}
-		for descriptor := range known {
+		for descriptor := range servers {
 			if !slices.ContainsFunc(busy, func(other doclingTranscription) bool {
-				return !known.separate(descriptor, other.descriptor)
+				return !servers.separate(descriptor, other.descriptor)
 			}) {
 				free = append(free, descriptor)
 			}

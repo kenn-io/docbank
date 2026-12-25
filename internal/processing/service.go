@@ -3364,13 +3364,14 @@ func canonicalDisclosureEndpoint(raw, trustBoundary string) (string, error) {
 	return strings.TrimSuffix(parsed.String(), "/"), nil
 }
 
-// serverIdentity spells endpoints that reach one server the same way.
+// serverIdentity spells canonical disclosure endpoints that reach one server
+// the same way.
 func serverIdentity(endpoint string) string {
 	parsed, err := url.Parse(endpoint)
 	if err != nil || parsed.Host == "" {
 		return endpoint
 	}
-	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	host := strings.TrimSuffix(parsed.Hostname(), ".")
 	if address := net.ParseIP(host); address != nil {
 		host = address.String()
 	}

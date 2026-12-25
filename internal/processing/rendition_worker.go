@@ -444,7 +444,8 @@ func (worker *RenditionWorker) RunJob(ctx context.Context, jobID string) (
 	return processed, err
 }
 
-// servers is empty for a runtime that doesn't say where it sends files.
+// servers is empty for a runtime that doesn't say where it sends files, and
+// then no recording waits for another.
 func (worker *RenditionWorker) servers() store.RenditionServers {
 	if registry, ok := worker.runtime.(*RenditionRuntimeRegistry); ok {
 		return registry.servers()
