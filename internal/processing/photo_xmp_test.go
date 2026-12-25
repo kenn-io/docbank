@@ -2591,3 +2591,40 @@ func TestPhotoXMPFreshPairKeepsOwnValues(t *testing.T) {
 		assert.Empty(t, e.member(store.PhotoRoleImage).Label)
 	})
 }
+
+// An explicit clear in the RAW's first XMP wins over a copied value.
+func TestPhotoXMPExplicitClearBeatsCopiedValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attrs string
+		rating      int
+		label       string
+		rotation    int
+	}{
+		{name: "rating zero", attrs: ` xmp:Rating="0"`, label: "red", rotation: 90},
+		{name: "empty label", attrs: ` xmp:Label=""`, rating: 5, rotation: 90},
+		// Cameras write an orientation into every XMP, so an unrotated one is no clear.
+		{name: "camera orientation", attrs: ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1"`, rating: 5, label: "red", rotation: 90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+				e.assetID = e.importFiles(jpg).Asset.ID
+				e.extract()
+				e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5), Label: new("red"), Rotation: new(90)})
+				sidecar := xmpSidecar(tc.attrs, "")
+				sidecar.name = xmpRaw + ".xmp"
+				e.importFiles(jpg, photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}, sidecar)
+				e.extract()
+				e.drain()
+
+				e.state("synced")
+				raw := e.raw()
+				assert.Equal(t, tc.rating, raw.Rating)
+				assert.Equal(t, tc.label, raw.Label)
+				assert.Equal(t, tc.rotation, raw.Rotation)
+			})
+		})
+	}
+}

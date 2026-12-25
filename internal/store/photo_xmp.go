@@ -87,6 +87,22 @@ const (
 	photoXMPRemovalReserve = 3*6*MaxPhotoAuthoredTextBytes + 1<<10
 )
 
+// keepInherited carries the copy forward while it can still yield and the
+// receipt has room for it. Losing it only turns a replacement into a conflict.
+func (r *photoXMPReceipt) keepInherited(latest *photoXMPReceipt, revision int64) {
+	if r.Inherited == nil && latest != nil {
+		r.Inherited = latest.Inherited
+	}
+	if r.Inherited == nil {
+		return
+	}
+	data, err := json.Marshal(*r, json.Deterministic(true))
+	// The receipt's before state is "null".
+	if r.yielding(revision).Confirmed == 0 || err != nil || len("null")+len(data) > photoXMPReceiptLimit(*r) {
+		r.Inherited = nil
+	}
+}
+
 // photoXMPReceiptLimit is the size a receipt may reach. Any receipt that is not a refusal
 // leaves room for a refusal and for the largest removal record a later detach can write.
 func photoXMPReceiptLimit(after any) int {
@@ -156,7 +172,7 @@ type photoXMPInherited struct {
 
 // yielding returns the copied decisions the file's first outside XMP may
 // replace: none once the file has changed or an outside XMP has been compared.
-func (r photoXMPReceipt) yielding(revision int64) PhotoAuthored {
+func (r *photoXMPReceipt) yielding(revision int64) PhotoAuthored {
 	if r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
 		return PhotoAuthored{}
 	}
@@ -705,9 +721,6 @@ func (s *Store) settlePhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 		if outcome.Sync == nil {
 			outcome.Sync = latest.Sync
 		}
-		if outcome.Inherited == nil {
-			outcome.Inherited = latest.Inherited
-		}
 		if outcome.Removed == nil && outcome.State != PhotoXMPStateSynced {
 			outcome.Removed = latest.Removed
 		}
@@ -716,12 +729,14 @@ func (s *Store) settlePhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 		}
 	}
 	// Imports and new versions change the inputs inside this same transaction.
-	if err := tx.QueryRowContext(ctx, `SELECT token FROM photo_xmp_inputs WHERE file_id=$1`, w.Original.ID).Scan(&outcome.Token); err != nil {
+	var revision int64
+	if err := tx.QueryRowContext(ctx, `SELECT token,(SELECT revision FROM photo_files WHERE file_id=$1) FROM photo_xmp_inputs WHERE file_id=$1`, w.Original.ID).Scan(&outcome.Token, &revision); err != nil {
 		return err
 	}
 	if outcome.State == PhotoXMPStatePending {
 		outcome.Token = ""
 	}
+	outcome.keepInherited(w.receipt, revision)
 	if reflect.DeepEqual(w.receipt, &outcome) {
 		return nil
 	}
