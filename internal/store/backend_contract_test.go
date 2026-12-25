@@ -1921,6 +1921,10 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportUnchangedSourceKeepsEdit(t, newPostgresQueryStore)
 		}},
+		{"PhotoImportTrashedDuplicateLeavesEdit", func(t *testing.T) { t.Helper(); checkPhotoImportTrashedDuplicateLeavesEdit(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportTrashedDuplicateLeavesEdit(t, newPostgresQueryStore)
+		}},
 		{"PhotoImportSourceChangedBackInstalls", func(t *testing.T) { t.Helper(); checkPhotoImportSourceChangedBackInstalls(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportSourceChangedBackInstalls(t, newPostgresQueryStore)

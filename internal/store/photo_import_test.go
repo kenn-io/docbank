@@ -635,6 +635,26 @@ func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T
 	}
 }
 
+func checkPhotoImportTrashedDuplicateLeavesEdit(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	ctx := t.Context()
+	source := filepath.Join(t.TempDir(), "IMG.JPG")
+	group := photoImportTestGroup(photoImportTestMember(source, PhotoRoleImage, fakeHash("original"), "image/jpeg"))
+	first := importPhotoJob(t, s, group)
+	editImportedNode(t, s, first.Nodes[0].ID, "edit")
+	run, err := s.BeginIngest(ctx, "cli", t.TempDir())
+	require.NoError(t, err)
+	duplicate, _, err := s.IngestFile(ctx, run, s.RootID(), "added.JPG", fakeHash("original"), 4, "image/jpeg", source, "")
+	require.NoError(t, err)
+	require.NotEqual(t, first.Nodes[0].ID, duplicate.ID)
+	_, _, err = s.Trash(ctx, duplicate.ID, duplicate.Revision)
+	require.NoError(t, err)
+
+	assertImportKeeps(t, s, group, first.Nodes, "edit")
+}
+
 func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()

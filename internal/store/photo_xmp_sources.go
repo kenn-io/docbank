@@ -40,22 +40,22 @@ func (s *Store) photoXMPSourceVersionsTx(ctx context.Context, q metadataQuerier,
 	return result, err
 }
 
-// photoSourceLastReadSQL selects the hash last read from the source file at
-// path, or NULL when that read was into a node other than n. anyNode takes the
-// newest sighting anywhere; otherwise only node n's sightings count, for
-// browser paths that two camera cards can share.
-func (s *Store) photoSourceLastReadSQL(path string, anyNode bool) string {
-	node := " AND lr.node_id=n.id"
+// photoSourceLastReadSQL lists (path, node) pairs whose live node was the last
+// to read the source file at path, when it read the bytes hash. anyNode keeps
+// one node per path; browser paths that two camera cards share keep one each.
+func (s *Store) photoSourceLastReadSQL(hash string, anyNode bool) string {
+	owner := "lr.original_path,lr.node_id"
 	if anyNode {
-		node = ""
+		owner = "lr.original_path"
 	}
-	return `(SELECT CASE WHEN lr.node_id=n.id THEN lv.blob_hash END FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id
+	return `(SELECT original_path,node_id FROM (SELECT lr.original_path,lr.node_id,lv.blob_hash,ROW_NUMBER() OVER (PARTITION BY ` + owner + `
+ ORDER BY lb.observed_at DESC NULLS LAST,lv.node_revision DESC NULLS LAST,lr.identity DESC) AS age
+ FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id JOIN nodes ln ON ln.id=lr.node_id AND ln.trashed_at IS NULL
  LEFT JOIN provenance_version_bindings lb ON lb.provenance_identity=lr.identity
  LEFT JOIN content_versions lv ON lv.version_id=lb.content_version_id AND lv.node_id=lr.node_id
- WHERE lr.original_path=` + path + node + `
+ WHERE lr.original_path IN (SELECT hp.original_path FROM content_versions hv JOIN provenance hp ON hp.node_id=hv.node_id WHERE hv.blob_hash=` + hash + `)
  AND NOT (` + (provenanceSQLDialect{postgres: s.postgresSchema != ""}).embedded("li.source_kind") + `) AND li.source_kind<>'photo-checkout'
- AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=lr.identity)
- ORDER BY lb.observed_at DESC NULLS LAST,lv.node_revision DESC NULLS LAST,lr.identity DESC LIMIT 1)`
+ AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=lr.identity)) latest WHERE age=1 AND blob_hash=` + hash + `)`
 }
 
 // photoXMPHeadsTx lists the sources whose latest version is not the one the

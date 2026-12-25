@@ -211,7 +211,7 @@ const photoImportSidecarTail = `
 // current published sidecar. SQLite keeps its indexed source-path lookup.
 func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
 	// Bytes last read from this source are accepted, so a Docbank edit stays.
-	accepted := `CASE WHEN $1=` + s.photoSourceLastReadSQL("p.original_path", anyNode) +
+	accepted := `CASE WHEN (p.original_path,n.id) IN ` + s.photoSourceLastReadSQL("$1", anyNode) +
 		` THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
 	if s.postgresSchema != "" {
 		return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p` + photoImportSidecarTail
@@ -345,7 +345,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
 		WHERE n.trashed_at IS NULL AND `+photoFilter+`
 		  AND n.id IN (SELECT node_id FROM content_versions WHERE blob_hash=`+hashParam+`)
-		  AND (cv.blob_hash=`+hashParam+` OR `+hashParam+`=`+s.photoSourceLastReadSQL("p.original_path", !createOnly)+`)
+		  AND (cv.blob_hash=`+hashParam+` OR (p.original_path,n.id) IN `+s.photoSourceLastReadSQL(hashParam, !createOnly)+`)
 		ORDER BY cv.blob_hash<>`+hashParam+`, n.id, p.identity`, slices.Concat(roleArgs, []any{member.BlobHash})
 	if role == PhotoRoleSidecar {
 		query, args = s.photoImportSidecarCandidatesSQL(!createOnly), []any{member.BlobHash, storedString(s.postgresSchema != "", normalizePhotoSourcePath(member.OriginalPath)), storedString(s.postgresSchema != "", member.OriginalPath)}
@@ -356,8 +356,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 			return Node{}, false, err
 		}
 		// Exact paths take priority over content matches and a generated attachment.
-		accepted := `CASE WHEN EXISTS(SELECT 1 FROM provenance sp WHERE sp.node_id=n.id AND $1=` +
-			s.photoSourceLastReadSQL("sp.original_path", !createOnly) + `) THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
+		accepted := `CASE WHEN n.id IN (SELECT node_id FROM ` + s.photoSourceLastReadSQL("$1", !createOnly) + ` read) THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
 		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + accepted + `
  FROM ` + nodeFrom + ` JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id=$4 AND pf.role='sidecar'
  WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + s.photoImportAcceptedSQL() + `<>'' OR pf.sidecar_of_file_id=$6)`
