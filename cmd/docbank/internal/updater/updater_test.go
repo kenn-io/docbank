@@ -1,4 +1,4 @@
-package main
+package updater
 
 import (
 	"archive/tar"
@@ -115,7 +115,7 @@ func fakeReleaseServer(t *testing.T, version, binary string) (ts *httptest.Serve
 
 func newFakeClient(t *testing.T, ts *httptest.Server, currentVersion string) selfupdate.Client {
 	t.Helper()
-	c := newUpdateClient(t.TempDir())
+	c := newClient(t.TempDir())
 	c.GitHubWebBaseURL = ts.URL
 	c.GitHubAPIBaseURL = ts.URL // fallback never used; keep it off the real network
 	c.HTTPClient = ts.Client()  // trusts the test server's TLS certificate
@@ -128,7 +128,7 @@ func newFakeClient(t *testing.T, ts *httptest.Server, currentVersion string) sel
 // hooks are unix-only by design (Windows CI runs these tests), and the
 // coordination wiring has its own test with fakes
 // (TestUpdateCoordinatesDaemonUnderLaunchLock).
-func withoutDaemon(o updateOptions) updateOptions {
+func withoutDaemon(o Options) Options {
 	o.WithLaunchLock = func(_ context.Context, _ string, fn func() error) error { return fn() }
 	o.Stop = func(context.Context, string) (record *kitdaemon.RuntimeRecord, err error) { return }
 	o.Start = func(context.Context, string, bool) error { return nil }
@@ -143,7 +143,7 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
 
 	var out strings.Builder
-	err := runUpdate(t.Context(), &out, withoutDaemon(updateOptions{
+	err := Run(t.Context(), &out, withoutDaemon(Options{
 		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
 	}))
 	require.NoError(t, err, out.String())
@@ -178,7 +178,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 	var locked bool
 	var order []string
 	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
+	err := Run(t.Context(), &out, Options{
 		Yes: true, Client: &c, Root: root, Destination: destination,
 		WithLaunchLock: func(_ context.Context, gotRoot string, fn func() error) error {
 			require.Equal(t, root, gotRoot)
@@ -230,20 +230,20 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 		release      string
 		current      string
 		distribution string
-		options      updateOptions
+		options      Options
 		binary       string
 		wantErr      string
 		wantOut      []string
 	}{
-		{name: "new release cannot start", binary: "not a program", options: updateOptions{Yes: true}, wantErr: "new binary failed to run; kept the installed binary"},
-		{name: "check only", options: updateOptions{CheckOnly: true}, wantOut: []string{"9.9.9"}},
-		{name: "up to date", release: "1.0.0", current: "1.0.0", options: updateOptions{Yes: true}, wantOut: []string{"already up to date"}},
-		{name: "dev build without force", current: "dev", options: updateOptions{Yes: true}, wantOut: []string{"pass --force"}},
+		{name: "new release cannot start", binary: "not a program", options: Options{Yes: true}, wantErr: "new binary failed to run; kept the installed binary"},
+		{name: "check only", options: Options{CheckOnly: true}, wantOut: []string{"9.9.9"}},
+		{name: "up to date", release: "1.0.0", current: "1.0.0", options: Options{Yes: true}, wantOut: []string{"already up to date"}},
+		{name: "dev build without force", current: "dev", options: Options{Yes: true}, wantOut: []string{"pass --force"}},
 		{name: "no confirmation available", wantErr: "confirmation required"},
-		{name: "declined", options: updateOptions{Confirm: func(string) (bool, error) { return false, nil }}, wantOut: []string{"aborted"}},
+		{name: "declined", options: Options{Confirm: func(string) (bool, error) { return false, nil }}, wantOut: []string{"aborted"}},
 		// A Homebrew-managed binary must not replace itself.
-		{name: "package managed", distribution: "homebrew", options: updateOptions{Yes: true, Force: true}, wantErr: "brew upgrade docbank"},
-		{name: "package managed check", distribution: "homebrew", options: updateOptions{CheckOnly: true}, wantOut: []string{"9.9.9", "brew upgrade docbank"}},
+		{name: "package managed", distribution: "homebrew", options: Options{Yes: true, Force: true}, wantErr: "brew upgrade docbank"},
+		{name: "package managed check", distribution: "homebrew", options: Options{CheckOnly: true}, wantOut: []string{"9.9.9", "brew upgrade docbank"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.distribution != "" {
@@ -257,7 +257,7 @@ func TestUpdateLeavesTheInstalledBinary(t *testing.T) {
 			options.Client, options.Root, options.Destination = &c, t.TempDir(), dest
 
 			var out strings.Builder
-			err := runUpdate(t.Context(), &out, withoutDaemon(options))
+			err := Run(t.Context(), &out, withoutDaemon(options))
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 			} else {
@@ -294,7 +294,7 @@ func TestUpdateForcedDevBuildInstall(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(filepath.Join(cacheDir, "update_check.json"), data, 0o600))
 
-	c := newUpdateClient(cacheDir)
+	c := newClient(cacheDir)
 	c.GitHubWebBaseURL = ts.URL
 	c.GitHubAPIBaseURL = ts.URL
 	c.HTTPClient = ts.Client()
@@ -304,7 +304,7 @@ func TestUpdateForcedDevBuildInstall(t *testing.T) {
 	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
 
 	var out strings.Builder
-	err = runUpdate(t.Context(), &out, withoutDaemon(updateOptions{
+	err = Run(t.Context(), &out, withoutDaemon(Options{
 		Yes: true, Force: true, Client: &c, Root: t.TempDir(), Destination: dest,
 	}))
 	require.NoError(t, err, out.String())
@@ -334,7 +334,7 @@ func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	require.NoError(t, os.WriteFile(dest, []byte("old"), 0o755))
 
 	var out strings.Builder
-	err := runUpdate(t.Context(), &out, updateOptions{
+	err := Run(t.Context(), &out, Options{
 		CheckOnly: true, Client: &c, Root: t.TempDir(), Destination: dest,
 	})
 	require.NoError(t, err)
@@ -342,7 +342,7 @@ func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	assert.NotContains(t, out.String(), "manages this installation")
 
 	out.Reset()
-	err = runUpdate(t.Context(), &out, withoutDaemon(updateOptions{
+	err = Run(t.Context(), &out, withoutDaemon(Options{
 		Yes: true, Client: &c, Root: t.TempDir(), Destination: dest,
 	}))
 	require.NoError(t, err, out.String())
