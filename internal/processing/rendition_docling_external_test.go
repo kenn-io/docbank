@@ -255,10 +255,22 @@ func TestLocalTextSetupWaitsOnConversionAlreadySent(t *testing.T) {
 			server.finished = true
 			time.Sleep(time.Minute)
 			processing.RunNextRendition(t, setup)
+			if server.asr {
+				// The second recording is still queued under the previous profile.
+				plan, err = setup.Plan(t.Context(), "local")
+				require.NoError(t, err)
+				require.ErrorIs(t, apply(), processing.ErrRenditionRuntimeUnavailable)
+				require.Equal(t, 1, server.uploads)
+				processing.RunNextRendition(t, setup)
+			}
 			plan, err = setup.Plan(t.Context(), "local")
 			require.NoError(t, err)
 			require.NoError(t, apply())
 			require.Equal(t, 2, server.uploads)
+
+			time.Sleep(time.Minute)
+			processing.RunNextRendition(t, setup)
+			require.Equal(t, 2, server.uploads, "worker resent a recording after setup")
 		})
 	})
 }
