@@ -31,8 +31,7 @@ const (
 var (
 	takeoutNumberedName = regexp.MustCompile(`^(.*)(\(\d+\))(\.[^.]*)$`)
 	takeoutNumber       = regexp.MustCompile(`\(\d+\)$`)
-	// The two groups joined name the picture an edited copy came from.
-	takeoutEditedName = regexp.MustCompile(`^(.*)-edited((?:\(\d+\))?\.[^./]*)$`)
+	takeoutEditedName   = regexp.MustCompile(`^(.*)-edited((?:\(\d+\))?\.[^./]*)$`)
 )
 
 type takeoutKey struct{ folder, name, number string }
@@ -58,7 +57,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 			cut[key] = append(cut[key], photo)
 		}
 	}
-	named := map[takeoutKey]string{}
+	named, originals := map[takeoutKey]string{}, map[string]string{}
 	for _, photo := range photos {
 		folder, name := takeoutSplit(photo)
 		named[takeoutKey{folder: folder, name: name}] = photo
@@ -68,13 +67,10 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 			add(folder, parts[1]+parts[3], parts[2], photo)
 		}
 	}
-	originals := map[string]string{}
 	for _, photo := range photos {
 		folder, name := takeoutSplit(photo)
 		if parts := takeoutEditedName.FindStringSubmatch(name); parts != nil {
-			if original := named[takeoutKey{folder: folder, name: parts[1] + parts[2]}]; original != "" {
-				originals[photo] = original
-			}
+			originals[photo] = named[takeoutKey{folder: folder, name: parts[1] + parts[2]}]
 		}
 	}
 	dates, wholeNames := map[string][]string{}, map[string]int{}
@@ -98,8 +94,7 @@ func TakeoutDateFiles(photos, jsons []string) map[string][]string {
 		}
 		addTakeoutDateFile(dates, wholeNames, fits[0], file, exact)
 	}
-	// Shortest first, so an original is dated before an edited copy reads it.
-	// Lengths are compared in NFC, as originals are matched.
+	// Shortest first in NFC, so an original is dated before an edited copy reads it.
 	for _, photo := range slices.SortedFunc(slices.Values(photos), func(a, b string) int {
 		return cmp.Compare(len(norm.NFC.String(a)), len(norm.NFC.String(b)))
 	}) {
@@ -158,15 +153,12 @@ func ReadTakeoutUpload(r io.Reader, size int64, expectedHash string) (string, er
 	return takeoutCaptureTime(data), nil
 }
 
-// keepTakeoutDate records the date of a .json file by its path. One with no
-// date to give is left out, so it stays counted as skipped.
+// keepTakeoutDate records the date of a .json file by its path.
 func keepTakeoutDate(dates map[string]string, file string) {
 	if !strings.EqualFold(filepath.Ext(file), ".json") {
 		return
 	}
-	if date := readTakeoutDate(file); date != "" {
-		dates[file] = date
-	}
+	dates[file] = readTakeoutDate(file)
 }
 
 // readTakeoutDate reads the date of a .json file. One that can't be read, or is

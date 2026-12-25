@@ -442,6 +442,91 @@ func TestPhotoImportPairReplacedAroundScan(t *testing.T) {
 	assert.Zero(t, report.Receipt.Added)
 }
 
+// A higher-priority .json file that finishes or appears after discovery holds
+// back its picture so it isn't committed with a stale fallback date.
+func TestPhotoImportHigherPriorityTakeoutDateAppears(t *testing.T) {
+	t.Parallel()
+	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
+	newer := `{"photoTakenTime":{"timestamp":"1577880000"}}`
+	for _, tc := range []struct {
+		name       string
+		files      map[string]string
+		writeAt    int
+		writeFile  string
+		wantAdded  int64
+		targetName string
+	}{
+		{
+			name: "edited copy own json initially incomplete",
+			files: map[string]string{
+				"a.jpg": "orig", "a.jpg.json": older,
+				"a-edited.jpg": "edited", "a-edited.jpg.json": `{}`,
+			},
+			writeAt: 0, writeFile: "a-edited.jpg.json",
+			wantAdded: 1, targetName: "a-edited.jpg",
+		},
+		{
+			name: "edited copy own json appears after discovery",
+			files: map[string]string{
+				"a.jpg": "orig", "a.jpg.json": older,
+				"a-edited.jpg": "edited",
+			},
+			writeAt: 0, writeFile: "a-edited.jpg.json",
+			wantAdded: 1, targetName: "a-edited.jpg",
+		},
+		{
+			name: "higher priority json initially incomplete",
+			files: map[string]string{
+				"a.jpg": "pic", "a.jpg.json": `{}`,
+				"a.jpg.supplemental-metadata.json": older,
+			},
+			writeAt: 0, writeFile: "a.jpg.json",
+			wantAdded: 0, targetName: "a.jpg",
+		},
+		{
+			name: "higher priority json appears between groups",
+			files: map[string]string{
+				"a.jpg": "first", "a.jpg.json": older,
+				"b.jpg": "second", "b.jpg.supplemental-metadata.json": older,
+			},
+			writeAt: 1, writeFile: "b.jpg.json",
+			wantAdded: 1, targetName: "b.jpg",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := writeTree(t, tc.files)
+			ing := newTestIngester(t)
+			report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+				Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+					if done != tc.writeAt {
+						return nil
+					}
+					return os.WriteFile(filepath.Join(root, tc.writeFile), []byte(newer), 0o600)
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), report.Receipt.Changed)
+			assert.Equal(t, tc.wantAdded, report.Receipt.Added)
+
+			rerun, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), rerun.Receipt.Added)
+			assert.Zero(t, rerun.Receipt.Changed)
+			expression, err := query.Parse([]byte(`{"filters":{}}`))
+			require.NoError(t, err)
+			page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+			require.NoError(t, err)
+			idx := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == tc.targetName })
+			require.GreaterOrEqual(t, idx, 0)
+			captured := page.Items[idx].Fields.CaptureTime
+			require.NotNil(t, captured)
+			day := time.Unix(1577880000, 0).Local().Format(time.DateOnly)
+			assert.True(t, strings.HasPrefix(*captured, day), *captured)
+		})
+	}
+}
+
 // Edited copies of same-name pictures with different dates split the same way.
 func TestPhotoImportTakeoutEditedCopiesSplitByDate(t *testing.T) {
 	t.Parallel()
