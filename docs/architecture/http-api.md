@@ -2003,7 +2003,10 @@ person IDs and include saved `depicted` links with action `assert` as well as
 suppressed links still referenced by a face; check `action` before treating a
 person as depicted. Each assertion includes its ID, canonical `person_id`,
 version, revision, and recording time. Whole-photo marks appear in `assertions`
-even when there are no face boxes. MCP `get_photo_faces` returns canonical
+even when there are no face boxes. `earlier_people`, omitted when empty, lists
+up to 1,000 non-retired people marked on an earlier version of the same file
+with no later depicted decision up to the requested version. They are not
+depicted on that version until you mark them. MCP `get_photo_faces` returns canonical
 `people` only for its current face/assertion page and recalculates them when
 the response byte limit trims that page.
 

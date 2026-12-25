@@ -7379,6 +7379,8 @@ export interface PhotoFacePage {
   /** @maxItems 1000 */
   assertions: PhotoPersonAssertion[];
   /** @maxItems 1000 */
+  earlier_people?: PhotoFacePerson[];
+  /** @maxItems 1000 */
   faces: PhotoFace[];
   /** @maxItems 1000 */
   people: PhotoFacePerson[];

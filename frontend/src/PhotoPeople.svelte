@@ -103,6 +103,14 @@
       choosing = false;
     }
   }
+  async function addEarlier(personID: string) {
+    choosing = true;
+    try {
+      await faces.mark(personID);
+    } finally {
+      choosing = false;
+    }
+  }
   async function remove(face: PhotoFace) {
     const version = faces.version;
     const captured = { ...face };
@@ -305,6 +313,18 @@
       >
     </div>
   {/each}
+  {#if faces.earlier.length}<h3>Marked on an earlier version</h3>{/if}
+  {#each faces.earlier as person (person.person_id)}
+    <div class="person-row earlier">
+      <span>{person.display_name}</span>
+      <Button
+        size="sm"
+        ariaLabel={`Add whole-photo mark for ${person.display_name}`}
+        disabled={choosing || faces.busy || faces.loading}
+        onclick={() => addEarlier(person.person_id)}>Add whole-photo mark</Button
+      >
+    </div>
+  {/each}
   <div class="person-row">
     <Typeahead
       remote
@@ -365,9 +385,16 @@
     flex-direction: column;
     gap: var(--space-3);
   }
-  h2 {
+  .earlier {
+    align-items: center;
+  }
+  h2,
+  h3 {
     font-size: var(--font-size-sm);
     margin: 0;
+  }
+  h3 {
+    color: var(--text-muted);
   }
   .person-row {
     display: flex;

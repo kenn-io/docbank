@@ -1563,6 +1563,7 @@ var backendSuites = []backendSuite{
 		}},
 		{"WholePhotoMarkCreatesPersonAtomically", func(t *testing.T) { t.Helper(); checkWholePhotoMarkCreatesPersonAtomically(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkWholePhotoMarkCreatesPersonAtomically(t, newPostgresQueryStore) }},
 		{"PhotoFaceManualNamesAndBoxValidation", func(t *testing.T) { t.Helper(); checkPhotoFaceManualNamesAndBoxValidation(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFaceManualNamesAndBoxValidation(t, newPostgresQueryStore) }},
+		{"PhotoFaceEarlierPeople", func(t *testing.T) { t.Helper(); checkPhotoFaceEarlierPeople(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkPhotoFaceEarlierPeople(t, newPostgresQueryStore) }},
 		{"PhotoFaceMergeRetargetsDuplicateAssertions", func(t *testing.T) { t.Helper(); checkPhotoFaceMergeRetargetsDuplicateAssertions(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoFaceMergeRetargetsDuplicateAssertions(t, newPostgresQueryStore)

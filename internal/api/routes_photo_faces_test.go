@@ -83,6 +83,24 @@ func TestPhotoFaceRoutes(t *testing.T) {
 	require.Equal(t, []store.PersonFacePreview{{AssetID: asset.ID, ContentVersionID: node.CurrentVersionID, Box: &box}}, previews.Items)
 }
 
+func TestPhotoFaceEarlierPeopleRoute(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	ctx := t.Context()
+	node := createStoredFile(t, s, s.RootID(), "portrait.jpg", "synthetic portrait", "image/jpeg")
+	person, err := s.CreatePerson(ctx, "Ada", "operator")
+	require.NoError(t, err)
+	_, err = s.MarkPersonInPhoto(ctx, node.CurrentVersionID, person.PersonID, "")
+	require.NoError(t, err)
+	replaced, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, "image/jpeg")
+	require.NoError(t, err)
+
+	response, body := get(t, ts, "/api/v1/photos/versions/"+replaced.CurrentVersionID+"/faces", nil)
+	page := decodeReply[api.PhotoFacePage](t, http.StatusOK, response, body)
+	require.Empty(t, page.People)
+	require.Equal(t, []api.PhotoFacePerson{{PersonID: person.PersonID, DisplayName: "Ada", State: "curated"}}, page.EarlierPeople)
+}
+
 func TestPhotoFaceDecisionRoutes(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
