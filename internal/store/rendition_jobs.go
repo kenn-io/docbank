@@ -419,10 +419,9 @@ func (s *Store) EnqueueRenditionJob(
 				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
 				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
 				selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
-				authorization_revocation_fence=NULL,failure_code=NULL,
-				failure_characters=NULL,failure_character_limit=NULL,updated_at=$2
+				authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$2
 				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
-				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded','provider_rejected')`,
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`,
 				now, now, jobID); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}

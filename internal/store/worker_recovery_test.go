@@ -40,7 +40,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	job, waiter := queueRendition(t, s, request)
 	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, "provider_rejected"} {
+		RenditionFailureUnsupportedInput, "provider_rejected", RenditionFailureDocumentCharsExceeded} {
 		at := time.Now().UTC().Add(time.Second)
 		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
 		require.NoError(t, err)
@@ -64,16 +64,18 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 
 		retry := request
 		retry.RetryFailed = true
+		if code == RenditionFailureDocumentCharsExceeded {
+			// Only a new limit, which makes a new job, can change this result.
+			_, _, err = s.EnqueueRenditionJob(t.Context(), retry)
+			require.ErrorAs(t, err, &failed)
+			require.Equal(t, code, failed.Code)
+			continue
+		}
 		retried, _ := mustEnqueueRendition(t, s, retry)
 		require.Equal(t, job.ID, retried.ID)
 		require.Equal(t, RenditionJobQueued, retried.State, code)
 		require.Equal(t, RenditionPhaseQueued, retried.Phase, code)
 		require.Zero(t, retried.ProviderAttempts, code)
 		require.Empty(t, retried.FailureCode, code)
-		// A job reads its sizes only for an over-limit failure, so check the row.
-		var cleared int
-		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_jobs
-			WHERE job_id=$1 AND failure_characters IS NULL AND failure_character_limit IS NULL`, job.ID).Scan(&cleared))
-		require.Equal(t, 1, cleared, code)
 	}
 }

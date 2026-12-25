@@ -986,7 +986,9 @@ made fewer than three attempts. Revoking processing consent stops the checks. A 
 Docling credential, or another permanent error, ends the job. Correct the cause,
 then build again: `processing build`, a text search setup that converts files,
 `media submit`, and `media retry` send a failed file once more. Background
-indexing doesn't.
+indexing doesn't. Text search setup sends each copy of a failed file once per
+run. A file with more text than `max_document_chars` is sent again only after
+you raise the limit and restart Docbank.
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars`. Text search setup
