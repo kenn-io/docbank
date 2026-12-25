@@ -990,8 +990,9 @@ indexing doesn't.
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars`. Text search setup
-finishes without a file that fails and lists it. If a result never arrived,
-Docbank won't send that file again, so add a re-exported copy to convert it.
+finishes without a file that fails and lists it. If Docbank can't finish a
+conversion, because the result never arrived or couldn't be saved, it won't
+send that file again. Check the daemon log, then add a re-exported copy.
 A rejected API key stops setup instead: correct the key, restart
 Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 

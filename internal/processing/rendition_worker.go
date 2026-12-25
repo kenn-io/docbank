@@ -669,8 +669,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			return true, err
 		}
 		if !durableResume.Load() {
-			return true, worker.markOperatorRequired(
-				ctx, claim, worker.clock().UTC())
+			worker.logFailure(claim, work, string(store.RenditionJobOperatorRequired), string(store.RenditionFailureAmbiguous), err)
+			return true, worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 		}
 		return true, worker.markSafeTransient(ctx, claim)
 	}

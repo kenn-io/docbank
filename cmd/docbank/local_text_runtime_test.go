@@ -794,8 +794,8 @@ func TestLocalTextResultNamesUnconvertedFiles(t *testing.T) {
 		[]processing.LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"},
 			{Path: "/docs/scan.pdf", Code: "operator_required"}}))
 	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
-		"Not converted: /docs/scan.pdf (the result never arrived, so Docbank won't send this file again; "+
-		"add a re-exported copy to convert it)\n", output.String())
+		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; "+
+		"check the daemon log, then add a re-exported copy to convert it)\n", output.String())
 }
 
 func TestLocalPlanPrintsScope(t *testing.T) {

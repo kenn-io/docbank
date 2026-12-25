@@ -684,6 +684,24 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 	}
 }
 
+// A returned result that can't be saved waits for an operator, and the log
+// says why.
+func TestRenditionWorkerLogsWhyAResultWasNotSaved(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	job := fixture.queueRendition(t, provider.Descriptor())
+	var logs bytes.Buffer
+	now := time.Now().UTC()
+	worker := fixture.worker(t, RenditionWorkerConfig{
+		Blobs: &failOnceRenditionBlobWriter{delegate: fixture.blobs}, Runtime: workerRuntime{provider: provider},
+		Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+
+	mustRunRendition(t, worker)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
+	assert.Contains(t, logs.String(), "synthetic local staging failure")
+}
+
 func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.T, newFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture := newFixture(t)

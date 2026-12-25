@@ -167,7 +167,8 @@ func writeLocalTextResult(w io.Writer, result string, skipped []processing.Local
 // doesn't say.
 func skippedReason(code string) string {
 	if code == "operator_required" {
-		return "the result never arrived, so Docbank won't send this file again; add a re-exported copy to convert it"
+		return "Docbank couldn't finish converting this file and won't send it again; " +
+			"check the daemon log, then add a re-exported copy to convert it"
 	}
 	return strings.ReplaceAll(code, "_", " ")
 }
