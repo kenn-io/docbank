@@ -371,7 +371,9 @@ export function parseExportPreview(value: unknown, plan: ExportPlan): ExportPrev
         ? summary.available_members + summary.unavailable_members < plan.total
         : summary.available_members + summary.unavailable_members !== plan.total ||
           outputs < summary.available_members ||
-          (summary.role !== "pages" && outputs !== summary.available_members)) ||
+          (summary.role !== "pages" &&
+            summary.role !== "text" &&
+            outputs !== summary.available_members)) ||
       (summary.unavailable_members > 0 &&
         (!policy.allow_unavailable || !summary.unavailable_reason)) ||
       (summary.files === 0 && summary.bytes !== 0) ||

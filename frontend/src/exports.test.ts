@@ -180,6 +180,27 @@ it("reconciles frozen availability against role files and total members", () => 
   ).toThrow();
 });
 
+it("accepts two text files for one document but rejects an available document with no file", () => {
+  const policies = [{ role: "text" }];
+  const textPlan = { ...plan, roles: policies, role_entries: 2 };
+  const parsed = parseExportPlan(textPlan, source, policies, planID);
+  const summary = { role: "text", available_members: 1, unavailable_members: 0, bytes: 12 };
+  const preview = {
+    plan_id: planID,
+    fingerprint: hash,
+    member_hash: hash,
+    total: 1,
+    roles: [{ ...summary, files: 2 }],
+  };
+  expect(parseExportPreview(preview, parsed).roles[0]?.files).toBe(2);
+  expect(() =>
+    parseExportPreview(
+      { ...preview, roles: [{ ...summary, files: 0, bytes: 0 }] },
+      { ...parsed, role_entries: 0, role_bytes: 0 },
+    ),
+  ).toThrow();
+});
+
 it("accepts qualified PDF policies, mixed attachment availability and explicit collapsed volume counts", () => {
   const policies = [
     { role: "email_pdf", recipe_sha256: hash },
