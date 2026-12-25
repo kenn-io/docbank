@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/emailmime"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 const MailboxSegmentMessages int64 = 100000
