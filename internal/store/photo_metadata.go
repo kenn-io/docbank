@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 )
 
 type metadataPhotoAsset struct {
@@ -48,6 +49,7 @@ type metadataPhotoFile struct {
 	Creator                  string              `json:"creator" db:"creator"`
 	Copyright                string              `json:"copyright" db:"copyright"`
 	Rotation                 int                 `json:"rotation" db:"rotation"`
+	SidecarCaptureTime       *string             `json:"sidecar_capture_time,omitempty" db:"sidecar_capture_time"`
 
 	Type        string  `json:"type"`
 	FileID      string  `json:"file_id" db:"file_id"`
@@ -249,6 +251,10 @@ const photoHiddenStorageSchemaVersion = 30
 
 const photoAuthoredStorageSchemaVersion = 32
 
+// photoSidecarDateStorageSchemaVersion is the first schema with dates from
+// Takeout .json files.
+const photoSidecarDateStorageSchemaVersion = 54
+
 func validatePhotoAssetMetadataRecord(v metadataPhotoAsset) error {
 	if v.Type != metadataPhotoAssetType || validateUUIDv4(v.AssetID) != nil || !photoKindValid(v.Kind) || v.Revision < 1 || v.RepresentativeRank != nil && *v.RepresentativeRank < 1 {
 		return errors.New("invalid photo asset metadata")
@@ -287,6 +293,11 @@ func validatePhotoFileMetadataRecord(v metadataPhotoFile) error {
 	}
 	if v.Revision < 1 {
 		return errors.New("invalid photo file revision")
+	}
+	if v.SidecarCaptureTime != nil {
+		if _, err := time.Parse(time.RFC3339, *v.SidecarCaptureTime); err != nil {
+			return fmt.Errorf("invalid photo file capture time: %w", err)
+		}
 	}
 	values := PhotoAuthored{FlagOwner: v.FlagOwner, Confirmed: v.Confirmed, Rating: v.Rating, Flag: v.Flag, Label: v.Label, Caption: v.Caption, Creator: v.Creator, Copyright: v.Copyright, Rotation: v.Rotation}
 	if err := ValidatePhotoAuthored(values); err != nil {
@@ -590,6 +601,11 @@ func photoMetadataTablesForSchema(version int) []metadataRecordCodec {
 		}
 		if version < photoAuthoredStorageSchemaVersion && table.kind() == metadataPhotoFileType {
 			tables[i] = photoFileBeforeAuthoredMetadata
+		}
+		if version >= photoAuthoredStorageSchemaVersion && version < photoSidecarDateStorageSchemaVersion && table.kind() == metadataPhotoFileType {
+			before := *photoFileMetadata
+			before.table = "(SELECT *, NULL AS sidecar_capture_time FROM photo_files)"
+			tables[i] = &before
 		}
 		if version < photoHiddenStorageSchemaVersion && table.kind() == metadataPhotoAssetType {
 			tables[i] = photoAssetMetadataBeforeHidden

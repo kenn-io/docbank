@@ -652,7 +652,7 @@ the embedded Natural Earth map has no matching country or simplified boundary.
 
 ### Photo timeline
 
-Schema 37 adds `photo_timeline`, a derived row per non-sidecar photo file with a placement: the displayed version EXIF capture key and day, else the earliest observed unsuperseded modified time bound to any version with the same bytes. `modified_time` is set only when the mtime placed the photo. Browsing, facets, and date filters read this one indexed key.
+Schema 37 adds `photo_timeline`, a derived row per non-sidecar photo file with a placement: the displayed version EXIF capture key and day, else `photo_files.sidecar_capture_time` (from a Google Takeout `.json`, stored from schema 54 with the local offset at import, first one kept), else the earliest observed unsuperseded modified time bound to any version with the same bytes. `modified_time` is set only when the mtime placed the photo. Browsing, facets, and date filters read this one indexed key.
 Schema 41 also stores a nullable `folder_key` for burst grouping.
 `docbank_photo_folder_v1(source_kind, source_desc, original_path)` derives a
 SHA-256 folder key, normalizing Windows drive and UNC separators while

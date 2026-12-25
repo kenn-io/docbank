@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -148,6 +149,45 @@ func checkPhotoImportLateJPEGJoinsEarlierRAW(t *testing.T, open ingesterFixtureF
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), third.Receipt.Skipped)
 	assert.Zero(t, third.Receipt.Added)
+}
+
+func TestPhotoImportTakeoutDate(t *testing.T) {
+	checkPhotoImportTakeoutDate(t, newTestIngesterWithOptions)
+}
+
+func checkPhotoImportTakeoutDate(t *testing.T, open ingesterFixtureFactory) {
+	t.Helper()
+	root := t.TempDir()
+	photo := filepath.Join(root, "IMG-20150704-WA0001.jpg")
+	require.NoError(t, os.WriteFile(photo, []byte("chat picture without EXIF"), 0o600))
+	unpacked := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	require.NoError(t, os.Chtimes(photo, unpacked, unpacked))
+	ing := open(t, blob.ManagedOptions())
+	browse := func() store.PhotoBrowseRow {
+		t.Helper()
+		expression, err := query.Parse([]byte(`{"filters":{}}`))
+		require.NoError(t, err)
+		page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+		require.NoError(t, err)
+		require.Len(t, page.Items, 1)
+		return page.Items[0]
+	}
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), first.Receipt.Added)
+	require.NotNil(t, browse().FileModifiedTime)
+
+	require.NoError(t, os.WriteFile(photo+".supplemental-metadata.json",
+		[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), 0o600))
+	second, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), second.Receipt.Skipped)
+	assert.Zero(t, second.Receipt.Added)
+	assert.Zero(t, second.Receipt.Unsupported)
+	row := browse()
+	assert.Nil(t, row.FileModifiedTime)
+	require.NotNil(t, row.Fields.CaptureTime)
+	assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, "2015-07-04"), *row.Fields.CaptureTime)
 }
 
 func nodeByName(t *testing.T, ing *Ingester, path string) store.Node {

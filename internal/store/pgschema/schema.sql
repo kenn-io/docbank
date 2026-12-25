@@ -349,6 +349,7 @@ CREATE TABLE {{schema}}.photo_files (
     confirmed_fields     BIGINT NOT NULL DEFAULT 0,
     flag_owner           TEXT COLLATE "C" NOT NULL DEFAULT '',
     created_at           TEXT COLLATE "C" NOT NULL,
+    sidecar_capture_time TEXT COLLATE "C",
     FOREIGN KEY (sidecar_of_file_id) REFERENCES {{schema}}.photo_files(file_id)
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED
 );

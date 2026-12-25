@@ -64,6 +64,7 @@ func TestPhotoFilesystemImportPostgres(t *testing.T) {
 		check func(*testing.T, ingesterFixtureFactory)
 	}{
 		{"PhotoImportAmbiguity", checkPhotoImportAmbiguity},
+		{"PhotoImportTakeoutDate", checkPhotoImportTakeoutDate},
 		{"PhotoImportLateJPEGJoinsEarlierRAW", checkPhotoImportLateJPEGJoinsEarlierRAW},
 		{"PhotoImportSkipsGroupChangedAfterScan", checkPhotoImportSkipsGroupChangedAfterScan},
 		{"PhotoImportAuditedVaultDoesNotCreateDestination", checkPhotoImportAuditedVaultDoesNotCreateDestination},

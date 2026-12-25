@@ -2402,6 +2402,7 @@ CREATE TABLE IF NOT EXISTS photo_files (
     confirmed_fields     INTEGER NOT NULL DEFAULT 0,
     flag_owner           TEXT NOT NULL DEFAULT '',
     created_at           TEXT NOT NULL,
+    sidecar_capture_time TEXT,
     FOREIGN KEY (sidecar_of_file_id) REFERENCES photo_files(file_id)
         ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED
 );
@@ -2486,11 +2487,14 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     FROM displayed x LEFT JOIN folders f ON f.file_id = x.file_id AND f.position = 1;
     INSERT INTO photo_timeline(file_id, sort_key, day, modified_time, folder_key)
     SELECT f.file_id,
-        COALESCE(NULLIF(t.capture_sort_key, ''), substr(c.original_mtime, 1, 19) || '.' || substr(
+        COALESCE(NULLIF(t.capture_sort_key, ''),
+            -- strftime converts the stored offset to UTC.
+            strftime('%Y-%m-%dT%H:%M:%S', f.sidecar_capture_time) || '.000000000',
+            substr(c.original_mtime, 1, 19) || '.' || substr(
             CASE WHEN substr(c.original_mtime, 20, 1) = '.' THEN substr(c.original_mtime, 21, length(c.original_mtime) - 21) ELSE '' END
             || '000000000', 1, 9)),
-        COALESCE(NULLIF(t.capture_date, ''), substr(c.original_mtime, 1, 10)),
-        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL THEN c.original_mtime END,
+        COALESCE(NULLIF(t.capture_date, ''), substr(f.sidecar_capture_time, 1, 10), substr(c.original_mtime, 1, 10)),
+        CASE WHEN NULLIF(t.capture_sort_key, '') IS NULL AND f.sidecar_capture_time IS NULL THEN c.original_mtime END,
         CASE WHEN NULLIF(t.capture_sort_key, '') IS NOT NULL AND t.capture_time_precision IN ('second', 'fraction')
             THEN CASE WHEN t.capture_time_timezone IN ('utc', 'offset') THEN 'z' ELSE 'f' END || c.folder_key END
     FROM photo_files f JOIN nodes n ON n.id = f.node_id
@@ -2499,7 +2503,8 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_refresh AFTER INSERT ON photo_timeli
     LEFT JOIN source_metadata_heads h ON h.source_sha256 = v.blob_hash
     LEFT JOIN photo_technical_metadata t ON t.generation_id = h.generation_id
     WHERE f.node_id = NEW.node_id AND f.role <> 'sidecar'
-        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR c.original_mtime IS NOT NULL);
+        AND (NULLIF(t.capture_sort_key, '') IS NOT NULL OR f.sidecar_capture_time IS NOT NULL
+            OR c.original_mtime IS NOT NULL);
     DELETE FROM photo_timeline_pending WHERE node_id = NEW.node_id;
 END;
 
@@ -2507,7 +2512,7 @@ CREATE TRIGGER IF NOT EXISTS photo_timeline_file_insert AFTER INSERT ON photo_fi
     INSERT OR REPLACE INTO photo_timeline_pending(node_id) VALUES(NEW.node_id);
 END;
 
-CREATE TRIGGER IF NOT EXISTS photo_timeline_role_change AFTER UPDATE OF role ON photo_files BEGIN
+CREATE TRIGGER IF NOT EXISTS photo_timeline_role_change AFTER UPDATE OF role, sidecar_capture_time ON photo_files BEGIN
     INSERT OR REPLACE INTO photo_timeline_pending(node_id) VALUES(NEW.node_id);
 END;
 

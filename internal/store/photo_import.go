@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -27,7 +28,10 @@ type PhotoImportMember struct {
 	MediaType     string
 	OriginalPath  string
 	OriginalMtime string
-	Physical      BlobPhysical
+	// CaptureTime is a UTC RFC 3339 date recorded beside the file, used when
+	// the file has none of its own.
+	CaptureTime string
+	Physical    BlobPhysical
 }
 
 // PhotoImportGroup is one same-folder, same-stem unit. DestinationID is a
@@ -494,6 +498,13 @@ func (s *Store) replacePhotoImportSourceTx(ctx context.Context, tx *sql.Tx, run 
 	if err != nil {
 		return Node{}, false, err
 	}
+	// The new bytes take only the date recorded beside them.
+	if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET sidecar_capture_time=NULL WHERE node_id=$1`, prior.ID); err != nil {
+		return Node{}, false, fmt.Errorf("clearing replaced photo date: %w", err)
+	}
+	if err := s.refreshPhotoTimelineTx(ctx, tx, prior.ID); err != nil {
+		return Node{}, false, err
+	}
 	return observed, true, nil
 }
 
@@ -724,7 +735,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 			result.Ambiguity = photoImportAmbiguity(reason, group.Members, nodes, roles, owners)
 			result.Added = added || created
 			result.Skipped = !result.Added
-			return nil
+			return s.savePhotoCaptureTimesTx(ctx, tx, nodes, group.Members)
 		}
 
 		targetID := ""
@@ -798,9 +809,31 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 		result.Asset = target
 		result.Added = added || attached
 		result.Skipped = !result.Added
-		return nil
+		return s.savePhotoCaptureTimesTx(ctx, tx, nodes, group.Members)
 	})
 	return result, retErr
+}
+
+// savePhotoCaptureTimesTx records each member's date on its photo file. The
+// first date stays, so identical pictures sharing one file keep it.
+func (s *Store) savePhotoCaptureTimesTx(ctx context.Context, tx *sql.Tx, nodes []Node, members []PhotoImportMember) error {
+	for i, member := range members {
+		if member.CaptureTime == "" {
+			continue
+		}
+		instant, err := time.Parse(time.RFC3339, member.CaptureTime)
+		if err != nil {
+			return fmt.Errorf("reading capture time of %q: %w", member.Name, err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET sidecar_capture_time=$1
+			WHERE node_id=$2 AND sidecar_capture_time IS NULL`, localCaptureTime(instant), nodes[i].ID); err != nil {
+			return fmt.Errorf("saving capture time of %q: %w", member.Name, err)
+		}
+		if err := s.refreshPhotoTimelineTx(ctx, tx, nodes[i].ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // importUnpairedPhotosTx gives each unowned RAW, image, or video its own

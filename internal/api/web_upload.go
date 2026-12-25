@@ -745,11 +745,14 @@ func webUploadProof(secret [sha256.Size]byte, token, nonce string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// planWebPhotos groups the photo files and reports which selected .json file
+// dates each picture, keyed by the picture's index. It lists those files as
+// unsupported until the caller adds them to their groups.
 func planWebPhotos(
 	requestID string, files []webPhotoFile,
-) ([][]int, []int, map[int]string, *Error) {
-	invalid := func() ([][]int, []int, map[int]string, *Error) {
-		return nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
+) ([][]int, []int, map[int]string, map[int]int, *Error) {
+	invalid := func() ([][]int, []int, map[int]string, map[int]int, *Error) {
+		return nil, nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
 			"invalid photo import declaration")
 	}
 	if requestID == "" || len(requestID) > 128 || len(files) == 0 || len(files) > webPhotoMaxFiles {
@@ -759,6 +762,8 @@ func planWebPhotos(
 	candidates := make([]ingest.PhotoImportCandidate, 0, len(files))
 	unsupported := []int{}
 	skipReasons := make(map[int]string)
+	var photos, jsons []string
+	jsonIndexes := make(map[string]int)
 	for index, file := range files {
 		name := file.RelativePath
 		reason := ""
@@ -785,12 +790,19 @@ func planWebPhotos(
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)
 			skipReasons[index] = "Unsupported type"
+			if _, seen := jsonIndexes[name]; !seen && strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
+				jsonIndexes[name] = index
+				jsons = append(jsons, name)
+			}
 			continue
 		}
 		if file.ExpectedHash != "" && !isCanonicalHash(file.ExpectedHash) {
 			return invalid()
 		}
 		indexes[name] = index
+		if source.Kind != store.PhotoSourceSidecar {
+			photos = append(photos, name)
+		}
 		candidates = append(candidates, ingest.PhotoImportCandidate{Path: name, Kind: source.Kind})
 	}
 	groups := [][]int{}
@@ -801,10 +813,16 @@ func planWebPhotos(
 		}
 		groups = append(groups, members)
 	}
-	return groups, unsupported, skipReasons, nil
+	dates := make(map[int]int)
+	for photo, file := range ingest.TakeoutDateFiles(photos, jsons) {
+		dates[indexes[photo]] = jsonIndexes[file]
+	}
+	return groups, unsupported, skipReasons, dates, nil
 }
 
 type webPhotoImport struct {
+	// dates maps a picture's file index to its Takeout .json file's index.
+	dates       map[int]int
 	done        map[int]bool
 	id          string
 	files       []webPhotoFile
@@ -953,8 +971,9 @@ func handleWebPhotoPlan(
 	var groups [][]int
 	var unsupported []int
 	var skipReasons map[int]string
+	var dates map[int]int
 	if problem == nil {
-		groups, unsupported, skipReasons, problem = planWebPhotos(begin.RequestID, begin.Files)
+		groups, unsupported, skipReasons, dates, problem = planWebPhotos(begin.RequestID, begin.Files)
 	}
 	var needed []int
 	if problem == nil {
@@ -1005,15 +1024,45 @@ func handleWebPhotoPlan(
 		done:  make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
+		dates: dates,
 	}
 	for _, group := range present {
 		photoImport.done[group] = true
 	}
+	// Date files join their groups only now, so hashing, recovery, and path
+	// checks above see photos and XMP files alone.
+	sent := make(map[int]bool, len(dates))
+	for i, group := range groups {
+		for _, index := range group {
+			if file, ok := dates[index]; ok {
+				groups[i] = append(groups[i], file)
+				delete(skipReasons, file)
+				sent[file] = true
+			}
+		}
+	}
+	unsupported = slices.DeleteFunc(unsupported, func(index int) bool { return sent[index] })
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
 		Groups: groups, Present: present, Unsupported: unsupported, SkipReasons: skipReasons,
 	})
 	return photoImport, err == nil
+}
+
+// readWebTakeoutDate reads one declared date file from the socket, checking it
+// as PrepareUpload checks a stored member.
+func readWebTakeoutDate(r io.Reader, size int64, expectedHash string) (string, error) {
+	data, err := io.ReadAll(&io.LimitedReader{R: r, N: size + 1})
+	if err != nil {
+		return "", err
+	}
+	if int64(len(data)) != size {
+		return "", fmt.Errorf("declared %d bytes, received %d: %w", size, len(data), ingest.ErrUploadSizeMismatch)
+	}
+	if digest := sha256.Sum256(data); hex.EncodeToString(digest[:]) != expectedHash {
+		return "", fmt.Errorf("declared SHA-256 %s: %w", expectedHash, ingest.ErrUploadDigestMismatch)
+	}
+	return ingest.TakeoutCaptureTime(data), nil
 }
 
 // groupFiles checks that begin names a group of this import plan, with one
@@ -1065,7 +1114,15 @@ func handleWebPhotoGroup(
 					retErr = errors.Join(retErr, member.Discard(ctx))
 				}
 			}()
+			// Date files are read, never stored: taken holds each one's date
+			// by its file index.
+			taken := make(map[int]string)
+			dateFiles := make(map[int]bool, len(photoImport.dates))
+			for _, file := range photoImport.dates {
+				dateFiles[file] = true
+			}
 			for i, member := range files {
+				index := photoImport.groups[begin.Group][i]
 				err := wsjson.Write(ctx, conn, webUploadMessage{
 					Type: "ready", RequestID: begin.RequestID,
 				})
@@ -1076,6 +1133,12 @@ func handleWebPhotoGroup(
 					ctx: ctx, conn: conn, requestID: begin.RequestID,
 					inactivity: webUploadInactivity,
 				}
+				if dateFiles[index] {
+					if taken[index], err = readWebTakeoutDate(reader, member.Size, begin.Hashes[i]); err != nil {
+						return err
+					}
+					continue
+				}
 				mediaType := store.ClassifyPhotoSource(member.RelativePath).MediaType
 				body := &io.LimitedReader{R: reader, N: member.Size + 1}
 				upload, err := ing.PrepareUpload(ctx, d.Store.RootID(),
@@ -1085,11 +1148,19 @@ func handleWebPhotoGroup(
 				}
 				prepared = append(prepared, upload)
 			}
-			paths := make([]string, len(files))
-			mtimes := make([]string, len(files))
+			var paths, mtimes, captureTimes []string
 			for i, member := range files {
-				paths[i] = photoImport.paths[photoImport.groups[begin.Group][i]]
-				mtimes[i] = originalMtime(member.ModifiedTime)
+				index := photoImport.groups[begin.Group][i]
+				if dateFiles[index] {
+					continue
+				}
+				paths = append(paths, photoImport.paths[index])
+				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
+				date := ""
+				if file, ok := photoImport.dates[index]; ok {
+					date = taken[file]
+				}
+				captureTimes = append(captureTimes, date)
 			}
 			var err error
 			if photoImport.run.ID() == "" {
@@ -1105,6 +1176,7 @@ func handleWebPhotoGroup(
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
 				Destination: &photoImport.destination, Paths: paths, Mtimes: mtimes,
+				CaptureTimes: captureTimes,
 			}, prepared)
 			prepared = nil
 			return err

@@ -258,8 +258,7 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 	// Movie headers record an instant in UTC without the camera's local date.
 	if field.Namespace == "media.container" && stamp.Timezone == document.SourceMetadataTimezoneUTC {
 		if instant, err := time.Parse(time.RFC3339, normalized); err == nil {
-			_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
-			if local := instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339); !strings.HasSuffix(local, "Z") {
+			if local := localCaptureTime(instant); !strings.HasSuffix(local, "Z") {
 				normalized = local
 				timezone = string(document.SourceMetadataTimezoneOffset)
 				offset = local[len(local)-6:]
@@ -267,6 +266,22 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 		}
 	}
 	return &normalized, &raw, &precision, &timezone, &offset
+}
+
+// localCaptureTime writes a UTC instant with this machine's offset at that
+// moment, so it lands on the local calendar day.
+func localCaptureTime(instant time.Time) string {
+	_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
+	return instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339)
+}
+
+// sidecarCaptureZone returns the zone of a stored sidecar date, which is
+// either UTC or an offset.
+func sidecarCaptureZone(stamp string) (timezone, offset string) {
+	if strings.HasSuffix(stamp, "Z") {
+		return string(document.SourceMetadataTimezoneUTC), ""
+	}
+	return string(document.SourceMetadataTimezoneOffset), stamp[max(len(stamp)-6, 0):]
 }
 
 func sourceMetadataGPS(metadata document.SourceMetadataV1) (float64, float64, bool) {
