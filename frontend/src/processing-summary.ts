@@ -181,7 +181,7 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
     remedy: "",
   },
   provider_task_failed: {
-    what: "the worker couldn't process this file.",
+    what: "The worker couldn't process this file.",
     remedy:
       "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
   },

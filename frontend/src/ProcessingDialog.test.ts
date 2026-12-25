@@ -314,7 +314,7 @@ describe("processing dialog", () => {
     [
       "provider_task_failed",
       {},
-      "Failed: the worker couldn't process this file.",
+      "Failed: The worker couldn't process this file.",
       "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
     ],
     [
