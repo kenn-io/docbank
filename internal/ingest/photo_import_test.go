@@ -61,6 +61,41 @@ func TestBrowserPhotoResumeKeepsOriginal(t *testing.T) {
 	assert.NotEqual(t, first.Asset.Files[0].NodeID, changed.Nodes[0].ID)
 }
 
+func TestBrowserPhotoSplitAmbiguity(t *testing.T) {
+	t.Parallel()
+	ing := newTestIngester(t)
+	ctx := t.Context()
+	destination, err := ing.Store.PrepareIngestDirectory(ctx, "/photos")
+	require.NoError(t, err)
+	run, err := ing.Store.BeginIngest(ctx, "photo-import", "synthetic split selection")
+	require.NoError(t, err)
+	names := []string{"a.ARW", "a.CR2", "a.DNG", "a.JPG", "a.NEF"}
+	const march, june, november = "2023-03-02T10:00:00Z", "2023-06-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	var result store.PhotoImportResult
+	require.NoError(t, ing.Blobs.WithMutation(ctx, func() error {
+		commit := PhotoGroupCommit{Run: run, Destination: &destination,
+			CaptureTimes: []string{march, november, march, june, november}}
+		var prepared []*PreparedUpload
+		for _, name := range names {
+			digest := sha256.Sum256([]byte(name))
+			upload, err := ing.PrepareUpload(ctx, ing.Store.RootID(), name, store.ClassifyPhotoSource(name).MediaType,
+				strings.NewReader(name), hex.EncodeToString(digest[:]), int64(len(name)))
+			if err != nil {
+				return err
+			}
+			prepared = append(prepared, upload)
+			commit.Paths = append(commit.Paths, "browser:synthetic/"+name)
+			commit.Mtimes = append(commit.Mtimes, "")
+		}
+		result, err = ing.CommitPhotoGroup(ctx, commit, prepared)
+		return err
+	}))
+	assert.True(t, result.Added)
+	assert.Empty(t, result.Asset.ID)
+	require.NotNil(t, result.Ambiguity)
+	assert.Len(t, result.Ambiguity.Files, 4)
+}
+
 func TestPhotoImportGrouping(t *testing.T) {
 	t.Parallel()
 	t.Run("a basename groups its RAW, JPEG, sidecar, and video", func(t *testing.T) {
@@ -84,6 +119,74 @@ func TestPhotoImportGrouping(t *testing.T) {
 		require.Len(t, groups, 1)
 		require.Len(t, groups[0].Members, 2)
 	})
+	const march, november = "2023-03-02T10:00:00Z", "2023-11-20T18:30:00Z"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string // name to Takeout date
+		want  [][]string
+	}{
+		{"one date or none stays together",
+			map[string]string{"a.ARW": march, "a.JPG": march, "a.PNG": ""},
+			[][]string{{"a.ARW", "a.JPG", "a.PNG"}}},
+		{"an unqualified XMP stays with the RAW",
+			map[string]string{"a.GIF": march, "a.JPG": november, "a.NEF": november, "a.xmp": ""},
+			[][]string{{"a.GIF"}, {"a.JPG", "a.NEF", "a.xmp"}}},
+		{"a qualified XMP goes with its picture",
+			map[string]string{"a.JPG": march, "a.PNG": november, "a.PNG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.PNG", "a.PNG.xmp"}}},
+		{"a qualified XMP prefers the exact case of its picture",
+			map[string]string{"a.JPG": march, "a.jpg": november, "a.JPG.xmp": ""},
+			[][]string{{"a.JPG", "a.JPG.xmp"}, {"a.jpg"}}},
+		{"an XMP naming two dates by case stays by itself",
+			map[string]string{"a.JPG": march, "a.jpg": november, "a.JpG.xmp": ""},
+			[][]string{{"a.JPG"}, {"a.jpg"}, {"a.JpG.xmp"}}},
+		{"an XMP naming two dates by Unicode form stays by itself",
+			map[string]string{"\u00e9.JPG": march, "e\u0301.JPG": november, "\u00e9.JPG.xmp": ""},
+			[][]string{{"e\u0301.JPG"}, {"\u00e9.JPG"}, {"\u00e9.JPG.xmp"}}},
+		{"RAWs with different dates split",
+			map[string]string{"a.ARW": march, "a.DNG": november},
+			[][]string{{"a.ARW"}, {"a.DNG"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var candidates []PhotoImportCandidate
+			for name, date := range tc.files {
+				candidates = append(candidates, PhotoImportCandidate{
+					Path: name, Kind: store.ClassifyPhotoSource(name).Kind, CaptureTime: date,
+				})
+			}
+			var got [][]string
+			for _, group := range GroupPhotoCandidates(candidates) {
+				var names []string
+				for _, member := range group.Members {
+					names = append(names, member.Path)
+				}
+				got = append(got, names)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPhotoImportTakeoutDatesSplitSameName(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"IMG_1234.JPG": "march", "IMG_1234.PNG": "november",
+		"IMG_1234.JPG.json": `{"photoTakenTime":{"timestamp":"1677751200"}}`,
+		"IMG_1234.PNG.json": `{"photoTakenTime":{"timestamp":"1700505000"}}`,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
+	}
+	ing := newTestIngester(t)
+	first, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), first.Receipt.Added)
+	assert.Zero(t, first.Receipt.Ambiguous)
+	march, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.JPG").ID)
+	require.NoError(t, err)
+	november, err := ing.Store.PhotoAssetForNode(t.Context(), nodeByName(t, ing, "/photos/IMG_1234.PNG").ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, march.ID, november.ID)
 }
 
 func TestPhotoImportAmbiguity(t *testing.T) {

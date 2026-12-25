@@ -743,8 +743,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat-edited.jpg"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json", "Trip/chat-edited.jpg"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -760,7 +760,7 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}))
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
-		assert.ElementsMatch(t, [][]int{{1, 3, 0}, {4, 3, 0}}, message.Groups)
+		assert.ElementsMatch(t, [][]int{{1, 4, 3, 0, 5}, {6, 3, 0}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
@@ -785,9 +785,14 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	require.NoError(t, err)
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
+	require.Len(t, page.Items, 3)
 	for _, row := range page.Items {
 		require.NotNil(t, row.Fields.CaptureTime, row.Name)
+		// The edited copy takes chat.jpg's date, not chat.png's.
+		if row.Name == "chat-edited.jpg" {
+			day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+			assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+		}
 	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, store.ErrNotFound)
