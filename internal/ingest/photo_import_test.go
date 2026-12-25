@@ -557,6 +557,32 @@ func TestPhotoImportTakeoutEditedCopiesSplitByDate(t *testing.T) {
 	}
 }
 
+// An uppercase .JSON sidecar is recognized as the picture's direct date file
+// without false revalidation mismatches, while a higher-priority .json file
+// appearing later still holds back a fallback .JSON sidecar.
+func TestPhotoImportUppercaseTakeoutJSON(t *testing.T) {
+	t.Parallel()
+	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
+	newer := `{"photoTakenTime":{"timestamp":"1577880000"}}`
+	root := writeTree(t, map[string]string{
+		"a.jpg": "first", "a.jpg.JSON": older,
+		"b.jpg": "second", "b.jpg.supplemental-metadata.JSON": older,
+	})
+	ing := newTestIngester(t)
+	report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+		Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+			if done == 1 {
+				return os.WriteFile(filepath.Join(root, "b.jpg.json"), []byte(newer), 0o600)
+			}
+			return nil
+		},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), report.Receipt.Added)
+	assert.Equal(t, int64(1), report.Receipt.Changed)
+	assert.Equal(t, "2015-07-04T12:00:00Z", currentTakeoutDate(filepath.Join(root, "a.jpg"), []string{filepath.Join(root, "a.jpg.JSON")}))
+}
+
 // Permissions changed after the scan don't hold back a picture with no date to
 // get wrong.
 func TestPhotoImportUndatedPicturePermissionsChanged(t *testing.T) {

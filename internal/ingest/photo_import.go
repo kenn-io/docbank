@@ -27,8 +27,8 @@ type PhotoImportCandidate struct {
 	Kind store.PhotoSourceKind
 	// CaptureTime is this picture's date from its Google Takeout .json file.
 	CaptureTime string
+	dateFiles   []string
 	scanned     localFileFingerprint
-	folder      *takeoutFolder
 }
 
 type PhotoImportGroup struct {
@@ -59,12 +59,6 @@ type PhotoImportReport struct {
 	Total     int
 	Cancelled bool
 	Errors    []FileError
-}
-
-type takeoutFolder struct {
-	photos []string
-	stamp  [2]int64
-	dates  map[string][]string
 }
 
 // GroupPhotoCandidates returns deterministic same-folder, same-stem groups,
@@ -185,7 +179,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	var candidates []PhotoImportCandidate
 	var unsupported int64
-	photos, others, folders := []string(nil), []string(nil), map[string]*takeoutFolder{}
+	var photos, others []string
 	err = filepath.WalkDir(absRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if err := check(); err != nil {
 			return err
@@ -198,9 +192,6 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			return fs.SkipDir
 		}
 		if entry.IsDir() {
-			if info, err := entry.Info(); err == nil {
-				folders[path] = &takeoutFolder{stamp: [2]int64{info.ModTime().UnixNano(), info.Size()}}
-			}
 			return nil
 		}
 		if entry.Type()&fs.ModeSymlink != 0 || !entry.Type().IsRegular() {
@@ -216,7 +207,7 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 			photos = append(photos, path)
 		}
 		scanned, _ := observeScannedPhoto(path)
-		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned, folder: folders[filepath.Dir(path)]})
+		candidates = append(candidates, PhotoImportCandidate{Path: path, Kind: source.Kind, scanned: scanned})
 		return nil
 	})
 	if err != nil {
@@ -231,47 +222,17 @@ func (report *PhotoImportReport) discoverPhotoCandidatesChecked(root string, che
 	}
 	dates := TakeoutDateFiles(photos, slices.Collect(maps.Keys(jsonDates)))
 	for i := range candidates {
-		for _, file := range dates[candidates[i].Path] {
+		candidates[i].dateFiles = dates[candidates[i].Path]
+		for _, file := range candidates[i].dateFiles {
 			if date := jsonDates[file]; date != "" {
 				candidates[i].CaptureTime = cmp.Or(candidates[i].CaptureTime, date)
 				matched[file] = true
 			}
 		}
 	}
-	for _, f := range folders {
-		f.dates, f.photos = dates, photos
-	}
 	report.Receipt.DateFiles = int64(len(matched))
 	unsupported -= report.Receipt.DateFiles
 	return candidates, unsupported, nil
-}
-
-func (f *takeoutFolder) currentDate(path string) string {
-	dir := filepath.Dir(path)
-	info, err := os.Stat(dir)
-	if f == nil || err != nil || !info.IsDir() {
-		return ""
-	}
-	stamp, direct := [2]int64{info.ModTime().UnixNano(), info.Size()}, path+".json"
-	if d, err := os.Lstat(direct); stamp != f.stamp || (err == nil && d.Mode().IsRegular() && !slices.Contains(f.dates[path], direct)) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return ""
-		}
-		var jsons []string
-		for _, e := range entries {
-			if e.Type().IsRegular() && strings.EqualFold(filepath.Ext(e.Name()), ".json") {
-				jsons = append(jsons, filepath.Join(dir, e.Name()))
-			}
-		}
-		f.dates, f.stamp = TakeoutDateFiles(f.photos, jsons), stamp
-	}
-	for _, file := range f.dates[path] {
-		if date := readTakeoutDate(file); date != "" {
-			return date
-		}
-	}
-	return ""
 }
 
 func observeScannedPhoto(path string) (localFileFingerprint, error) {
@@ -579,7 +540,7 @@ func (ing *Ingester) importPhotoGroup(
 					return ErrSourceChanged
 				}
 				if candidate.CaptureTime != "" {
-					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || candidate.folder.currentDate(candidate.Path) != candidate.CaptureTime {
+					if current, err := observeScannedPhoto(candidate.Path); err != nil || !current.matches(candidate.scanned) || currentTakeoutDate(candidate.Path, candidate.dateFiles) != candidate.CaptureTime {
 						return ErrSourceChanged
 					}
 				}

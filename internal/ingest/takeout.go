@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"io"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -174,4 +175,43 @@ func readTakeoutDate(file string) string {
 		return ""
 	}
 	return takeoutCaptureTime(data)
+}
+
+// currentTakeoutDate returns photo's effective Takeout date, checking newer sidecars.
+func currentTakeoutDate(photo string, discovered []string) string {
+	used, date := "", ""
+	for _, used = range discovered {
+		if date = readTakeoutDate(used); date != "" {
+			break
+		}
+	}
+	same := func(a, b string) bool { return strings.EqualFold(norm.NFC.String(a), norm.NFC.String(b)) }
+	if date == "" || same(photo+".json", used) {
+		return date
+	}
+	for p := photo; ; {
+		dir, name := filepath.Dir(p), filepath.Base(p)
+		stems := [][2]string{{name, ""}}
+		if parts := takeoutNumberedName.FindStringSubmatch(name); parts != nil {
+			stems = append(stems, [2]string{parts[1] + parts[3], parts[2]})
+		}
+		for _, s := range stems {
+			for k := range len(takeoutSuffix) + 2 {
+				candidate := filepath.Join(dir, s[0]+("." + takeoutSuffix)[:k]+s[1]+".json")
+				if same(candidate, used) {
+					return date
+				}
+				if _, err := os.Lstat(candidate); err == nil && !slices.ContainsFunc(discovered, func(d string) bool { return same(d, candidate) }) {
+					if newer := readTakeoutDate(candidate); newer != "" {
+						return newer
+					}
+				}
+			}
+		}
+		parts := takeoutEditedName.FindStringSubmatch(name)
+		if parts == nil {
+			return date
+		}
+		p = filepath.Join(dir, parts[1]+parts[2])
+	}
 }
