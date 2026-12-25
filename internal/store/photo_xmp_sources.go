@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"slices"
+	"strconv"
 )
 
 type photoXMPSourceVersion struct {
@@ -44,11 +45,7 @@ func (s *Store) photoXMPSourceVersionsTx(ctx context.Context, q metadataQuerier,
 // to read the source file at path, when it read the bytes hash. anyNode keeps
 // one node per path; browser paths that two camera cards share keep one each.
 func (s *Store) photoSourceLastReadSQL(hash string, anyNode bool) string {
-	owner := "lr.original_path,lr.node_id"
-	if anyNode {
-		owner = "lr.original_path"
-	}
-	return `(SELECT original_path,node_id FROM (SELECT lr.original_path,lr.node_id,lv.blob_hash,ROW_NUMBER() OVER (PARTITION BY ` + owner + `
+	return `(SELECT original_path,node_id FROM (SELECT lr.original_path,lr.node_id,lv.blob_hash,ROW_NUMBER() OVER (PARTITION BY lr.original_path,CASE WHEN ` + strconv.FormatBool(anyNode) + ` THEN 0 ELSE lr.node_id END
  ORDER BY lb.observed_at DESC NULLS LAST,lv.node_revision DESC NULLS LAST,lr.identity DESC) AS age
  FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id JOIN nodes ln ON ln.id=lr.node_id AND ln.trashed_at IS NULL
  LEFT JOIN provenance_version_bindings lb ON lb.provenance_identity=lr.identity
