@@ -633,10 +633,6 @@ func checkPhotoCheckoutConflictsAndEntryPaths(t *testing.T, newStore func(*testi
 						mustTrash(t, s, node.ID, node.Revision)
 					}
 				}
-				if tc.trashRole == PhotoRoleRAW {
-					jpeg := fileByRole(result.Asset.Files, PhotoRoleImage).ID
-					mustSetDisplay(t, s, result.Asset.ID, result.Asset.Revision, &jpeg)
-				}
 			}
 			if tc.captureDate != "" {
 				node := mustNode(t, s, fileByRole(result.Asset.Files, PhotoRoleRAW).NodeID)
