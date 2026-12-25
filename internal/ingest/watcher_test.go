@@ -1636,27 +1636,16 @@ func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ing := newTestIngester(t)
 		source := writeTree(t, map[string]string{"scan.txt": "first"})
-		var logs bytes.Buffer
 		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
-			Name: "inbox", Source: source, Destination: "/archive", Tags: []string{"receipts"},
-			SettleTime: config.Duration(45 * time.Minute), ScanInterval: config.Duration(30 * time.Minute),
-		}, runTestMutation, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
-		t.Cleanup(func() { require.NoError(t, supervisor.Shutdown(context.Background())) })
-		require.NoError(t, supervisor.StartWorker("watch:inbox", watcher.Run))
-		next := func() jobs.Snapshot {
-			time.Sleep(30 * time.Minute)
-			synctest.Wait()
-			return supervisor.Snapshot()[0]
-		}
-		synctest.Wait()
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts", "tax"},
+			SettleTime: config.Duration(1500 * time.Millisecond),
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		next, logs := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		require.Empty(t, next().Error)
 		require.Empty(t, next().Error)
 		const unavailable = `tag "receipts" is unavailable`
 		const summary = `New files are held: tag "receipts" is unavailable.`
 		held := next()
-		require.Equal(t, jobs.StatusRunning, held.Status)
 		require.Equal(t, unavailable, held.Error)
 		require.Equal(t, summary, held.ErrorSummary)
 		// Renaming the held file restarts its settling, not the hold.
@@ -1678,8 +1667,35 @@ func TestWatcherReportsFilesHeldForUnavailableTag(t *testing.T) {
 		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
 		_, err := ing.Store.CreateTag(t.Context(), "receipts")
 		require.NoError(t, err)
+		// A file that is settling again isn't retried, yet the error moves on
+		// to the tag that is still missing.
+		require.NoError(t, os.Rename(renamed, filepath.Join(source, "settling.txt")))
+		stillHeld := next()
+		require.Equal(t, `tag "tax" is unavailable`, stillHeld.Error)
+		require.Equal(t, `New files are held: tag "tax" is unavailable.`, stillHeld.ErrorSummary)
+		require.Equal(t, 1, strings.Count(logs.String(), "holding new files"), logs.String())
+		_, err = ing.Store.CreateTag(t.Context(), "tax")
+		require.NoError(t, err)
 		require.Empty(t, next().Error)
-		mustNodeAt(t, ing.Store, "/archive/renamed.txt")
+		next()
+		mustNodeAt(t, ing.Store, "/archive/settling.txt")
+	})
+}
+
+func TestWatcherTagHoldKeepsOtherFailuresInSummary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ing := newTestIngester(t)
+		source := writeTree(t, map[string]string{"scan.txt": "first"})
+		watcher := mustWatcher(t, ing, t.TempDir(), config.WatchConfig{
+			Name: "notes", Source: source, Destination: "/archive", Tags: []string{"receipts"},
+			CaptureOnChange: true,
+		}, runTestMutation, slog.New(slog.DiscardHandler))
+		step, _ := stepWatcherFinalRunner(t, watcher, openWatcherRoot(t, watcher))
+		const held = `New files are held: tag "receipts" is unavailable.`
+		require.Equal(t, held, step().ErrorSummary)
+		watcher.notificationErr = errors.New("synthetic notification failure")
+		require.Equal(t, held+" Another watch error occurred; inspect with the Docbank CLI for details.",
+			step().ErrorSummary)
 	})
 }
 

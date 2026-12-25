@@ -357,6 +357,8 @@ func (w *Watcher) reportAdmission(ctx context.Context, causes ...error) {
 	jobs.ReportErrorSummary(ctx, scanErr, scanSummary(causes))
 }
 
+const otherFailureSummary = "Another watch error occurred; inspect with the Docbank CLI for details."
+
 // scanSummary joins the browser-safe summaries the scan causes carry.
 func scanSummary(causes []error) string {
 	var summaries []string
@@ -365,20 +367,50 @@ func scanSummary(causes []error) string {
 			summaries = append(summaries, safe.Summary)
 		}
 	}
-	return strings.Join(summaries, " ")
+	return strings.Join(noteUnsummarized(summaries, causes), " ")
 }
 
-// clearTagHold ends a tag hold once every configured tag resolves.
+// noteUnsummarized mentions a cause with no browser-safe summary, so it doesn't
+// vanish beside the causes that have one.
+func noteUnsummarized(summaries []string, causes []error) []string {
+	unsummarized := func(cause error) bool {
+		_, safe := errors.AsType[*jobs.SummaryError](cause)
+		return cause != nil && !safe
+	}
+	if len(summaries) != 0 && slices.ContainsFunc(causes, unsummarized) {
+		return append(summaries, otherFailureSummary)
+	}
+	return summaries
+}
+
+// holdForTag records why new files are held.
+func (w *Watcher) holdForTag(tagErr *store.TagResolutionError) {
+	// The name is already public in the watch's tag_error, so browsers may see it.
+	w.tagHold = jobs.WithSummary(tagErr, "New files are held: "+tagErr.Error()+".")
+}
+
+// resolveTags returns why the first unresolvable configured tag can't be used.
+func (w *Watcher) resolveTags(ctx context.Context) error {
+	for _, name := range w.config.Tags {
+		if _, err := w.ing.Store.ResolveWatchTag(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearTagHold ends a tag hold once every configured tag resolves, and until
+// then names a tag that is still unavailable.
 func (w *Watcher) clearTagHold(ctx context.Context) {
 	if w.tagHold == nil {
 		return
 	}
-	for _, name := range w.config.Tags {
-		if _, err := w.ing.Store.ResolveWatchTag(ctx, name); err != nil {
-			return
-		}
+	err := w.resolveTags(ctx)
+	if tagErr, ok := errors.AsType[*store.TagResolutionError](err); ok {
+		w.holdForTag(tagErr)
+	} else if err == nil {
+		w.tagHold = nil
 	}
-	w.tagHold = nil
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -1933,8 +1965,7 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 			if w.tagHold == nil {
 				w.logger.Warn("watch is holding new files for an unavailable tag", "watch", w.config.Name, "error", tagErr)
 			}
-			// The name is already public in the watch's tag_error, so browsers may see it.
-			w.tagHold = jobs.WithSummary(tagErr, "New files are held: "+tagErr.Error()+".")
+			w.holdForTag(tagErr)
 		}
 		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)

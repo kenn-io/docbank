@@ -31,6 +31,16 @@ func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
 	assert.Contains(t, out.String(), "prompt")
 }
 
+func TestWriteWatchedInboxesStatesTagErrorOnce(t *testing.T) {
+	const unavailable = `tag "receipts" is unavailable`
+	var out bytes.Buffer
+	require.NoError(t, writeWatchedInboxes(&out, []api.WatchedInbox{{
+		Name: "inbox", Tags: []string{"receipts"}, TagError: unavailable,
+		Job: &api.Job{Status: "running", Error: unavailable},
+	}}))
+	assert.Equal(t, 1, strings.Count(out.String(), "is unavailable"), out.String())
+}
+
 func TestWriteWatchedInboxesExplainsEmptyConfig(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, writeWatchedInboxes(&out, nil))

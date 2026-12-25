@@ -70,7 +70,7 @@ func writeWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
 			capture = "prompt"
 		}
 		tags := fmt.Sprintf("%q", item.Tags)
-		if item.TagError != "" {
+		if item.TagError != "" && (item.Job == nil || !strings.Contains(item.Job.Error, item.TagError)) {
 			tags += " (" + item.TagError + ")"
 		}
 		processing := "-"
