@@ -85,7 +85,7 @@ func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	require.Empty(t, hits, "legacy native text stops serving after a rendition generation activates")
 }
 
-func TestCollectionCoverageOtherProfileCannotSupplyNativeText(t *testing.T) {
+func TestCollectionCoverageOtherRenditionCannotSupplyNativeText(t *testing.T) {
 	t.Parallel()
 	s, run, _, profile := collectionCoverageFixture(t, 0)
 	const content = "harbor notes"
@@ -95,7 +95,7 @@ func TestCollectionCoverageOtherProfileCannotSupplyNativeText(t *testing.T) {
 		Status: ExtractionOK, Text: content,
 	}))
 
-	// The copy shares the cache, but another profile publishes before its queued text extraction runs.
+	// The copy shares the cached text, but its rendition isn't from the plain-text provider.
 	duplicate, err := s.IngestFileExact(t.Context(), run, s.RootID(), "copy.txt", original.BlobHash, original.Size, original.MimeType, "copy.txt", "")
 	require.NoError(t, err)
 	collectionCoveragePublish(t, s, duplicate, profile, "complete")

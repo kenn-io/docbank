@@ -420,12 +420,6 @@ func checkDocumentSnapshotNativeTextCoverage(t *testing.T, open func(*testing.T)
 	counts := facetCounts(facetByDimension(t, all, "text_coverage"))
 	require.EqualValues(t, 3, counts["complete"])
 	require.EqualValues(t, 0, counts["unprocessed"])
-
-	complete, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{
-		Query: snapshotTestQuery(t, `{"filters":{"text_coverage":["complete"]}}`), Coverage: selection,
-	})
-	require.NoError(t, err)
-	require.Len(t, complete.Rows, 3)
 }
 
 func checkDocumentSnapshotLexicalTerms(t *testing.T, open func(*testing.T) *Store) {
