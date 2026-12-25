@@ -1,4 +1,4 @@
-package store
+package reporting
 
 import (
 	"archive/zip"
