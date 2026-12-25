@@ -172,7 +172,19 @@ func TestPackageTermReportFamiliesPostgres(t *testing.T) {
 
 func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 	t.Helper()
-	env := importReportRecords(t, open, loadfile.Family{}, loadfile.Family{ParentDocID: "DOC-A"}, loadfile.Family{ParentDocID: "DOC-A"})
+	child, group := loadfile.Family{ParentDocID: "DOC-A"}, loadfile.Family{GroupID: "family-one"}
+	for name, families := range map[string][]loadfile.Family{
+		"parent links": {{}, child, child},
+		"family ID":    {group, group, group},
+	} {
+		t.Run(name, func(t *testing.T) {
+			checkPackageReportFamily(t, importReportRecords(t, open, families...))
+		})
+	}
+}
+
+func checkPackageReportFamily(t *testing.T, env *packageImportTestEnv) {
+	t.Helper()
 	ctx := t.Context()
 	members, err := env.Catalog.SnapshotMembers(ctx, mustPackage(t, env).SnapshotID, 0, 10)
 	require.NoError(t, err)
@@ -210,7 +222,8 @@ func checkPackageReportFamilies(t *testing.T, open openPackageImportCatalog) {
 		require.Equal(t, int64(2), result.Counts[0].HitsPlusFamily)
 		require.Zero(t, result.Frame.Coverage.IncompleteFamilies)
 	}
-	for i, record := range []int{2, 0} {
+	// The first record goes first, so the other two must stay one family.
+	for i, record := range []int{0, 2} {
 		for _, id := range records[record] {
 			_, _, err := env.Catalog.Trash(ctx, id.NodeID, files[id.VersionID].Revision)
 			require.NoError(t, err)

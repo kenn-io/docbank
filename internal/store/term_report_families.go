@@ -53,10 +53,10 @@ func (g *termRelationGroups) join(a, b string) {
 	}
 }
 
-// readTermReportFamilyVersions follows email and load-file links in both
-// directions from the report members, so chains that alternate between them
-// stay connected outside the selection. Historical or trashed versions cannot
-// connect groups.
+// readTermReportFamilyVersions follows email links in both directions and
+// load-file family numbers from the report members, so chains that alternate
+// between them stay connected outside the selection. Historical or trashed
+// versions cannot connect groups.
 func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget report.Budget, frame *report.Frame, postgres bool) (string, error) {
 	versionIDs := make([]string, len(frame.Members))
 	for i, member := range frame.Members {
@@ -72,9 +72,6 @@ func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget
 		JOIN nodes n ON n.id=cv.node_id AND n.current_version_id=cv.version_id
 		WHERE n.kind='file' AND n.trashed_at IS NULL`
 	const received = `(SELECT snapshot_id FROM packages WHERE direction='received')`
-	// A record with no current file is visited but connects nothing further.
-	connects := `EXISTS (SELECT 1 FROM collection_snapshot_representations r ` + fmt.Sprintf(current, "r.content_version_id") + `
-		AND r.snapshot_id=f.snapshot_id AND r.occurrence_id=f.occurrence_id)`
 	traversal := `
 		SELECT value,NULL,NULL FROM json_each($1)
 		UNION
@@ -97,8 +94,7 @@ func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget
 		` + fmt.Sprintf(current, "r.content_version_id") + `
 		UNION
 		SELECT NULL,l.snapshot_id,l.target_id FROM family f
-		CROSS JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id
-		WHERE ` + connects
+		CROSS JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id`
 	if postgres {
 		// PostgreSQL allows one recursive reference. Expand each frontier row
 		// with index lookups inside that step, and join load-file links beside it.
@@ -107,7 +103,7 @@ func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget
 			FROM jsonb_array_elements_text(CAST($1 AS jsonb))
 			UNION
 			SELECT relative.* FROM family f
-			LEFT JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id AND ` + connects + `
+			LEFT JOIN package_links l ON l.snapshot_id=f.snapshot_id AND l.source_id=f.occurrence_id
 			CROSS JOIN LATERAL (
 				SELECT r.child_version_id,CAST(NULL AS TEXT),CAST(NULL AS BYTEA) FROM email_document_publications p
 				JOIN email_document_relations r ON r.operation_id=p.operation_id
@@ -126,12 +122,14 @@ func readTermReportFamilyVersions(ctx context.Context, q metadataQuerier, budget
 				SELECT CAST(NULL AS TEXT),l.snapshot_id,l.target_id WHERE l.target_id IS NOT NULL
 			) relative`
 	}
+	// A family number is the occurrence of one of the family's records, and
+	// parents share it with their children, so it links every relative.
 	rows, err := q.QueryContext(ctx, `WITH RECURSIVE package_links(snapshot_id,source_id,target_id) AS MATERIALIZED (
-		SELECT snapshot_id,occurrence_id,parent_occurrence_id FROM collection_snapshot_members
-		WHERE snapshot_id IN `+received+` AND parent_occurrence_id<>''
+		SELECT snapshot_id,occurrence_id,family_id FROM collection_snapshot_members
+		WHERE snapshot_id IN `+received+` AND family_id<>occurrence_id
 		UNION ALL
-		SELECT snapshot_id,parent_occurrence_id,occurrence_id FROM collection_snapshot_members
-		WHERE snapshot_id IN `+received+` AND parent_occurrence_id<>''
+		SELECT snapshot_id,family_id,occurrence_id FROM collection_snapshot_members
+		WHERE snapshot_id IN `+received+` AND family_id<>occurrence_id
 	), family(version_id,snapshot_id,occurrence_id) AS (`+traversal+`
 	) SELECT version_id FROM family WHERE version_id IS NOT NULL`, string(selected))
 	if err != nil {
@@ -328,34 +326,42 @@ func currentTermRelationIdentity(ctx context.Context, q metadataQuerier,
 	return report.Identity{NodeID: nodeID, VersionID: versionID, SHA256: sha}, true, nil
 }
 
+// addPackageFamilies joins the records that share a family number. A record
+// without a surviving parent hangs from the family's first such record.
 func (g *termRelationGroups) addPackageFamilies(ctx context.Context, budget report.Budget, frame *report.Frame, records []termPackageRecord, incomplete map[string]bool, count int) error {
-	type key struct{ snapshot, occurrence string }
+	type key struct{ snapshot, id string }
 	representatives := make(map[key]report.Identity, len(records))
 	for _, r := range records {
 		representatives[key{r.snapshot, r.member.OccurrenceID}] = r.representative
 	}
+	heads := make(map[key]report.Identity)
 	for _, r := range records {
-		if r.member.ParentOccurrenceID == "" {
-			continue
+		family := key{r.snapshot, r.member.FamilyID}
+		if heads[family].NodeID == 0 && representatives[key{r.snapshot, r.member.ParentOccurrenceID}].NodeID == 0 {
+			heads[family] = r.representative
 		}
-		parent, found := representatives[key{r.snapshot, r.member.ParentOccurrenceID}]
-		if !found {
+	}
+	for _, r := range records {
+		head := heads[key{r.snapshot, r.member.FamilyID}]
+		if head.NodeID == 0 {
 			continue
 		}
 		child := r.representative
+		if child.NodeID == 0 {
+			incomplete[head.VersionID] = true
+			continue
+		}
+		parent := representatives[key{r.snapshot, r.member.ParentOccurrenceID}]
+		if parent.NodeID == 0 {
+			parent = head
+		}
+		if parent == child {
+			continue
+		}
 		if count == 100000 {
 			return fmt.Errorf("%w: report family relation limit exceeded", report.ErrReportLimit)
 		}
 		count++
-		if parent.NodeID == 0 || child.NodeID == 0 {
-			if parent.NodeID != 0 {
-				incomplete[parent.VersionID] = true
-			}
-			if child.NodeID != 0 {
-				incomplete[child.VersionID] = true
-			}
-			continue
-		}
 		if _, err := budget.Reserve(ctx, 512); err != nil {
 			return err
 		}

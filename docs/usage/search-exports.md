@@ -313,14 +313,15 @@ Docbank evaluates the whole expression against each file. For example,
 `alpha NOT beta` matches if one file contains alpha without beta, even if
 another contains beta. A file edited after import counts separately.
 With **Selected documents**, each file you pick counts separately.
+Each import counts separately: if you import the same production twice, each of
+its records counts twice.
 
-Email attachments and parent links in a production's load file form families.
-Selected files from the same record also belong to one family. A record without
-parent or attachment links counts as its own family; a family ID alone doesn't
-link records.
+Email attachments form families. So do records in a production's load file that
+share a family ID or have parent or attachment links. Selected files from the
+same record also belong to one family.
 Family expansion stays within your selected source scope and each row's date
-range. If all files of a linked parent or attachment are trashed or replaced,
-the surviving family has incomplete coverage.
+range. If all files of a record are trashed or replaced, the other records in
+its family stay together with incomplete coverage.
 
 The ZIP includes every relationship group connected to your selected documents.
 When needed to preserve grouping, it also includes connected documents outside
