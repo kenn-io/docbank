@@ -17,6 +17,17 @@ func TestSearchCLILinesUpWidePaths(t *testing.T) {
 	require.Equal(t, displayColumn(t, out.String(), "alpha"), displayColumn(t, out.String(), "bravo"))
 }
 
+func TestSearchCLIKeepsTabbedPathInItsColumn(t *testing.T) {
+	cmd, out := processingTestCommand()
+	report := api.DocumentSearchReport{AsOf: "2025-01-01", Results: []api.DocumentSearchResult{
+		{NodeID: 1, Rank: 1, Path: "/a\tb.txt", Excerpt: "alpha"},
+		{NodeID: 2, Rank: 2, Path: "/c.txt", Excerpt: "bravo"},
+	}}
+	require.NoError(t, writeDocumentSearchReport(cmd, report, false, true, nil))
+	require.Contains(t, out.String(), "/a b.txt")
+	require.Equal(t, displayColumn(t, out.String(), "EXCERPT"), displayColumn(t, out.String(), "alpha"))
+}
+
 func TestSearchValidityCLIReasons(t *testing.T) {
 	cmd, out := processingTestCommand()
 	report := api.DocumentSearchReport{AsOf: "2025-01-01", Results: []api.DocumentSearchResult{

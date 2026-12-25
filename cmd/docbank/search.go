@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -634,16 +635,17 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		}
 	}
 	if len(report.Results) > 0 {
-		var table strings.Builder
-		_, _ = fmt.Fprintln(&table, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
+		rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "PATH", "EXCERPT"}}
 		for _, result := range report.Results {
-			_, _ = fmt.Fprintf(&table, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, result.Path+documentValidityReason(result), result.Excerpt)
-		}
-		// An excerpt keeps its own tabs and lines, so split the rows as text.
-		var rows [][]string
-		for line := range strings.Lines(strings.ReplaceAll(table.String(), "\f", "\n")) {
-			rows = append(rows, strings.Split(strings.TrimSuffix(line, "\n"), "\t"))
+			// An excerpt keeps its own tabs and lines; no other value may add a column.
+			excerpt := strings.Split(strings.ReplaceAll(result.Excerpt, "\f", "\n"), "\n")
+			rows = append(rows, append([]string{
+				strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID),
+				result.ContentVersionID, result.Path + documentValidityReason(result),
+			}, strings.Split(excerpt[0], "\t")...))
+			for _, line := range excerpt[1:] {
+				rows = append(rows, strings.Split(line, "\t"))
+			}
 		}
 		if err := termtext.WriteTable(out, rows); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
