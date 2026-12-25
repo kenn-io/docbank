@@ -38,9 +38,19 @@ import (
 // runtime.GOOS/GOARCH, and the fake asset must match whatever machine runs
 // the test — including kit's platform conventions of a .zip archive and a
 // "docbank.exe" entry on Windows (tar.gz + "docbank" everywhere else).
+func runnableReleaseBinary(t *testing.T) []byte {
+	t.Helper()
+	self, err := os.Executable()
+	require.NoError(t, err)
+	content, err := os.ReadFile(self)
+	require.NoError(t, err)
+	return content
+}
+
 func buildRelease(t *testing.T, version string) (assetName string, archive []byte, sum string) {
 	t.Helper()
-	content := []byte("#!/bin/sh\necho docbank " + version + "\n")
+	// Install now runs the staged binary before replacing the installed one.
+	content := runnableReleaseBinary(t)
 	var buf bytes.Buffer
 	ext := ".tar.gz"
 	if runtime.GOOS == "windows" {
@@ -135,7 +145,7 @@ func TestUpdateInstallsFromFakeRelease(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 	assert.Contains(t, out.String(), "9.9.9")
 	assert.Contains(t, out.String(), sum, "reported checksum must match the release's SHA256SUMS entry")
 }
@@ -188,7 +198,7 @@ func coordinateDaemonUpdate(t *testing.T, explicit, installFails, restartFails b
 			if !installFails {
 				got, err := os.ReadFile(dest)
 				require.NoError(t, err)
-				require.Contains(t, string(got), "9.9.9", "restart should happen after install")
+				require.Equal(t, runnableReleaseBinary(t), got, "restart should happen after install")
 			}
 			order = append(order, "start")
 			if restartFails {
@@ -289,7 +299,7 @@ func TestUpdateForcedDevBuildInstall(t *testing.T) {
 	assert.Contains(t, out.String(), "download:", "refetch must repopulate download metadata before install")
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }
 
 // packagedBy stamps the build as owned by a package manager, as the
@@ -326,5 +336,5 @@ func TestUpdateOfficialDownloadStillSelfUpdates(t *testing.T) {
 	require.NoError(t, err, out.String())
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
-	assert.Contains(t, string(got), "9.9.9")
+	assert.Equal(t, runnableReleaseBinary(t), got)
 }
