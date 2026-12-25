@@ -48,13 +48,14 @@ func TestExportPlanIncludesEveryPDFReadingPostgres(t *testing.T) {
 func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) *store.Store) {
 	t.Helper()
 	for _, tc := range []struct {
-		name                string
-		lowEmpty, highEmpty bool
-		named               bool
-		mediaType           string // of the version; a PDF when empty
-		fingerprint         string // a profile_fingerprint to ask for
-		allowUnavailable    bool
-		extra               int // further readings with text
+		name                    string
+		lowEmpty, highEmpty     bool
+		lowUnsaved, highUnsaved bool
+		named                   bool
+		mediaType               string // of the version; a PDF when empty
+		fingerprint             string // a profile_fingerprint to ask for
+		allowUnavailable        bool
+		extra                   int // further readings with text
 		// Large settings are about 40 KiB each, too big for two to share a
 		// 64 KiB export document record.
 		large   bool
@@ -67,6 +68,11 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 		{name: "higher fingerprint empty", highEmpty: true, want: []string{"text.md low"}},
 		{name: "both empty", lowEmpty: true, highEmpty: true, wantErr: bundle.ErrUnavailable, message: "saved readings found no text"},
 		{name: "both empty and unavailable allowed", lowEmpty: true, highEmpty: true, allowUnavailable: true, message: "saved readings found no text"},
+		{name: "unsaved reading", highUnsaved: true, wantErr: bundle.ErrUnavailable, message: "some pages' text wasn't saved"},
+		{name: "unsaved reading and unavailable allowed", highUnsaved: true, allowUnavailable: true, message: "some pages' text wasn't saved"},
+		{name: "unsaved reading with named profile", lowUnsaved: true, named: true, want: []string{"text.md high"}},
+		{name: "unsaved empty reading", lowEmpty: true, lowUnsaved: true, want: []string{"text.md high"}},
+		{name: "unsaved reading on non-PDF", lowUnsaved: true, mediaType: "text/plain", want: []string{"text.md high"}},
 		{name: "unknown profile", fingerprint: readingHash("unknown"), wantErr: bundle.ErrUnavailable, message: "no saved reading"},
 		{name: "malformed profile", fingerprint: "ABC", wantErr: bundle.ErrConflict, message: "64 lowercase hex"},
 		{name: "named profile", named: true, want: []string{"text.md high"}},
@@ -81,23 +87,20 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			node, err := s.CreateFile(t.Context(), s.RootID(), "lease.pdf", sourceHash, 20, cmp.Or(tc.mediaType, "application/pdf"))
 			require.NoError(t, err)
 
-			low, high := readingProfile(t, "first", tc.large), readingProfile(t, "second", tc.large)
-			if high.Fingerprint < low.Fingerprint {
-				low, high = high, low
-			}
+			low, high := orderedReadingProfiles(t, tc.large, !tc.lowUnsaved, !tc.highUnsaved)
 			if tc.large {
 				require.Greater(t, len(low.CanonicalProfile), 32<<10)
 			}
 			hashes := map[string]string{}
 			profiles := map[string]string{"low": low.Fingerprint, "high": high.Fingerprint}
-			publish := func(kind string, profile store.ProcessingProfileRecord, empty bool) {
-				hashes[kind] = publishReading(t, s, node.CurrentVersionID, sourceHash, kind, profile, empty)
+			publish := func(kind string, profile store.ProcessingProfileRecord, empty, saveMarkdown bool) {
+				hashes[kind] = publishReading(t, s, node.CurrentVersionID, sourceHash, kind, profile, empty, saveMarkdown)
 			}
-			publish("low", low, tc.lowEmpty)
-			publish("high", high, tc.highEmpty)
+			publish("low", low, tc.lowEmpty, !tc.lowUnsaved)
+			publish("high", high, tc.highEmpty, !tc.highUnsaved)
 			for i := range tc.extra {
 				kind := fmt.Sprintf("extra %d", i)
-				publish(kind, readingProfile(t, kind, false), false)
+				publish(kind, readingProfile(t, kind, false, true), false, true)
 			}
 
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
@@ -153,8 +156,25 @@ func readingHash(value string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// orderedReadingProfiles returns two profiles with low.Fingerprint < high.Fingerprint.
+func orderedReadingProfiles(t *testing.T, large, lowSave, highSave bool) (low, high store.ProcessingProfileRecord) {
+	t.Helper()
+	low = readingProfile(t, "first", large, lowSave)
+	for i := 0; i < 64; i++ {
+		high = readingProfile(t, fmt.Sprintf("second-%d", i), large, highSave)
+		if low.Fingerprint < high.Fingerprint {
+			return low, high
+		}
+		if lowSave == highSave {
+			return high, low
+		}
+	}
+	t.Fatal("failed to order reading profiles")
+	return low, high
+}
+
 // readingProfile builds one reader's settings.
-func readingProfile(t *testing.T, seed string, large bool) store.ProcessingProfileRecord {
+func readingProfile(t *testing.T, seed string, large, saveMarkdown bool) store.ProcessingProfileRecord {
 	t.Helper()
 	hash := readingHash("profile")
 	profile := document.ProcessingProfileV1{
@@ -176,7 +196,7 @@ func readingProfile(t *testing.T, seed string, large bool) store.ProcessingProfi
 		},
 		RetentionDisclosure: document.RetentionDisclosurePolicyV1{
 			AttachmentPolicyFingerprint: hash, ConsentFingerprint: hash,
-			RetainSanitizedMarkdown: true, RetainTypedArtifacts: true, TrustBoundary: "synthetic-vault",
+			RetainSanitizedMarkdown: saveMarkdown, RetainTypedArtifacts: true, TrustBoundary: "synthetic-vault",
 		},
 		Retrieval: document.RetrievalPolicyV1{LexicalLimit: 100, VectorLimit: 100},
 	}
@@ -208,7 +228,7 @@ func readingProfile(t *testing.T, seed string, large bool) store.ProcessingProfi
 // publishReading publishes one reader's text for a version and returns the hash
 // of its saved Markdown. An empty reading has no pages.
 func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind string,
-	profile store.ProcessingProfileRecord, empty bool,
+	profile store.ProcessingProfileRecord, empty, saveMarkdown bool,
 ) string {
 	t.Helper()
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`)
@@ -218,7 +238,15 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 		return store.RenditionArtifactRecord{ID: "artifact_" + readingHash(role+content), Role: role,
 			BlobHash: hash, Size: size, Checksum: hash, State: store.RenditionArtifactVerified}
 	}
-	markdown := artifact("sanitized_markdown", "synthetic "+kind+" markdown")
+	artifacts := []store.RenditionArtifactRecord{artifact("normalized_evidence", "synthetic "+kind+" evidence")}
+	markdownChecksum := readingHash("unsaved " + kind + " markdown")
+	if saveMarkdown {
+		markdown := artifact("sanitized_markdown", "synthetic "+kind+" markdown")
+		artifacts = append(artifacts, markdown)
+		markdownChecksum = markdown.Checksum
+	} else {
+		policy = jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":0,"role":"structured_evidence"}],"version":1}`)
+	}
 	unit := "rendition_unit_" + readingHash("unit")
 	build := store.RenditionBuildRecord{
 		ID: readingHash("build " + kind), VaultID: s.VaultID(), SourceSHA256: sourceHash,
@@ -228,9 +256,9 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 		AuthorizationChecksum: readingHash("authorization"), ProviderOperationID: "synthetic-operation",
 		ProviderReceipt:  jsontext.Value(`{"provider":"synthetic","request_id":"request-1"}`),
 		EvidenceChecksum: readingHash("evidence"), RenditionChecksum: readingHash("rendition"),
-		MarkdownChecksum: markdown.Checksum, Completeness: document.EvidenceComplete,
-		CompletedAt: "2026-08-22T09:00:00.000000000Z", DeclaredArtifactCount: 2,
-		Artifacts: []store.RenditionArtifactRecord{artifact("normalized_evidence", "synthetic "+kind+" evidence"), markdown},
+		MarkdownChecksum: markdownChecksum, Completeness: document.EvidenceComplete,
+		CompletedAt: "2026-08-22T09:00:00.000000000Z", DeclaredArtifactCount: len(artifacts),
+		Artifacts: artifacts,
 		Units: []store.RenditionUnitRecord{{
 			ID: unit, EvidenceUnitID: "unit_" + readingHash("evidence unit"), Checksum: readingHash("unit"),
 			Locator: document.EvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
@@ -256,5 +284,5 @@ func publishReading(t *testing.T, s *store.Store, versionID, sourceHash, kind st
 		AttachmentID: attachment.ID, PublishedAt: at,
 	})
 	require.NoError(t, err)
-	return markdown.Checksum
+	return markdownChecksum
 }

@@ -445,7 +445,8 @@ Role-specific behavior:
 - **PDF text.** Without `profile_fingerprint`, a PDF exports every reading that
   has text, as `text.md`, `text-2.md`, and so on. File order carries no meaning,
   and a page that two readers read appears in both. Naming a profile exports only
-  its text. Readings whose text wasn't saved aren't exported.
+  its text. If any reading found text without saved Markdown, the text role is
+  unavailable unless you name a profile whose text was saved.
 - **Email PDFs.** Email PDF roles require either `profile_fingerprint` or
   `recipe_sha256`, not both. A profile is specific to one source, while a
   recipe can cover multiple messages. After sealing the source, call

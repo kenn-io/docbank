@@ -521,11 +521,11 @@ func setExportDocumentPath(ctx context.Context, q metadataQuerier, d *bundle.Doc
 
 // resolveExportText returns the version's first reading with saved text. A PDF
 // can have readings that cover different pages, so without a named profile it
-// also returns every other reading that has text.
+// returns every reading with text, or none if any reading's text wasn't saved.
 func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, p bundle.RolePolicy, base, mediaType string) (roles []bundle.Role, why string, err error) {
 	everyReading := p.ProfileFingerprint == "" && isPDFType(mediaType)
 	why = "no saved reading"
-	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,b.unit_count,x.blob_hash,x.size,x.checksum FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id JOIN rendition_artifacts x ON x.build_id=b.build_id WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum ORDER BY h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
+	rows, err := q.QueryContext(ctx, `SELECT a.attachment_id,a.build_id,a.profile_fingerprint,b.rendition_request_fingerprint,b.evidence_lexical_fingerprint,b.source_sha256,b.unit_count,COALESCE(x.blob_hash,''),COALESCE(x.size,0),COALESCE(x.checksum,'') FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id JOIN rendition_builds b ON b.build_id=a.build_id LEFT JOIN rendition_artifacts x ON x.build_id=b.build_id AND x.role='sanitized_markdown' AND x.blob_hash=b.markdown_checksum WHERE h.content_version_id=$1 AND ($2='' OR h.profile_fingerprint=$3) ORDER BY h.profile_fingerprint,x.artifact_id`, m.VersionID, p.ProfileFingerprint, p.ProfileFingerprint)
 	if err != nil {
 		return nil, "", err
 	}
@@ -541,17 +541,16 @@ func resolveExportText(ctx context.Context, q metadataQuerier, m bundle.Member, 
 			why = "its saved readings found no text"
 			continue
 		}
-		if checksum != r.SHA256 || source != m.SHA256 {
+		if source != m.SHA256 || checksum != r.SHA256 {
 			return nil, "", bundle.ErrConflict
 		}
-		r.Recipe, err = canonical.Marshal(struct {
-			Attachment string `json:"attachment_id"`
-			Build      string `json:"build_id"`
-			Profile    string `json:"profile_fingerprint"`
-			Request    string `json:"rendition_request_fingerprint"`
-			Evidence   string `json:"evidence_lexical_fingerprint"`
-		}{attachment, build, profile, request, evidence})
-		if err != nil {
+		if r.SHA256 == "" {
+			if everyReading {
+				return nil, "some pages' text wasn't saved", sql.ErrNoRows
+			}
+			continue
+		}
+		if r.Recipe, err = canonical.Marshal(map[string]string{"attachment_id": attachment, "build_id": build, "profile_fingerprint": profile, "rendition_request_fingerprint": request, "evidence_lexical_fingerprint": evidence}); err != nil {
 			return nil, "", err
 		}
 		if len(roles) > 0 {
