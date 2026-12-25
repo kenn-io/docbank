@@ -2529,26 +2529,51 @@ func TestPhotoXMPJoiningRAWKeepsSidecarValues(t *testing.T) {
 	}
 }
 
-// An edit made after joining is a decision like any other.
-func TestPhotoXMPEditAfterJoiningConflicts(t *testing.T) {
+// A copied value is replaced only by the file's first XMP, and only while the
+// file is unchanged since the copy.
+func TestPhotoXMPCopiedValueStopsYielding(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		e := newXMPStore(t)
-		jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
-		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
-		e.assetID = e.importFiles(jpg).Asset.ID
-		e.extract()
-		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
-		e.importFiles(jpg, raw)
-		e.extract()
-		e.editFile(store.PhotoRoleRAW, store.PhotoAuthoredPatch{Rating: new(4)})
-		sidecar := xmpSidecar(` xmp:Rating="3"`, "")
-		sidecar.name = xmpRaw + ".xmp"
-		e.importFiles(jpg, raw, sidecar)
-		e.drain()
-		e.state("conflict")
-		assert.Equal(t, 4, e.raw().Rating)
-	})
+	for _, tc := range []struct {
+		name    string
+		edits   []int
+		earlier bool
+		rating  int
+	}{
+		{name: "edited", edits: []int{4}, rating: 4},
+		{name: "edited and set back", edits: []int{4, 5}, rating: 5},
+		{name: "after an earlier sidecar", earlier: true, rating: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+				raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+				e.assetID = e.importFiles(jpg).Asset.ID
+				e.extract()
+				e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
+				e.importFiles(jpg, raw)
+				e.extract()
+				e.drain()
+				for _, rating := range tc.edits {
+					e.edit(store.PhotoAuthoredPatch{Rating: new(rating)})
+					e.drain()
+				}
+				sidecar := func(folder, attrs string) {
+					file := xmpSidecar(attrs, "")
+					file.name = xmpRaw + ".xmp"
+					e.importFilesFrom(folder, jpg, raw, file)
+					e.drain()
+				}
+				if tc.earlier {
+					sidecar("camera", "")
+					e.state("synced")
+				}
+				sidecar("backup", ` xmp:Rating="3"`)
+				e.state("conflict")
+				assert.Equal(t, tc.rating, e.raw().Rating)
+			})
+		})
+	}
 }
 
 // Files that arrived together have nothing to copy, so their XMP stays their own.

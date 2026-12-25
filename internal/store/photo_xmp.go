@@ -144,9 +144,23 @@ type photoXMPReceipt struct {
 	Fold           *photoXMPFold    `json:"fold,omitzero"`
 	Sync           *photoXMPSync    `json:"sync,omitzero"`
 	Removed        *PhotoXMPRemoval `json:"removed,omitzero"`
-	// Inherited holds the decisions the file took when it joined a photo; a
-	// sidecar source seen for the first time replaces the ones left unedited.
-	Inherited *PhotoAuthored `json:"inherited,omitzero"`
+	// Inherited is what the file copied when it joined a photo.
+	Inherited *photoXMPInherited `json:"inherited,omitzero"`
+}
+
+type photoXMPInherited struct {
+	// Revision is the one the copy left the file at.
+	Revision int64         `json:"revision"`
+	Values   PhotoAuthored `json:"values"`
+}
+
+// yielding returns the copied decisions the file's first outside XMP may
+// replace: none once the file has changed or an outside XMP has been compared.
+func (r photoXMPReceipt) yielding(revision int64) PhotoAuthored {
+	if r.Inherited == nil || r.Inherited.Revision != revision || r.Sync != nil && len(r.Sync.Outside) > 0 {
+		return PhotoAuthored{}
+	}
+	return r.Inherited.Values
 }
 
 // unmarshalPhotoXMPReceipt decodes a receipt and refuses versions this build
@@ -185,7 +199,7 @@ func validatePhotoXMPReceipt(r photoXMPReceipt) error {
 	if r.Removed != nil && (ValidatePhotoAuthored(r.Removed.Catalog) != nil || validateCatalogSHA256(r.Removed.KeywordFingerprint, "removed keyword fingerprint") != nil) {
 		return ErrInvalidPhotoAsset
 	}
-	if r.Inherited != nil && ValidatePhotoAuthored(*r.Inherited) != nil {
+	if r.Inherited != nil && ValidatePhotoAuthored(r.Inherited.Values) != nil {
 		return ErrInvalidPhotoAsset
 	}
 	if r.Sync != nil {
@@ -512,9 +526,7 @@ func (s *Store) loadPhotoXMPWorkTx(ctx context.Context, tx metadataQuerier, id s
 	}
 	if w.receipt != nil {
 		w.Removal = w.receipt.Removed
-		if in := w.receipt.Inherited; in != nil {
-			w.inherited = *in
-		}
+		w.inherited = w.receipt.yielding(f.Revision)
 		w = w.openConflict()
 		if w.receipt.Sync != nil && (w.Sidecar == nil || w.receipt.Sync.Sidecar.FileID == w.Sidecar.FileID) {
 			w.History = w.receipt.Sync
@@ -827,7 +839,8 @@ func (s *Store) recordPhotoXMPInheritedTx(ctx context.Context, tx *sql.Tx, fileI
 	if err != nil || w.receiptErr {
 		return err
 	}
-	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: new(PhotoXMPOverlay(w.inherited, source, mask))})
+	copied := &photoXMPInherited{Revision: w.Original.Revision, Values: PhotoXMPOverlay(PhotoAuthored{}, source, mask)}
+	return s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStatePending, Inherited: copied})
 }
 
 // PhotoXMPConflictRows derives display values; receipts retain semantic keys only.

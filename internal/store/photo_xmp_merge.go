@@ -184,7 +184,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 			continue
 		}
 		first := !known || base.Packet.Ignored&field.bit != 0
-		// A value taken on joining, and unedited since, gives way to the file's own XMP.
+		// A value copied on joining gives way to the file's first XMP.
 		inherited := first && w.inherited.Confirmed&field.bit != 0 && field.sameState(&catalog, &w.inherited)
 		chosen := 0
 		var accounted bool

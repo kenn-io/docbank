@@ -753,7 +753,7 @@ func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, s
 		if _, ok := photoFileByID(before, file.ID); ok || !photoSidecarTargetRole(file.Role) {
 			continue
 		}
-		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file.ID); err != nil {
+		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file); err != nil {
 			return err
 		}
 	}

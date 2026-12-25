@@ -579,11 +579,7 @@ func (s *Store) persistPhotoAuthoredReceiptTx(ctx context.Context, tx *sql.Tx, r
 
 // inheritPhotoAuthoredTx gives a RAW or image that joined a photo the source
 // file's decisions for the fields it has none of.
-func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source PhotoFile, targetID string) error {
-	target, err := photoFileByIDQuery(ctx, tx, targetID)
-	if err != nil {
-		return err
-	}
+func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source, target PhotoFile) error {
 	missing := source.Confirmed &^ target.Confirmed
 	if missing == 0 {
 		return nil
