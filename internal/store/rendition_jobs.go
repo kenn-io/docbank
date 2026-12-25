@@ -269,7 +269,8 @@ func (s *Store) EnqueueRenditionJob(
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
 			// The capability checksum seals the processing profile, so a profile
-			// change alone must still find published work, and work in progress.
+			// change alone must still find published work, and work in progress
+			// that a waiting request can still consent to.
 			err := func() (retErr error) {
 				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint
  FROM rendition_jobs j
@@ -279,10 +280,17 @@ func (s *Store) EnqueueRenditionJob(
  AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
    WHERE h.content_version_id=$6 AND a.build_id=j.job_id)
   OR j.state IN ('queued','running','retry_wait') AND EXISTS(SELECT 1 FROM rendition_job_waiters w
-   WHERE w.job_id=j.job_id AND w.state='waiting' AND w.profile_fingerprint<>$7))
+   WHERE w.job_id=j.job_id AND w.state='waiting' AND w.profile_fingerprint<>$7
+   AND EXISTS(SELECT 1 FROM processing_consent_grants g WHERE g.grant_id=w.authorization_grant_id
+     AND g.incarnation_id=(SELECT incarnation_id FROM current_processing_incarnation WHERE singleton=1)
+     AND (g.expires_at IS NULL OR g.expires_at>$8))
+   AND NOT EXISTS(SELECT 1 FROM processing_consent_revocations r
+     WHERE r.incarnation_id=w.authorization_incarnation_id AND r.principal=w.principal
+     AND r.scope=w.scope AND r.fence>w.authorization_revocation_fence)))
  ORDER BY j.state<>'completed',j.job_id`,
 					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,
-					policyFingerprint, jobID, request.ContentVersionID, profile.Fingerprint)
+					policyFingerprint, jobID, request.ContentVersionID, profile.Fingerprint,
+					Now().UTC().Format(timestampLayout))
 				if err != nil {
 					return err
 				}
