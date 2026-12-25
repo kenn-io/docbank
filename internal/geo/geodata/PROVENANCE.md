@@ -1,7 +1,7 @@
 # Natural Earth gazetteer — provenance
 
 These GeoJSON files are vendored from Natural Earth 1:10m cultural vectors
-and embedded gzip-compressed into the `docbank` binary by `internal/store`,
+and embedded gzip-compressed into the `docbank` binary by `internal/geo`,
 which decompresses them when the first GPS lookup loads the gazetteer. Update
 this file every time the data is re-vendored.
 

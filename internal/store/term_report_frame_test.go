@@ -161,6 +161,19 @@ func checkTermReportNativeTextProducesFrozenContentDate(t *testing.T, open func(
 	require.Equal(t, int64(1), result.Counts[0].Hits)
 }
 
+type verifiedTestStream struct {
+	*bytes.Reader
+
+	verified bool
+}
+
+func (r *verifiedTestStream) Close() error   { return nil }
+func (r *verifiedTestStream) Verified() bool { return r.verified }
+func (r *verifiedTestStream) Verify() error {
+	r.verified = true
+	return nil
+}
+
 type termReportFixtureText map[string][]byte
 
 func (texts termReportFixtureText) open(_ context.Context, hash string) (packstore.VerifiedReadCloser, int64, error) {
@@ -168,7 +181,7 @@ func (texts termReportFixtureText) open(_ context.Context, hash string) (packsto
 	if !found {
 		text = catalogBlobContents[hash]
 	}
-	return &visualPreviewVerifiedReader{Reader: bytes.NewReader(text)}, int64(len(text)), nil
+	return &verifiedTestStream{Reader: bytes.NewReader(text)}, int64(len(text)), nil
 }
 
 func checkTermReportAllReadings(t *testing.T, open func(*testing.T) *Store) {
