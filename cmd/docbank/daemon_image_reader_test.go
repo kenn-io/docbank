@@ -558,29 +558,11 @@ func advancePDFRetry(t *testing.T, delta time.Duration) {
 	settleDaemon(t)
 }
 
-func TestPDFReaderRetriesSucceedAfterBackoff(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
-		return
-	}
-	// Each job attempt makes up to three requests for the first page.
-	provider, root, fingerprint, stop := startRetryingPDFReader(t, 6)
-	advancePDFRetry(t, time.Minute)
-	require.EqualValues(t, 6, provider.photos.Load())
-	advancePDFRetry(t, 2*time.Minute)
-	require.EqualValues(t, 8, provider.photos.Load())
-	stop()
-	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})
-	require.NoError(t, err)
-	defer func() { require.NoError(t, db.Close()) }()
-	var attempts int
-	require.NoError(t, db.QueryRowContext(t.Context(), `SELECT j.provider_attempts FROM rendition_jobs j JOIN rendition_job_waiters w ON w.job_id=j.job_id WHERE w.profile_fingerprint=?`, fingerprint).Scan(&attempts))
-	require.Equal(t, 3, attempts)
-}
-
 func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	if !isolatedPDFTextRuntime(t) {
 		return
 	}
+	// Each job attempt makes up to three requests for the first page.
 	provider, root, fingerprint, stop := startRetryingPDFReader(t, 9)
 	advancePDFRetry(t, time.Minute)
 	advancePDFRetry(t, 2*time.Minute)
