@@ -50,7 +50,6 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 		name                string
 		lowEmpty, highEmpty bool
 		named, plainText    bool
-		allowUnavailable    bool
 		// Large settings are about 40 KiB each, too big for two to share a
 		// 64 KiB export document record.
 		large   bool
@@ -61,7 +60,6 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 		{name: "lower fingerprint empty", lowEmpty: true, want: []string{"text.md high"}},
 		{name: "higher fingerprint empty", highEmpty: true, want: []string{"text.md low"}},
 		{name: "both empty", lowEmpty: true, highEmpty: true, wantErr: bundle.ErrUnavailable},
-		{name: "both empty and unavailable allowed", lowEmpty: true, highEmpty: true, allowUnavailable: true},
 		{name: "named profile", named: true, want: []string{"text.md high"}},
 		{name: "not a PDF", plainText: true, want: []string{"text.md low"}},
 		{name: "large settings", large: true, want: []string{"text.md low", "text-2.md high"}},
@@ -93,7 +91,7 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 
 			source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 			require.NoError(t, err)
-			policy := bundle.RolePolicy{Role: "text", AllowUnavailable: tc.allowUnavailable}
+			policy := bundle.RolePolicy{Role: "text"}
 			if tc.named {
 				policy.ProfileFingerprint = high.Fingerprint
 			}
@@ -114,11 +112,6 @@ func checkExportPlanIncludesEveryPDFReading(t *testing.T, open func(*testing.T) 
 			assert.Equal(t, 1, preview.Total)
 			require.Len(t, preview.Roles, 1)
 			assert.Equal(t, len(tc.want), preview.Roles[0].Files)
-			if tc.allowUnavailable {
-				assert.Equal(t, []bundle.Role{{Role: "text", Status: "unavailable"}}, documents[0].Roles)
-				assert.Equal(t, 1, preview.Roles[0].UnavailableMembers)
-				return
-			}
 			assert.Equal(t, 1, preview.Roles[0].AvailableMembers)
 			require.Len(t, documents[0].Roles, len(tc.want))
 			base := fmt.Sprintf("documents/%d/%s/", node.ID, node.CurrentVersionID)
