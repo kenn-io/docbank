@@ -65,6 +65,9 @@ func TestDecodePrefersReadablePlainOverGuessedHTML(t *testing.T) {
 			require.Equal(t, tc.want, *result.Evidence.Inventory.Messages[0].SelectedBodyPath)
 		})
 	}
+
+	cut := decodeFixture(t, "Content-Type: multipart/alternative; boundary=a\r\n\r\n--a\r\nContent-Type: "+cleanPlain+"\r\n--a\r\nContent-Type: text/html\r\n\r\n<p>pla")
+	require.Equal(t, "1.1", *cut.Evidence.Inventory.Messages[0].SelectedBodyPath, "the message ends inside its HTML")
 }
 
 // Each row is a header or body that a mail program still reads.

@@ -731,11 +731,11 @@ func validateEmailMessage(message EmailMessageV1, parts map[string]EmailPartV1, 
 }
 
 // TextDoubtful reports whether the text of a body part may be garbled or cut:
-// its charset was guessed or its encoding was damaged.
+// its charset was guessed, its encoding was damaged, or the message ends in it.
 func (part EmailPartV1) TextDoubtful() bool {
 	return slices.ContainsFunc(part.Diagnostics, func(diagnostic EmailDiagnosticV1) bool {
 		return slices.Contains([]EmailDiagnosticCode{EmailDiagnosticCharsetInvalid, EmailDiagnosticCharsetUnsupported,
-			EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported}, diagnostic.Code)
+			EmailDiagnosticTransferInvalid, EmailDiagnosticTransferUnsupported, EmailDiagnosticBoundaryUnclosed}, diagnostic.Code)
 	})
 }
 

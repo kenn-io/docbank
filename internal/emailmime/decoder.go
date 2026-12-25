@@ -391,6 +391,9 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticTransferInvalid, document.EmailOperationTransfer, path, nil, "transfer encoding is malformed")...)
 	}
 	if partial != nil && partial.unclosed {
+		if readAsText {
+			d.parts[partIndex].Diagnostics = append(d.parts[partIndex].Diagnostics, d.diagnostic(document.EmailDiagnosticBoundaryUnclosed, document.EmailOperationStructure, path, nil, "the message ends here; the text may be incomplete")...)
+		}
 		// Deferred so the parts inside a cut-off container are still read.
 		defer d.stop(document.EmailDiagnosticBoundaryUnclosed, document.EmailOperationStructure, path, 0, 0)
 	}
