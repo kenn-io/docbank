@@ -466,7 +466,7 @@ func classifyRenditionError(cause error) error {
 	}
 	if permanent, ok := errors.AsType[*permanentResponseError](cause); ok {
 		code, message := renditionProvider.StatusClass(providerutil.StageResult, permanent.status)
-		return renditionProvider.Classified(code, message, cause)
+		return renditionProvider.Classified(code, message, providerutil.Refusal(code, cause))
 	}
 	switch {
 	case errors.Is(cause, ErrInvalidSource):

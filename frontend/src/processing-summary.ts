@@ -178,7 +178,7 @@ export function ineligibleSentence(reason: string): string {
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
   provider_authentication: {
     what: "The provider rejected the API key.",
-    remedy: "Correct the key, then try again.",
+    remedy: "Correct the key, restart Docbank, then try again.",
   },
   unsupported_input: {
     what: "The provider doesn't accept this file type.",
@@ -190,7 +190,7 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
   },
   document_chars_exceeded: {
     what: "The text is longer than this profile's max_document_chars.",
-    remedy: "Raise it, then try again.",
+    remedy: "Raise max_document_chars, restart Docbank, then try again.",
   },
 };
 

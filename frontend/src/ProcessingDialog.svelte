@@ -499,7 +499,7 @@
                 "en-US",
               )}.
             </p>
-            <p class="muted">Raise max_document_chars, then try again.</p>
+            <p class="muted">{conversionFailures.document_chars_exceeded?.remedy}</p>
           {:else if conversionFailures[status?.failure_code ?? ""]}
             {@const failure = conversionFailures[status?.failure_code ?? ""]}
             <p class="error">Failed: {failure?.what}</p>

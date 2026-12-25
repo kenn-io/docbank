@@ -1010,7 +1010,7 @@ existing upload authorization, sanitization, publication, and lexical indexing
 checks still apply, and original bytes remain unchanged. A document whose text is
 longer than the processing profile's `max_document_chars` fails with
 `document_chars_exceeded`; the job reports both character counts. Raise the
-limit and build again. After you change the
+limit, restart Docbank, and build again. After you change the
 descriptor, queued work fails with `stale_authority`; plan and grant consent
 for the changed profile before retrying.
 

@@ -575,7 +575,8 @@ func providerErrorFromEnvelope(envelope jobEnvelope) error {
 		return provider.Malformed("bridge error retry delay is outside bounds", nil)
 	}
 	retry := time.Duration(providerError.RetryAfterMillis) * time.Millisecond
-	return providerutil.ClassifiedError(string(provider), providerError.Code, providerError.Message, retry, nil)
+	return providerutil.ClassifiedError(string(provider), providerError.Code, providerError.Message, retry,
+		providerutil.Refusal(providerError.Code, nil))
 }
 
 // statusError classifies a non-accepted status. A stable envelope error wins;

@@ -321,7 +321,7 @@ describe("processing dialog", () => {
       "provider_authentication",
       {},
       "Failed: The provider rejected the API key.",
-      "Correct the key, then try again.",
+      "Correct the key, restart Docbank, then try again.",
     ],
     [
       "unsupported_input",
@@ -339,7 +339,7 @@ describe("processing dialog", () => {
       "document_chars_exceeded",
       { failure_characters: 131900, failure_character_limit: 100000 },
       "Failed: the text is 131,900 characters. This profile allows 100,000.",
-      "Raise max_document_chars, then try again.",
+      "Raise max_document_chars, restart Docbank, then try again.",
     ],
   ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(

@@ -304,7 +304,7 @@ func (stream *ProcessingEventStream) Next() (api.ProcessingJobEvent, error) {
 	case "failed", "abandoned", "operator_required":
 		cause := codeToTypedErr[event.Status.FailureCode]
 		if event.Status.FailureCharacterLimit > 0 {
-			cause = fmt.Errorf("%w; the text is %d characters and this profile's max_document_chars is %d; raise it, then build again",
+			cause = fmt.Errorf("%w; the text is %d characters and this profile's max_document_chars is %d; raise it, restart Docbank, then build again",
 				store.ErrRenditionJobTerminal, event.Status.FailureCharacters, event.Status.FailureCharacterLimit)
 		}
 		if cause == nil {

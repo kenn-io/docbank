@@ -29,7 +29,7 @@ var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access"
 
 // ErrConversionKeyRejected stops setup when the conversion provider refuses
 // its API key, since every other file would fail the same way.
-var ErrConversionKeyRejected = errors.New("the conversion provider rejected the API key; correct the key and run setup again")
+var ErrConversionKeyRejected = errors.New("the conversion provider rejected the API key; correct the key, restart Docbank, and run setup again")
 
 const localTextSkipLimit = 262_144
 

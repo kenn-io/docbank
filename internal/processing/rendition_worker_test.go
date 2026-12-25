@@ -886,12 +886,15 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 		name  string
 		cause document.RenditionErrorCode
 		text  string
-		want  store.RenditionFailureCode
+		// refused marks an error the provider returned for the file.
+		refused bool
+		want    store.RenditionFailureCode
 	}{
 		{name: "rejected key", cause: document.RenditionErrorAuthentication, want: store.RenditionFailureProviderAuthentication},
 		{name: "unsupported type", cause: document.RenditionErrorUnsupportedInput, want: store.RenditionFailureUnsupportedInput},
 		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: store.RenditionFailureDocumentCharsExceeded},
-		{name: "refused request", cause: document.RenditionErrorPolicyRejected, want: "provider_rejected"},
+		{name: "refused request", cause: document.RenditionErrorPolicyRejected, refused: true, want: store.RenditionFailureProviderRejected},
+		{name: "local policy check", cause: document.RenditionErrorPolicyRejected, want: store.RenditionFailureTerminal},
 		{name: "other failure", cause: document.RenditionErrorMalformedEvidence, want: store.RenditionFailureTerminal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -900,6 +903,11 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 			provider.text = tc.text
 			if tc.cause != "" {
 				provider.renderErr = workerProviderError(t, tc.cause)
+			}
+			if tc.refused {
+				refused, err := document.NewRenditionProviderError(tc.cause, 0, document.ErrRenditionRequestRefused)
+				require.NoError(t, err)
+				provider.renderErr = refused
 			}
 			job := fixture.queueRendition(t, provider.Descriptor())
 			var logs bytes.Buffer
