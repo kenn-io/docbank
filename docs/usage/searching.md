@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -106,6 +106,13 @@ search, `brightness_min:0.4 color_blue_min:0.5` selects bright, blue-leaning
 photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
+
+Case never matters. Latin and Greek letters match with or without accents, `ё`
+matches `е`, `ß` matches `ss`, `ø`, `đ`, and `ł` match `o`, `d`, and `l`, and
+full-width letters and digits match normal ones. Letters such as `й` and `и`
+stay different. The same rule covers people search, photo text, the tag picker,
+and Find in document; `person:` filters and saved highlight terms don't change.
+A name typed in Chinese, Japanese, or Korean also matches inside a person's name.
 
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds

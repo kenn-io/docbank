@@ -1092,8 +1092,8 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
+function applies `match_text`, a SQL copy of Kit's `search/textmatch.Fold`, and
+splits punctuation before indexing and query construction. Filenames such as `invoice.pdf` remain
 searchable by `invoice`. Native tokenization and relevance scores differ from
 SQLite FTS5; ranks are not portable between engines. Equal native scores use
 byte-ordered names and node IDs.
@@ -1104,8 +1104,14 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+SQLite triggers index `docbank_match_text_v1`, which calls `Fold`, and the query
+builders fold each operand. External-content tables keep the original text for
+excerpts. PostgreSQL excerpts don't mark a word found only by folding.
+
+Stored indexes hold the folded form. If `Fold` changes, bump both schema
+versions so the upgrade rebuilds them; a test pins its output.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1291,7 +1297,7 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` on both sides. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
 page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
 

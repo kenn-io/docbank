@@ -793,7 +793,7 @@ until audit-aware mutation records exist.
 
 ### People search
 
-Person name search evaluates `docbank_person_name_starts_with_word_v1` at read time against folded display names, preserving literal punctuation and Unicode word starts. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
+Person name search evaluates `docbank_person_name_starts_with_word_v1` at read time against folded display names run through the matching rule, preserving literal punctuation and Unicode word starts. It stores no derived search rows. Browser search conceals automatically provisioned exact-identifier people during pending or failed processing until visible assertions or non-sensitive published document links support them.
 
 ### Photo face authority
 
