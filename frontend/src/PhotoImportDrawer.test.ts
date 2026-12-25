@@ -1976,6 +1976,24 @@ it("hides Dismiss when the other import ends just after Dismiss is refused", asy
   }
 });
 
+it("tells a watching tab to reopen Add photos once the other import ends", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("watching");
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    const b = openTab("watching");
+    await b.findByText("An import is running in another tab.");
+    a.finish();
+    await a.tab.findByText("Added: 1");
+    b.getByText(
+      "This notice won’t update automatically. After the import finishes or stops, close and reopen Add photos to check its progress.",
+    );
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
 it("lets the importing tab add after replanning while a second tab is open", async () => {
   useLocks();
   try {

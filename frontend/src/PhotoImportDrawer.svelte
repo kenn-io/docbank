@@ -754,6 +754,10 @@
   >
     {#if elsewhere}
       <p role="status">An import is running in another tab.</p>
+      <p>
+        This notice won’t update automatically. After the import finishes or stops, close and reopen
+        Add photos to check its progress.
+      </p>
     {:else}
       <label for="photo-destination"
         >Destination<TextInput
