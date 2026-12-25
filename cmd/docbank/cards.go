@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/answercard"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/cliflag"
 )
 
 var (
@@ -36,6 +37,11 @@ var cardsCheckCmd = &cobra.Command{
 	Args:    cobra.NoArgs,
 	Example: "  docbank cards check --root /answer-cards --json",
 	RunE: func(cmd *cobra.Command, _ []string) error {
+		if cardsRun {
+			if err := cliflag.RejectBlank(cmd, "root"); err != nil {
+				return usageError(err)
+			}
+		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err
