@@ -293,9 +293,12 @@ func badPageProvider(t *testing.T, pages, badPage, refusals int, bad func(w http
 
 // servePipe answers one request on an in-memory connection, which works inside synctest.
 func servePipe(t *testing.T, connection net.Conn, handler http.Handler) {
+	t.Helper()
 	defer func() { _ = connection.Close() }()
 	request, err := http.ReadRequest(bufio.NewReader(connection))
-	if !assert.NoError(t, err) {
+	// require can't stop the test from this goroutine.
+	if err != nil {
+		t.Error(err)
 		return
 	}
 	recorder := httptest.NewRecorder()
