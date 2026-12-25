@@ -2,6 +2,8 @@ package main
 
 import (
 	"github.com/spf13/cobra"
+
+	"go.kenn.io/docbank/cmd/docbank/internal/updater"
 )
 
 var (
@@ -17,7 +19,7 @@ var updateCmd = &cobra.Command{
 	Short:   "Update docbank to the latest GitHub release",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		return runUpdate(cmd.Context(), cmd.OutOrStdout(), updateOptions{
+		return updater.Run(cmd.Context(), cmd.OutOrStdout(), updater.Options{
 			CheckOnly: updateCheck,
 			Yes:       updateYes,
 			Force:     updateForce,
