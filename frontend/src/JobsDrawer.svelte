@@ -348,6 +348,9 @@
                 lane.members.find((item) => item.processing_routes?.length)?.processing_routes ??
                 []}
               {@const watch = lane.members.find((item) => item.tags?.length)}
+              {@const tagShown = lane.members.some((member) =>
+                member.error?.includes(watch?.tag_error ?? ""),
+              )}
               {@const hasControls =
                 !lane.visible && (lane.control || lane.members.some((member) => member.can_cancel))}
               <tr>
@@ -363,7 +366,7 @@
                   {#if watch}
                     <p class="operation processing">
                       Tags: {watch.tags?.join(", ")}
-                      {#if watch.tag_error}
+                      {#if watch.tag_error && !tagShown}
                         ({watch.tag_error}){/if}
                     </p>
                   {/if}

@@ -410,10 +410,11 @@ To assign existing tags when a document first arrives, first run
 `tags = ["receipts", "2026"]`. Docbank commits the document and its tags
 together. If a configured tag is missing, Docbank holds new imports while edits
 to existing documents keep recording and preserve manual tag changes. Watch
-status shows the tag error. While files are held, the watch's job also shows it
-as its error, in `docbank jobs` and the System jobs list, and the log records one
-warning. Create the missing tag to resume imports on the next scan. If you
-rename a configured tag, update the watch configuration to match.
+status shows the tag error. Once the watch has held a file, its job also shows
+an error naming the tag, in `docbank jobs` and the System jobs list, and the log
+records one warning, until every configured tag resolves. Create the missing tag
+to resume imports on the next scan. If you rename a configured tag, update the
+watch configuration to match.
 
 Empty, absolute, parent-traversal, malformed, and backslash-containing glob
 rules fail watcher or folder-scanner construction and report the watch name.
