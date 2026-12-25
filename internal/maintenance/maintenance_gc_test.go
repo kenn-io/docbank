@@ -149,7 +149,7 @@ func TestPurgeDerivativesRetriesDurablePackedErasureAfterInterruption(t *testing
 	require.NoError(t, err)
 	assert.True(t, hasDerivative)
 	physical, err := collectExactUnreachableBlobs(
-		t.Context(), metadata, blobs, logical.PhysicalDerivativeBlobsPendingGC)
+		t.Context(), metadata, blobs, logical.PhysicalDerivativeBlobsPendingGC, true)
 	require.NoError(t, err)
 	require.Equal(t, 1, physical.PendingPackedBlobs)
 	require.FileExists(t, oldPackPath,

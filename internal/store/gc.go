@@ -117,9 +117,9 @@ type PurgeRequest struct {
 	BuildIDs          []string
 	All               bool
 	// Operator marks the collection that "vault gc --run" asks for. It leaves
-	// bytes that a running job has written but not yet published, and drops a
-	// saved search that still holds the text of a deleted document. Only an
-	// otherwise empty request uses it.
+	// bytes that a running job has written but not yet published, leaves packs
+	// for a repack, and drops a saved search that still holds the text of a
+	// deleted document. Only an otherwise empty request uses it.
 	Operator bool
 }
 

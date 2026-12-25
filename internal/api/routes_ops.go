@@ -568,19 +568,9 @@ func collectUnattachedTexts(ctx context.Context, d Deps, run bool) (int, mainten
 	}
 	report, err := maintenance.PurgeDerivatives(ctx, d.Store, d.Blobs, store.PurgeRequest{Operator: true})
 	if err != nil {
-		if !report.CatalogCommitted || ctx.Err() != nil {
-			return 0, maintenance.GCReport{}, FromStoreError(err)
-		}
-		// The texts are gone from the catalog. Their own files can wait, for
-		// example while a reader or a second store still holds a pack.
-		d.Logger.WarnContext(ctx, "some files of removed texts remain for a later gc", "error", err)
+		return 0, maintenance.GCReport{}, FromStoreError(err)
 	}
-	removed := report.Physical
-	if err == nil {
-		// The packs that held the texts are already rewritten.
-		removed.PendingPackedBlobs, removed.PendingPackedBytes = 0, 0
-	}
-	return report.Purge.RemovedBuilds, removed, nil
+	return report.Purge.RemovedBuilds, report.Physical, nil
 }
 
 // runGC ports cmd/gc.go's semantics: candidates from row reachability,

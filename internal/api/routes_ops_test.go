@@ -935,6 +935,14 @@ func TestGCDryRunAndRun(t *testing.T) {
 // and in every new backup after the document is permanently deleted.
 func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 	t.Parallel()
+	for _, packed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("packed=%t", packed), func(t *testing.T) { checkGCRemovesDeletedDocument(t, packed) })
+	}
+}
+
+func checkGCRemovesDeletedDocument(t *testing.T, packed bool) {
+	t.Helper()
+	t.Parallel()
 	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) { renditionTextConfig(d); cfg = d.Cfg })
 	kept := publishRenditionTextFixture(t, s, cfg, createFileWithContent(t, ts, s, "/kept.pdf", "kept bytes"))
@@ -945,6 +953,17 @@ func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 	require.NoError(t, s.RecordRenditionBlob(t.Context(), staged, size,
 		store.BlobPhysical{Encoding: "raw", StoredBytes: size, Created: true}))
 
+	packs := func() []packstore.PackRecord {
+		t.Helper()
+		records, err := store.NewPackCatalog(s.Store).ListPackRecords(t.Context())
+		require.NoError(t, err)
+		return records
+	}
+	if packed {
+		_, err = s.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
+		require.NoError(t, err)
+		require.Len(t, packs(), 1)
+	}
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey},
 		`{"query":{"syntax":"advanced","text":"deleted"},"page_size":50}`)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
@@ -969,8 +988,11 @@ func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 	exists, err := s.HasBlob(t.Context(), deleted.node.BlobHash)
 	require.NoError(t, err)
 	require.True(t, exists, "a dry run removes nothing")
-	require.Equal(t, 1, gc(true).UnattachedTexts, "a search made before the deletion must not keep the text")
-	require.Zero(t, gc(true).UnattachedTexts)
+	before := packs()
+	removed := gc(true)
+	require.Equal(t, 1, removed.UnattachedTexts, "a search made before the deletion must not keep the text")
+	require.Equal(t, packed, removed.PendingPackedBlobs > 0)
+	require.Equal(t, before, packs(), "rewriting packs is left to storage repack")
 
 	markdown := func(f renditionTextFixture) string { return testHash(string(f.markdown)) }
 	for _, blob := range []struct {
@@ -989,6 +1011,7 @@ func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
 		require.NoError(t, err, blob.name)
 		require.NoError(t, reader.Close())
 	}
+	require.Zero(t, gc(true).UnattachedTexts)
 }
 
 func TestGCEndpointAdvancesPastLiveOnlyRawPage(t *testing.T) {
