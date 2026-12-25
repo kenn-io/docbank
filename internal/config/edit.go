@@ -11,11 +11,17 @@ import (
 
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/configedit"
+	"go.kenn.io/kit/fsname"
 )
 
 // ResolveWindowBackupFolder expands a home-relative folder and requires an absolute path.
+// On Windows it also accepts the quotes that "Copy as path" adds.
 func ResolveWindowBackupFolder(root, folder string) (string, error) {
 	folder = strings.TrimSpace(folder)
+	// More than one pair means several pasted paths, which stay invalid.
+	if strings.Count(folder, `"`) == 2 {
+		folder = fsname.UnquoteWindowsPath(folder)
+	}
 	if folder != "~" && !strings.HasPrefix(folder, "~/") && !strings.HasPrefix(folder, `~\`) && !filepath.IsAbs(folder) {
 		return "", errors.New("backup folder must be an absolute path")
 	}

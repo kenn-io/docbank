@@ -13,6 +13,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestResolveWindowBackupFolderQuotedPath(t *testing.T) {
+	t.Parallel()
+	folder := filepath.Join(t.TempDir(), "My Backups")
+	got, err := ResolveWindowBackupFolder(t.TempDir(), ` "`+folder+`" `)
+	if runtime.GOOS != "windows" {
+		require.Error(t, err, "quotes are part of a file name outside Windows")
+		return
+	}
+	require.NoError(t, err)
+	require.Equal(t, folder, got)
+}
+
+func TestResolveWindowBackupFolderTwoQuotedPaths(t *testing.T) {
+	t.Parallel()
+	folder := filepath.Join(t.TempDir(), "My Backups")
+	_, err := ResolveWindowBackupFolder(t.TempDir(), `"`+folder+`" "`+folder+`"`)
+	require.EqualError(t, err, "backup folder must be an absolute path")
+}
+
 func TestPrepareWindowSettingsEditAndPublish(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
