@@ -661,6 +661,8 @@ func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.
 				changed = result.Nodes[0]
 				assert.Equal(t, fakeHash(hash), changed.BlobHash)
 			}
+			editImportedNode(t, s, changed.ID, "second-crop")
+			assertImportKeeps(t, s, source("one", "a"), []Node{changed}, "second-crop")
 			if folders == 2 {
 				assertImportKeeps(t, s, source("two", "a"), first.Nodes, "crop")
 			}

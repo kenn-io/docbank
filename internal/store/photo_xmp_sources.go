@@ -41,14 +41,15 @@ func (s *Store) photoXMPSourceVersionsTx(ctx context.Context, q metadataQuerier,
 }
 
 // photoSourceLastReadSQL selects the hash last read from the source file at
-// path. anyNode takes the newest sighting anywhere; otherwise only node n's
-// sightings count, for browser paths that two camera cards can share.
+// path, or NULL when that read was into a node other than n. anyNode takes the
+// newest sighting anywhere; otherwise only node n's sightings count, for
+// browser paths that two camera cards can share.
 func (s *Store) photoSourceLastReadSQL(path string, anyNode bool) string {
 	node := " AND lr.node_id=n.id"
 	if anyNode {
 		node = ""
 	}
-	return `(SELECT lv.blob_hash FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id
+	return `(SELECT CASE WHEN lr.node_id=n.id THEN lv.blob_hash END FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id
  LEFT JOIN provenance_version_bindings lb ON lb.provenance_identity=lr.identity
  LEFT JOIN content_versions lv ON lv.version_id=lb.content_version_id AND lv.node_id=lr.node_id
  WHERE lr.original_path=` + path + node + `
