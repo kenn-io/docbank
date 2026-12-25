@@ -2074,3 +2074,24 @@ it("imports for the session when the browser refuses Web Locks", async () => {
     Reflect.deleteProperty(navigator, "locks");
   }
 });
+
+it("lets another tab import while the library refreshes after the last upload", async () => {
+  useLocks();
+  try {
+    let refreshed!: () => void;
+    const complete = vi.fn(() => new Promise<void>((resolve) => (refreshed = resolve)));
+    const a = await plannedTab("refreshing", { oncomplete: complete });
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    a.finish();
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    const b = openTab("refreshing");
+    await waitFor(() =>
+      expect(b.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
+    );
+    expect(a.tab.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", true);
+    refreshed();
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});

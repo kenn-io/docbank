@@ -671,6 +671,7 @@
       remaining = 0;
       // A question about stopping has nothing left to stop.
       confirmation?.dismiss();
+      release?.();
       if (refreshNeeded) {
         try {
           await oncomplete();
@@ -678,7 +679,6 @@
           showError(cause);
         }
       }
-      release?.();
       // The selection stays fixed until the library has refreshed, so a stop reports what it left.
       running = false;
       controller = null;
