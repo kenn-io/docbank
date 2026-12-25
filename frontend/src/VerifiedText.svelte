@@ -16,7 +16,7 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import { meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { meaningSkipsPDFsNote } from "./naturalSearch.js";
   import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
@@ -83,11 +83,8 @@
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
-  // A live PDF under a reader that can't read it gets the PDF reader's text.
-  // A saved result keeps what it recorded, including no text.
-  const requestProfile = $derived(
-    isPDF && textSkipsPDFs && !observed ? pdfTextProfile : profileName,
-  );
+  // A PDF under a reader that can't read it names none, so the daemon picks its PDF text.
+  const requestProfile = $derived(isPDF && textSkipsPDFs ? "" : profileName);
   const loadKey = $derived(
     [
       session,
