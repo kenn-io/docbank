@@ -90,7 +90,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 	}
 	qualifiedMetadata := map[string]bool{
 		"calendar": true, "docx": true, "eml": true, "gif": true, "jpeg": true,
-		"mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
+		"m4a": true, "mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
 		"tiff": true, "webp": true, "xlsx": true,
 	}
 	for _, format := range record.Formats {

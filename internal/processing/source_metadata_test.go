@@ -135,7 +135,7 @@ func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
-			payload := bytes.Clone(testCase.payload)
+			payload := testCase.payload
 			mvhd := bytes.Index(payload, []byte("mvhd"))
 			require.GreaterOrEqual(t, mvhd, 4)
 			want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)

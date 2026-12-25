@@ -475,8 +475,8 @@ func AudioCreationTime(data []byte) *time.Time {
 	if !isMP4(data) {
 		return nil
 	}
-	info := mp4Info{audioInspection: true, source: data}
-	if !scanMP4Boxes(data, &info, nil, "", 0) || info.moovCount != 1 || info.pictureTracks != 0 ||
+	info := mp4Info{audioInspection: true}
+	if !scanMP4Boxes(data, &info, nil, "", 0) || info.pictureTracks != 0 ||
 		!slices.ContainsFunc(info.tracks, func(track *mp4TrackInfo) bool { return track.handlerType == "soun" }) {
 		return nil
 	}

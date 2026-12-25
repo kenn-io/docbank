@@ -53,6 +53,9 @@ func TestSourceMetadataQualificationsExecuteRegisteredFixtures(t *testing.T) {
 		{catalogID: "jpeg", evidence: "TestExtractSourceMetadataFromSyntheticFormats",
 			payload: func(*testing.T) []byte { return syntheticExifJPEG() },
 			assert:  assertQualifiedContainerFormat("jpeg")},
+		{catalogID: "m4a", evidence: "TestExtractSourceMetadataReadsMP4CreationTime",
+			payload: qualifiedM4AMetadataFixture,
+			assert:  assertQualifiedCreationTime},
 		{catalogID: "mp3", evidence: "TestExtractID3TextEncodingsAndFrameBoundary",
 			payload: func(*testing.T) []byte {
 				return syntheticID3Tag(4, syntheticID3Frame{id: "TIT2", encoding: 3, text: []byte("Synthetic song")})
@@ -64,12 +67,7 @@ func TestSourceMetadataQualificationsExecuteRegisteredFixtures(t *testing.T) {
 			}},
 		{catalogID: "mp4", evidence: "TestExtractSourceMetadataReadsMP4CreationTime",
 			payload: qualifiedMP4MetadataFixture,
-			assert: func(t *testing.T, metadata document.SourceMetadataV1) {
-				t.Helper()
-				created, found := sourceMetadataTimestamp(metadata, "created")
-				require.True(t, found)
-				assert.Equal(t, "2024-06-15T14:30:22Z", created.Normalized)
-			}},
+			assert:  assertQualifiedCreationTime},
 		{catalogID: "pdf", evidence: "TestExtractSourceMetadataUsesAuthoritativePDFInfo",
 			payload: func(*testing.T) []byte { return syntheticMetadataPDF(1) },
 			assert: func(t *testing.T, metadata document.SourceMetadataV1) {
@@ -142,9 +140,25 @@ func assertQualifiedMetadataTitle(want string) func(*testing.T, document.SourceM
 	}
 }
 
+func assertQualifiedCreationTime(t *testing.T, metadata document.SourceMetadataV1) {
+	t.Helper()
+	created, found := sourceMetadataTimestamp(metadata, "created")
+	require.True(t, found)
+	assert.Equal(t, "2024-06-15T14:30:22Z", created.Normalized)
+}
+
 func qualifiedMP4MetadataFixture(t *testing.T) []byte {
 	t.Helper()
-	payload := mediatest.MP4(640, 368, 3500)
+	return withQualifiedCreationTime(t, mediatest.MP4(640, 368, 3500))
+}
+
+func qualifiedM4AMetadataFixture(t *testing.T) []byte {
+	t.Helper()
+	return withQualifiedCreationTime(t, mediatest.AACM4A())
+}
+
+func withQualifiedCreationTime(t *testing.T, payload []byte) []byte {
+	t.Helper()
 	movieHeader := bytes.Index(payload, []byte("mvhd"))
 	require.GreaterOrEqual(t, movieHeader, 4)
 	want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)
