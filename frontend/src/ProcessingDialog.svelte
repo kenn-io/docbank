@@ -492,6 +492,14 @@
               Check the worker's backend key and make sure Docling is running. If you change the
               key, restart the worker with the same job storage directory. Then try again.
             </p>
+          {:else if status?.failure_character_limit}
+            <p class="error">
+              Failed: the text is {(status.failure_characters ?? 0).toLocaleString("en-US")}
+              characters. This profile allows {status.failure_character_limit.toLocaleString(
+                "en-US",
+              )}.
+            </p>
+            <p class="muted">Raise max_document_chars, then try again.</p>
           {:else if conversionFailures[status?.failure_code ?? ""]}
             {@const failure = conversionFailures[status?.failure_code ?? ""]}
             <p class="error">Failed: {failure?.what}</p>

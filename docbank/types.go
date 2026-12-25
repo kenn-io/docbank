@@ -358,14 +358,17 @@ type ProcessingStatusRequest struct {
 }
 
 type ProcessingStatus struct {
-	ReusedRows        int      `json:"reused_rows"`
-	ProviderCalls     int      `json:"provider_calls"`
-	JobID             string   `json:"job_id"`
-	State             string   `json:"state"`
-	Phase             string   `json:"phase"`
-	FailureCode       string   `json:"failure_code,omitzero"`
-	EmbeddingJobIDs   []string `json:"embedding_job_ids"`
-	CompletedBindings int      `json:"completed_bindings"`
+	ReusedRows    int    `json:"reused_rows"`
+	ProviderCalls int    `json:"provider_calls"`
+	JobID         string `json:"job_id"`
+	State         string `json:"state"`
+	Phase         string `json:"phase"`
+	FailureCode   string `json:"failure_code,omitzero"`
+	// Both are set when the text exceeded the profile's max_document_chars.
+	FailureCharacters     int      `json:"failure_characters,omitzero"`
+	FailureCharacterLimit int      `json:"failure_character_limit,omitzero"`
+	EmbeddingJobIDs       []string `json:"embedding_job_ids"`
+	CompletedBindings     int      `json:"completed_bindings"`
 }
 
 type RenditionRequest struct {

@@ -18282,6 +18282,14 @@ components:
           items:
             type: string
           type: array
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         failure_code:
           type: string
         job_id:

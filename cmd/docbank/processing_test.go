@@ -386,7 +386,9 @@ func TestProcessingStatusShowsEmbeddingReuse(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
-	require.NoError(t, writeProcessingStatus(cmd, api.ProcessingStatus{ReusedRows: 4, ProviderCalls: 2}))
+	require.NoError(t, writeProcessingStatus(cmd, api.ProcessingStatus{ReusedRows: 4, ProviderCalls: 2,
+		FailureCode: "document_chars_exceeded", FailureCharacters: 131900, FailureCharacterLimit: 100000}))
 	assert.Regexp(t, `embedding inputs reused:\s+4\b`, out.String())
 	assert.Regexp(t, `provider calls:\s+2\b`, out.String())
+	assert.Regexp(t, `characters:\s+131900 \(limit 100000\)`, out.String())
 }

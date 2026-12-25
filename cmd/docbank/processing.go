@@ -368,6 +368,9 @@ func writeProcessingStatus(cmd *cobra.Command, status api.ProcessingStatus) erro
 	if status.FailureCode != "" {
 		_, _ = fmt.Fprintf(w, "failure:\t%s\n", status.FailureCode)
 	}
+	if status.FailureCharacterLimit > 0 {
+		_, _ = fmt.Fprintf(w, "characters:\t%d (limit %d)\n", status.FailureCharacters, status.FailureCharacterLimit)
+	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing processing status: %w", err)
 	}

@@ -763,6 +763,22 @@ func TestRenditionJobMetadataRoundTripPreservesAmbiguousFenceAndRequiresFreshCon
 		"fresh consent must not join or restart an ambiguous tombstone")
 }
 
+// docbank#2496: a backup keeps both sizes of an over-limit failure.
+func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:metadata-sizes")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, now.Add(2*time.Second)))
+
+	restored, err := restoreMetadata(t, exportMetadata(t, s)).RenditionJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 131_900, restored.FailureCharacters)
+	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
+}
+
 func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 	t.Parallel()
 	type advanceFunc func(*testing.T, *Store, string, string, RenditionJobRequest)

@@ -381,6 +381,38 @@ describe("processing dialog", () => {
     expect(await screen.findByText(what)).toBeTruthy();
     expect(screen.getByText(remedy)).toBeTruthy();
   });
+  it("gives both sizes of a document over the character limit", async () => {
+    setup(
+      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
+      async () =>
+        new Response(
+          `${JSON.stringify({ sequence: 1, type: "job", job })}\n${JSON.stringify({
+            sequence: 2,
+            type: "status",
+            status: {
+              job_id: job.id,
+              state: "failed",
+              phase: "failed",
+              failure_code: "document_chars_exceeded",
+              failure_characters: 131900,
+              failure_character_limit: 100000,
+              embedding_job_ids: [],
+              completed_bindings: 0,
+            },
+            terminal: true,
+          })}\n`,
+          { headers: { "Content-Type": "application/x-ndjson" } },
+        ),
+    );
+    await fireEvent.click(await enabledRun());
+    expect(
+      await screen.findByText(
+        "Failed: the text is 131,900 characters. This profile allows 100,000.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Raise max_document_chars, then try again.")).toBeTruthy();
+  });
+
   it("keeps the job after a truncated status stream", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({

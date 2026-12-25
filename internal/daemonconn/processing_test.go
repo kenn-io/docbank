@@ -270,6 +270,8 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 		{"failed", "provider_authentication", store.ErrRenditionJobTerminal, "correct the key, then build again"},
 		{"failed", "unsupported_input", store.ErrRenditionJobTerminal, "rename or convert the file, then build again"},
 		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal, "max_document_chars; raise it, then build again"},
+		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal,
+			"the text is 131900 characters and this profile's max_document_chars is 100000"},
 		{"operator_required", "rendition_operator_required", store.ErrRenditionJobOperatorRequired, ""},
 		{"failed", "processing_consent_expired", daemonconn.ErrProcessingConsent, ""},
 		{"partial", "authorization", nil, ""},
@@ -278,6 +280,9 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 			job := api.ProcessingJob{ContentVersionID: processingStreamVersionID, ProfileFingerprint: processingStreamProfile, ID: strings.Repeat("a", 64)}
 			status := api.ProcessingStatus{JobID: job.ID, State: test.state, Phase: "embedding", FailureCode: test.code,
 				EmbeddingJobIDs: []string{strings.Repeat("b", 64)}}
+			if strings.HasPrefix(test.wantMessage, "the text is ") {
+				status.FailureCharacters, status.FailureCharacterLimit = 131900, 100000
+			}
 			client := fixedDaemon(t, "application/x-ndjson", api.ProcessingJobEvent{Sequence: 1, Type: "job", Job: &job}, api.ProcessingJobEvent{
 				Sequence: 2, Type: "status", Status: &status, Terminal: true})
 			got, err := client.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: api.ProcessingSelector{ContentVersionID: processingStreamVersionID}}, processingStreamProfile)

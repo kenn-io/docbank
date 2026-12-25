@@ -8036,6 +8036,10 @@ export interface ProcessingStatus {
   /** @minimum 0 */
   completed_bindings: number;
   embedding_job_ids: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   failure_code?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   job_id: string;

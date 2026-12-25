@@ -1896,6 +1896,8 @@ CREATE TABLE IF NOT EXISTS rendition_jobs (
     failure_code                         TEXT,
     created_at                           TEXT NOT NULL,
     updated_at                           TEXT NOT NULL,
+    failure_characters                   INTEGER,
+    failure_character_limit              INTEGER,
     CHECK ((authorization_grant_id IS NULL) =
            (authorization_incarnation_id IS NULL AND authorization_revocation_fence IS NULL))
 );

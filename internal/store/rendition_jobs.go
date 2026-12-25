@@ -142,8 +142,12 @@ type RenditionJob struct {
 	ClaimEpoch                        int64
 	ProviderAttempts                  int
 	FailureCode                       RenditionFailureCode
-	WaiterCount                       int
-	PublishedWaiterCount              int
+	// FailureCharacters and FailureCharacterLimit size a document that
+	// exceeded its profile's max_document_chars.
+	FailureCharacters     int
+	FailureCharacterLimit int
+	WaiterCount           int
+	PublishedWaiterCount  int
 }
 
 // RenditionJobWaiter is one version/profile authority waiting to attach the
@@ -421,7 +425,8 @@ func (s *Store) EnqueueRenditionJob(
 				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
 				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
 				selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
-				authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$2
+				authorization_revocation_fence=NULL,failure_code=NULL,
+				failure_characters=NULL,failure_character_limit=NULL,updated_at=$2
 				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
 				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','document_chars_exceeded')
 				  AND ($4='' OR updated_at<$4)`,
@@ -1336,7 +1341,7 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
 ) error {
 	return s.finishRenditionJobClaim(
-		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous)
+		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous, textSize{})
 }
 
 // MarkRenditionJobFailed records a bounded terminal authority classification.
@@ -1350,12 +1355,24 @@ func (s *Store) MarkRenditionJobFailed(
 	default:
 		return errors.New("rendition job failure class is not terminal")
 	}
-	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code)
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code, textSize{})
 }
+
+// MarkRenditionJobTooLong fails a job whose text exceeds the profile's
+// character limit and records both sizes.
+func (s *Store) MarkRenditionJobTooLong(
+	ctx context.Context, claim RenditionJobClaim, characters, limit int, at time.Time,
+) error {
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, RenditionFailureDocumentCharsExceeded,
+		textSize{characters: sql.NullInt64{Int64: int64(characters), Valid: true},
+			limit: sql.NullInt64{Int64: int64(limit), Valid: true}})
+}
+
+type textSize struct{ characters, limit sql.NullInt64 }
 
 func (s *Store) finishRenditionJobClaim(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
-	state RenditionJobState, code RenditionFailureCode,
+	state RenditionJobState, code RenditionFailureCode, size textSize,
 ) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		job, err := requireRenditionClaimTx(ctx, tx, claim, at)
@@ -1382,9 +1399,10 @@ func (s *Store) finishRenditionJobClaim(
 			}
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET state=$1,
-			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3
-			WHERE job_id=$4 AND claim_epoch=$5`, state, code,
-			at.UTC().Format(timestampLayout), claim.JobID, claim.Epoch)
+			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3,
+			failure_characters=$4,failure_character_limit=$5
+			WHERE job_id=$6 AND claim_epoch=$7`, state, code,
+			at.UTC().Format(timestampLayout), size.characters, size.limit, claim.JobID, claim.Epoch)
 		if err != nil {
 			return fmt.Errorf("finishing rendition job: %w", err)
 		}
@@ -1952,6 +1970,13 @@ func loadRenditionJobTx(ctx context.Context, query rowQuerier, id string) (Rendi
 	if !validRenditionJobState(job.State) || !validRenditionJobPhase(job.Phase) ||
 		job.FailureCode != "" && !validRenditionFailureCode(job.FailureCode) {
 		return RenditionJob{}, errors.New("rendition job has invalid durable status")
+	}
+	// Read apart from the row, so only an over-limit job depends on these columns.
+	if job.FailureCode == RenditionFailureDocumentCharsExceeded {
+		if err := query.QueryRowContext(ctx, `SELECT COALESCE(failure_characters,0),COALESCE(failure_character_limit,0)
+			FROM rendition_jobs WHERE job_id=$1`, id).Scan(&job.FailureCharacters, &job.FailureCharacterLimit); err != nil {
+			return RenditionJob{}, fmt.Errorf("reading rendition job text size: %w", err)
+		}
 	}
 	return job, nil
 }

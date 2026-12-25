@@ -651,6 +651,8 @@ func exportMetadataSnapshotWithVaultIdentity(
 	processingTables := processingMetadataTables
 	if layout.postgres {
 		processingTables = postgresProcessingMetadataTables
+	} else if layout.schemaVersion < renditionFailureSizeStorageSchemaVersion {
+		processingTables = processingMetadataTablesBeforeFailureSizes
 	}
 	if err := exportMetadataTables(ctx, tx, write, processingTables); err != nil {
 		return err

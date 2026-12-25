@@ -219,6 +219,8 @@ type renditionWorkerCatalog interface {
 		at time.Time) error
 	MarkRenditionJobFailed(ctx context.Context, claim store.RenditionJobClaim,
 		failure store.RenditionFailureCode, at time.Time) error
+	MarkRenditionJobTooLong(ctx context.Context, claim store.RenditionJobClaim,
+		characters, limit int, at time.Time) error
 	RecordRenditionBlob(ctx context.Context, hash string, size int64,
 		physical store.BlobPhysical) error
 	StageRenditionJobBuild(ctx context.Context, claim store.RenditionJobClaim,
@@ -648,7 +650,7 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if err != nil {
 			code := renditionFailureCode(err)
 			worker.logFailure(claim, work, string(store.RenditionJobFailed), string(code), err)
-			return true, worker.markFailed(ctx, claim, code, worker.clock().UTC())
+			return true, worker.markConversionFailed(ctx, claim, err)
 		}
 		err = worker.stageArtifactsAndBuild(ctx, claim, staged)
 		if err == nil {
@@ -975,7 +977,24 @@ func (worker *RenditionWorker) endProvider(
 	}
 	code := renditionFailureCode(cause)
 	worker.logFailure(claim, work, class, string(code), cause)
-	return worker.markFailed(ctx, claim, code, worker.clock().UTC())
+	return worker.markConversionFailed(ctx, claim, cause)
+}
+
+// markConversionFailed stores the cause's code, and both sizes when the text
+// was too long.
+func (worker *RenditionWorker) markConversionFailed(
+	ctx context.Context, claim store.RenditionJobClaim, cause error,
+) error {
+	at := worker.clock().UTC()
+	tooLong, ok := errors.AsType[*document.EvidenceTooLongError](cause)
+	if !ok {
+		return worker.markFailed(ctx, claim, renditionFailureCode(cause), at)
+	}
+	return worker.mutate(ctx, func() error {
+		return worker.retryCatalog(ctx, func() error {
+			return worker.catalog.MarkRenditionJobTooLong(ctx, claim, tooLong.Characters, tooLong.Limit, at)
+		})
+	})
 }
 
 // renditionFailureCode names the causes a user can fix; all others are terminal.

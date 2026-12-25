@@ -92,8 +92,10 @@ func validateSourceEvidenceV1(source SourceEvidenceV1, maxDocumentChars int) ([]
 			unit.Text, collectSourceRangeOffsets(unit, documentRangeOffsets[index]), remainingChars,
 		)
 		if err != nil {
-			return nil, fmt.Errorf("source evidence unit %d exceeds policy character limit: %d characters, limit %d: %w",
-				index, canonicalRunes(source.Units), maxDocumentChars, err)
+			if errors.Is(err, ErrEvidenceDocumentTooLong) {
+				err = &EvidenceTooLongError{Characters: canonicalRunes(source.Units), Limit: maxDocumentChars}
+			}
+			return nil, fmt.Errorf("source evidence unit %d exceeds policy character limit: %w", index, err)
 		}
 		textMaps[index] = textMap
 		if remainingChars >= 0 {
@@ -1871,6 +1873,15 @@ func partitionSourceOmissionRangeOffsets(omissions []SourceEvidenceOmissionV1, u
 	}
 	return result
 }
+
+// EvidenceTooLongError is ErrEvidenceDocumentTooLong with both sizes.
+type EvidenceTooLongError struct{ Characters, Limit int }
+
+func (e *EvidenceTooLongError) Error() string {
+	return fmt.Sprintf("%s: %d characters, limit %d", ErrEvidenceDocumentTooLong, e.Characters, e.Limit)
+}
+
+func (e *EvidenceTooLongError) Unwrap() error { return ErrEvidenceDocumentTooLong }
 
 // canonicalRunes counts the characters a document over its limit would keep.
 func canonicalRunes(units []SourceEvidenceUnitV1) int {

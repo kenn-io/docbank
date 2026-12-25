@@ -30,7 +30,7 @@ const (
 // schemas. Each version older than the current schema needs a cutover adapter.
 // Add the current version in the change that bumps past it. A release needs no
 // entry of its own: until the bump, the schema contract freezes the layout.
-var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
+var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54, 55}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these
 // tables verbatim so queued imports, placements, evacuations, and pending
@@ -196,6 +196,17 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		},
 		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
 			return exportReleasedMetadataSnapshot(ctx, source, dst, 54)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		version: 55, release: "nightly schema v55", backupSuffix: ".schema-v55.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v55", schemaV55Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 55)
 		},
 		restoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
@@ -1212,6 +1223,12 @@ func copyReleasedTable(ctx context.Context, source metadataQuerier, tx *sql.Tx, 
 	return copyReleasedRows(ctx, source, tx, table, "")
 }
 
+// columnsAddedSinceRelease lists nullable columns that some released schemas
+// lack in tables an upgrade copies row for row.
+var columnsAddedSinceRelease = map[string][]string{
+	"rendition_jobs": {"failure_characters", "failure_character_limit"},
+}
+
 // copyReleasedRows copies the source rows of table that match filter, a SQL
 // WHERE clause or "" for every row, after checking that the columns match.
 func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, table, filter string) error {
@@ -1223,6 +1240,10 @@ func copyReleasedRows(ctx context.Context, source metadataQuerier, tx *sql.Tx, t
 	if err != nil {
 		return err
 	}
+	// Columns added since the release stay NULL.
+	targetColumns = slices.DeleteFunc(targetColumns, func(column string) bool {
+		return slices.Contains(columnsAddedSinceRelease[table], column) && !slices.Contains(sourceColumns, column)
+	})
 	if len(sourceColumns) == 0 || !slices.Equal(sourceColumns, targetColumns) {
 		return fmt.Errorf("copying released %s: columns (%s) differ from current (%s)",
 			table, strings.Join(sourceColumns, ","), strings.Join(targetColumns, ","))
@@ -2846,3 +2867,9 @@ var schemaV54Layout = strings.Replace(schemaV53Layout,
 	`"content_versions": [`,
 	`"content_index": ["blob_hash", "extractor", "row_id", "text"],
   "content_versions": [`, 1)
+
+// schemaV55Layout freezes the nightly schema that dated Google Takeout photos.
+var schemaV55Layout = strings.Replace(schemaV54Layout,
+	`"photo_source_claims": [`,
+	`"photo_sidecar_dates": ["blob_sha256", "capture_time"],
+  "photo_source_claims": [`, 1)

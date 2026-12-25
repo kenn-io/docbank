@@ -51,6 +51,9 @@ var schemaNightlyV53SQL string
 //go:embed testdata/schema-nightly-v54.sql
 var schemaNightlyV54SQL string
 
+//go:embed testdata/schema-nightly-v55.sql
+var schemaNightlyV55SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -63,6 +66,7 @@ var releasedSchemaFixtures = map[int]string{
 	52: schemaV0220SQL,
 	53: schemaNightlyV53SQL,
 	54: schemaNightlyV54SQL,
+	55: schemaNightlyV55SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -122,6 +126,10 @@ func dumpReleasedTable(t *testing.T, q metadataQuerier, table string, out *strin
 	t.Helper()
 	columns, err := queryTableColumns(t.Context(), q, table)
 	require.NoError(t, err)
+	// Compare what the release had; the upgrade leaves later columns NULL.
+	columns = slices.DeleteFunc(columns, func(column string) bool {
+		return slices.Contains(columnsAddedSinceRelease[table], column)
+	})
 	// Order by content: WITHOUT ROWID tables have no rowid.
 	rows, err := q.QueryContext(t.Context(), `SELECT `+strings.Join(columns, ",")+` FROM `+table+` ORDER BY `+strings.Join(columns, ","))
 	require.NoError(t, err)

@@ -66,5 +66,16 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 		require.Equal(t, RenditionPhaseQueued, retried.Phase, code)
 		require.Zero(t, retried.ProviderAttempts, code)
 		require.Empty(t, retried.FailureCode, code)
+		require.Zero(t, retried.FailureCharacters, code)
 	}
+
+	at := time.Now().UTC().Add(time.Second)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
+	require.NoError(t, err)
+	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, at))
+	failed, err := s.RenditionJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	require.Equal(t, RenditionFailureDocumentCharsExceeded, failed.FailureCode)
+	require.Equal(t, 131_900, failed.FailureCharacters)
+	require.Equal(t, 100_000, failed.FailureCharacterLimit)
 }

@@ -907,6 +907,12 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 				Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
 			mustRunRendition(t, worker)
 			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, tc.want)
+			failed, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			if tc.text != "" {
+				assert.Equal(t, 100_001, failed.FailureCharacters)
+				assert.Equal(t, 100_000, failed.FailureCharacterLimit)
+			}
 			assert.Contains(t, logs.String(), "code="+string(tc.want))
 			assert.Contains(t, logs.String(), "version="+fixture.versionID)
 		})

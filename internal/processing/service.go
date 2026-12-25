@@ -393,6 +393,10 @@ type Status struct {
 	FailureCode       string
 	EmbeddingJobIDs   []string
 	CompletedBindings int
+	// FailureCharacters and FailureCharacterLimit size a document that
+	// exceeded its profile's max_document_chars.
+	FailureCharacters     int
+	FailureCharacterLimit int
 }
 
 type Rendition struct {
@@ -1711,6 +1715,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
 			string(rendition.Phase), string(rendition.FailureCode)
+		status.FailureCharacters, status.FailureCharacterLimit = rendition.FailureCharacters, rendition.FailureCharacterLimit
 	}
 	for index, embedding := range embeddings {
 		status.EmbeddingJobIDs[index] = embedding.ID
