@@ -137,7 +137,7 @@ func TestParseExpressionAdvancedPhraseNearAndEscapes(t *testing.T) {
 }
 
 func TestParseExpressionAdvancedReadsOtherQuoteMarksAsPhrases(t *testing.T) {
-	for _, text := range []string{`“alpha beta”`, `„alpha beta“`, `"alpha beta”`, `«alpha beta»`} {
+	for _, text := range []string{`“alpha beta”`, `„alpha beta“`, `«alpha beta»`} {
 		expr, err := ParseExpression(text, "advanced")
 		require.NoError(t, err, text)
 		assert.Equal(t, ExpressionPhrase, expr.Kind, text)
@@ -148,6 +148,31 @@ func TestParseExpressionAdvancedReadsOtherQuoteMarksAsPhrases(t *testing.T) {
 		expr, err := ParseExpression(text, "advanced")
 		require.NoError(t, err, text)
 		assert.NotEqual(t, "alpha", expr.Value, text)
+	}
+}
+
+func TestParseExpressionAdvancedMatchesQuoteMarksByKind(t *testing.T) {
+	tests := []struct {
+		text  string
+		kind  ExpressionKind
+		value string
+	}{
+		{text: `"a “b” c"`, kind: ExpressionPhrase, value: "a “b” c"},
+		{text: `“a "b" c”`, kind: ExpressionPhrase, value: `a "b" c`},
+		{text: `12”pipe`, kind: ExpressionTerm, value: "12”pipe"},
+		{text: `«a \" b»`, kind: ExpressionPhrase, value: `a " b`},
+		{text: `«a \» b»`, kind: ExpressionPhrase, value: "a » b"},
+		{text: `«a\»`, kind: ExpressionTerm, value: "«a»"},
+		{text: `x«a\»`, kind: ExpressionTerm, value: "x«a»"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.text, func(t *testing.T) {
+			expr, err := ParseExpression(testCase.text, "advanced")
+			require.NoError(t, err)
+			assert.Equal(t, testCase.kind, expr.Kind)
+			assert.Equal(t, testCase.value, expr.Value)
+			assert.Equal(t, len(testCase.text), expr.End)
+		})
 	}
 }
 

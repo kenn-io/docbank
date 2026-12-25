@@ -2,6 +2,7 @@ package query
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,9 +12,14 @@ import (
 const (
 	maxExpressionNodes = 512
 	maxExpressionDepth = 32
-	// phraseQuotes open and close a phrase interchangeably.
-	phraseQuotes = `"“”„`
+	// curlyQuotes close a phrase opened by any of them.
+	curlyQuotes  = `“”„`
+	phraseQuotes = `"` + curlyQuotes
 )
+
+// guillemetPhrase matches a « closed by » before any unescaped quote mark or
+// other guillemet.
+var guillemetPhrase = regexp.MustCompile(`^«(?:\\(?s:.)|[^\\«»` + phraseQuotes + `])*»`)
 
 // ExpressionKind identifies one node in a parsed search expression.
 type ExpressionKind string
@@ -212,24 +218,32 @@ func (lexer *expressionLexer) next() (expressionToken, error) {
 }
 
 // atPhrase reports whether a phrase opens at the current position: a quote
-// mark, or a « whose » comes before any quote mark or other guillemet.
+// mark, or a « that starts a guillemetPhrase.
 func (lexer *expressionLexer) atPhrase() bool {
 	rest := lexer.text[lexer.pos:]
-	if inner, ok := strings.CutPrefix(rest, "«"); ok {
-		end := strings.IndexAny(inner, "«»"+phraseQuotes)
-		return end >= 0 && strings.HasPrefix(inner[end:], "»")
+	if strings.HasPrefix(rest, "«") {
+		return guillemetPhrase.MatchString(rest)
 	}
 	r, _ := utf8.DecodeRuneInString(rest)
 	return strings.ContainsRune(phraseQuotes, r)
 }
 
+// phraseClosers returns the marks that close a phrase opened by open.
+func phraseClosers(open rune) string {
+	switch open {
+	case '"':
+		return `"`
+	case '«':
+		return "»"
+	default:
+		return curlyQuotes
+	}
+}
+
 func (lexer *expressionLexer) phrase() (expressionToken, error) {
 	start := lexer.pos
 	open, size := utf8.DecodeRuneInString(lexer.text[lexer.pos:])
-	closers := phraseQuotes
-	if open == '«' {
-		closers = "»"
-	}
+	closers := phraseClosers(open)
 	lexer.pos += size
 	var value strings.Builder
 	for lexer.pos < len(lexer.text) {
@@ -347,7 +361,7 @@ func (lexer *expressionLexer) atTokenBoundary() bool {
 }
 
 func isExpressionDelimiter(r rune) bool {
-	return r == '(' || r == ')' || r == ':' || strings.ContainsRune(phraseQuotes, r)
+	return r == '(' || r == ')' || r == ':' || r == '"'
 }
 
 type expressionParser struct {
