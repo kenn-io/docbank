@@ -34,6 +34,7 @@ export class DaemonSocket extends EventTarget {
   packageContainerID = "";
   requestID = "";
   photoMembers = 0;
+  plan?: { groups: number[][]; unsupported: number[] };
   // Indexes the daemon asks to have hashed before it plans, once per socket.
   needHashes: number[] = [];
   // Further requests the daemon makes after those hashes arrive, one per declaration.
@@ -93,6 +94,7 @@ export class DaemonSocket extends EventTarget {
         present: this.present,
         unsupported: [3],
         skip_reasons: { 3: "Unsupported type" },
+        ...this.plan,
       });
     } else if (message.type === "begin_photo_group") {
       this.requestID = message.request_id ?? "";
