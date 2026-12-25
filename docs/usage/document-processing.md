@@ -958,10 +958,14 @@ the file or its pages again, so a hosted service may bill you again. After
 three attempts, you must resolve the interrupted job. A Docling job with a
 saved task handle resumes instead, without sending the file again. Docbank waits
 for that task until `total_timeout` or 10 minutes, whichever is shorter, after
-Docling accepted it. If more time has already passed, it checks once for a
-finished result. If the task is still unfinished, you must resolve the job. If
-Docling no longer has the task, Docbank
-sends the file again only if it has made fewer than three attempts.
+Docling accepted it.
+
+A Docling conversion can take longer than that wait. The job then shows
+`retry_wait`, with or without a restart. Docbank checks about every 30 seconds
+until Docling finishes, fails, or no longer has the task. It does not send the
+file again while Docling has the task. Revoking processing consent stops the
+checks. If Docling no longer has the task, Docbank sends the file again only if
+it has made fewer than three attempts.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.

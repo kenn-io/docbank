@@ -629,8 +629,15 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 		if execution.providerFailed != nil {
 			execution.providerFailed()
 		}
-		return true, worker.classifyProviderError(ctx, claim, work, err,
-			durableResume.Load() && work.ExecutionIdentity.Authorization.ProviderID != document.DoclingProviderID, providerAttempt)
+		durable := durableResume.Load()
+		if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID {
+			// An accepted task whose result is not collected yet is checked
+			// again later. Every other Docling failure stops the job.
+			providerError, classified := errors.AsType[*document.RenditionProviderError](err)
+			durable = durable && (errors.Is(err, document.ErrRenditionAuthorizationExpired) ||
+				classified && providerError.Code() == document.RenditionErrorAmbiguousSubmission)
+		}
+		return true, worker.classifyProviderError(ctx, claim, work, err, durable, providerAttempt)
 	}
 	if execution.Authorization.InputKind == document.RenditionInputDerivedUpload {
 		// A description is a suggestion, so nothing is staged or attached.

@@ -18,16 +18,18 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-// doclingServer accepts every upload and never finishes a task.
+// doclingServer accepts every upload and finishes a task only once told to.
 type doclingServer struct {
 	uploads, polls int
 	accepted       time.Time
 	forgotten      bool               // task routes answer 404
+	finished       bool               // the task succeeded and has a result
 	stop           context.CancelFunc // stops the daemon at the next poll
 }
 
 func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, error) {
 	status := http.StatusOK
+	body := `{"task_id":"task-1","task_type":"convert","task_status":"started"}`
 	switch {
 	case request.URL.Path == "/v1/convert/file/async":
 		server.uploads++
@@ -40,13 +42,18 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		server.stop()
 	default:
 		server.polls++
-		if server.forgotten {
+		switch {
+		case server.forgotten:
 			status = http.StatusNotFound
+		case server.finished && request.URL.Path == "/v1/result/task-1":
+			body = `{"document":{"filename":"scan.pdf","md_content":"needle","json_content":{"schema_name":"DoclingDocument","version":"1.7.0","pages":{"1":{}},"texts":[{"text":"needle","prov":[{"page_no":1}]}]}},"status":"success","errors":[]}`
+		case server.finished:
+			body = `{"task_id":"task-1","task_type":"convert","task_status":"success"}`
 		}
 	}
 	return &http.Response{
 		StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
-		Body: io.NopCloser(strings.NewReader(`{"task_id":"task-1","task_type":"convert","task_status":"started"}`)),
+		Body: io.NopCloser(strings.NewReader(body)),
 	}, nil
 }
 
@@ -113,8 +120,8 @@ func testForgottenDoclingTask(t *testing.T, resume bool) {
 	})
 }
 
-// A task that never finishes gets one bounded wait, then waits for an operator.
-func TestRenditionWorkerStopsWaitingForUnfinishedDoclingTask(t *testing.T) {
+// A task that outlasts its bounded wait is checked again until Docling finishes.
+func TestRenditionWorkerCollectsSlowDoclingTask(t *testing.T) {
 	t.Parallel()
 	for name, profile := range map[string]docling.Profile{
 		"poll limit":    {MaxPollAttempts: 2},
@@ -123,15 +130,15 @@ func TestRenditionWorkerStopsWaitingForUnfinishedDoclingTask(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			t.Run("first run", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 0) })
-			t.Run("restart soon", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, 4*time.Minute) })
-			t.Run("restart overdue", func(t *testing.T) { testUnfinishedDoclingTask(t, profile, time.Hour) })
+			t.Run("first run", func(t *testing.T) { testSlowDoclingTask(t, profile, 0) })
+			t.Run("restart soon", func(t *testing.T) { testSlowDoclingTask(t, profile, 4*time.Minute) })
+			t.Run("restart overdue", func(t *testing.T) { testSlowDoclingTask(t, profile, time.Hour) })
 		})
 	}
 }
 
 // away is how long the daemon stays stopped during the first wait; zero keeps it running.
-func testUnfinishedDoclingTask(t *testing.T, profile docling.Profile, away time.Duration) {
+func testSlowDoclingTask(t *testing.T, profile docling.Profile, away time.Duration) {
 	t.Helper()
 	t.Parallel()
 	server := &doclingServer{}
@@ -160,7 +167,25 @@ func testUnfinishedDoclingTask(t *testing.T, profile docling.Profile, away time.
 		}
 		job, err := catalog.RenditionJobByID(t.Context(), jobID)
 		require.NoError(t, err)
-		assert.Equal(t, store.RenditionJobOperatorRequired, job.State)
+		require.Equal(t, store.RenditionJobRetryWait, job.State)
+
+		// Past every profile's limit, after the retry delay.
+		time.Sleep(max(10*time.Minute-time.Since(server.accepted), 0) + 30*time.Second)
+		server.polls, started = 0, time.Now()
+		processed, err = worker.RunOne(t.Context())
+		require.NoError(t, err)
+		require.True(t, processed)
+		assert.Equal(t, 1, server.polls)
+		assert.LessOrEqual(t, time.Since(started), 2*time.Second)
+
+		server.finished = true
+		time.Sleep(30 * time.Second)
+		processed, err = worker.RunOne(t.Context())
+		require.NoError(t, err)
+		require.True(t, processed)
+		job, err = catalog.RenditionJobByID(t.Context(), jobID)
+		require.NoError(t, err)
+		assert.Equal(t, store.RenditionJobCompleted, job.State)
 		assert.Equal(t, 1, server.uploads)
 	})
 }
