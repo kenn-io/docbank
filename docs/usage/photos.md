@@ -239,7 +239,7 @@ Each RAW, image, and video member stores its own rating, flag, label, caption, c
 | Rotation | 0, 90, 180, or 270 degrees clockwise on EXIF-normalized pixels |
 | Caption, creator, copyright | Up to 16 KiB of UTF-8 text each |
 
-A new member starts at revision 1 with no decisions. Detaching and reattaching a file keeps its identity, decisions, and revision. Because **Hidden** is a Photos privacy control, **Documents** queries and audit history still show a hidden photo's decisions.
+A RAW or image that joins a photo takes the shown file's decisions for the fields it has none of, so adding RAWs beside rated JPEGs keeps the ratings. Its first XMP sidecar wins over a copied value, even one that arrives later, unless you changed the file's decisions first. An empty or zero value in it clears the copy, except an unrotated `tiff:Orientation` without `ts:Rotation`, since cameras always write an orientation. Any other new member starts at revision 1 with no decisions. Detaching and reattaching a file keeps its identity and decisions, and reattaching fills only the ones it lacks. Because **Hidden** is a Photos privacy control, **Documents** queries and audit history still show a hidden photo's decisions.
 
 `confirmed_fields` records supplied fields using bit values: rating=1, flag=2, label=4, caption=8, creator=16, copyright=32, and rotation=64. Zero means untouched. Docbank edits with empty text or numeric zero confirm a clear, while unsupplied fields keep their earlier values and confirmation. Receipts, audit history, undo, and JSONL backup preserve this mask. Unknown bits and non-default values without confirmation are refused.
 
