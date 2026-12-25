@@ -1,19 +1,16 @@
 package config
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"github.com/BurntSushi/toml"
-	"github.com/creachadair/tomledit"
-	"github.com/creachadair/tomledit/parser"
-	"github.com/creachadair/tomledit/scanner"
 	"go.kenn.io/kit/atomicfile"
+	"go.kenn.io/kit/configedit"
 )
 
 // ResolveWindowBackupFolder expands a home-relative folder and requires an absolute path.
@@ -32,170 +29,98 @@ func ResolveWindowBackupFolder(root, folder string) (string, error) {
 // PrepareWindowSettings validates the edited file without publishing it. Nil
 // values stay unchanged.
 func PrepareWindowSettings(root string, backupRepo, timelineTimezone *string, mapTiles *MapTilesConfig) ([]byte, error) {
-	path := filepath.Join(root, "config.toml")
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Join(root, "config.toml"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	doc, err := parseSettings(data)
-	if err != nil {
-		return nil, fmt.Errorf("parsing settings: %w", err)
-	}
-	type setting struct {
-		key   parser.Key
-		value any
-	}
-	var edits []setting
-	if backupRepo != nil {
-		edits = append(edits, setting{parser.Key{"backup", "repo"}, *backupRepo})
-	}
-	if timelineTimezone != nil {
-		edits = append(edits, setting{parser.Key{"web", "timeline_timezone"}, *timelineTimezone})
-	}
-	if mapTiles != nil {
-		edits = append(edits,
-			setting{parser.Key{"web", "map_tiles", "tile_url"}, mapTiles.TileURL},
-			setting{parser.Key{"web", "map_tiles", "attribution"}, mapTiles.Attribution},
-			setting{parser.Key{"web", "map_tiles", "max_zoom"}, mapTiles.MaxZoom})
-	}
-	for _, edit := range edits {
-		var encoded bytes.Buffer
-		if err := toml.NewEncoder(&encoded).Encode(map[string]any{"value": edit.value}); err != nil {
-			return nil, fmt.Errorf("encoding setting: %w", err)
+	data, err = configedit.Edit(data, configedit.Rules{}, func(doc map[string]any) error {
+		if backupRepo != nil {
+			setFold(doc, *backupRepo, "backup", "repo")
 		}
-		parsed, err := tomledit.Parse(&encoded)
-		if err != nil {
-			return nil, fmt.Errorf("parsing encoded setting: %w", err)
+		if timelineTimezone != nil {
+			setFold(doc, *timelineTimezone, "web", "timeline_timezone")
 		}
-		value := parsed.First("value").Value
-		if setFold(doc, edit.key, value) {
-			continue
+		if mapTiles != nil {
+			setFold(doc, mapTiles.TileURL, "web", "map_tiles", "tile_url")
+			setFold(doc, mapTiles.Attribution, "web", "map_tiles", "attribution")
+			setFold(doc, mapTiles.MaxZoom, "web", "map_tiles", "max_zoom")
 		}
-		// Add the key to the deepest table the file already has.
-		n := len(edit.key) - 1
-		for n > 0 && firstFold(doc, edit.key[:n]) == nil {
-			n--
-		}
-		var table *tomledit.Entry
-		if n > 0 {
-			table = firstFold(doc, edit.key[:n])
-		}
-		added := &parser.KeyValue{Name: edit.key[n:], Value: value}
-		switch {
-		case table != nil && table.IsMapping():
-			fields, ok := table.Value.X.(parser.Inline)
-			if !ok {
-				return nil, fmt.Errorf("%s is not an inline table", edit.key[:n])
-			}
-			fields = append(fields, added)
-			table.Value.X = fields
-		case table != nil && table.IsSection():
-			table.Items = append(table.Items, added)
-		default:
-			added.Name = edit.key
-			doc.Global.Items = append(doc.Global.Items, added)
-		}
-	}
-	data, _, err = renderSettings(root, doc)
-	return data, err
-}
-
-// parseSettings parses a config file for editing. tomledit drops the comment
-// that ends a [[...]] heading line, so this reads those comments back from the
-// tokens. Its line numbers cannot locate them: they skip multi-line strings.
-func parseSettings(data []byte) (*tomledit.Document, error) {
-	doc, err := tomledit.Parse(bytes.NewReader(data))
-	if err != nil {
-		return nil, fmt.Errorf("reading TOML: %w", err)
-	}
-	var arrays []*tomledit.Section
-	for _, section := range doc.Sections {
-		if section.IsArray {
-			arrays = append(arrays, section)
-		}
-	}
-	// first and second are the tokens that start the current top-level line.
-	var first, second scanner.Token
-	next, depth := 0, 0
-	tokens := scanner.New(bytes.NewReader(data))
-	for tokens.Next() == nil {
-		token := tokens.Token()
-		switch token {
-		case scanner.Newline, scanner.Comment: // A comment takes its line break.
-			if depth == 0 {
-				if first == scanner.LBracket && second == scanner.LBracket {
-					if token == scanner.Comment {
-						arrays[next].Trailer = string(tokens.Text())
-					}
-					next++
-				}
-				first, second = scanner.Invalid, scanner.Invalid
-			}
-			continue
-		case scanner.LBracket, scanner.LInline:
-			depth++
-		case scanner.RBracket, scanner.RInline:
-			depth--
-		default:
-		}
-		if first == scanner.Invalid {
-			first = token
-		} else if second == scanner.Invalid {
-			second = token
-		}
-	}
-	return doc, nil
-}
-
-// firstFold finds the first entry with key, matching names the way the
-// loader does, without regard to case.
-func firstFold(doc *tomledit.Document, key parser.Key) *tomledit.Entry {
-	var first *tomledit.Entry
-	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
-		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
-			first = e
-		}
-		return first == nil
+		return nil
 	})
-	return first
+	if err != nil {
+		return nil, fmt.Errorf("editing settings: %w", err)
+	}
+	if _, err := checkSettings(root, data); err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
-// setFold sets every entry with key, matching names without regard to case,
-// and reports whether any matched.
-func setFold(doc *tomledit.Document, key parser.Key, value parser.Value) bool {
+// foldKey returns how table spells name, matching the way the loader does,
+// without regard to case. It returns name if the table doesn't have it.
+func foldKey(table map[string]any, name string) string {
+	for _, key := range slices.Sorted(maps.Keys(table)) {
+		if strings.EqualFold(key, name) {
+			return key
+		}
+	}
+	return name
+}
+
+// setFold sets every setting at path, matching names without regard to case,
+// or adds it to the tables the file already has.
+func setFold(table map[string]any, value any, path ...string) {
+	if replaceFold(table, value, path) {
+		return
+	}
+	for ; len(path) > 1; path = path[1:] {
+		name := foldKey(table, path[0])
+		next, ok := table[name].(map[string]any)
+		if !ok {
+			if table[name] != nil {
+				return // Not a table, which the loader rejects.
+			}
+			next = map[string]any{}
+			table[name] = next
+		}
+		table = next
+	}
+	table[path[0]] = value
+}
+
+func replaceFold(table map[string]any, value any, path []string) bool {
 	var found bool
-	doc.Scan(func(full parser.Key, e *tomledit.Entry) bool {
-		if len(full) == len(key) && slices.EqualFunc(full, key, strings.EqualFold) {
-			e.Value.X = value.X
-			found = true
+	for name, current := range table {
+		if !strings.EqualFold(name, path[0]) {
+			continue
 		}
-		return true
-	})
+		if len(path) == 1 {
+			table[name], found = value, true
+		} else if next, ok := current.(map[string]any); ok {
+			found = replaceFold(next, value, path[1:]) || found
+		}
+	}
 	return found
 }
 
-// renderSettings formats an edited file and validates the configuration it holds.
-func renderSettings(root string, doc *tomledit.Document) ([]byte, Config, error) {
-	var out bytes.Buffer
-	if err := tomledit.Format(&out, doc); err != nil {
-		return nil, Config{}, fmt.Errorf("formatting settings: %w", err)
-	}
-	candidate, err := parseBytes(root, out.Bytes())
+// checkSettings validates the configuration an edited file holds.
+func checkSettings(root string, data []byte) (Config, error) {
+	candidate, err := parseBytes(root, data)
 	if err != nil {
-		return nil, Config{}, err
+		return Config{}, err
 	}
 	candidate, err = resolveConfig(root, candidate)
 	if err != nil {
-		return nil, Config{}, err
+		return Config{}, err
 	}
 	candidate, err = applyEnvironment(candidate)
 	if err != nil {
-		return nil, Config{}, err
+		return Config{}, err
 	}
 	if err := candidate.Validate(); err != nil {
-		return nil, Config{}, fmt.Errorf("validating settings: %w", err)
+		return Config{}, fmt.Errorf("validating settings: %w", err)
 	}
-	return out.Bytes(), candidate, nil
+	return candidate, nil
 }
 
 // PublishWindowSettings atomically publishes a prepared settings file.

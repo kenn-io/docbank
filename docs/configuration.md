@@ -930,6 +930,10 @@ and a missing secret fails that attempt without sending the document. The
 endpoint must be an absolute root origin, and the client refuses redirects and
 ambient proxies.
 
+For document conversion, `total_timeout` and `max_poll_attempts` limit one wait,
+not the whole conversion. Docbank
+[keeps checking an unfinished task](usage/document-processing.md#ocr).
+
 HTTP requires `trust_boundary = "operator_network"`. At that boundary, every
 `allowed_cidrs` prefix must fit entirely inside a loopback, private, or shared
 network: `127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`,

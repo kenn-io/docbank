@@ -6,6 +6,7 @@
     autoReposition,
     dismissable,
     floatingPopoverStyle,
+    isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { onDestroy, tick } from "svelte";
@@ -244,6 +245,7 @@
   }
 
   function onInputKeydown(event: KeyboardEvent): void {
+    if (isComposingKey(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!open) void show();

@@ -2551,9 +2551,12 @@ docbank update [--check] [--yes] [--force]
 ```
 
 Check GitHub for a newer release and install it unless `--check` is set. During
-installation, `update` stops a running daemon, replaces the binary, and
-restarts from the new executable. If installation fails, it restarts the old
-daemon.
+installation, `update` stops a running daemon and runs the new binary with
+`--help` to confirm that it starts on this computer. It then replaces the
+installed binary and restarts the daemon from the new one. If the new binary
+does not run, `update` reports the reason and keeps the installed version. If
+installation fails for any reason, `update` tries to restart the daemon it
+stopped.
 
 - `--check` prints the current and latest versions without installing.
 - `--yes` skips confirmation and is required for noninteractive installation.
