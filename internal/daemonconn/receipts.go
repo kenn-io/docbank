@@ -420,7 +420,6 @@ var codeToTypedErr = map[string]error{
 	"provider_task_failed":            fmt.Errorf("%w; the conversion worker kept the file; correct the worker's backend key or restore Docling. If you change the key, restart the worker with the same job storage directory. Then build again", store.ErrRenditionJobTerminal),
 	"provider_authentication":         fmt.Errorf("%w; the conversion provider rejected the API key; correct the key, then build again", store.ErrRenditionJobTerminal),
 	"unsupported_input":               fmt.Errorf("%w; the conversion provider does not accept this file type; rename or convert the file, then build again", store.ErrRenditionJobTerminal),
-	"document_chars_exceeded":         fmt.Errorf("%w; the text is longer than this profile's max_document_chars; raise it, then build again", store.ErrRenditionJobTerminal),
 	"provider_rejected":               fmt.Errorf("%w; the conversion provider refused this file; check the provider's size and page limits, then build again", store.ErrRenditionJobTerminal),
 	"rendition_operator_required":     store.ErrRenditionJobOperatorRequired,
 	"search_query_required":           store.ErrSearchQueryRequired,
