@@ -70,6 +70,10 @@ var (
 	ErrRenditionJobTerminal         = errors.New("rendition job is terminal")
 	ErrRenditionJobStaleAuthority   = errors.New("rendition job authority is stale")
 	ErrRenditionJobWaiterReselected = errors.New("rendition job waiter authority was reselected")
+	// ErrRenditionJobUnfinished refuses a request under changed settings while the
+	// provider still holds the conversion. Only the settings that sent it can run
+	// that job, so nothing else joins it; the published result is reused later.
+	ErrRenditionJobUnfinished = errors.New("a file is still converting; try again later")
 )
 
 // RenditionJobErrorRetryable reports whether err is a transient catalog
@@ -268,20 +272,28 @@ func (s *Store) EnqueueRenditionJob(
 		}
 		if request.ExecutionIdentity.Upload.InputKind == document.RenditionInputOriginalFile {
 			err := func() (retErr error) {
-				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint
- FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
- JOIN rendition_jobs j ON j.job_id=a.build_id
- WHERE h.content_version_id=$1 AND j.source_sha256=$2 AND j.rendition_request_fingerprint=$3
- AND j.evidence_lexical_fingerprint=$4 AND j.captured_artifact_policy_fingerprint=$5 ORDER BY j.job_id`,
-					request.ContentVersionID, sourceSHA256, profile.RenditionRequestFingerprint,
-					profile.EvidenceLexicalFingerprint, policyFingerprint)
+				rows, err := tx.QueryContext(ctx, `SELECT j.job_id,j.execution_identity_json,j.execution_identity_fingerprint,
+ j.state IN ('queued','running','retry_wait')
+   AND j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL AS held
+ FROM rendition_jobs j
+ WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
+ AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
+ AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
+   WHERE h.content_version_id=$5 AND a.build_id=j.job_id)
+  OR j.state IN ('queued','running','retry_wait')
+   AND j.provider_resume_handle IS NOT NULL AND j.execution_snapshot_json IS NOT NULL
+   AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6 AND state<>'failed'))
+ ORDER BY held,j.job_id`,
+					sourceSHA256, profile.RenditionRequestFingerprint, profile.EvidenceLexicalFingerprint,
+					policyFingerprint, request.ContentVersionID, jobID)
 				if err != nil {
 					return err
 				}
 				defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 				for rows.Next() {
 					var retainedID, retainedJSON, retainedFingerprint string
-					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint); err != nil {
+					var held bool
+					if err := rows.Scan(&retainedID, &retainedJSON, &retainedFingerprint, &held); err != nil {
 						return err
 					}
 					stored, err := document.ParseRenditionExecutionIdentityV1([]byte(retainedJSON))
@@ -296,6 +308,9 @@ func (s *Store) EnqueueRenditionJob(
 						return err
 					}
 					if matchingFingerprint == executionFingerprint {
+						if held {
+							return ErrRenditionJobUnfinished
+						}
 						jobID, executionJSON, executionFingerprint = retainedID, jsontext.Value(retainedJSON), retainedFingerprint
 						break
 					}

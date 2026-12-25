@@ -313,14 +313,30 @@ Docbank evaluates the whole expression against each file. For example,
 `alpha NOT beta` matches if one file contains alpha without beta, even if
 another contains beta. A file edited after import counts separately.
 With **Selected documents**, each file you pick counts separately.
+Each import counts separately: if you import the same production twice, each of
+its records counts twice.
 
-Email attachments and parent links in a production's load file form families.
-Selected files from the same record also belong to one family. A record without
-parent or attachment links counts as its own family; a family ID alone doesn't
-link records.
+Email attachments form families, as do selected files from the same record. In
+an imported production, a `PARENT` or `PARENTID` column links a record to its
+parent. Family ID and attachment ID columns are ignored unless a mapping file
+passed to [`docbank package preflight --map`](../cli-reference.md#docbank-package)
+names them. The web app's **Import load files** takes no mapping file.
+
+A mapping file replaces the recognized column names, so list every column you
+need. This one links records that share a `FAMILYID` and reads `DATESENT`:
+
+```json
+{"contract": "loadfile-mapping/v1", "columns": [
+  {"source": "DOCID", "canonical": "loadfile.document.id"},
+  {"source": "NATIVE", "canonical": "loadfile.file.native"},
+  {"source": "FAMILYID", "canonical": "loadfile.family.id"},
+  {"source": "DATESENT", "canonical": "loadfile.date.sent"}
+]}
+```
+
 Family expansion stays within your selected source scope and each row's date
-range. If all files of a linked parent or attachment are trashed or replaced,
-the surviving family has incomplete coverage.
+range. If all files of a record are trashed or replaced, the other records in
+its family stay together with incomplete coverage.
 
 The ZIP includes every relationship group connected to your selected documents.
 When needed to preserve grouping, it also includes connected documents outside
@@ -329,6 +345,10 @@ parents; it appears in the ZIP as a relationship reference, without member
 rows, text bindings, or date evidence. Unrelated relationship groups and their
 warnings are left out, and documents outside the selected scope never
 contribute to counts.
+
+In `families.jsonl`, `"shared_family": true` means the two documents are in one
+family and neither is the other's parent, despite the `parent` and `child` field
+names. Docbank versions without this field reject a ZIP that contains it.
 
 A trashed attachment cannot connect a family in a fresh report, and its
 published parent has incomplete family coverage. If both the parent and
@@ -346,7 +366,9 @@ evidence. With a named profile, such a document stops the report.
 
 Docbank uses an email's sent date or a photo's capture date first. For imported
 records, it then tries the load file's document, sent, received, and created
-dates, in that order. Docbank ignores sensitive columns and separate time columns.
+dates, in that order. It reads these only from columns a mapping file
+names, such as `loadfile.date.sent`, so web imports have no load file dates.
+Docbank ignores sensitive columns and separate time columns.
 If a load file date includes a time but no zone and you haven’t set a source
 timezone, Docbank skips it and uses the next usable date. It does the same
 without warning for an unrecognized zone such as `America/New_Yrok` or

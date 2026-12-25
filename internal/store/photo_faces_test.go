@@ -280,8 +280,17 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	root := filepath.Join(t.TempDir(), "cam")
 	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw")
 	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	// The RAW joins a JPEG that is already marked.
+	alone := mustIngestGroup(t, s, run, photoImportTestGroup(jpeg)).Nodes[0]
+	eve := mustPerson(t, s, "Eve", "operator")
+	mustMarkPerson(t, s, alone.CurrentVersionID, eve.PersonID, "")
 	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
+	faces, _, _, joined, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
+	require.NoError(t, err)
+	require.Empty(t, faces)
+	require.Equal(t, []PhotoFacePerson{{PersonID: eve.PersonID, DisplayName: "Eve", State: "curated", CreatedAt: eve.CreatedAt}}, joined)
+	mustRetirePerson(t, s, eve.PersonID, eve.Revision)
 	ada := mustPerson(t, s, "Ada", "operator")
 	grace := mustPerson(t, s, "Grace", "operator")
 	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
@@ -289,11 +298,12 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: ada.CreatedAt}
 	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated", CreatedAt: grace.CreatedAt}
 	earlier := func() []PhotoFacePerson {
-		_, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
+		faces, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
 		require.NoError(t, err)
+		require.Empty(t, faces)
 		return people
 	}
-	require.Empty(t, earlier())
+	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
 
 	raw.BlobHash = fakeHash("raw-v2")
 	edited := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
@@ -305,7 +315,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 
 	current := edited.Nodes[0].CurrentVersionID
 	marked := mustMarkPerson(t, s, current, ada.PersonID, "")
-	require.Empty(t, earlier())
+	require.Equal(t, []PhotoFacePerson{offeredAda}, earlier())
 	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
 	require.Empty(t, earlier())
 

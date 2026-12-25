@@ -1478,6 +1478,17 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 	})
 }
 
+// RunNextRendition runs the next ready conversion, as the daemon's worker does.
+func RunNextRendition(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: setup.Service.catalog, Blobs: setup.Service.blobs,
+		Runtime: setup.Service.renditions, Gate: newWorkerTestGate(), Owner: "daemon-rendition-worker",
+		LeaseDuration: 5 * time.Minute, IdleDelay: time.Second})
+	require.NoError(t, err)
+	_, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+}
+
 // TwoFileLocalText returns a consented indexer over two new PDFs rendered by
 // provider, and counts the files it has queued for embedding.
 func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*LocalTextSetup, func() int) {
@@ -1490,7 +1501,7 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 	portable.Embeddings = embeddings.Embeddings[:1]
 	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
 	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
-	newService := func() (*Service, error) {
+	newService := func(portable document.ProcessingProfileV1) (*Service, error) {
 		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 			Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
 				RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
@@ -1502,7 +1513,13 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 		}
 		return service, err
 	}
-	service, err := newService()
+	service, err := newService(portable)
+	require.NoError(t, err)
+	// Setup saves its own embedding settings, so its profile differs.
+	moved := portable
+	moved.Embeddings = append(moved.Embeddings[:0:0], moved.Embeddings...)
+	moved.Embeddings[0].AuthorizationFingerprint = workerHash("moved-text-transport")
+	candidate, err := newService(moved)
 	require.NoError(t, err)
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
 	extension, mediaType := ".pdf", "application/pdf"
@@ -1517,16 +1534,21 @@ func TwoFileLocalText(t *testing.T, provider document.RenditionProvider) (*Local
 		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
 	}
 	setup := &LocalTextSetup{Service: service, Selected: "pdf",
-		Candidate: func(string, string) (*Service, error) { return newService() },
+		Candidate: func(string, string) (*Service, error) { return newService(moved) },
 		Startup:   func(context.Context, bool, string) error { return nil },
 		Save:      func(string, string) error { return nil },
 	}
 	return setup, func() (count int) {
 		for _, node := range nodes {
-			queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
-				service.profiles["pdf"].record.Fingerprint)
-			require.NoError(t, err)
-			count += len(queued)
+			for _, profile := range []configuredProfile{service.profiles["pdf"], candidate.profiles["pdf"]} {
+				queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
+					profile.record.Fingerprint)
+				if errors.Is(err, store.ErrNotFound) {
+					continue // no work stored under this profile yet
+				}
+				require.NoError(t, err)
+				count += len(queued)
+			}
 		}
 		return count
 	}

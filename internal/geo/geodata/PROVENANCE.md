@@ -1,7 +1,7 @@
 # Natural Earth gazetteer — provenance
 
 These GeoJSON files are vendored from Natural Earth 1:10m cultural vectors
-and embedded gzip-compressed into the `docbank` binary by `internal/store`,
+and embedded gzip-compressed into the `docbank` binary by `internal/geo`,
 which decompresses them when the first GPS lookup loads the gazetteer. Update
 this file every time the data is re-vendored.
 
@@ -73,7 +73,7 @@ polygon, and a photo's label only uses regions of its own country.
 
 ## Output checksums
 
-Verified by `internal/store/geo_test.go::TestEmbeddedDataChecksums`, which
+Verified by `internal/geo/geo_test.go::TestEmbeddedDataChecksums`, which
 hashes the decompressed bytes of each embedded `.geojson.gz` file. The
 checksums pin the GeoJSON content, not a particular gzip encoding. Update
 these checksums when re-vendoring, and bump

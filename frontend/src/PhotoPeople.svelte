@@ -123,7 +123,7 @@
     const captured = { ...assertion };
     if (
       await confirmation!.confirm(
-        `Remove ${faces.personLabel(assertion.person_id)} from this photo?`,
+        `Clear the whole-photo mark for ${faces.personLabel(assertion.person_id)} on this file?`,
         "Clear whole-photo mark",
       )
     ) {
@@ -318,7 +318,7 @@
       >
     </div>
   {/each}
-  {#if faces.earlier.length}<h3>Marked on an earlier version</h3>{/if}
+  {#if faces.earlier.length}<h3>Marked on another file or version</h3>{/if}
   {#each new Set(faces.earlier.map((person) => person.display_name)) as name (name)}
     {@const namesakes = faces.earlier.filter((person) => person.display_name === name)}
     <div class="person-row earlier">

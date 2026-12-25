@@ -490,7 +490,8 @@ file nodes.
 
 `photos import` queues a background import of a folder on the daemon host and
 prints the operation ID. It creates one photo per same-folder, same-name group
-discovered in the scan. Run `docbank jobs show <operation-id> --json` to read
+discovered in the scan, or one per date when the group's Google Takeout dates
+differ. Run `docbank jobs show <operation-id> --json` to read
 its progress and receipt, including every group the run left unpaired and the
 number of unsupported files it skipped, or run
 `docbank jobs cancel <operation-id>` to stop it. Current duplicate owners
@@ -2485,14 +2486,18 @@ and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
 restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
-`supplied_input_id` describe the newest processing attempt. To wait for a
-retry, match its operation ID and wait until its operation state becomes
-`succeeded` or `failed`. The separate `coverage_state` keeps the last
-successful transcript's coverage while a retry is pending or fails, and
-revoking that transcript's occurrence makes its coverage `stale`. Before any
-successful processing, coverage describes the current attempt. Media processing
-requires a profile with a rendition provider; profiles that only produce
-embeddings are rejected.
+`supplied_input_id` describe the newest processing attempt. Its
+`operation_state` is `queued` while the recording waits to be sent to the
+provider, `running` from when Docbank starts sending it, and then `succeeded`
+or `failed`. A job that Docbank has given up on reads `failed`. When the result
+has a `job_id`, `docbank processing status JOB_ID` shows what that job
+recorded, which may not explain the failure. To wait for a retry, match its
+operation ID and wait until its operation state becomes `succeeded` or
+`failed`. The separate `coverage_state` keeps the last successful transcript's
+coverage while a retry is pending or fails, and revoking that transcript's
+occurrence makes its coverage `stale`. Before any successful processing,
+coverage describes the current attempt. Media processing requires a profile
+with a rendition provider; profiles that only produce embeddings are rejected.
 
 `media transcript` reads one retained transcript through the daemon. Both
 version flags are required so a newer recording cannot be accepted by accident.
