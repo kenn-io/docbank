@@ -1075,8 +1075,9 @@ func checkRenditionJobsHoldDoclingRecordings(t *testing.T, open func(*testing.T)
 		claim, now := claimRendition(t, s, parked.ID, "worker:holder")
 		beginRendition(t, s, claim, waiter.ID, holderRequest, now)
 		require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "task-1", now.Add(2*time.Second)))
-		// More than ClaimNextRenditionJob reads at once, all ready before the rest.
-		for i := range 64 {
+		// As many as one claim reads, all ready before the rest.
+		s.renditionClaimScanLimit = 2
+		for i := range s.renditionClaimScanLimit {
 			mustEnqueueRendition(t, s, doclingRequest(versionID, "audio", "audio/wav", strconv.Itoa(i)))
 		}
 		pdf, _ := mustEnqueueRendition(t, s, doclingRequest(versionID, "pdf", "application/pdf", "pdf"))

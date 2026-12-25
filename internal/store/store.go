@@ -111,6 +111,7 @@ type Store struct {
 	photoFaceMaxRejections   int // Test override; zero uses maxPhotoFaceRejections.
 	photoSetReceiptChunkSize int // Test override; zero uses 256.
 	maxAuditEvidenceScopes   int // Test override; zero uses MaxAuditEvidenceScopes.
+	renditionClaimScanLimit  int // Test override; zero uses 64.
 	maxPhotoAuthoredTargets  int // Test override; zero uses maxBatchTagTargets.
 	photoSelectChunkSize     int // Test override; zero uses photoSelectionChunkSize.
 	activeLexicalCollectors  atomic.Int32

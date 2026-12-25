@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -843,7 +844,7 @@ func (s *Store) ClaimNextRenditionJob(
 		SELECT job_id FROM rendition_jobs
 		WHERE ((state IN ('queued','retry_wait') AND available_at<=$1)
 		   OR (state='running' AND lease_expires_at<=$2))`+waiting+`
-		ORDER BY available_at,job_id LIMIT 64`, now, now)
+		ORDER BY available_at,job_id LIMIT $3`, now, now, cmp.Or(s.renditionClaimScanLimit, 64))
 	if err != nil {
 		return RenditionJobClaim{}, false, fmt.Errorf("listing claimable rendition jobs: %w", err)
 	}
