@@ -46,7 +46,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.kenn.io/kata v0.28.0
-	go.kenn.io/kit v0.72.1-0.20261225093725-b4b59d4b30d2
+	go.kenn.io/kit v0.72.1-0.20261225164001-19e5e43c1795
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
