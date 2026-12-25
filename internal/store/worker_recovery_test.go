@@ -46,7 +46,16 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 		require.NoError(t, err)
 		_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
 		require.NoError(t, err)
-		require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, code, at))
+		if code == RenditionFailureDocumentCharsExceeded {
+			require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, at))
+			sized, err := s.RenditionJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			require.Equal(t, code, sized.FailureCode)
+			require.Equal(t, 131_900, sized.FailureCharacters)
+			require.Equal(t, 100_000, sized.FailureCharacterLimit)
+		} else {
+			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, code, at))
+		}
 		_, _, err = s.EnqueueRenditionJob(t.Context(), request)
 		require.ErrorIs(t, err, ErrRenditionJobTerminal, code)
 
@@ -66,16 +75,10 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 		require.Equal(t, RenditionPhaseQueued, retried.Phase, code)
 		require.Zero(t, retried.ProviderAttempts, code)
 		require.Empty(t, retried.FailureCode, code)
-		require.Zero(t, retried.FailureCharacters, code)
+		// A job reads its sizes only for an over-limit failure, so check the row.
+		var cleared int
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM rendition_jobs
+			WHERE job_id=$1 AND failure_characters IS NULL AND failure_character_limit IS NULL`, job.ID).Scan(&cleared))
+		require.Equal(t, 1, cleared, code)
 	}
-
-	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute)
-	require.NoError(t, err)
-	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, at))
-	failed, err := s.RenditionJobByID(t.Context(), job.ID)
-	require.NoError(t, err)
-	require.Equal(t, RenditionFailureDocumentCharsExceeded, failed.FailureCode)
-	require.Equal(t, 131_900, failed.FailureCharacters)
-	require.Equal(t, 100_000, failed.FailureCharacterLimit)
 }

@@ -105,55 +105,37 @@ func TestClientRendersDoclingPagesAndRequestsBothFormats(t *testing.T) {
 	})
 }
 
-func TestClientAcceptsProviderFilenameWhenDisclosureIsWithheld(t *testing.T) {
-	fixture := newFixture(t, "pdf", "application/pdf", "private-report.pdf", []byte("synthetic PDF bytes"))
-	fixture.authorization.DiscloseFilename = false
-	redactedMetadata := fixture.metadata
-	redactedMetadata.Filename = "document.pdf"
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case convertPath:
-			assertDoclingSubmission(t, request, redactedMetadata, fixture.source, []string{"md", "json"}, nil)
-			writeJSON(t, response, doclingTask("redacted", "success"))
-		case resultPath + "redacted":
-			writeJSON(t, response, doclingResultResponse("provider-generated.pdf", "# report\n", []any{
-				map[string]any{"text": "page", "prov": []any{map[string]any{"page_no": 1}}},
-			}))
-		default:
-			http.NotFound(response, request)
-		}
-	}))
-	t.Cleanup(server.Close)
-
-	client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-	mustRender(t, client, fixture.upload(), fixture.authorization)
-}
-
 // Docling picks its parser from the upload's file ending, so a withheld name
-// must not take one from the host MIME database.
-func TestClientSendsAcceptedEndingWhenFilenameIsWithheld(t *testing.T) {
-	for mediaType, want := range map[string]string{
-		"text/plain":                    "document.txt",
-		"text/markdown":                 "document.md",
-		"application/x-docbank-unknown": "document",
+// takes one from its media type, never from the host MIME database. The result
+// may carry a name of the provider's own.
+func TestClientWithholdsFilename(t *testing.T) {
+	for _, tc := range []struct{ family, mediaType, filename, want string }{
+		{"pdf", "application/pdf", "private-report.pdf", "document.pdf"},
+		{"text", "text/markdown", "", "document.md"},
+		{"text", "application/x-docbank-unknown", "", "document"},
 	} {
-		t.Run(want, func(t *testing.T) {
-			fixture := newFixture(t, "text", mediaType, "", []byte("synthetic text"))
+		t.Run(tc.want, func(t *testing.T) {
+			fixture := newFixture(t, tc.family, tc.mediaType, tc.filename, []byte("synthetic bytes"))
 			fixture.authorization.DiscloseFilename = false
-			var sent atomic.Value
+			redactedMetadata := fixture.metadata
+			redactedMetadata.Filename = tc.want
 			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-				_, header, err := request.FormFile("files")
-				if assert.NoError(t, err) {
-					sent.Store(header.Filename)
+				switch request.URL.Path {
+				case convertPath:
+					assertDoclingSubmission(t, request, redactedMetadata, fixture.source, []string{"md", "json"}, nil)
+					writeJSON(t, response, doclingTask("redacted", "success"))
+				case resultPath + "redacted":
+					writeJSON(t, response, doclingResultResponse("provider-generated.pdf", "# report\n", []any{
+						map[string]any{"text": "page", "prov": []any{map[string]any{"page_no": 1}}},
+					}))
+				default:
+					http.NotFound(response, request)
 				}
-				response.WriteHeader(http.StatusBadRequest)
 			}))
 			t.Cleanup(server.Close)
 
 			client := newClient(t, server.URL, fixture.descriptor, nil, http.DefaultClient)
-			_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-			require.Error(t, err)
-			assert.Equal(t, want, sent.Load())
+			mustRender(t, client, fixture.upload(), fixture.authorization)
 		})
 	}
 }

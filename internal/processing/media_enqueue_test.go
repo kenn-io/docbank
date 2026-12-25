@@ -3,17 +3,18 @@ package processing
 import (
 	"bytes"
 	"context"
-	"errors"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -605,8 +606,9 @@ func checkMediaBackfillPreservesCompletedRevokedInput(t *testing.T, newFixture p
 	}
 }
 
-// A recording that failed converts after `media retry`, while finishing an
-// interrupted admission in the background leaves it failed.
+// A recording that failed converts after `media retry`. The background pass
+// leaves an interrupted admission failed, and its refusal to resend must not
+// fail a retry that records its job first.
 func TestMediaRetryReopensFailedRecording(t *testing.T) {
 	t.Parallel()
 	f := newMediaStateFixture(t)
@@ -637,67 +639,61 @@ func TestMediaRetryReopensFailedRecording(t *testing.T) {
 	require.Equal(t, 1, interrupted)
 	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
 
-	retried, err := service.RetryMedia(t.Context(), "00000000-0000-4000-8000-000000000733", failed.SourceID,
-		MediaProcessingRequest{Profile: "speech"})
-	require.NoError(t, err)
-	require.Equal(t, "queued", retried.OperationState)
-	require.NoError(t, f.run(t, retried.JobID))
-	require.Equal(t, 2, f.provider.calls)
-}
-
-// The background pass can pick up a retry before the retry has recorded its
-// job. Its refusal to resend must not fail the receipt once the retry has.
-func TestBackgroundAdmissionKeepsRetriedRecording(t *testing.T) {
-	t.Parallel()
-	f := newMediaStateFixture(t)
-	service := f.service
-	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
-	failed := mustSubmitSuppliedMedia(t, service,
-		f.suppliedRequest("00000000-0000-4000-8000-000000000741", &MediaProcessingRequest{Profile: "speech"}))
-	require.NoError(t, f.run(t, failed.JobID))
-	f.provider.renderErr = nil
-
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	gate := service.gate
-	service.gate = &cancelMediaAfterCommitGate{processingOperationGate: gate, cancel: cancel}
-	_, err := service.RetryMedia(ctx, "00000000-0000-4000-8000-000000000742", failed.SourceID,
-		MediaProcessingRequest{Profile: "speech"})
-	require.ErrorIs(t, err, context.Canceled)
-	service.gate = gate
-	// The recording's first receipt is also still listed; take the retry's.
-	retried := func() store.MediaPublicationReceipt {
+	const operationID = "00000000-0000-4000-8000-000000000733"
+	// The recording's first receipt is also still listed; take this retry's.
+	listed := func() store.MediaPublicationReceipt {
 		targets := mustMediaTargets(t, service)
 		at := slices.IndexFunc(targets, func(receipt store.MediaPublicationReceipt) bool {
-			return receipt.OperationID == "00000000-0000-4000-8000-000000000742"
+			return receipt.OperationID == operationID
 		})
 		require.GreaterOrEqual(t, at, 0, "the retried receipt stays queued")
 		return targets[at]
 	}
-	stale := retried()
-	require.Empty(t, stale.JobID)
-
-	// The retry binds its job between the background refusal and its write.
-	service.gate = &afterRefusalGate{processingOperationGate: gate, then: func() {
-		_, retryErr := service.completeMediaAdmission(t.Context(), stale, true)
-		require.NoError(t, retryErr)
-	}}
-	require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), stale), ErrRenditionFailed)
-	require.NotEmpty(t, retried().JobID)
+	// The background pass takes the receipt once it commits, and writes its
+	// refusal only after the retry has recorded its job.
+	refused, release, background := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	race := &retryRaceGate{processingOperationGate: gate, refused: refused, release: release}
+	race.committed = func() {
+		stale := listed()
+		require.Empty(t, stale.JobID)
+		go func() { background <- service.ContinueMediaProcessing(t.Context(), stale) }()
+		<-refused
+	}
+	service.gate = race
+	retried, err := service.RetryMedia(t.Context(), operationID, failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	close(release)
+	require.ErrorIs(t, <-background, ErrRenditionFailed)
+	service.gate = gate
+	require.NoError(t, err)
+	require.Equal(t, "queued", retried.OperationState)
+	require.NotEmpty(t, listed().JobID)
+	require.NoError(t, f.run(t, retried.JobID))
+	require.Equal(t, 2, f.provider.calls)
 }
 
-type afterRefusalGate struct {
+// retryRaceGate runs committed after the first write, and holds the writer
+// refused a failed job until release closes.
+type retryRaceGate struct {
 	processingOperationGate
 
-	then func()
+	once             sync.Once
+	committed        func()
+	refused, release chan struct{}
 }
 
-func (gate *afterRefusalGate) MutateContext(ctx context.Context, fn func() error) error {
+func (gate *retryRaceGate) MutateContext(ctx context.Context, fn func() error) error {
 	err := gate.processingOperationGate.MutateContext(ctx, fn)
-	if errors.Is(err, store.ErrRenditionJobTerminal) && gate.then != nil {
-		then := gate.then
-		gate.then = nil
-		then()
+	first := false
+	if err == nil {
+		gate.once.Do(func() { first = true })
+	}
+	if first {
+		gate.committed()
+	}
+	if errors.Is(err, store.ErrRenditionJobTerminal) {
+		close(gate.refused)
+		<-gate.release
 	}
 	return err
 }

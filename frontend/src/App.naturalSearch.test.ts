@@ -1367,7 +1367,7 @@ it.each([false, true])(
       status: () => status,
       apply: () => {
         status = localSaved;
-        const skipped = [{ path: "/Reports/scan.pdf", code: "unsupported_input" }];
+        const skipped = [{ path: "/Reports/scan.pdf", code: "document_chars_exceeded" }];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
@@ -1379,7 +1379,9 @@ it.each([false, true])(
     await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restart required");
     expect(
-      within(hint).getByText("/Reports/scan.pdf: The provider doesn't accept this file type."),
+      within(hint).getByText(
+        "/Reports/scan.pdf: The text is longer than this profile's max_document_chars.",
+      ),
     ).toBeTruthy();
     expect(harness.localSetups).toHaveLength(1);
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();

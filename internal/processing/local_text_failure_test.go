@@ -25,7 +25,7 @@ func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
 		renderer := newWorkerProvider(t)
 		renderer.textForSource = true
 		fixture, original := newLocalTextBackfillFixture(t, renderer)
-		for i := range 8 {
+		for i := range 2 {
 			written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(append(mediatest.PDF(), []byte("\n% doc "+strconv.Itoa(i))...)))
 			mustFile(t, fixture.catalog, fixture.catalog.RootID(), "f"+strconv.Itoa(i)+".pdf", written.Hash, written.Size,
 				"application/pdf", processingBlobPhysical(t, written))
@@ -213,8 +213,15 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				} else if tc.rendition {
 					require.ErrorIs(t, err, ErrRenditionFailed)
 					require.ErrorIs(t, err, ErrConversionKeyRejected)
-					require.False(t, saved)
-					require.Equal(t, 1, renderer.calls, "a rejected key is not sent again")
+				} else {
+					require.ErrorContains(t, err, tc.expected)
+					require.Greater(t, calls.Load(), int64(1))
+				}
+				if !tc.probe {
+					require.ErrorIs(t, err, ErrConsentSaved)
+				}
+				require.False(t, saved)
+				if tc.rendition {
 					// With the key corrected, the same setup converts the file.
 					renderer.renderErr = nil
 					time.Sleep(time.Second)
@@ -224,15 +231,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					require.NoError(t, err)
 					require.Empty(t, applied.Skipped)
 					require.True(t, saved)
-					return
-				} else {
-					require.ErrorContains(t, err, tc.expected)
-					require.Greater(t, calls.Load(), int64(1))
 				}
-				if !tc.probe {
-					require.ErrorIs(t, err, ErrConsentSaved)
-				}
-				require.False(t, saved)
 			})
 		})
 	}

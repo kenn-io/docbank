@@ -310,58 +310,38 @@ describe("processing dialog", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("tells the user how to retry a failed retained conversion", async () => {
-    setup(
-      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
-      async () =>
-        new Response(
-          `${JSON.stringify({ sequence: 1, type: "job", job })}\n${JSON.stringify({
-            sequence: 2,
-            type: "status",
-            status: {
-              job_id: job.id,
-              state: "failed",
-              phase: "failed",
-              failure_code: "provider_task_failed",
-              embedding_job_ids: [],
-              completed_bindings: 0,
-            },
-            terminal: true,
-          })}\n`,
-          { headers: { "Content-Type": "application/x-ndjson" } },
-        ),
-    );
-    await fireEvent.click(await enabledRun());
-    expect(await screen.findByText("Failed: the worker couldn't process this file.")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
-      ),
-    ).toBeTruthy();
-  });
-
   it.each([
     [
+      "provider_task_failed",
+      {},
+      "Failed: the worker couldn't process this file.",
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
+    ],
+    [
       "provider_authentication",
+      {},
       "Failed: The provider rejected the API key.",
       "Correct the key, then try again.",
     ],
     [
       "unsupported_input",
+      {},
       "Failed: The provider doesn't accept this file type.",
       "Rename or convert the file, then try again.",
     ],
     [
       "provider_rejected",
+      {},
       "Failed: The provider refused this file.",
       "Check the provider's size and page limits, then try again.",
     ],
     [
       "document_chars_exceeded",
-      "Failed: The text is longer than this profile's max_document_chars.",
-      "Raise it, then try again.",
+      { failure_characters: 131900, failure_character_limit: 100000 },
+      "Failed: the text is 131,900 characters. This profile allows 100,000.",
+      "Raise max_document_chars, then try again.",
     ],
-  ])("says how to fix %s", async (code, what, remedy) => {
+  ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(
       { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
       async () =>
@@ -374,6 +354,7 @@ describe("processing dialog", () => {
               state: "failed",
               phase: "failed",
               failure_code: code,
+              ...sizes,
               embedding_job_ids: [],
               completed_bindings: 0,
             },
@@ -385,37 +366,6 @@ describe("processing dialog", () => {
     await fireEvent.click(await enabledRun());
     expect(await screen.findByText(what)).toBeTruthy();
     expect(screen.getByText(remedy)).toBeTruthy();
-  });
-  it("gives both sizes of a document over the character limit", async () => {
-    setup(
-      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
-      async () =>
-        new Response(
-          `${JSON.stringify({ sequence: 1, type: "job", job })}\n${JSON.stringify({
-            sequence: 2,
-            type: "status",
-            status: {
-              job_id: job.id,
-              state: "failed",
-              phase: "failed",
-              failure_code: "document_chars_exceeded",
-              failure_characters: 131900,
-              failure_character_limit: 100000,
-              embedding_job_ids: [],
-              completed_bindings: 0,
-            },
-            terminal: true,
-          })}\n`,
-          { headers: { "Content-Type": "application/x-ndjson" } },
-        ),
-    );
-    await fireEvent.click(await enabledRun());
-    expect(
-      await screen.findByText(
-        "Failed: the text is 131,900 characters. This profile allows 100,000.",
-      ),
-    ).toBeTruthy();
-    expect(screen.getByText("Raise max_document_chars, then try again.")).toBeTruthy();
   });
 
   it("keeps the job after a truncated status stream", async () => {
