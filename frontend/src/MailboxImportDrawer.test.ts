@@ -91,7 +91,11 @@ it("polls the selected job until it finishes and then stops", async () => {
   await vi.advanceTimersByTimeAsync(5000);
   expect(request).toHaveBeenCalledTimes(2);
 });
-async function previewMailbox(entryCount: number, uploads: UnfinishedUpload[] = []) {
+async function previewMailbox(
+  entryCount: number,
+  uploads: UnfinishedUpload[] = [],
+  jobsPage: (after: string | null) => unknown[] = () => [],
+) {
   const requests: { id: string; container_id: string }[] = [];
   vi.spyOn(mailbox, "uploadMailboxArchive").mockResolvedValue({
     id: "source",
@@ -115,6 +119,8 @@ async function previewMailbox(entryCount: number, uploads: UnfinishedUpload[] = 
       requests.push(JSON.parse(options.body as string));
       throw new Error("Try starting again");
     }
+    if (path.includes("/jobs?"))
+      return jobsPage(new URL(path, "http://vault.test").searchParams.get("after"));
     return path.endsWith("/containers") ? uploads : [];
   });
   render(MailboxImportDrawer, props);
@@ -139,9 +145,81 @@ it("keeps a separate import identity when starting again after an error", async 
   await fireEvent.click(await screen.findByRole("button", { name: "Import messages" }));
   await screen.findByRole("alert");
   await fireEvent.click(screen.getByRole("button", { name: "Import messages" }));
-  expect(requests).toHaveLength(2);
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[0].id).not.toBe("source");
   expect(requests[0]).toEqual(requests[1]);
+});
+
+const completed = { ...job, state: "complete", scanned_tail: true };
+async function startImport() {
+  await fireEvent.click(await screen.findByRole("button", { name: "Import messages" }));
+}
+it("asks before importing a completed mailbox again, including one on a later page", async () => {
+  const others = Array.from({ length: 20 }, (_, index) => ({
+    ...job,
+    id: `partial-${index}`,
+    container_sha256: "c".repeat(64),
+  }));
+  const requests = await previewMailbox(1, [], (after) =>
+    after === "partial-19" ? [completed] : others,
+  );
+  await startImport();
+  await fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog", { name: "Import this mailbox again?" })).toBeNull();
+  expect(requests).toHaveLength(0);
+  await startImport();
+  await fireEvent.click(await screen.findByRole("button", { name: "Import again" }));
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+});
+const added = "already added messages from this mailbox to this folder.";
+it.each([
+  ["a complete", {}, added],
+  ["a partial", { state: "partial" }, added],
+  ["a failed", { state: "failed" }, added],
+  ["a canceled", { state: "canceled" }, added],
+  ["a queued", { state: "queued", imported: 0 }, "is still queued."],
+  ["a running", { state: "running" }, "is still running."],
+])("asks after %s import", async (_, change, found) => {
+  const requests = await previewMailbox(1, [], () => [{ ...completed, ...change }]);
+  await startImport();
+  const dialog = await screen.findByRole("dialog", { name: "Import this mailbox again?" });
+  expect(dialog.textContent).toContain(
+    `${found} Importing the mailbox again adds another copy of its messages and attachments.`,
+  );
+  expect(requests).toHaveLength(0);
+});
+it.each([
+  ["a failed", { state: "failed", imported: 0 }],
+  ["a canceled", { state: "canceled", imported: 0 }],
+  ["an empty-handed partial", { state: "partial", imported: 0 }],
+  ["another file's", { container_sha256: "c".repeat(64) }],
+  ["another format's", { settings: { ...job.settings, dialect: "mboxo" } }],
+  ["another folder's", { settings: { ...job.settings, destination_id: 2 } }],
+])("imports without asking after %s import", async (_, change) => {
+  const requests = await previewMailbox(1, [], () => [{ ...completed, ...change }]);
+  await startImport();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(screen.queryByRole("button", { name: "Import again" })).toBeNull();
+});
+it("retries its own import without asking when the first answer was lost", async () => {
+  let saved: unknown[] = [];
+  const requests = await previewMailbox(1, [], () => saved);
+  await startImport();
+  await screen.findByRole("alert");
+  saved = [{ ...completed, id: requests[0]!.id }];
+  await startImport();
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  expect(screen.queryByRole("button", { name: "Import again" })).toBeNull();
+});
+it("asks on a second try when the mailbox was imported elsewhere in between", async () => {
+  let saved: unknown[] = [];
+  const requests = await previewMailbox(1, [], () => saved);
+  await startImport();
+  await screen.findByRole("alert");
+  saved = [{ ...completed, id: "elsewhere" }];
+  await startImport();
+  expect(await screen.findByRole("dialog", { name: "Import this mailbox again?" })).toBeTruthy();
+  expect(requests).toHaveLength(1);
 });
 
 const unfinished: UnfinishedUpload = {

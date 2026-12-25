@@ -35,6 +35,7 @@
     Setting,
     overlayScrollbars,
     type ShortcutManager,
+    isComposingKey,
   } from "@kenn-io/kit-ui";
   import StarIcon from "@lucide/svelte/icons/star";
   import InfoIcon from "@lucide/svelte/icons/info";
@@ -1257,7 +1258,7 @@
                     bind:value={name}
                     bind:inputEl={renameInput}
                     onkeydown={(event) => {
-                      if (event.key === "Escape") {
+                      if (event.key === "Escape" && !isComposingKey(event)) {
                         event.preventDefault();
                         renaming = false;
                       }

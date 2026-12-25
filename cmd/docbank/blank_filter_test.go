@@ -20,6 +20,9 @@ func TestBlankFilterRefused(t *testing.T) {
 		"media occurrences list":                 "source-id",
 		"add scans":                              "exclude",
 		"push . --to=x --name=laptop --dest=/in": "exclude",
+		"cards check":                            "root",
+		"cards match renewal":                    "root",
+		"cards approve id:1":                     "root",
 	} {
 		for flag := range strings.FieldsSeq(flags) {
 			for _, value := range []string{"", "  "} {

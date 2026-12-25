@@ -201,7 +201,7 @@ func (client *ASRClient) Render(
 	}
 	task, result, err := client.client.convert(run, [][2]string{
 		{"from_formats", fromFormat}, {"to_formats", "json"}, {"target_type", "inbody"},
-	})
+	}, nil)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}

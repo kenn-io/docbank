@@ -1961,3 +1961,28 @@ func TestPDFReaderPublishesOmissionOnlyBuild(t *testing.T) {
 	_, describes := f.counts()
 	require.Zero(t, describes)
 }
+
+// QueuedRenditionWorker queues the provider's rendition of the fixture source for processing_test.
+func QueuedRenditionWorker(t *testing.T, provider document.RenditionProvider) (*RenditionWorker, *store.Store, string) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	job := fixture.queueRendition(t, provider.Descriptor())
+	return fixture.worker(t, RenditionWorkerConfig{Runtime: fixedProviderRuntime{provider}}), fixture.catalog, job.ID
+}
+
+type fixedProviderRuntime struct{ provider document.RenditionProvider }
+
+func (runtime fixedProviderRuntime) Prepare(
+	ctx context.Context, work store.RenditionJobWork, now time.Time,
+) (RenditionExecution, error) {
+	provider := &workerProvider{descriptor: runtime.provider.Descriptor()}
+	execution, err := (workerRuntime{provider: provider}).Prepare(ctx, work, now)
+	execution.Provider = runtime.provider
+	return execution, err
+}
+
+func (runtime fixedProviderRuntime) ResumeProvider(
+	context.Context, store.RenditionJobWork, document.RenditionExecutionSnapshotV1,
+) (document.RenditionProvider, error) {
+	return runtime.provider, nil
+}

@@ -147,18 +147,42 @@ type workerResume struct {
 	id, authorization, filenameSHA256 string
 	started, accepted                 time.Time
 	durationMS                        int64
+	uploadSHA256                      string
+	inputBytes                        int64
+}
+
+func (run *rendering) checkpointTask(id, fingerprint string, duration int64, checkpoint document.RenditionResumeCheckpoint) error {
+	accepted := recordtime.Now().UTC()
+	if err := run.operation.Check(); err != nil {
+		return err
+	}
+	if run.workerProtocol {
+		run.completed = accepted
+	}
+	if checkpoint == nil {
+		return nil
+	}
+	handle := encodeWorkerResume(workerResume{id: id, authorization: fingerprint, started: run.started, accepted: accepted, filenameSHA256: run.expectedFilenameSHA256, durationMS: duration, uploadSHA256: run.uploadSHA256, inputBytes: run.inputBytes})
+	return checkpoint(document.RenditionResumeHandle{Value: handle})
 }
 
 func encodeWorkerResume(value workerResume) string {
-	return strings.Join([]string{"cw1", value.id, value.authorization, strconv.FormatInt(value.started.UnixNano(), 10), strconv.FormatInt(value.accepted.UnixNano(), 10), value.filenameSHA256, strconv.FormatInt(value.durationMS, 10)}, ".")
+	handle := strings.Join([]string{"cw1", value.id, value.authorization, strconv.FormatInt(value.started.UnixNano(), 10), strconv.FormatInt(value.accepted.UnixNano(), 10), value.filenameSHA256, strconv.FormatInt(value.durationMS, 10)}, ".")
+	if value.uploadSHA256 != "" {
+		handle += "." + value.uploadSHA256 + "." + strconv.FormatInt(value.inputBytes, 10)
+	}
+	return handle
 }
-func parseWorkerResume(value string) (workerResume, error) {
+func parseTaskResume(value string, worker bool) (workerResume, error) {
 	if len(value) > 512 {
 		return workerResume{}, errors.New("worker handle exceeds bound")
 	}
 	parts := strings.Split(value, ".")
-	if len(parts) != 7 || parts[0] != "cw1" || !workerHex(parts[1], 32) || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
+	if (len(parts) != 7 && (worker || len(parts) != 9)) || parts[0] != "cw1" || !workerHex(parts[2], 64) || !workerHex(parts[5], 64) {
 		return workerResume{}, errors.New("worker handle identity is invalid")
+	}
+	if (worker && !workerHex(parts[1], 32)) || (!worker && providerutil.ValidateJobID(parts[1]) != nil) {
+		return workerResume{}, errors.New("worker handle task ID is invalid")
 	}
 	numbers := make([]int64, 3)
 	for i, index := range []int{3, 4, 6} {
@@ -171,7 +195,15 @@ func parseWorkerResume(value string) (workerResume, error) {
 	if numbers[0] <= 0 || numbers[1] < numbers[0] || numbers[2] > time.Hour.Milliseconds() {
 		return workerResume{}, errors.New("worker handle acceptance facts are invalid")
 	}
-	return workerResume{id: parts[1], authorization: parts[2], started: time.Unix(0, numbers[0]).UTC(), accepted: time.Unix(0, numbers[1]).UTC(), filenameSHA256: parts[5], durationMS: numbers[2]}, nil
+	saved := workerResume{id: parts[1], authorization: parts[2], started: time.Unix(0, numbers[0]).UTC(), accepted: time.Unix(0, numbers[1]).UTC(), filenameSHA256: parts[5], durationMS: numbers[2]}
+	if len(parts) == 9 {
+		size, err := strconv.ParseInt(parts[8], 10, 64)
+		if !workerHex(parts[7], 64) || err != nil || size <= 0 || strconv.FormatInt(size, 10) != parts[8] {
+			return workerResume{}, errors.New("invalid decrypted upload")
+		}
+		saved.uploadSHA256, saved.inputBytes = parts[7], size
+	}
+	return saved, nil
 }
 func workerHex(value string, length int) bool {
 	if len(value) != length {
@@ -184,6 +216,50 @@ func workerHex(value string, length int) bool {
 		return false
 	}
 	return true
+}
+
+func (client *Client) resumeRendering(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, fingerprint string, worker bool) (*rendering, workerResume, error) {
+	if !providerutil.IsNil(upload) {
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume must not receive source", nil)
+	}
+	saved, err := parseTaskResume(resume.Value, worker)
+	if err != nil {
+		if !worker {
+			return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "invalid Docling task handle", err)
+		}
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorUnknownJob, "worker handle is invalid", err)
+	}
+	start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
+	expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
+	audio := authorization.MediaFamily == mediaFamilyAudio
+	if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
+		return nil, workerResume{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
+	}
+	// These are the original adapter's acceptance facts, not a reconstructed capability.
+	run := &rendering{operation: providerutil.NewResumedOperation(ctx, provider, client.totalTimeout), authorization: authorization, metadata: document.AuthorizedUploadMetadata{SHA256: authorization.SourceSHA256, ByteLength: authorization.SourceBytes, MediaType: authorization.MediaType, MediaFamily: authorization.MediaFamily, InputKind: authorization.InputKind}, started: saved.started, completed: saved.accepted, inputBytes: authorization.SourceBytes, expectedFilenameSHA256: saved.filenameSHA256, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, workerProtocol: worker}
+	if saved.uploadSHA256 != "" {
+		run.uploadSHA256, run.inputBytes = saved.uploadSHA256, saved.inputBytes
+	}
+	return run, saved, nil
+}
+
+// boundResume limits a resumed native wait as a first run was limited, by
+// total_timeout and the upload authorization window, counted from when Docling
+// accepted the task. An overdue task gets one check for a finished result.
+func (client *Client) boundResume(ctx context.Context, run *rendering, accepted time.Time) *Client {
+	// resumeRendering has already parsed both times.
+	start, _ := time.Parse(providerutil.TimestampForm, run.authorization.AuthorizedAt)
+	expiry, _ := time.Parse(providerutil.TimestampForm, run.authorization.ExpiresAt)
+	bound := min(client.totalTimeout, expiry.Sub(start))
+	left := bound - recordtime.Now().Sub(accepted)
+	if left <= client.pollInterval {
+		once := *client
+		once.maxPollAttempts, once.pollInterval = 1, 0
+		client, left = &once, bound
+	}
+	run.operation.Cancel()
+	run.operation = providerutil.NewResumedOperation(ctx, provider, left)
+	return client
 }
 
 type workerResultBuilder func(*rendering, taskResponse, doclingResult, int64) (document.RenditionResult, error)
@@ -200,21 +276,11 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 	var task taskResponse
 	checkpointed := resume != nil
 	if resume != nil {
-		if !providerutil.IsNil(upload) {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume must not receive source", nil)
-		}
-		saved, err := parseWorkerResume(resume.Value)
+		var saved workerResume
+		run, saved, err = client.resumeRendering(ctx, upload, authorization, resume, fingerprint, true)
 		if err != nil {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorUnknownJob, "worker handle is invalid", err)
+			return document.RenditionResult{}, err
 		}
-		start, startErr := time.Parse(providerutil.TimestampForm, authorization.AuthorizedAt)
-		expiry, expiryErr := time.Parse(providerutil.TimestampForm, authorization.ExpiresAt)
-		audio := authorization.MediaFamily == mediaFamilyAudio
-		if saved.authorization != fingerprint || startErr != nil || expiryErr != nil || saved.started.Before(start) || !saved.accepted.Before(expiry) || audio != (saved.durationMS > 0) {
-			return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected, "worker resume authority changed", nil)
-		}
-		// These are the original adapter's acceptance facts, not a reconstructed capability.
-		run = &rendering{operation: providerutil.NewResumedOperation(ctx, provider, client.totalTimeout), authorization: authorization, metadata: document.AuthorizedUploadMetadata{SHA256: authorization.SourceSHA256, ByteLength: authorization.SourceBytes, MediaType: authorization.MediaType, MediaFamily: authorization.MediaFamily, InputKind: authorization.InputKind}, started: saved.started, completed: saved.accepted, inputBytes: authorization.SourceBytes, expectedFilenameSHA256: saved.filenameSHA256, includeMarkdown: client.descriptor.ReturnsMarkdown && authorization.MaxProviderMarkdownBytes > 0, workerProtocol: true}
 		duration = saved.durationMS
 		task = taskResponse{id: saved.id, status: "pending"}
 	} else {
@@ -259,7 +325,6 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 			run.operation.Cancel()
 			return document.RenditionResult{}, err
 		}
-		run.expectedFilenameSHA256 = providerutil.SHA256Hex([]byte(metadata.Filename))
 		if run.metadata.Filename == "" {
 			run.metadata.Filename = workerFilename(metadata.MediaType)
 		}
@@ -277,26 +342,12 @@ func (client *Client) renderWorker(ctx context.Context, upload document.Authoriz
 				return document.RenditionResult{}, err
 			}
 		}
-		run.completed = recordtime.Now().UTC()
-		if err := run.operation.Check(); err != nil {
+		if err := run.checkpointTask(task.id, fingerprint, duration, checkpoint); err != nil {
 			run.operation.Cancel()
 			clear(run.source)
 			return document.RenditionResult{}, err
 		}
-		handle := encodeWorkerResume(workerResume{id: task.id, authorization: fingerprint, started: run.started, accepted: run.completed, filenameSHA256: run.expectedFilenameSHA256, durationMS: duration})
-		if len(handle) > 512 {
-			run.operation.Cancel()
-			clear(run.source)
-			return document.RenditionResult{}, provider.Malformed("worker checkpoint exceeds bound", nil)
-		}
-		if checkpoint != nil {
-			if err := checkpoint(document.RenditionResumeHandle{Value: handle}); err != nil {
-				run.operation.Cancel()
-				clear(run.source)
-				return document.RenditionResult{}, err
-			}
-			checkpointed = true
-		}
+		checkpointed = checkpoint != nil
 	}
 	defer run.operation.Cancel()
 	defer clear(run.source)

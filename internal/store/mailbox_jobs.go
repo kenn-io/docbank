@@ -107,6 +107,11 @@ type MailboxJob struct {
 	Reason       string   `json:"reason"`
 }
 
+// Live reports whether the job is still queued or running.
+func (j MailboxJob) Live() bool {
+	return j.State == mailboxJobQueued || j.State == mailboxJobRunning
+}
+
 func (j MailboxJob) IngestRun() IngestRun {
 	return IngestRun{record: metadataIngest{Type: metadataIngestType, ID: j.CollectionID, StartedAt: j.StartedAt, SourceKind: "mailbox", SourceDesc: j.ContainerID}}
 }

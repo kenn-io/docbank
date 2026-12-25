@@ -6,11 +6,13 @@
   import { Button, Chip, SelectDropdown, Spinner } from "@kenn-io/kit-ui";
   import DrawerShell from "./DrawerShell.svelte";
   import FileChooser from "./FileChooser.svelte";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
   import {
     abortMailboxContainer,
+    listMailboxJobs,
     listUnfinishedMailboxContainers,
     type MailboxContainer as UnfinishedUpload,
     type Node,
@@ -58,6 +60,7 @@
     total = $state(0),
     containerID = $state("");
   let jobID = "";
+  let confirmation = $state<PhotoCullConfirmation>();
   let container = $state<MailboxContainer | null>(null),
     preview = $state<MailboxPreview | null>(null),
     job = $state<MailboxJob | null>(null),
@@ -206,12 +209,50 @@
       controller = null;
     }
   }
+  // An earlier import whose messages, added or still to come, starting this one would copy again.
+  async function earlierImport(sha256: string) {
+    for (let after: string | undefined; ;) {
+      const items = await listMailboxJobs(
+        { after, limit: 20 },
+        { session, signal: lifecycle.signal },
+      );
+      const match = items.find(
+        (item) =>
+          item.id !== jobID &&
+          (["queued", "running"].includes(item.state) || item.imported > 0) &&
+          item.container_sha256 === sha256 &&
+          item.settings.dialect === dialect &&
+          item.settings.destination_id === directory.id,
+      );
+      if (match || items.length < 20) return match;
+      after = items[items.length - 1]!.id;
+    }
+  }
+  function repeatWarning(earlier: { state: string; started_at: string }) {
+    const date = formatDate(earlier.started_at);
+    const found = ["queued", "running"].includes(earlier.state)
+      ? `An import of this mailbox into this folder from ${date} is still ${earlier.state}.`
+      : `An import on ${date} already added messages from this mailbox to this folder.`;
+    return `${found} Importing the mailbox again adds another copy of its messages and attachments.`;
+  }
   async function start(): Promise<void> {
     if (!container || !preview || busy) return;
     busy = true;
     error = "";
-    if (!jobID) jobID = randomUUID();
     try {
+      const earlier = await earlierImport(container.sha256);
+      if (earlier) {
+        // Nothing is running while the question is open.
+        busy = false;
+        const again = await confirmation?.confirm(
+          "Import this mailbox again?",
+          "Import again",
+          repeatWarning(earlier),
+        );
+        if (!again) return;
+        busy = true;
+      }
+      if (!jobID) jobID = randomUUID();
       job = await mailboxJSON<MailboxJob>(
         session,
         "/jobs",
@@ -465,6 +506,8 @@
     {/if}
   </div>
 </DrawerShell>
+
+<PhotoCullConfirmation bind:this={confirmation} />
 
 <style>
   progress {
