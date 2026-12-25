@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/cliflag"
 )
 
 func init() { rootCmd.AddCommand(newRedactionCommand()) }
@@ -29,6 +30,9 @@ func newRedactionCommand() *cobra.Command {
 		Example: "  docbank redaction prepare /inbox/source.pdf\n" +
 			"  docbank redaction prepare id:42 --version <version-id> --json",
 		Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if err := cliflag.RejectBlank(cmd, "version"); err != nil {
+				return usageError(err)
+			}
 			selector, err := parseNodeSelector(args[0])
 			if err != nil {
 				return err

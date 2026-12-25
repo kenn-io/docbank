@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/kit/cliflag"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -255,6 +256,9 @@ var storagePlaceCmd = &cobra.Command{
 	Short: "Preview, then place, retained content in another store",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if err := cliflag.RejectBlank(cmd, "from"); err != nil {
+			return usageError(err)
+		}
 		if storagePlaceRun {
 			if len(args) != 0 || storagePlaceTo != "" || storagePlaceFrom != "" ||
 				storagePlaceMove || storagePlaceAllowAuditedRemoteOnly {

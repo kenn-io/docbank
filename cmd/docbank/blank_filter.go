@@ -1,0 +1,26 @@
+package main
+
+import "github.com/spf13/pflag"
+
+// keepBlankSlice is a StringSlice option that keeps an empty repeat, which pflag
+// drops, so cliflag.RejectBlank sees `--asset <id> --asset ""`.
+type keepBlankSlice struct {
+	pflag.Value
+	pflag.SliceValue
+}
+
+func (s keepBlankSlice) Set(value string) error {
+	if value == "" {
+		value = `""` // one empty CSV field
+	}
+	return s.Value.Set(value)
+}
+
+func keepBlankRepeats(flags *pflag.FlagSet, names ...string) {
+	for _, name := range names {
+		flag := flags.Lookup(name)
+		if slice, ok := flag.Value.(pflag.SliceValue); ok {
+			flag.Value = keepBlankSlice{Value: flag.Value, SliceValue: slice}
+		}
+	}
+}

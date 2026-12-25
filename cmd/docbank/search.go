@@ -87,7 +87,7 @@ var searchCmd = &cobra.Command{
 			}
 		}
 		if err := cliflag.RejectBlank(cmd, "tag", "mime-type", "under", "modified-since",
-			"modified-before", "pdf-filter", "as-of", "source-version"); err != nil {
+			"modified-before", "pdf-filter", "as-of", "source-version", "binding", "version"); err != nil {
 			return usageError(err)
 		}
 		if searchAsOf != "" {
@@ -730,6 +730,7 @@ func init() {
 		"embedding binding for semantic or hybrid search")
 	searchCmd.Flags().StringSliceVar(&searchSourceVersions, "source-version", nil,
 		"search only these document version UUIDs (repeatable)")
+	keepBlankRepeats(searchCmd.Flags(), "source-version")
 	searchCmd.Flags().BoolVar(&searchExplain, "explain", false,
 		"show bounded retrieval stages (no raw vectors)")
 	searchCmd.Flags().BoolVar(&searchRerank, "rerank", false,
