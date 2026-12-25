@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -560,6 +561,153 @@ func checkPhotoImportEditedSourceLeavesSharedNodeAlone(t *testing.T, open func(*
 	kept, err := s.NodeByID(ctx, original.Nodes[0].ID)
 	require.NoError(t, err)
 	assert.Equal(t, fakeHash("raw-v1"), kept.BlobHash)
+}
+
+// editImportedNode saves a Docbank edit over an imported file.
+func editImportedNode(t *testing.T, s *Store, nodeID int64, hash string) {
+	t.Helper()
+	node, err := s.NodeByID(t.Context(), nodeID)
+	require.NoError(t, err)
+	_, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision, fakeHash(hash), 4, node.MimeType)
+	require.NoError(t, err)
+}
+
+// importPhotoJob imports group as its own import job, as every real import is.
+func importPhotoJob(t *testing.T, s *Store, group PhotoImportGroup) PhotoImportResult {
+	t.Helper()
+	run, err := s.BeginIngest(t.Context(), "photo-import", t.TempDir())
+	require.NoError(t, err)
+	result, err := s.IngestPhotoGroup(t.Context(), run, group)
+	require.NoError(t, err)
+	return result
+}
+
+// assertImportKeeps imports group again and requires it to report every file
+// as already there, leaving each node on the given bytes and adding no file.
+func assertImportKeeps(t *testing.T, s *Store, group PhotoImportGroup, nodes []Node, hashes ...string) {
+	t.Helper()
+	count := func() (files, photos int) {
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
+		return files, photos
+	}
+	files, photos := count()
+	result := importPhotoJob(t, s, group)
+	assert.True(t, result.Skipped)
+	require.Len(t, result.Nodes, len(nodes))
+	var want, got []string
+	for _, hash := range hashes {
+		want = append(want, fakeHash(hash))
+	}
+	for i, node := range nodes {
+		assert.Equal(t, node.ID, result.Nodes[i].ID)
+		current, err := s.NodeByID(t.Context(), node.ID)
+		require.NoError(t, err)
+		got = append(got, current.BlobHash)
+	}
+	assert.Equal(t, want, got)
+	filesAfter, photosAfter := count()
+	assert.Equal(t, files, filesAfter)
+	assert.Equal(t, photos, photosAfter)
+}
+
+func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	for _, test := range []struct{ name, file, role, mediaType string }{
+		{name: "JPEG", file: "IMG.JPG", role: PhotoRoleImage, mediaType: "image/jpeg"},
+		{name: "RAW", file: "IMG.ARW", role: PhotoRoleRAW, mediaType: "image/x-sony-arw"},
+		{name: "video", file: "IMG.MOV", role: PhotoRoleVideo, mediaType: "video/quicktime"},
+	} {
+		for _, createOnly := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s createOnly=%t", test.name, createOnly), func(t *testing.T) {
+				s := open(t)
+				group := photoImportTestGroup(photoImportTestMember("browser:first/"+test.file, test.role, fakeHash("original"), test.mediaType))
+				group.CreateOnly = createOnly
+				first := importPhotoJob(t, s, group)
+				editImportedNode(t, s, first.Nodes[0].ID, "edit")
+
+				assertImportKeeps(t, s, group, first.Nodes, "edit")
+				group.Members[0].OriginalPath = "browser:second/" + test.file
+				assertImportKeeps(t, s, group, first.Nodes, "edit")
+			})
+		}
+	}
+}
+
+func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	for _, folders := range []int{1, 2} {
+		t.Run(fmt.Sprintf("folders=%d", folders), func(t *testing.T) {
+			s := open(t)
+			root := t.TempDir()
+			source := func(folder, hash string) PhotoImportGroup {
+				return photoImportTestGroup(photoImportTestMember(filepath.Join(root, folder, "IMG.JPG"), PhotoRoleImage, fakeHash(hash), "image/jpeg"))
+			}
+			first := importPhotoJob(t, s, source("one", "a"))
+			if folders == 2 {
+				importPhotoJob(t, s, source("two", "a"))
+			}
+			editImportedNode(t, s, first.Nodes[0].ID, "crop")
+
+			var changed Node
+			for _, hash := range []string{"b", "a"} {
+				result := importPhotoJob(t, s, source("one", hash))
+				assert.True(t, result.Added)
+				if changed.ID != 0 {
+					assert.Equal(t, changed.ID, result.Nodes[0].ID)
+				}
+				changed = result.Nodes[0]
+				assert.Equal(t, fakeHash(hash), changed.BlobHash)
+			}
+			if folders == 2 {
+				assertImportKeeps(t, s, source("two", "a"), first.Nodes, "crop")
+			}
+		})
+	}
+}
+
+func checkPhotoImportUnchangedSourceKeepsSidecarEdit(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	source := func(folder string) PhotoImportGroup {
+		return photoImportTestGroup(
+			photoImportTestMember(folder+"/IMG.JPG", PhotoRoleImage, fakeHash("jpg"), "image/jpeg"),
+			photoImportTestMember(folder+"/IMG.XMP", PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml"),
+		)
+	}
+	first := importPhotoJob(t, s, source("browser:first"))
+	editImportedNode(t, s, first.Nodes[0].ID, "jpg-edit")
+	editImportedNode(t, s, first.Nodes[1].ID, "xmp-edit")
+
+	assertImportKeeps(t, s, source("browser:second"), first.Nodes, "jpg-edit", "xmp-edit")
+	web := source("browser:third")
+	web.CreateOnly = true
+	assertImportKeeps(t, s, web, first.Nodes, "jpg-edit", "xmp-edit")
+}
+
+func checkPhotoImportUnchangedSourceKeepsUnattachedSidecarEdit(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	for _, raws := range [][]string{nil, {"ARW", "DNG"}} {
+		t.Run(fmt.Sprintf("raws=%d", len(raws)), func(t *testing.T) {
+			s := open(t)
+			root := t.TempDir()
+			group := photoImportTestGroup()
+			var hashes []string
+			for _, extension := range raws {
+				group.Members = append(group.Members, photoImportTestMember(filepath.Join(root, "IMG."+extension), PhotoRoleRAW, fakeHash(extension), ClassifyPhotoSource("IMG."+extension).MediaType))
+				hashes = append(hashes, extension)
+			}
+			group.Members = append(group.Members, photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("xmp"), "application/rdf+xml"))
+			first := importPhotoJob(t, s, group)
+			editImportedNode(t, s, first.Nodes[len(raws)].ID, "xmp-edit")
+
+			assertImportKeeps(t, s, group, first.Nodes, append(hashes, "xmp-edit")...)
+		})
+	}
 }
 
 func checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t *testing.T, open func(*testing.T) *Store) {

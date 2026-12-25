@@ -40,6 +40,23 @@ func (s *Store) photoXMPSourceVersionsTx(ctx context.Context, q metadataQuerier,
 	return result, err
 }
 
+// photoSourceLastReadSQL selects the hash last read from the source file at
+// path. anyNode takes the newest sighting anywhere; otherwise only node n's
+// sightings count, for browser paths that two camera cards can share.
+func (s *Store) photoSourceLastReadSQL(path string, anyNode bool) string {
+	node := " AND lr.node_id=n.id"
+	if anyNode {
+		node = ""
+	}
+	return `(SELECT lv.blob_hash FROM provenance lr JOIN ingests li ON li.id=lr.ingest_id
+ LEFT JOIN provenance_version_bindings lb ON lb.provenance_identity=lr.identity
+ LEFT JOIN content_versions lv ON lv.version_id=lb.content_version_id AND lv.node_id=lr.node_id
+ WHERE lr.original_path=` + path + node + `
+ AND NOT (` + (provenanceSQLDialect{postgres: s.postgresSchema != ""}).embedded("li.source_kind") + `) AND li.source_kind<>'photo-checkout'
+ AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=lr.identity)
+ ORDER BY lb.observed_at DESC NULLS LAST,lv.node_revision DESC NULLS LAST,lr.identity DESC LIMIT 1)`
+}
+
 // photoXMPHeadsTx lists the sources whose latest version is not the one the
 // receipt holds a packet for, oldest observation first. The current version's
 // heads go last, because the sidecar's bytes are theirs.
