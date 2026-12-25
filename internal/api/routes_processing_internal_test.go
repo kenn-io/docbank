@@ -103,6 +103,18 @@ func TestProcessingTerminalEventSeparatesStatusReadFailure(t *testing.T) {
 		processing.Status{State: "failed", FailureCode: "provider_task_failed"}, nil)
 	require.NotNil(t, event.Status)
 	assert.Equal(t, "provider_task_failed", event.Status.FailureCode)
+	for jobCode, want := range map[string]string{
+		"provider_authentication": "provider_authentication",
+		"unsupported_input":       "unsupported_input",
+		"document_chars_exceeded": "document_chars_exceeded",
+		"terminal":                "rendition_failed",
+		"":                        "rendition_failed",
+	} {
+		event = processingTerminalEvent(job, processing.ErrRenditionFailed,
+			processing.Status{State: "failed", FailureCode: jobCode}, nil)
+		require.NotNil(t, event.Status)
+		assert.Equal(t, want, event.Status.FailureCode, jobCode)
+	}
 }
 
 func TestFromProcessingCoveragePreservesPartialAndUnavailable(t *testing.T) {

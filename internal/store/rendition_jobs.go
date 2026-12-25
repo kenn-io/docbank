@@ -60,6 +60,10 @@ const (
 	RenditionFailureStaleAuthority      RenditionFailureCode = "stale_authority"
 	RenditionFailurePDFPasswordRequired RenditionFailureCode = "pdf_password_required"
 	RenditionFailureProviderTaskFailed  RenditionFailureCode = "provider_task_failed"
+	// The next three name a cause the user can fix.
+	RenditionFailureProviderAuthentication RenditionFailureCode = "provider_authentication"
+	RenditionFailureUnsupportedInput       RenditionFailureCode = "unsupported_input"
+	RenditionFailureDocumentCharsExceeded  RenditionFailureCode = "document_chars_exceeded"
 )
 
 var (
@@ -1305,8 +1309,11 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 func (s *Store) MarkRenditionJobFailed(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode, at time.Time,
 ) error {
-	if code != RenditionFailureTerminal && code != RenditionFailureConsent &&
-		code != RenditionFailureStaleAuthority && code != RenditionFailurePDFPasswordRequired && code != RenditionFailureProviderTaskFailed {
+	switch code { //nolint:exhaustive // the other codes do not end a job
+	case RenditionFailureTerminal, RenditionFailureConsent, RenditionFailureStaleAuthority,
+		RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication,
+		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded:
+	default:
 		return errors.New("rendition job failure class is not terminal")
 	}
 	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code)
@@ -2137,7 +2144,8 @@ func validRenditionJobPhase(value RenditionJobPhase) bool {
 func validRenditionFailureCode(value RenditionFailureCode) bool {
 	switch value {
 	case RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
-		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed:
+		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed,
+		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded:
 		return true
 	default:
 		return false

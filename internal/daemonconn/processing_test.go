@@ -267,6 +267,9 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 			"the conversion worker kept the file; correct the worker's backend key or restore Docling. " +
 				"If you change the key, restart the worker with the same job storage directory. Then build again",
 		},
+		{"failed", "provider_authentication", store.ErrRenditionJobTerminal, "correct the key, then build again"},
+		{"failed", "unsupported_input", store.ErrRenditionJobTerminal, "rename or convert the file, then build again"},
+		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal, "max_document_chars; raise it, then build again"},
 		{"operator_required", "rendition_operator_required", store.ErrRenditionJobOperatorRequired, ""},
 		{"failed", "processing_consent_expired", daemonconn.ErrProcessingConsent, ""},
 		{"partial", "authorization", nil, ""},

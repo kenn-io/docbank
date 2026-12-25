@@ -47,6 +47,10 @@ func ValidateSourceEvidenceV1(source SourceEvidenceV1) error {
 	return err
 }
 
+// ErrEvidenceDocumentTooLong reports source text over the evidence policy's
+// document character limit.
+var ErrEvidenceDocumentTooLong = errors.New("canonical text exceeds the remaining character budget")
+
 func validateSourceEvidenceV1(source SourceEvidenceV1, maxDocumentChars int) ([]evidenceTextMap, error) {
 	if source.ContractVersion != SourceEvidenceContractV1 {
 		return nil, fmt.Errorf("source evidence contract version must be %q", SourceEvidenceContractV1)
@@ -1903,7 +1907,7 @@ func newEvidenceTextMap(source string, offsets []int, maxRunes int) (evidenceTex
 		}
 		segmentRunes := utf8.RuneCount(segment)
 		if maxRunes >= 0 && segmentRunes > maxRunes-normalizedOffset {
-			return evidenceTextMap{}, errors.New("canonical text exceeds the remaining character budget")
+			return evidenceTextMap{}, ErrEvidenceDocumentTooLong
 		}
 		normalized.Write(segment)
 		normalizedOffset += segmentRunes
