@@ -648,20 +648,20 @@ func checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t *testing.T, open 
 	t.Run("docbank_edit_survives_another_card", func(t *testing.T) {
 		s := open(t)
 		path := filepath.Join(t.TempDir(), "IMG_0001.JPG")
-		card := func(hash, captured string) PhotoImportGroup {
+		card := func(hash string) PhotoImportGroup {
 			group := photoImportTestGroup(photoImportTestMember(path, PhotoRoleImage, fakeHash(hash), "image/jpeg"))
 			group.CaptureIdentities = map[string]PhotoCaptureIdentity{
 				fakeHash("a"): {CaptureSortKey: "2025-01-10", CameraModel: "synthetic"}, fakeHash("crop"): {CaptureSortKey: "2025-01-10", CameraModel: "synthetic"},
-				fakeHash("b"): {CaptureSortKey: captured, CameraModel: "synthetic"},
+				fakeHash("b"): {CaptureSortKey: "2025-02-15", CameraModel: "synthetic"},
 			}
 			return group
 		}
-		first := importPhotoJob(t, s, card("a", "2025-02-15"))
+		first := importPhotoJob(t, s, card("a"))
 		editImportedNode(t, s, first.Nodes[0].ID, "crop")
-		second := importPhotoJob(t, s, card("b", "2025-02-15"))
+		second := importPhotoJob(t, s, card("b"))
 		require.NotEqual(t, first.Nodes[0].ID, second.Nodes[0].ID)
-		assertImportKeeps(t, s, card("a", "2025-02-15"), first.Nodes, "crop")
-		assertImportKeeps(t, s, card("b", "2025-02-15"), second.Nodes, "b")
+		assertImportKeeps(t, s, card("a"), first.Nodes, "crop")
+		assertImportKeeps(t, s, card("b"), second.Nodes, "b")
 	})
 
 	t.Run("maker_alone_is_not_a_camera", func(t *testing.T) {
