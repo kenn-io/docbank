@@ -179,6 +179,17 @@ it("filters existing tags and selects the highlighted match with Enter", async (
   expect(onpick).toHaveBeenCalledWith(tags[0], false);
 });
 
+it.each(["Enter", "Escape"])("leaves %s to an input method that is composing", async (key) => {
+  const onpick = vi.fn();
+  mountTagPicker({ placeholder: "Tag name", session: "session", onpick });
+  const input = screen.getByRole("combobox", { name: "Tag to assign" });
+  await fireEvent.input(input, { target: { value: "matter" } });
+  // Safari's key after composition ends: isComposing false, key code 229.
+  await fireEvent.keyDown(input, { key, keyCode: 229 });
+  expect(onpick).not.toHaveBeenCalled();
+  expect(input.getAttribute("aria-expanded")).toBe("true");
+});
+
 it("creates from an empty catalog, then hands the new tag to assignment", async () => {
   const tag = { ...tags[2], name: "Review", revision: 1, assignment_count: 0 };
   const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(tag));
