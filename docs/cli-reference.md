@@ -2324,9 +2324,7 @@ schedule can't be read and no other reason is known, they print
 
 When no daemon is running, `daemon status` prints `daemon not running`. If a
 service log exists, it also prints `log: <path>` with the newest one, and
-`status --json` reports that path as `log`. When a background daemon fails to
-start, it writes the reason to that log, unless another process holds the vault;
-the failed command says so itself.
+`status --json` reports that path as `log`.
 
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
