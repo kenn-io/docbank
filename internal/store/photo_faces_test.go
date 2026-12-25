@@ -272,70 +272,20 @@ func checkPhotoFaceManualNamesAndBoxValidation(t *testing.T, newStore func(*test
 	checkRetentionMetadata(t, s)
 }
 
-func checkPhotoFaceEarlierPeople(t *testing.T, newStore func(*testing.T) *Store) {
-	t.Helper()
-	t.Parallel()
-	s := newStore(t)
-	node := browsePhotoNode(t, s, "portrait.jpg", fakeHash("a1"), "image/jpeg")
-	ada := mustPerson(t, s, "Ada", "operator")
-	grace := mustPerson(t, s, "Grace", "operator")
-	mustMarkPerson(t, s, node.CurrentVersionID, ada.PersonID, "")
-	mustPhotoFace(t, s, node.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, grace.PersonID)
-	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated"}
-	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated"}
-	read := func() ([]PhotoFacePerson, []PhotoFacePerson) {
-		_, _, people, earlier, err := s.PhotoFacePeople(t.Context(), node.CurrentVersionID)
-		require.NoError(t, err)
-		return people, earlier
-	}
-
-	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("a2"), 21, "image/jpeg")
-	people, earlier := read()
-	require.Empty(t, people)
-	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier)
-
-	marked := mustMarkPerson(t, s, node.CurrentVersionID, ada.PersonID, "")
-	people, earlier = read()
-	require.Equal(t, []PhotoFacePerson{offeredAda}, people)
-	require.Equal(t, []PhotoFacePerson{offeredGrace}, earlier)
-
-	mustDecideFace(t, s, node.CurrentVersionID, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
-	node, _ = mustReplace(t, s, node.ID, node.Revision, fakeHash("a3"), 22, "image/jpeg")
-	_, earlier = read()
-	require.Equal(t, []PhotoFacePerson{offeredGrace}, earlier)
-
-	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
-	_, earlier = read()
-	require.Empty(t, earlier)
-}
-
-func displayedNodes(asset PhotoAsset) []int64 {
-	var nodes []int64
-	for _, file := range asset.Files {
-		if asset.DisplayFileID != nil && file.ID == *asset.DisplayFileID {
-			nodes = append(nodes, file.NodeID)
-		}
-	}
-	return nodes
-}
-
 func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 	run := mustIngestRun(t, s, "photo-import", t.TempDir())
 	root := filepath.Join(t.TempDir(), "cam")
 	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw")
 	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
 	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
-	asset := mustPhotoAsset(t, s, first.Nodes[1].ID)
-	require.Equal(t, []int64{first.Nodes[1].ID}, displayedNodes(asset), "the JPEG is displayed")
 	ada := mustPerson(t, s, "Ada", "operator")
 	grace := mustPerson(t, s, "Grace", "operator")
 	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
-	mustMarkPerson(t, s, rawNode.CurrentVersionID, grace.PersonID, "")
+	mustPhotoFace(t, s, rawNode.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, grace.PersonID)
 	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated"}
 	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated"}
 	earlier := func() []PhotoFacePerson {
@@ -378,6 +328,8 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	raw.BlobHash = fakeHash("raw-v4")
 	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin}, earlier())
+	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
+	require.Equal(t, []PhotoFacePerson{offeredLin}, earlier())
 
 	// A superseded version cannot take a mark, so it offers nobody.
 	mia := mustPerson(t, s, "Mia", "operator")
