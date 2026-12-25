@@ -117,6 +117,8 @@ type PhotoFacePerson struct {
 	PersonID    string `json:"person_id" format:"uuid"`
 	DisplayName string `json:"display_name"`
 	State       string `json:"state"`
+	// CreatedAt tells apart offered people who share a name.
+	CreatedAt string `json:"created_at,omitzero"`
 }
 
 type PersonFacePreview struct {
@@ -276,7 +278,7 @@ func (s *Store) PhotoFacePeople(ctx context.Context, versionID string) ([]PhotoF
 
 func (s *Store) earlierPhotoPeopleTx(ctx context.Context, tx *sql.Tx, versionID string) ([]PhotoFacePerson, error) {
 	join := s.peopleJoin()
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.person_id,p.display_name,p.state,p.display_name_folded FROM content_versions shown
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.person_id,p.display_name,p.state,p.created_at,p.display_name_folded FROM content_versions shown
  `+join+` nodes viewed ON viewed.id=shown.node_id AND viewed.current_version_id=shown.version_id `+join+` photo_files member ON member.node_id=viewed.id `+join+` photo_files held ON held.asset_id=member.asset_id AND held.role IN ('image','raw')
  `+join+` nodes n ON n.id=held.node_id AND n.trashed_at IS NULL `+join+` content_versions earlier ON earlier.node_id=n.id AND earlier.version_id<>n.current_version_id
  `+join+` person_document_assertions a ON a.content_version_id=earlier.version_id AND a.role='depicted' AND a.action='assert' `+join+` persons p ON p.person_id=a.person_id AND p.state<>$1
@@ -292,7 +294,7 @@ func (s *Store) earlierPhotoPeopleTx(ctx context.Context, tx *sql.Tx, versionID 
 	for rows.Next() {
 		var person PhotoFacePerson
 		var folded string
-		if err := rows.Scan(&person.PersonID, &person.DisplayName, &person.State, &folded); err != nil {
+		if err := rows.Scan(&person.PersonID, &person.DisplayName, &person.State, &person.CreatedAt, &folded); err != nil {
 			return nil, err
 		}
 		people = append(people, person)

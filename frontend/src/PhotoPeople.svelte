@@ -1,7 +1,6 @@
 <script lang="ts">
   import { Button, Notice, Typeahead } from "@kenn-io/kit-ui";
   import {
-    getPerson,
     type PhotoFace,
     type PersonSummary,
     type PhotoFacePerson,
@@ -131,21 +130,17 @@
       if (faces.version === version) await faces.clearMark(captured);
     }
   }
-  // Earlier people who share a name are told apart before one is marked. Each is
-  // read by ID, because name search leaves some people out.
-  async function chooseEarlier(namesakes: PhotoFacePerson[]) {
-    const offered = faces.earlier;
+  // Earlier people who share a name are told apart before one is marked. The
+  // chooser lists the offered people themselves, so none can be missing.
+  function chooseEarlier(namesakes: PhotoFacePerson[]) {
     const name = namesakes[0]!.display_name;
-    const found = await Promise.all(namesakes.map(readEarlier)).catch(failEarlier);
-    if (!found || faces.earlier !== offered) return;
-    const people = found.map((person) => ({ ...person, display_name_folded: name }));
+    const people = namesakes.map((person) => ({
+      ...person,
+      created_at: person.created_at!,
+      display_name_folded: name,
+      revision: 0,
+    }));
     duplicate = { name, newName: name, people };
-  }
-  const readEarlier = ({ person_id }: PhotoFacePerson) =>
-    getPerson(person_id, { assertion_limit: 1 }, { session });
-  function failEarlier(cause: unknown) {
-    if (!previewFailure(cause))
-      faces.error = cause instanceof Error ? cause.message : String(cause);
   }
   $effect(() => {
     void faces.version;

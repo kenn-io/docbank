@@ -286,8 +286,8 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	grace := mustPerson(t, s, "Grace", "operator")
 	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
 	mustPhotoFace(t, s, rawNode.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, grace.PersonID)
-	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated"}
-	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated"}
+	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: ada.CreatedAt}
+	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated", CreatedAt: grace.CreatedAt}
 	earlier := func() []PhotoFacePerson {
 		_, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
 		require.NoError(t, err)
@@ -312,7 +312,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	// Lin, marked on the RAW, is added on the JPEG from the offer and cleared there, so
 	// the RAW mark is offered again once the JPEG is replaced.
 	lin := mustPerson(t, s, "Lin", "operator")
-	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated"}
+	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated", CreatedAt: lin.CreatedAt}
 	mustMarkPerson(t, s, current, lin.PersonID, "")
 	raw.BlobHash = fakeHash("raw-v3")
 	edited = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
@@ -327,8 +327,8 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	// A person cleared on both files and marked again on one is offered after both are replaced.
 	maria := mustPerson(t, s, "Maria", "operator")
 	noa := mustPerson(t, s, "Noa", "operator")
-	offeredMaria := PhotoFacePerson{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated"}
-	offeredNoa := PhotoFacePerson{PersonID: noa.PersonID, DisplayName: "Noa", State: "curated"}
+	offeredMaria := PhotoFacePerson{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated", CreatedAt: maria.CreatedAt}
+	offeredNoa := PhotoFacePerson{PersonID: noa.PersonID, DisplayName: "Noa", State: "curated", CreatedAt: noa.CreatedAt}
 	current = edited.Nodes[0].CurrentVersionID
 	for _, order := range []struct{ personID, first, second string }{{maria.PersonID, current, shown}, {noa.PersonID, shown, current}} {
 		for _, versionID := range []string{order.first, order.second} {

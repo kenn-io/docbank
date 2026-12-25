@@ -7368,6 +7368,7 @@ export interface PhotoFaceDecisionResult {
 }
 
 export interface PhotoFacePerson {
+  created_at?: string;
   display_name: string;
   person_id: string;
   state: string;

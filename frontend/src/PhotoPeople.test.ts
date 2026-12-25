@@ -110,17 +110,10 @@ it("asks which namesake before adding an earlier version's mark", async () => {
   vi.spyOn(api, "listPhotoFaces").mockResolvedValue(
     photoFacePage({ faces: [], assertions: [], people: [], earlier_people: namesakes }),
   );
-  // Name search leaves some people out, such as those only in sensitive photos.
+  // The browser session may not read a person by ID, and name search returns only
+  // one page, so the chooser can rely on neither.
   vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
-  vi.spyOn(api, "getPerson").mockImplementation(async (id) => ({
-    ...namesakes.find((person) => person.person_id === id)!,
-    assertions: [],
-    assertions_truncated: false,
-    external_identities: [],
-    identities: [],
-    origin: "operator",
-    updated_at: "2026-01-01T00:00:00Z",
-  }));
+  vi.spyOn(api, "getPerson").mockRejectedValue(new APIError("Forbidden", 403, "forbidden"));
   const write = vi.spyOn(api, "createPhotoFace").mockResolvedValue({});
   const faces = new PhotoFaces("session", vi.fn());
   await faces.load("version-a");

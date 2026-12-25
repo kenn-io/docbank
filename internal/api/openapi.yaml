@@ -15860,6 +15860,8 @@ components:
     PhotoFacePerson:
       additionalProperties: false
       properties:
+        created_at:
+          type: string
         display_name:
           type: string
         person_id:

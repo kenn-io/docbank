@@ -86,7 +86,7 @@ func TestPhotoFaceRoutes(t *testing.T) {
 	require.NoError(t, err)
 	response, body = get(t, ts, "/api/v1/photos/versions/"+replaced.CurrentVersionID+"/faces", headers)
 	next := decodeReply[api.PhotoFacePage](t, http.StatusOK, response, body)
-	require.Equal(t, []api.PhotoFacePerson{{PersonID: person.PersonID, DisplayName: "Ada", State: "curated"}}, next.EarlierPeople)
+	require.Equal(t, []api.PhotoFacePerson{{PersonID: person.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: person.CreatedAt}}, next.EarlierPeople)
 }
 
 func TestPhotoFaceDecisionRoutes(t *testing.T) {

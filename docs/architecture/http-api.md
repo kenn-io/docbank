@@ -2006,7 +2006,8 @@ version, revision, and recording time. Whole-photo marks appear in `assertions`
 even when there are no face boxes. `earlier_people`, omitted when empty, lists
 up to 1,000 non-retired people marked on an earlier version of any image or RAW
 file in the photo, with no later depicted decision on that file or on the
-requested version. A superseded version returns none. They are not depicted on the requested version
+requested version. Each carries `created_at`, which tells apart people who
+share a name. A superseded version returns none. They are not depicted on the requested version
 until you mark them. MCP `get_photo_faces` returns canonical
 `people` only for its current face/assertion page and recalculates them when
 the response byte limit trims that page.
