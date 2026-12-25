@@ -2898,8 +2898,8 @@ that catch integration breakage between separately green PRs:
   packages that differ there and type checks the rest.
 - `frontend` (`Web application`): formatting, lint, type checks, kit-ui checks,
   screenshot checks, Vitest unit tests, and production build.
-- `report-export-browser` (`Browser reports and original exports`): Chromium
-  end-to-end checks against the built frontend and real daemon.
+- `report-export-browser` (`Browser ...`, two parts): Chromium end-to-end checks
+  against the built frontend and real daemon.
 - `docs` (`Public documentation`): strict docs build, bridge contract tests,
   and docs-site browser checks.
 - `released-schemas` (`Released storage schemas`): comparison of release-named
