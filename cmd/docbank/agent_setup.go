@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/kit/agenthook"
 	"go.kenn.io/kit/agentmcp"
 	"go.kenn.io/kit/agentsetup"
+	"go.kenn.io/kit/cliflag"
 	"go.kenn.io/kit/clisearch"
 )
 
@@ -40,6 +41,10 @@ func newAgentSetupCommand() *cobra.Command {
 	})
 	run := cmd.RunE
 	cmd.RunE = func(c *cobra.Command, args []string) error {
+		// The kit command detects every agent when the list is empty.
+		if err := cliflag.RejectBlank(c, "agent"); err != nil {
+			return usageError(err)
+		}
 		if err := resolveSetupAgents(c.Flags()); err != nil {
 			return usageError(err)
 		}
@@ -51,6 +56,7 @@ func newAgentSetupCommand() *cobra.Command {
 	}
 	cmd.Flags().Lookup("agent").Usage = "claude (or claude-code), codex or another supported MCP client (repeatable)"
 	cmd.Flags().Lookup("json").Usage = "print JSON to stdout"
+	keepBlankRepeats(cmd.Flags(), "agent")
 	clisearch.SetKeywords(cmd, "connect Claude Code and Codex to docbank")
 	cmd.Example = "  docbank agent setup\n  docbank agent setup --agent codex --check"
 	return cmd

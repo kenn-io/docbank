@@ -14,6 +14,7 @@ func TestBlankFilterRefused(t *testing.T) {
 	// with a directory it would spawn this test binary as a daemon and hang.
 	t.Setenv("DOCBANK_HOME", writeSourceFile(t, "not-a-vault", ""))
 	for command, flags := range map[string]string{
+		"agent setup --check":                    "agent",
 		"search invoice":                         "tag mime-type under modified-since modified-before pdf-filter as-of source-version binding",
 		"search --similar-to id:1":               "version",
 		"document validity id:1":                 "as-of",
@@ -44,6 +45,7 @@ func TestBlankFilterRefused(t *testing.T) {
 	// pflag drops an empty repeat of a list option.
 	const id = "11111111-1111-4111-8111-111111111111"
 	for command, flag := range map[string]string{
+		"agent setup --check":      "agent",
 		"search invoice":           "source-version",
 		"photos checkout estimate": "asset",
 		"photos checkout create x": "album",
