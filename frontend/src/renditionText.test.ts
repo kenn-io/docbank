@@ -120,6 +120,10 @@ it("accepts PDF text for a saved result that recorded no rendition", async () =>
   await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
     "profile does not match",
   );
+  reply.profile = { name: "archive", configuration: "configured", fingerprint: "9".repeat(64) };
+  await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
 });
 
 it("accepts the worker's bounded digest-form artifact identity", async () => {

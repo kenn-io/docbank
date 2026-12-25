@@ -120,14 +120,17 @@ function string(value: unknown, field: string): string {
 const suppliedProfiles = new Set(["supplied-transcript", "supplied-captions"]);
 
 // The daemon may answer a saved result that recorded no rendition with supplied recording text,
-// or with PDF text when the request named no profile.
+// or, for a PDF that named no profile, with the built-in or scanned PDF text.
 function pinnedObservation(
   observed: RenditionObservation | undefined,
   answeredProfile: string,
   unnamedPDF: boolean,
 ): RenditionObservation | undefined {
   const recorded = observed?.attachmentID || observed?.buildID;
-  return !recorded && (unnamedPDF || suppliedProfiles.has(answeredProfile)) ? undefined : observed;
+  const pdfText = answeredProfile === "docbank-pdf-text" || answeredProfile.endsWith("-pdf-pages");
+  return !recorded && (suppliedProfiles.has(answeredProfile) || (unnamedPDF && pdfText))
+    ? undefined
+    : observed;
 }
 
 function changedProfile(
