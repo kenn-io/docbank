@@ -245,8 +245,7 @@ func (client *Client) resumeRendering(ctx context.Context, upload document.Autho
 
 // boundResume limits a resumed native wait as a first run was limited, by
 // total_timeout and the upload authorization window, counted from when Docling
-// accepted the task. An overdue task gets one check for a finished result, with
-// its status request and download each limited by request_timeout alone.
+// accepted the task. An overdue task gets one check for a finished result.
 func (client *Client) boundResume(ctx context.Context, run *rendering, accepted time.Time) *Client {
 	// resumeRendering has already parsed both times.
 	start, _ := time.Parse(providerutil.TimestampForm, run.authorization.AuthorizedAt)
@@ -256,7 +255,7 @@ func (client *Client) boundResume(ctx context.Context, run *rendering, accepted 
 	if left <= client.pollInterval {
 		once := *client
 		once.maxPollAttempts, once.pollInterval = 1, 0
-		client, left = &once, 0 // no total limit
+		client, left = &once, bound
 	}
 	run.operation.Cancel()
 	run.operation = providerutil.NewResumedOperation(ctx, provider, left)

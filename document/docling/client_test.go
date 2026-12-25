@@ -1820,7 +1820,6 @@ func TestClientResumesSavedTask(t *testing.T) {
 				polls.Add(1)
 				writeJSON(t, w, doclingTask("task-1", "success"))
 			case "/v1/result/task-1":
-				time.Sleep(15 * time.Second) // a large result takes a while to download
 				writeRecordedJSON(t, w, recordedPagesResponse)
 			default:
 				t.Errorf("unexpected request %s", r.URL.Path)
@@ -1837,7 +1836,6 @@ func TestClientResumesSavedTask(t *testing.T) {
 		time.Sleep(time.Hour) // overdue, but finished: one check still collects it
 		resumed := fresh()
 		resumed.pollInterval = 15 * time.Minute
-		resumed.totalTimeout = 10 * time.Second // the download outlasts it
 		result, err := resumed.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
 		require.NoError(t, err)
 		require.Len(t, result.Evidence.Units, 2)

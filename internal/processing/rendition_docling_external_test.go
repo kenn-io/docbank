@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
+	"path"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -18,7 +21,8 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-// doclingServer accepts every upload and finishes a task only once told to.
+// doclingServer accepts every upload. The first task finishes only once told
+// to; a task for a later upload has already finished.
 type doclingServer struct {
 	uploads, polls int
 	accepted       time.Time
@@ -29,7 +33,8 @@ type doclingServer struct {
 
 func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, error) {
 	status := http.StatusOK
-	body := `{"task_id":"task-1","task_type":"convert","task_status":"started"}`
+	task, state := path.Base(request.URL.Path), "started"
+	body := ""
 	switch {
 	case request.URL.Path == "/v1/convert/file/async":
 		server.uploads++
@@ -38,18 +43,23 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		if err := errors.Join(err, request.Body.Close()); err != nil {
 			return nil, err
 		}
+		task = "task-" + strconv.Itoa(server.uploads)
 	case server.stop != nil:
 		server.stop()
 	default:
 		server.polls++
+		done := server.finished || task != "task-1"
 		switch {
 		case server.forgotten:
 			status = http.StatusNotFound
-		case server.finished && request.URL.Path == "/v1/result/task-1":
+		case done && strings.HasPrefix(request.URL.Path, "/v1/result/"):
 			body = `{"document":{"filename":"scan.pdf","md_content":"needle","json_content":{"schema_name":"DoclingDocument","version":"1.7.0","pages":{"1":{}},"texts":[{"text":"needle","prov":[{"page_no":1}]}]}},"status":"success","errors":[]}`
-		case server.finished:
-			body = `{"task_id":"task-1","task_type":"convert","task_status":"success"}`
+		case done:
+			state = "success"
 		}
+	}
+	if body == "" {
+		body = `{"task_id":"` + task + `","task_type":"convert","task_status":"` + state + `"}`
 	}
 	return &http.Response{
 		StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}},
@@ -57,10 +67,8 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 	}, nil
 }
 
-// doclingWorker queues one job for the real direct Docling client talking to server.
-func doclingWorker(
-	t *testing.T, server *doclingServer, profile docling.Profile,
-) (*processing.RenditionWorker, *store.Store, string) {
+// doclingClient is the real direct Docling client talking to server.
+func doclingClient(t *testing.T, server *doclingServer, profile docling.Profile) *docling.Client {
 	t.Helper()
 	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
 		ID: document.DoclingProviderID, ContractVersion: document.RenditionProviderContractVersion,
@@ -76,7 +84,40 @@ func doclingWorker(
 	profile.Origin, profile.Descriptor = "http://127.0.0.1:5001", descriptor
 	client, err := docling.New(profile, nil, &http.Client{Transport: server})
 	require.NoError(t, err)
-	return processing.QueuedRenditionWorker(t, client)
+	return client
+}
+
+// doclingWorker queues one job for server.
+func doclingWorker(
+	t *testing.T, server *doclingServer, profile docling.Profile,
+) (*processing.RenditionWorker, *store.Store, string) {
+	t.Helper()
+	return processing.QueuedRenditionWorker(t, doclingClient(t, server, profile))
+}
+
+func TestLocalTextBackfillMovesPastUnfinishedDoclingConversion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{}
+		setup, indexed := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() { done <- setup.Backfill(ctx, slog.New(slog.DiscardHandler)) }()
+
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 2, server.uploads)
+		require.Equal(t, 1, indexed())
+
+		server.finished = true
+		time.Sleep(15 * time.Minute)
+		synctest.Wait()
+		require.Equal(t, 2, indexed())
+		require.Equal(t, 2, server.uploads)
+
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+	})
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {
