@@ -53,6 +53,9 @@ func photoFacesCommand() *cobra.Command {
 	}})
 	var boxText, personID, faceID string
 	create := &cobra.Command{Use: "create <content-version-id>", Example: "  docbank photos faces create 11111111-1111-4111-8111-111111111111 --box 0.1,0.2,0.3,0.4", Short: "Mark a face box or a person in the whole photo", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if err := cliflag.RejectBlank(cmd, "box"); err != nil {
+			return usageError(err)
+		}
 		box, err := parsePhotoFaceBox(boxText)
 		if err != nil {
 			return err
