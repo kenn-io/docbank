@@ -1495,7 +1495,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		}
 		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
 			current.FailureCode == store.RenditionFailureAmbiguous {
-			return renditionRun{}, runtimeUnavailable(errors.New("a document is still converting; run setup again later"))
+			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {

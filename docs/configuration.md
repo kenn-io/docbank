@@ -1402,7 +1402,7 @@ transport policy, or environment binding, restart the daemon.
 | Runtime field | Meaning |
 | --- | --- |
 | `endpoint` | Absolute root Docling Serve origin. |
-| `request_timeout`, `total_timeout` | Per-request and complete operation limits, each positive and at most 24 hours. |
+| `request_timeout`, `total_timeout` | Limits for one request and for one wait, not the whole transcription, each positive and at most 24 hours. |
 | `poll_interval`, `max_poll_attempts` | Delay and count bounds for polling. The interval cannot exceed `total_timeout`, and attempts range from 1 to 10,000. |
 | `allowed_cidrs`, `proxy_mode` | Non-empty IP network allowlist and `proxy_mode = "disabled"`. At `operator_network`, only loopback, private, or shared prefixes are allowed. |
 | `spki_sha256` | Optional lowercase SHA-256 SPKI pins for the provider certificate; requires HTTPS. |

@@ -254,6 +254,6 @@ func TestLocalTextSetupRouteReportsUnfinishedConversion(t *testing.T) {
 
 		require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
 		require.Contains(t, body, "processing consent was saved: the rendition provider is not ready: "+
-			"a document is still converting; run setup again later")
+			"a file is still converting; run setup again later")
 	})
 }
