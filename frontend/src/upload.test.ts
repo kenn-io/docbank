@@ -585,6 +585,7 @@ it("lets only a Takeout .json file be listed in two groups", async () => {
       [],
     ],
     [[[0, 2, 2], [1]], []],
+    [[[0, 2], [2]], [1]],
     [[[0, 2], [1]], [2]],
     [[[0, 2]], []],
   ];

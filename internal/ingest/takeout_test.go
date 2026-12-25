@@ -52,10 +52,11 @@ func TestTakeoutDateFiles(t *testing.T) {
 			}},
 		{"numbered edited copy", []string{"d/a(1).jpg", "d/a-edited(1).jpg"}, []string{"d/a.jpg(1).json"},
 			map[string][]string{"d/a(1).jpg": {"d/a.jpg(1).json"}, "d/a-edited(1).jpg": {"d/a.jpg(1).json"}}},
-		{"a shortened name shared with an edited copy", []string{"d/" + full, "d/" + strings.Repeat("b", 42) + "-edited.jpg"},
-			[]string{"d/" + full + ".json"}, map[string][]string{
-				"d/" + full: {"d/" + full + ".json"},
-				"d/" + strings.Repeat("b", 42) + "-edited.jpg": {"d/" + full + ".json"},
+		{"a shortened name shared with an edited copy",
+			[]string{"d/" + long, "d/" + strings.TrimSuffix(long, ".jpg") + "-edited.jpg"},
+			[]string{"d/" + long[:46] + ".json"}, map[string][]string{
+				"d/" + long: {"d/" + long[:46] + ".json"},
+				"d/" + strings.TrimSuffix(long, ".jpg") + "-edited.jpg": {"d/" + long[:46] + ".json"},
 			}},
 		{"an edit of an edited copy, listed before it", []string{"d/a-edited-edited.jpg", "d/a-edited.jpg", "d/a.jpg"},
 			[]string{"d/a.jpg.json"}, map[string][]string{

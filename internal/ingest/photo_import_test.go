@@ -235,6 +235,56 @@ func TestPhotoImportRewrittenTakeoutFile(t *testing.T) {
 	assert.Equal(t, int64(1), report.Receipt.Changed)
 }
 
+// A replaced picture whose new .json outranks the one it was dated by waits for
+// the next run.
+func TestPhotoImportOutrankingTakeoutFile(t *testing.T) {
+	t.Parallel()
+	older := `{"photoTakenTime":{"timestamp":"1436011200"}}`
+	newer := `{"photoTakenTime":{"timestamp":"1577880000"}}`
+	for name, tc := range map[string]struct {
+		files                   map[string]string
+		picture, outrankingJSON string
+	}{
+		"populated": {map[string]string{"a.jpg": "old", "a.jpg.json": `{}`, "a.jpg.supplemental-metadata.json": older},
+			"a.jpg", "a.jpg.json"},
+		"introduced": {map[string]string{"a.jpg": "old", "a.jpg.supplemental-metadata.json": older},
+			"a.jpg", "a.jpg.json"},
+		"edited copy": {map[string]string{"a.jpg": "original", "a-edited.jpg": "old", "a.jpg.json": older},
+			"a-edited.jpg", "a-edited.jpg.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			root := writeTree(t, tc.files)
+			ing := newTestIngester(t)
+			report, err := ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{
+				Progress: func(_ context.Context, done, _ int, _ store.PhotoImportReceipt) error {
+					if done != 0 {
+						return nil
+					}
+					return errors.Join(os.WriteFile(filepath.Join(root, tc.picture), []byte("replaced picture"), 0o600),
+						os.WriteFile(filepath.Join(root, tc.outrankingJSON), []byte(newer), 0o600))
+				},
+			})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), report.Receipt.Changed)
+
+			report, err = ing.ImportPhotoDirectory(t.Context(), root, "/photos", PhotoImportOptions{})
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), report.Receipt.Added)
+			expression, err := query.Parse([]byte(`{"filters":{}}`))
+			require.NoError(t, err)
+			page, err := ing.Store.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
+			require.NoError(t, err)
+			dated := slices.IndexFunc(page.Items, func(row store.PhotoBrowseRow) bool { return row.Name == tc.picture })
+			require.GreaterOrEqual(t, dated, 0)
+			captured := page.Items[dated].Fields.CaptureTime
+			require.NotNil(t, captured)
+			day := time.Unix(1577880000, 0).Local().Format(time.DateOnly)
+			assert.True(t, strings.HasPrefix(*captured, day), *captured)
+		})
+	}
+}
+
 func TestPhotoImportUndatedTakeoutFile(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
