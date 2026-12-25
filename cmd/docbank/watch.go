@@ -3,8 +3,8 @@ package main
 import (
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/docbank/cmd/docbank/internal/watchlist"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/tui"
 )
 
 var watchCmd = &cobra.Command{
@@ -35,7 +35,7 @@ var watchListCmd = &cobra.Command{
 		if watchListJSON {
 			return writeCLIJSON(cmd.OutOrStdout(), *items)
 		}
-		return tui.WriteWatchedInboxes(cmd.OutOrStdout(), items.Items)
+		return watchlist.Write(cmd.OutOrStdout(), items.Items)
 	},
 }
 

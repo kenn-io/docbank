@@ -1,4 +1,5 @@
-package tui
+// Package watchlist prints the `docbank watch list` table.
+package watchlist
 
 import (
 	"fmt"
@@ -10,8 +11,8 @@ import (
 	"go.kenn.io/kit/tui/termtext"
 )
 
-// WriteWatchedInboxes writes the `docbank watch list` table to w.
-func WriteWatchedInboxes(w io.Writer, items []api.WatchedInbox) error {
+// Write writes the watched inboxes to w.
+func Write(w io.Writer, items []api.WatchedInbox) error {
 	if len(items) == 0 {
 		if _, err := fmt.Fprintln(w, "no watched inboxes configured"); err != nil {
 			return fmt.Errorf("writing empty watched-inbox list: %w", err)

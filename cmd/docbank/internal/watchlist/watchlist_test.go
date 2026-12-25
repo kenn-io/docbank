@@ -1,20 +1,20 @@
-package tui
+package watchlist
 
 import (
 	"bytes"
 	"strings"
 	"testing"
 
-	"charm.land/lipgloss/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/kit/tui/termtext"
 )
 
-func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
+func TestWriteEscapesMachineAndVirtualPaths(t *testing.T) {
 	var out bytes.Buffer
-	err := WriteWatchedInboxes(&out, []api.WatchedInbox{{
+	err := Write(&out, []api.WatchedInbox{{
 		Name: "sessions", Source: "/local/agent\nsessions",
 		Destination: "/archives/\x1b[31msessions", SettleTime: "1h0m0s",
 		MinimumAge: "168h0m0s", ScanInterval: "1m0s", Exclude: []string{"cache/"}, ExcludePatterns: []string{"*.swp", "*.tmp"}, CaptureOnChange: true,
@@ -32,16 +32,16 @@ func TestWriteWatchedInboxesEscapesMachineAndVirtualPaths(t *testing.T) {
 	assert.Contains(t, out.String(), "prompt")
 }
 
-func TestWriteWatchedInboxesLinesUpWideNames(t *testing.T) {
+func TestWriteLinesUpWideNames(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{
+	require.NoError(t, Write(&out, []api.WatchedInbox{
 		{Name: "scans", Tags: []string{"請求書の控え"}, SettleTime: "1h0m0s"},
 		{Name: "inbox", SettleTime: "2h0m0s"},
 	}))
 	column := func(table, value string) int {
 		for line := range strings.SplitSeq(table, "\n") {
 			if before, _, found := strings.Cut(line, value); found {
-				return lipgloss.Width(before)
+				return termtext.DisplayWidth(before)
 			}
 		}
 		require.Fail(t, "missing column value", value)
@@ -50,13 +50,13 @@ func TestWriteWatchedInboxesLinesUpWideNames(t *testing.T) {
 	assert.Equal(t, column(out.String(), "1h0m0s"), column(out.String(), "2h0m0s"))
 }
 
-func TestWriteWatchedInboxesExplainsEmptyConfig(t *testing.T) {
+func TestWriteExplainsEmptyConfig(t *testing.T) {
 	var out bytes.Buffer
-	require.NoError(t, WriteWatchedInboxes(&out, nil))
+	require.NoError(t, Write(&out, nil))
 	assert.Equal(t, "no watched inboxes configured\n", out.String())
 }
 
-func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
+func TestWriteDisplaysActivity(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		processing *api.WatchProcessingStatus
@@ -74,7 +74,7 @@ func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{
+			require.NoError(t, Write(&out, []api.WatchedInbox{
 				{Name: "waiting", Processing: tc.processing, ProcessingRoutes: tc.routes, Job: &api.Job{Status: "running"}},
 			}))
 			assert.Regexp(t, `waiting\s+idle\s`, out.String())
@@ -84,7 +84,7 @@ func TestWriteWatchedInboxesDisplaysActivity(t *testing.T) {
 	}
 }
 
-func TestWriteWatchedInboxesAccessStatus(t *testing.T) {
+func TestWriteAccessStatus(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		job  api.Job
@@ -95,7 +95,7 @@ func TestWriteWatchedInboxesAccessStatus(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
-			require.NoError(t, WriteWatchedInboxes(&out, []api.WatchedInbox{{Name: "inbox", Job: &tc.job}}))
+			require.NoError(t, Write(&out, []api.WatchedInbox{{Name: "inbox", Job: &tc.job}}))
 			assert.Regexp(t, tc.want, out.String())
 		})
 	}
