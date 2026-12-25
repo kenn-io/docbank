@@ -50,10 +50,10 @@ whose environment_variable holds the bearer token.`,
 
 func runMCP(cmd *cobra.Command) (retErr error) {
 	if err := config.ValidateAllowedHosts(mcpAllowedHosts); err != nil {
-		return err
+		return usageError(err)
 	}
 	if mcpTransport != "http" && len(mcpAllowedHosts) > 0 {
-		return errors.New("--allowed-host is only valid with --transport http")
+		return usageError(errors.New("--allowed-host is only valid with --transport http"))
 	}
 	if err := validateMCPCommandOptions(mcpTransport, mcpListen); err != nil {
 		return err
@@ -127,16 +127,16 @@ func validateMCPCommandOptions(transport, listen string) error {
 	switch transport {
 	case "stdio":
 		if listen != "" {
-			return errors.New("--listen is only valid with --transport http")
+			return usageError(errors.New("--listen is only valid with --transport http"))
 		}
 		return nil
 	case "http":
 		if listen == "" {
-			return errors.New("--listen is required with --transport http")
+			return usageError(errors.New("--listen is required with --transport http"))
 		}
-		return docmcp.ValidateHTTPListenAddress(listen)
+		return usageError(docmcp.ValidateHTTPListenAddress(listen))
 	default:
-		return errors.New("--transport must be stdio or http")
+		return usageError(errors.New("--transport must be stdio or http"))
 	}
 }
 

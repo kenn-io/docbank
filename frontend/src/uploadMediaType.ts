@@ -1,4 +1,4 @@
-const uploadMediaSniffBytes = 512;
+const pdfMarker = "%PDF-";
 const mediaTypePattern = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/;
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
@@ -151,8 +151,14 @@ function matchesASCII(bytes: Uint8Array, offset: number, text: string): boolean 
   return true;
 }
 
+function hasPDFMarker(head: Uint8Array, ext: string): boolean {
+  if (matchesASCII(head, 0, pdfMarker)) return true;
+  if (ext !== ".pdf") return false;
+  return head.some((byte, i) => byte === 0x25 && matchesASCII(head, i, pdfMarker));
+}
+
 function sniffBinaryMediaType(head: Uint8Array, ext: string): string {
-  if (matchesASCII(head, 0, "%PDF-")) return "application/pdf";
+  if (hasPDFMarker(head, ext)) return "application/pdf";
   if (matchesASCII(head, 0, "{\\rtf")) return "application/rtf";
   if (matchesBytes(head, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
   if (matchesBytes(head, 0, [0xff, 0xd8, 0xff])) return "image/jpeg";
@@ -330,7 +336,7 @@ export function detectMediaType(
 
 export async function detectUploadMediaType(file: File, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw abortError();
-  const length = Math.min(file.size, uploadMediaSniffBytes);
+  const length = Math.min(file.size, fileExtension(file.name) === ".pdf" ? 1024 : 512);
   const head =
     length > 0 ? new Uint8Array(await file.slice(0, length).arrayBuffer()) : new Uint8Array(0);
   if (signal?.aborted) throw abortError();

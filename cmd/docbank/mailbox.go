@@ -2,13 +2,9 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,9 +19,10 @@ func newMailboxCommand() *cobra.Command {
 	root := &cobra.Command{
 		Long: `Import MBOX or Takeout ZIP asynchronously. import prints a job ID; follow with
 status or watch (NDJSON until terminal). resume restarts an interrupted job;
-continue advances a partially imported source. After --preview, rerun import
-without --preview, reusing its --id. EML uses register and then transfer.
-Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
+continue advances a partially imported source. discard deletes an unfinished
+upload. After --preview, rerun import without --preview, reusing its --id.
+EML uses register and then transfer.
+Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		GroupID: groupSources,
 		Use:     "mailbox",
 		Short:   "Import verified MBOX, Takeout ZIP, or explicitly identified EML"}
@@ -65,7 +62,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			case info.Size() > store.MailboxContainerBytes:
 				return fmt.Errorf("%s is larger than %d GiB: %w", args[0], store.MailboxContainerBytes>>30, store.ErrMailboxLimit)
 			}
-			hash, err := hashMailboxSource(cmd.Context(), file, info.Size())
+			hash, err := daemonconn.HashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {
 				return err
 			}
@@ -76,14 +73,19 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					return err
 				}
 				destinationID = dir.ID
+				if jobID == "" {
+					// The server stores an empty dialect as mboxrd.
+					dialect = cmp.Or(dialect, "mboxrd")
+					if err := c.CheckMailboxRepeat(cmd.Context(), id, hash, dialect, destinationID); err != nil {
+						return err
+					}
+				}
 			}
 			if id == "" {
 				id = rand.Text()
 			}
-			if jobID == "" {
-				jobID = id
-			}
-			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, jobID)
+			importID := cmp.Or(jobID, id)
+			_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "Mailbox source: %s; import: %s\n", id, importID)
 			format := "mbox"
 			if strings.EqualFold(filepath.Ext(args[0]), ".zip") {
 				format = "zip"
@@ -93,8 +95,8 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 			if err != nil {
 				return err
 			}
-			if err = uploadMailboxChunks(cmd.Context(), c, file, container, cmd.ErrOrStderr()); err != nil {
-				return fmt.Errorf("upload interrupted; retry with --id %s --job-id %s: %w", id, jobID, err)
+			if err = c.UploadMailboxChunks(cmd.Context(), file, container, cmd.ErrOrStderr()); err != nil {
+				return fmt.Errorf("upload interrupted; retry with %s: %w", mailboxRetryFlags(id, jobID), err)
 			}
 			if _, err = c.SealMailboxContainer(cmd.Context(), id); err != nil {
 				return err
@@ -110,7 +112,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 					Preview     any    `json:"preview"`
 				}{id, hash, sample})
 			}
-			job, err := c.BeginMailboxJob(cmd.Context(), store.MailboxJobRequest{ID: jobID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
+			job, err := c.StartMailboxImport(cmd.Context(), jobID, store.MailboxJobRequest{ID: importID, ContainerID: id, ContainerSHA256: hash, Settings: store.MailboxSettings{Dialect: dialect, DestinationID: destinationID, LabelTags: labelTags}})
 			if err != nil {
 				return err
 			}
@@ -119,7 +121,7 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 	upload.Flags().StringVar(&dest, "dest", "/", "destination virtual directory, created if missing")
 	upload.Flags().StringVar(&dialect, "dialect", "mboxrd", "explicit mailbox dialect: mboxrd or mboxo")
 	upload.Flags().StringVar(&id, "id", "", "stable source upload identity for retries")
-	upload.Flags().StringVar(&jobID, "job-id", "", "stable import identity (defaults to --id; change to import the source again)")
+	upload.Flags().StringVar(&jobID, "job-id", "", "import job ID (defaults to --id); pass a new one to import the same mailbox again")
 	upload.Flags().BoolVar(&preview, "preview", false, "retain the verified container and print a preview without importing messages")
 	upload.Flags().StringToStringVar(&labelTags, "label-tag", nil, "explicit source-label=existing-tag-ID mapping (repeatable)")
 	root.AddCommand(upload)
@@ -184,48 +186,26 @@ Output: JSON receipts; watch streams NDJSON, cancel prints no receipt.`,
 		}
 		root.AddCommand(command)
 	}
+	root.AddCommand(&cobra.Command{
+		Use:     "discard <upload-id>",
+		Short:   "Discard an unfinished mailbox upload",
+		Example: "  docbank email mailbox discard <upload-id>",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := daemonconn.Ensure(cmd.Context())
+			if err != nil {
+				return err
+			}
+			return c.AbortMailboxContainer(cmd.Context(), args[0])
+		}})
 	root.AddCommand(newMailboxArchiveCommand(), newMailboxTransferCommand())
 	return root
 }
 
-func hashMailboxSource(ctx context.Context, source io.Reader, size int64) (string, error) {
-	if size < 1 || size > store.MailboxContainerBytes {
-		return "", store.ErrMailboxLimit
+// mailboxRetryFlags omits a --job-id the user did not pass, since it skips the repeat check.
+func mailboxRetryFlags(id, jobID string) string {
+	if jobID == "" {
+		return "--id " + id
 	}
-	h := sha256.New()
-	reader := newPutProgressReader(ctx, io.LimitReader(source, size+1), size, "hashing", nil, true)
-	n, err := io.CopyBuffer(h, reader, make([]byte, 64<<10))
-	if err != nil {
-		return "", err
-	}
-	if n != size {
-		return "", store.ErrMailboxConflict
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func uploadMailboxChunks(ctx context.Context, c *daemonconn.Connection, source io.ReaderAt, container store.MailboxContainer, progress io.Writer) error {
-	saved := make(map[int]store.MailboxChunk, len(container.Chunks))
-	for _, chunk := range container.Chunks {
-		saved[chunk.Index] = chunk
-	}
-	for index, offset := 0, int64(0); offset < container.Size && container.State != "sealed"; index, offset = index+1, offset+store.MailboxChunkBytes {
-		size := min(store.MailboxChunkBytes, container.Size-offset)
-		chunkHash, err := hashMailboxSource(ctx, io.NewSectionReader(source, offset, size), size)
-		if err != nil {
-			return err
-		}
-		if chunk, ok := saved[index]; ok {
-			if chunk.SHA256 != chunkHash || chunk.Size != size {
-				return fmt.Errorf("saved chunk %d differs from source: %w", index, store.ErrMailboxConflict)
-			}
-			_, _ = fmt.Fprintf(progress, "Verified %d of %d saved bytes\n", offset+size, container.Size)
-			continue
-		}
-		if err = c.UploadMailboxChunk(ctx, container.ID, index, chunkHash, size, io.NewSectionReader(source, offset, size)); err != nil {
-			return err
-		}
-		_, _ = fmt.Fprintf(progress, "Uploaded %d of %d bytes\n", offset+size, container.Size)
-	}
-	return nil
+	return "--id " + id + " --job-id " + jobID
 }

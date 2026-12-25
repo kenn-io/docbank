@@ -3,12 +3,14 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 // queryResolver uses the caller's read view. Snapshot execution must pass its
@@ -16,6 +18,23 @@ import (
 type queryResolver struct {
 	q        rowQuerier
 	postgres bool
+}
+
+func (r queryResolver) checkPath(ctx context.Context, path string) error {
+	segments := splitPath(path)
+	encoded, err := json.Marshal(segments)
+	if err != nil {
+		return err
+	}
+	var found bool
+	if err := r.q.QueryRowContext(ctx, livePathCTE(r.postgres)+`
+		SELECT EXISTS (SELECT 1 FROM resolved WHERE depth = $2)`, string(encoded), len(segments)).Scan(&found); err != nil {
+		return fmt.Errorf("checking query path: %w", err)
+	}
+	if !found {
+		return query.ErrUnknownReference
+	}
+	return nil
 }
 
 func (r queryResolver) photoMetadataHeadsFirst(ctx context.Context, value string) (bool, error) {
@@ -79,7 +98,7 @@ func (r queryResolver) Resolve(
 			err = r.q.QueryRowContext(ctx, `SELECT person_id,revision FROM persons WHERE person_id=COALESCE((SELECT surviving_person_id FROM person_aliases WHERE retired_person_id=$1),$2) AND state<>'retired'`, value, value).Scan(&ref.Dependency.ID, &ref.Dependency.Revision)
 		} else {
 			var count int
-			err = r.q.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MIN(person_id),''),COALESCE(MIN(revision),0) FROM persons WHERE display_name_folded=$1 AND state<>'retired'`, storedString(r.postgres, value)).Scan(&count, &ref.Dependency.ID, &ref.Dependency.Revision)
+			count, ref.Dependency.ID, ref.Dependency.Revision, err = r.peopleNamed(ctx, value)
 			if err == nil && count == 0 {
 				err = query.ErrUnknownReference
 			}
@@ -117,6 +136,29 @@ func (r queryResolver) Resolve(
 		return query.Reference{}, fmt.Errorf("resolving %s reference: %w", kind, err)
 	}
 	return ref, nil
+}
+
+// peopleNamed counts the active people with this folded name, returning one.
+// When nobody has it exactly, names are compared under the matching rule, as
+// people search compares them.
+func (r queryResolver) peopleNamed(ctx context.Context, name string) (count int, id string, revision int64, err error) {
+	read := func(match string, arg any) error {
+		return r.q.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MIN(person_id),''),COALESCE(MIN(revision),0) FROM persons
+ WHERE state<>'retired' AND `+match, arg).Scan(&count, &id, &revision)
+	}
+	err = read("display_name_folded=$1", storedString(r.postgres, name))
+	if err != nil || count > 0 {
+		return count, id, revision, err
+	}
+	switch {
+	case !r.postgres:
+		err = read("instr(display_name_folded,char(0))=0 AND docbank_match_text_v1(display_name_folded)=$1", textmatch.Fold(name))
+	case !strings.ContainsRune(name, 0):
+		// PostgreSQL TEXT can't hold NUL, so such names only match exactly.
+		err = read(`CASE WHEN position('\x00'::bytea in display_name_folded)=0
+ THEN match_text(convert_from(display_name_folded,'UTF8'))=match_text($1) ELSE false END`, name)
+	}
+	return count, id, revision, err
 }
 
 func (r queryResolver) saved(ctx context.Context, value string, byID bool) (query.Reference, error) {

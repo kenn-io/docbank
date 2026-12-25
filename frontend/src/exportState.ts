@@ -422,13 +422,7 @@ export class ExportSession {
     const started = this.begin();
     this.emit({ ...this.state, status: "starting", error: undefined });
     try {
-      let job: ExportJob;
-      try {
-        job = await getExportJob(this.session, active.plan, active.id, started.signal);
-      } catch (error) {
-        if (!(error instanceof APIError && error.status === 404) || active.job) throw error;
-        job = await this.createJob(active, started);
-      }
+      const job = await this.findJob(active, started);
       if (!this.current(started.generation)) return;
       this.accept(job);
       await this.watch(started);
@@ -479,7 +473,7 @@ export class ExportSession {
         this.emit({
           ...this.state,
           downloading: false,
-          status: error instanceof APIError && error.status === 410 ? "expired" : this.state.status,
+          status: [404, 410].includes((error as APIError).status) ? "expired" : this.state.status,
           error: error instanceof Error ? error : new Error("Export download failed."),
         });
     }
@@ -553,6 +547,23 @@ export class ExportSession {
   dispose(): void {
     this.close();
     this.disposed = true;
+  }
+
+  // A missing job the drawer already holds was deleted; one it never received
+  // may not have been admitted.
+  private async findJob(
+    active: ActiveExport,
+    started: { generation: number; signal: AbortSignal },
+  ): Promise<ExportJob> {
+    try {
+      return await getExportJob(this.session, active.plan, active.id, started.signal);
+    } catch (error) {
+      if (!(error instanceof APIError && error.status === 404)) throw error;
+      if (!active.job) return this.createJob(active, started);
+      if (this.current(started.generation))
+        this.emit({ ...this.state, active: undefined, reviewed: undefined });
+      throw error;
+    }
   }
 
   private async createJob(

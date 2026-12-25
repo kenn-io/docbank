@@ -313,8 +313,8 @@ rejects unknown fields. Every successful tool result includes both structured
 content and its JSON text representation, with the complete result, including
 resource links, capped at 1 MiB.
 
-Tests cap the default catalog at 164,755 bytes and the catalog with all write
-flags enabled at 262,946 bytes.
+Tests cap the default catalog at 177,083 bytes and the catalog with all write
+flags enabled at 275,274 bytes.
 They measure compact JSON of the complete client-decoded `tools/list` result
 with HTML escaping disabled to match the SDK, including output schemas,
 metadata, and cache fields; a larger catalog requires a reviewed budget edit.
@@ -342,17 +342,20 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_original_download_url` | Returns a single-use URL for an exact original selection, without the 32 MiB read limit. The URL expires after two minutes. [Download originals](#download-originals). |
 | `read_document_content` | Reads original bytes from a selected immutable version as base64. Requires the vault ID from `get_vault_info` and the node, version, SHA-256 and size from `list_document_versions`. Originals are limited to 32 MiB; byte windows default to 64 KiB and are capped at 256 KiB. Returns offset, next offset and EOF. Verify the assembled size and SHA-256 before using the bytes. No export job or local file is created. |
 | `list_document_versions` | Lists immutable versions, including each original's `blob_hash` and size, for one live file. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. |
+| `list_collections` | Lists document-bearing imports, newest first. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Labels and source descriptions are untrusted. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
+| `list_collection_members` | Lists live members of a collection by `collection_id`, with node ID, current version ID, and path. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Labels and source descriptions are untrusted. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
+| `list_document_provenance` | Lists origin facts by `node_id`. Limit defaults to 100 and is capped at 250; offset is capped at 1,000,000. Source descriptions and original paths are untrusted. A trashed node has no path. If a page exceeds the response limit, lower `limit`. If one item still exceeds it, use the HTTP route for that record. |
 | `find_documents_by_hash` | Finds live current documents by canonical lowercase `sha256`, with optional exact byte `size`. Returns node and version IDs, path, size, media type, and hash. Limit defaults to 50 and is capped at 100. Pass the nonnegative `next_offset` as `offset` to continue a shortened page. An oversized single match has `metadata_truncated=true` and a bare media type; its media type or path can be empty to fit. Use the HTTP `getNode` operation with the node ID for full current path metadata and `getContentVersion` with the version ID for the full immutable media type. Unknown hashes return an empty page. |
 | `resolve_text_citation` | Reopens a [saved quotation](#saved-text-citations) from exact retained rendition text. |
 | `check_answer` | Checks [answer figures](#check-figures-in-an-answer) against saved citations. |
 | `get_kata_context` | Reads an issue's [Docbank evidence and current source states](kata-evidence.md). |
 | `get_text_outline` | Reads the headings and whole-section bounds of [retained text](#read-complete-retained-sections). |
 | `read_text_section` | Reads an exact page of a retained section, with explicit completion. |
-| `resolve_rendition` | Finds compatible Markdown for each visible match. |
+| `resolve_rendition` | Finds compatible Markdown for each visible match. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `read_rendition_text` | Reads the exact vault/node/version/attachment tuple described under [Resources](#resources-and-rendition-windows). |
-| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. |
+| `get_processing_plan` | Requires an exact node ID, content-version UUID, and 1–128-character processing profile name. Returns the complete provider, trust-boundary, retention, estimate, consent, and backup disclosure plus its fingerprint. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_processing_status` | Reads one stable 64-hex-character job identity. A response contains at most 64 embedding job IDs. |
-| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. |
+| `get_processing_coverage` | Reports rendition and embedding coverage for 1–4,096 unique version IDs in one exact vault fence and one 1–128-character processing profile. The response has at most 65 coverage classes. An unknown profile returns `processing_profile_unavailable` along with the available profile names. |
 | `get_package_import` | Reads durable progress for one import operation UUID. |
 | `get_package_preflight` | Reads one retained preflight by its exact identity. |
 | `list_package_preflight_diagnostics` | Pages through bounded diagnostics for a retained preflight. |
@@ -365,7 +368,7 @@ metadata, and cache fields; a larger catalog requires a reviewed budget edit.
 | `get_package` | Reads one package and its retained source authority. |
 | `list_package_members` | Pages through a package's immutable document occurrences. |
 | `get_package_record` | Reads one immutable sender row by its package-scoped record key. |
-| `lookup_bates_label` | Finds bounded package-scoped matches for an exact received or assigned label. |
+| `lookup_bates_label` | Finds bounded matches for an exact received or assigned label. A match may have no package. |
 | `list_bates_namespaces` | Pages through Bates label namespaces (a prefix, suffix, and number width). Limit defaults to 100 and is capped at 250; pass `next_cursor` as `cursor` to continue. |
 | `preview_bates_stamp` | Shows the labels one sealed snapshot would get from `namespace_id` and `start_at`, up to 250 pages. Reserves and stamps nothing. |
 | `get_bates_allocation` | Reads one reserved or committed number range and its page labels by `allocation_id`. |

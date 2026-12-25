@@ -20,6 +20,9 @@ type FaceBox struct { //nolint:recvcheck // JSON decoding needs a pointer; valid
 	Height float64 `json:"height"`
 }
 
+// Area returns the fraction of the preview covered by the face.
+func (b FaceBox) Area() float64 { return b.Width * b.Height }
+
 // UnmarshalJSONFrom requires all coordinates, preserving an explicit zero while
 // refusing missing and null coordinates at every JSON input boundary.
 func (b *FaceBox) UnmarshalJSONFrom(decoder *jsontext.Decoder) error {

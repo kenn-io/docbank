@@ -121,6 +121,27 @@ describe("browser authentication", () => {
     },
   );
 
+  it("preserves U+FEFF and rejects padded tag receipts", async () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const name = "\ufefftax filing";
+    const input = " " + name + "\u00a0";
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    for (const operation of ["create", "rename"]) {
+      const create = operation === "create";
+      const save = () =>
+        create ? createTag("session", input) : renameTag("session", id, 1, input);
+      const reply = (name: string) =>
+        Response.json(
+          { id, name, revision: create ? 1 : 2, assignment_count: 0 },
+          { status: create ? 201 : 200 },
+        );
+      fetchMock.mockResolvedValueOnce(reply(name));
+      await expect(save()).resolves.toMatchObject({ name });
+      fetchMock.mockResolvedValueOnce(reply(name + " "));
+      await expect(save()).rejects.toThrow("invalid " + operation + "d-tag receipt");
+    }
+  });
+
   it("manages tag definitions under stable revision authority", async () => {
     const tagID = "11111111-1111-4111-8111-111111111111";
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_path, request) => {

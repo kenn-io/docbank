@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-23
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -137,7 +137,7 @@ delete the same file and restart the daemon. Any documents added or changed
 while local indexing was selected need processing under the configured
 profile.
 
-Moving a recipe processes the previewed document count before setup returns, and
+Moving a recipe processes the previewed document count before setup succeeds, and
 restarting resumes background indexing for each saved profile. Revoking
 processing consent stops provider calls.
 
@@ -228,6 +228,22 @@ the job ID to inspect aggregate state and any failure code:
 ```bash
 docbank processing status <job-id>
 ```
+
+If Docbank can't connect to your OCR, conversion, transcription, or image
+description server, the job shows `retry_wait` and tries again while the daemon
+runs. The wait starts at one second and doubles to at most 10 minutes. Start the
+server, or restore the certificate your profile expects, and the job continues
+without a second build. You can interrupt `processing build` while it waits; the daemon
+keeps the job, and `processing status <job-id>` shows its progress.
+
+A scanned PDF job ends as `failed` if, in its third or a later attempt, all three
+tries of a page fail and any of them lost its reply or got an HTTP 503, even if
+the last try couldn't connect. Earlier attempts that couldn't connect count toward that
+limit.
+
+Run `processing build` again to retry a failed scanned PDF, for example after you
+fix a rejected token. Restarts and the background scan leave it failed, because
+reading it again can bill you again.
 
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Review the ASR plan, grant its exact
@@ -659,12 +675,12 @@ verifier from the checked recipe before download, and a failed full check never
 retries a narrower one. Recovery without review files works after restart and
 backup/restore without a configured page runtime or the original renderer,
 writer, or font version; its assurance depends on the vault's retained record.
-Full verification requires a supported engine recipe. Both the original v2
-writer and the compressed-font v3 writer are supported for verification, and
-unfinished v2 reservations still render with their original review and numbers.
-To start a new reservation or plain render from an old v2 review, resolve again;
-otherwise the command exits 4. New reviews use v3, saving about 3.62 MB per PDF
-without changing its font or character coverage. Other unqualified engine
+Full verification requires a supported engine recipe. The original v2
+writer and the compressed-font v3 and v4 writers are supported for verification, and
+unfinished v2 and v3 reservations still render with their original review and numbers.
+To start a new reservation or plain render from an old v2 or v3 review, resolve again;
+otherwise the command exits 4. New reviews use v4, saving about 3.62 MB per PDF
+over v2 without changing its font or character coverage. Other unqualified engine
 identities report "verifier version differs" and exit 1, rather than reporting
 an integrity failure. Footer text and placement must match exactly. Docbank
 compares visible numbers against independently rendered expected labels: each
@@ -780,7 +796,7 @@ reviewed text file's size and SHA-256. It then reads each document's inputs
 again and requires the same review digest; a changed file is refused and never
 silently adopted. The command reads each input twice and keeps only one full
 review and one downloaded PDF in memory or staging at a time. You can mix
-supported v2 and v3 deliveries. The daemon must hold the completed artifacts,
+supported v2, v3, and v4 deliveries. The daemon must hold the completed artifacts,
 though a live source or configured page runtime is not needed. Embedded PDFium
 still performs full verification with no reduced-check fallback.
 
@@ -933,11 +949,58 @@ scanned pages among the first 20 pages of PDFs, including existing
 PDFs in the vault. This sends those pages as images to the reader and requires
 consent separate from photo descriptions.
 
+Docbank skips a scanned page if the reader filters it, answers outside the
+requested format or with more than 16 KiB, or cuts its answer off on all three
+tries. The other pages become searchable. Running `processing build` again reads
+all the scanned pages again and keeps the current text until it succeeds. The job
+fails only if no scanned page gets a usable answer.
+
 Alternatively, configure a
 [Docling profile](../configuration.md#document-conversion-with-docling) or a
 [Mistral OCR profile](../configuration.md#document-ocr-with-mistral), then run
 `processing plan` and `processing build` with consent. Neither profile runs
 automatically.
+
+If the daemon is killed, stopped, or restarted while Docling, Mistral, Scanned
+PDFs, or an image reader is reading a document or image, the daemon retries
+the job at startup if it has made fewer than three attempts. A retry may send
+the file or its pages again, so a hosted service may bill you again. After
+three attempts, you must resolve the interrupted job. A Docling job with a
+saved task handle resumes instead, without sending the file again.
+
+Docbank waits for a Docling conversion, including audio and video
+transcription, until `total_timeout` or 10 minutes, whichever is shorter, after
+Docling accepted it. If the conversion takes longer,
+the job shows `retry_wait`. Docbank then checks about every 30 seconds until
+Docling finishes, fails, or no longer has the task. `processing build` stays
+open until the job ends, which can take hours. Background indexing moves on to
+other files and comes back to this one.
+
+Docbank sends Docling one audio or video recording at a time. A
+waiting recording shows `queued`. Documents wait while Docbank waits on a
+transcription, up to the limit above, then keep converting.
+
+Deleting a recording, revoking processing consent, or changing or removing the
+Docling profile while it's transcribing doesn't stop Docling. Docbank can then
+send the next recording while Docling is still busy, and Docling can fail one of
+them.
+
+A transcription that never finishes holds back every other recording in the
+vault, including recordings for other Docling servers.
+
+Local text search setup for that Docling profile waits for the same limit. If a
+file is still converting, setup sends the other documents and then stops with an
+error, and recordings that haven't been sent stay `queued`. Your previous choice
+stays active. Those recordings are transcribed in the background. Run setup
+again once they finish. It doesn't send a file a second time.
+
+If Docling no longer has the task, Docbank sends the file again only if it has
+made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
+Docling credential, or another permanent error, ends the job, and building again
+does not reopen it.
+
+A finished result must download within `request_timeout`. If it takes longer,
+Docbank keeps trying the download again.
 
 Processing coverage for `docbank-pdf-text` lists the source PDF pages that have
 no text layer.
@@ -1127,9 +1190,12 @@ useful:
   `docbank-plaintext-rendition/v1` and select it from a processing profile to
   run in process with no network connection. It accepts supported UTF-8
   text-like media types up to 16 MiB and produces one generic evidence unit, so
-  Docbank reports its provenance as degraded. The `docbank-epub-rendition/v1`
-  adapter also runs locally, extracting ordered XHTML spine text from supported
-  EPUB packages while keeping source locations. Its plan reports `local_process`
+  Docbank reports its provenance as degraded. To find any local adapter's
+  `descriptor_fingerprint`, follow the
+  [steps for EPUB](configuration.md#local-epub-rendition). The
+  `docbank-epub-rendition/v1` adapter also runs locally, extracting ordered
+  XHTML spine text from supported EPUB packages while keeping source locations.
+  Its plan reports `local_process`
   and the `in-process` destination before consent; see
   [local EPUB extraction](../document-understanding.md#extract-epub-locally) for
   limits and counting rules. The `docbank-pdftext-rendition/v1` adapter reads

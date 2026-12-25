@@ -2,8 +2,6 @@ package processing
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,7 +10,6 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -151,16 +148,10 @@ func BackfillDocumentPeopleTargets(ctx context.Context, catalog DocumentPeopleCa
 func backfillDocumentPeopleTarget(ctx context.Context, catalog DocumentPeopleCatalog, versionID string) error {
 	input, err := catalog.PrepareDocumentPeopleInputs(ctx, versionID)
 	if err == nil {
-		var raw []byte
-		raw, err = canonical.Marshal(input)
+		var publication store.DocumentPeoplePublication
+		publication, err = resolveDocumentPeoplePublication(input)
 		if err == nil {
-			people, report := ResolveDocumentPeople(input)
-			digest := sha256.Sum256(raw)
-			_, err = catalog.PublishDocumentPeople(ctx, store.DocumentPeoplePublication{
-				People: people, Resolution: report, InputsSHA256: hex.EncodeToString(digest[:]),
-				ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
-				BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
-			})
+			_, err = catalog.PublishDocumentPeople(ctx, publication)
 		}
 	}
 	if err == nil || input.ContentVersionID == "" || errors.Is(err, store.ErrPeopleInputsChanged) || errors.Is(err, context.Canceled) {
@@ -171,6 +162,19 @@ func backfillDocumentPeopleTarget(ctx context.Context, catalog DocumentPeopleCat
 		reason = "input_over_limit"
 	}
 	return errors.Join(err, catalog.MarkDocumentPeopleFailed(ctx, input, reason))
+}
+
+func resolveDocumentPeoplePublication(input store.DocumentPeopleInputs) (store.DocumentPeoplePublication, error) {
+	digest, err := input.Digest()
+	if err != nil {
+		return store.DocumentPeoplePublication{}, err
+	}
+	people, report := ResolveDocumentPeople(input)
+	return store.DocumentPeoplePublication{
+		People: people, Resolution: report, InputsSHA256: digest,
+		ResolverFingerprint: DocumentPeopleResolverFingerprint, NodeID: input.NodeID,
+		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+	}, nil
 }
 
 // RebuildDocumentPeople rebuilds missing derived attribution after metadata import.
@@ -184,7 +188,13 @@ func RebuildDocumentPeople(ctx context.Context, catalog *store.Store) error {
 		if len(targets) == 0 {
 			return nil
 		}
-		if _, err := BackfillDocumentPeopleTargets(ctx, catalog, targets); err != nil {
+		if err := catalog.PublishDocumentPeoplePage(ctx, targets, resolveDocumentPeoplePublication); err != nil {
+			// Retry the rolled-back page individually to record per-version failures.
+			_, err = BackfillDocumentPeopleTargets(ctx, catalog, targets)
+			if err == nil {
+				cursor = targets[len(targets)-1].ContentVersionID
+				continue
+			}
 			// Oversized inputs leave current unavailable coverage. Only incomplete
 			// targets in this batch prevent restore; keep any real failure visible.
 			pending, checkErr := catalog.MissingDocumentPeopleTargetsAfter(ctx, DocumentPeopleResolverFingerprint, cursor, 1)

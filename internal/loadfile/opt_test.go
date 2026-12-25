@@ -100,7 +100,7 @@ func TestOPTCollectorCountsMalformedRowsTowardItsLimit(t *testing.T) {
 func TestOPTUsesTheStrictDeclaredEncoding(t *testing.T) {
 	p, err := ReadProfile("opt-standard-v1")
 	require.NoError(t, err)
-	_, _, err = ParseOPT(bytes.NewReader([]byte{0xef, 0xbb, 0xbf, 'A', '\n'}), p)
+	_, _, err = ParseOPT(bytes.NewReader([]byte{0xff, 0xfe, 'A', '\n'}), p)
 	require.ErrorIs(t, err, ErrMalformedInput)
 }
 

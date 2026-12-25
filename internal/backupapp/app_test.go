@@ -758,6 +758,26 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	_, err = seeded.SetLaneControl(t.Context(),
 		store.LaneControl{Lane: "place", Paused: true, Concurrency: 1}, 1)
 	require.NoError(t, err)
+	ctx := t.Context()
+	blobs := mustBlobs(t, store.NewPackCatalog(seeded), filepath.Join(target, "blobs"))
+	hash, size, err := blobs.WriteContext(ctx, strings.NewReader("photo bytes"))
+	require.NoError(t, err)
+	node, err := seeded.CreateFile(ctx, seeded.RootID(), "photo.cr2", hash, size, "image/x-canon-cr2")
+	require.NoError(t, err)
+	output, n, err := blobs.WriteContext(ctx, strings.NewReader("preview bytes"))
+	require.NoError(t, err)
+	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
+	require.NoError(t, err)
+	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
+		ContractVersion: document.VisualPreviewContractV1, SourceSHA256: hash,
+		Recipe: recipe, State: document.VisualPreviewReady,
+		Output: &document.VisualPreviewOutputV1{BlobSHA256: output, Size: n, MediaType: "image/jpeg", Width: 320, Height: 240},
+	})
+	require.NoError(t, err)
+	preview, err := seeded.PublishVisualPreview(ctx, node.CurrentVersionID, canonical, &store.BlobPhysical{Encoding: "raw", StoredBytes: n})
+	require.NoError(t, err)
+
+	require.NoError(t, blobs.Close())
 	require.NoError(t, seeded.Close())
 	claimedPath := filepath.Join(t.TempDir(), "claimed-store")
 	claimedBinding := config.StoreBindingConfig{Kind: "filesystem", Path: claimedPath}
@@ -792,6 +812,9 @@ func TestFailedMappedOverwriteRestoresPrimaryOwnershipAndCanRetry(t *testing.T) 
 	require.ErrorContains(t, err, "explicit takeover is required")
 
 	priorMetadata := mustOpenStore(t, filepath.Join(target, "docbank.db"))
+	got, err := priorMetadata.VisualPreviewGenerationByRecipe(ctx, node.CurrentVersionID, preview.RecipeFingerprint)
+	require.NoError(t, err)
+	require.Equal(t, preview.GenerationID, got.GenerationID)
 	assert.Equal(t, priorOwnership, store.NewPackCatalog(priorMetadata).PrimaryOwnership())
 	priorBlobs := mustBlobs(t, store.NewPackCatalog(priorMetadata), filepath.Join(target, "blobs"))
 	require.NoError(t, priorBlobs.Close())
@@ -1243,9 +1266,6 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 			Status: store.ExtractionOK, Text: "synthetic extracted text",
 		})
 	}))
-	report, err := metadata.MigrateLegacyPlainText(t.Context())
-	require.NoError(t, err)
-	require.Equal(t, 1, report.MigratedBuilds)
 	require.NoError(t, blobs.Close())
 	require.NoError(t, metadata.Close())
 
@@ -1254,8 +1274,11 @@ func TestStagedRenditionVerificationReadsLooseZstdAuthority(t *testing.T) {
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
+	deleted, err := raw.ExecContext(t.Context(), `DELETE FROM rendition_heads`)
 	require.NoError(t, err)
+	count, err := deleted.RowsAffected()
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
 	_, err = raw.ExecContext(t.Context(), `DELETE FROM rendition_attachments`)
 	require.NoError(t, err)
 	_, err = raw.ExecContext(t.Context(), `UPDATE blobs SET size=size-1 WHERE hash=?`, sourceHash)
@@ -1811,6 +1834,23 @@ func TestVersionedEditingRoundTripsPackedRevertSource(t *testing.T) {
 	require.NoError(t, restoredStore.Close())
 }
 
+// Seed cache-only snapshots from before RecordExtraction published renditions.
+// A rendition would give the source blob independent backup authority.
+func seedLegacyCachedText(t *testing.T, fixture *archiveFixture, hash, text string) {
+	t.Helper()
+	raw, err := fixture.metadata.SQLiteDriver().Open(filepath.Join(fixture.root, "docbank.db"), docsqlite.OpenOptions{
+		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
+	})
+	require.NoError(t, err)
+	defer func() { require.NoError(t, raw.Close()) }()
+	_, err = raw.ExecContext(t.Context(), `
+		INSERT INTO extracted_text(blob_hash, extractor, extractor_version, status, attempts, text, extracted_at)
+		VALUES (?, 'plain-text', 1, 'ok', 1, ?, '2026-08-22T12:00:00.000000000Z')`, hash, text)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(t.Context(), `DELETE FROM text_extraction_queue WHERE blob_hash = ?`, hash)
+	require.NoError(t, err)
+}
+
 func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	fixture := newArchiveFixture(t)
 	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
@@ -1830,14 +1870,8 @@ func TestPrunedVersionHistoryRoundTripsWithoutResurrection(t *testing.T) {
 	}))
 	currentVersion, err := fixture.metadata.ContentVersionByID(t.Context(), replaced.CurrentVersionID)
 	require.NoError(t, err)
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: prunedBlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "stale pruned extraction",
-	}))
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: currentVersion.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "live retained extraction",
-	}))
+	seedLegacyCachedText(t, fixture, prunedBlobHash, "stale pruned extraction")
+	seedLegacyCachedText(t, fixture, currentVersion.BlobHash, "live retained extraction")
 	pruned, err := fixture.metadata.PruneContentVersions(t.Context(), alpha.ID, replaced.Revision,
 		store.VersionPruneSelector{AllPrior: true}, true)
 	require.NoError(t, err)
@@ -2676,10 +2710,7 @@ func TestPlacementRestoreDoesNotMigrateLegacySnapshotBeforePublication(t *testin
 	// manifest cannot contain derivative_authority.
 	fixture := newArchiveFixture(t)
 	alpha := mustNodeAt(t, fixture.metadata, "/alpha.txt")
-	require.NoError(t, fixture.metadata.RecordExtraction(t.Context(), store.ExtractionResult{
-		BlobHash: alpha.BlobHash, Extractor: "plain-text", ExtractorVersion: 1,
-		Status: store.ExtractionOK, Text: "synthetic legacy searchable text",
-	}))
+	seedLegacyCachedText(t, fixture, alpha.BlobHash, "synthetic legacy searchable text")
 	wantMetadata := exportMetadata(t, fixture.metadata)
 
 	repo, err := backup.Init(filepath.Join(t.TempDir(), "legacy-placement-repo"))

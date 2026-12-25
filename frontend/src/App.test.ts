@@ -4082,3 +4082,35 @@ it.each([
   expect(screen.queryByText("Can't load documents")).toBeNull();
   expect(catalogReads() > before).toBe(status === 404);
 });
+
+it("asks before a reload or a link to another view would stop a running upload", async () => {
+  prepareKeyboardApp();
+  vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
+  const uploadFile = vi
+    .spyOn(VerifiedUploadChannel.prototype, "uploadFile")
+    .mockImplementation(() => new Promise<never>(() => {}));
+  installKeyboardBackend("success", true);
+  const unloadBlocked = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  render(App);
+  const upload = await screen.findByRole("button", { name: "Upload files" });
+  await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(false));
+  await fireEvent.click(upload);
+  const drawer = await screen.findByRole("dialog", { name: "Upload documents" });
+  await fireEvent.change(within(drawer).getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt")] },
+  });
+  expect(unloadBlocked()).toBe(false);
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Upload 1 file" }));
+  await waitFor(() => expect(uploadFile).toHaveBeenCalled());
+  expect(unloadBlocked()).toBe(true);
+
+  const before = location.href;
+  location.hash = "node=20&version=11111111-1111-4111-8111-111111111111";
+  await screen.findByRole("dialog", { name: "Stop uploading 1 remaining file?" });
+  await waitFor(() => expect(location.href).toBe(before));
+  expect(screen.getByRole("dialog", { name: "Upload documents" })).toBeTruthy();
+});

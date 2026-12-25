@@ -3,8 +3,11 @@ package vision
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,9 +16,11 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
+	"go.kenn.io/docbank/internal/pdfproduction"
 )
 
 func textOnlyPDF(pages []string) []byte {
@@ -91,38 +96,6 @@ func TestPDFPagesLimits(t *testing.T) {
 	require.Equal(t, int64(21), result.Evidence.Omissions[0].Locator.Start)
 }
 
-func TestPDFPagesRejectsBadReplies(t *testing.T) {
-	for _, tc := range []struct{ name, reply, finish string }{
-		{"oversized", `{"text":"` + strings.Repeat("x", (16<<10)+1) + `"}`, ""},
-		{"malformed", `not JSON`, ""},
-		{"missing text", `{"other":"value"}`, ""},
-		{"filtered", `{"text":"words"}`, "content_filter"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				body := mediatest.VisionCompletion(tc.reply)
-				if tc.finish != "" {
-					body = bytes.Replace(body, []byte(`"finish_reason":"stop"`), []byte(`"finish_reason":"`+tc.finish+`"`), 1)
-				}
-				_, _ = w.Write(body)
-			}))
-			defer server.Close()
-			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
-			require.NoError(t, err)
-			upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "test.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
-			_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
-			var failure *document.RenditionProviderError
-			require.ErrorAs(t, err, &failure)
-			want := document.RenditionErrorMalformedEvidence
-			if tc.finish != "" {
-				want = document.RenditionErrorPolicyRejected
-			}
-			require.Equal(t, want, failure.Code())
-		})
-	}
-}
-
 type pdfTimeoutTransport struct{ calls int }
 
 func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -132,6 +105,52 @@ func (transport *pdfTimeoutTransport) RoundTrip(r *http.Request) (*http.Response
 	}
 	return nil, context.DeadlineExceeded
 }
+
+func TestPDFPagesRetryUnsentPage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("dial failed") }}
+		p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+		require.NoError(t, err)
+		upload := mediatest.NewUpload(mediatest.PDFScanPages(1), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+		_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+		var failure *document.RenditionProviderError
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, document.RenditionErrorCapacity, failure.Code())
+	})
+}
+
+func TestPDFPagesSentPageThenDialFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		pages int
+		reply http.HandlerFunc
+	}{
+		{"lost reply", 1, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }},
+		{"earlier page read", 2, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Connection", "close")
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(mediatest.VisionCompletion(`{"text":"page one"}`))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewUnstartedServer(nil)
+			server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_ = server.Listener.Close()
+				tc.reply(w, r)
+			})
+			server.Start()
+			defer server.Close()
+			p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: server.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, server.Client())
+			require.NoError(t, err)
+			upload := mediatest.NewUpload(mediatest.PDFScanPages(tc.pages), document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+			_, err = document.RenderRendition(t.Context(), p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata()))
+			var failure *document.RenditionProviderError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, document.RenditionErrorTransient, failure.Code())
+		})
+	}
+}
+
 func TestPDFPagesTimeoutIsRetryable(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		transport := &pdfTimeoutTransport{}
@@ -232,4 +251,104 @@ func TestPDFPagesEmptyTranscriptions(t *testing.T) {
 			require.Equal(t, int64(1), result.Evidence.Omissions[0].Locator.Start)
 		})
 	}
+}
+
+// badPageProvider reads a scan whose reader answers page badPage with bad and every other page with its words.
+func badPageProvider(t *testing.T, pages, badPage int, bad http.HandlerFunc) (*Provider, *mediatest.Upload, document.RenditionAuthorization) {
+	t.Helper()
+	data := mediatest.PDFScanPages(pages)
+	image, err := pdfproduction.RenderPDFPage(t.Context(), data, badPage-1, 5000, 1600)
+	require.NoError(t, err)
+	reader := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if !assert.NoError(t, err) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if bytes.Contains(body, []byte(base64.StdEncoding.EncodeToString(image))) {
+			bad(w, r)
+			return
+		}
+		_, _ = w.Write(mediatest.VisionCompletion(`{"text":"page words"}`))
+	})
+	transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		recorder := httptest.NewRecorder()
+		reader.ServeHTTP(recorder, request)
+		return recorder.Result(), nil
+	})
+	p, err := New(Profile{DescriptorID: document.PDFPagesProviderID, Origin: "http://synthetic.invalid", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Second, MaxResponseBytes: 1 << 20}, nil, &http.Client{Transport: transport})
+	require.NoError(t, err)
+	upload := mediatest.NewUpload(data, document.AuthorizedUploadMetadata{Filename: "scan.pdf", MediaFamily: "pdf", MediaType: "application/pdf"})
+	return p, upload, mediatest.Authorization(p.Descriptor(), upload.Metadata())
+}
+
+func finishedReply(reply, finish string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bytes.Replace(mediatest.VisionCompletion(reply), []byte(`"finish_reason":"stop"`), []byte(`"finish_reason":"`+finish+`"`), 1))
+	}
+}
+
+func refusedReply(code int, body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(code)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+// A bad reply costs only its page, and fails the scan if no page gets a usable one.
+func TestPDFPagesBadReplies(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		bad     http.HandlerFunc
+		alone   document.RenditionErrorCode
+		skipped bool
+	}{
+		{"oversized", finishedReply(`{"text":"`+strings.Repeat("x", (16<<10)+1)+`"}`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"plain words", finishedReply(`not JSON`, "stop"), document.RenditionErrorMalformedEvidence, true},
+		{"missing text", finishedReply(`{"other":"value"}`, "stop"), document.RenditionErrorMalformedEvidence, false},
+		{"filtered", finishedReply(`{"text":"words"}`, "content_filter"), document.RenditionErrorPolicyRejected, true},
+		{"refused by filter", refusedReply(http.StatusBadRequest, `{"error":{"code":"content_filter"}}`), document.RenditionErrorPolicyRejected, true},
+		{"refused request", refusedReply(http.StatusBadRequest, ``), document.RenditionErrorPolicyRejected, false},
+		{"cut off", finishedReply(`{"text":"wor`, "length"), document.RenditionErrorMalformedEvidence, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p, upload, auth := badPageProvider(t, 1, 1, tc.bad)
+				_, err := document.RenderRendition(t.Context(), p, upload, auth)
+				var failure *document.RenditionProviderError
+				require.ErrorAs(t, err, &failure)
+				require.Equal(t, tc.alone, failure.Code())
+				if !tc.skipped {
+					return
+				}
+				p, upload, auth = badPageProvider(t, 3, 2, tc.bad)
+				result, err := document.RenderRendition(t.Context(), p, upload, auth)
+				require.NoError(t, err)
+				require.Equal(t, document.EvidencePartial, result.Evidence.Completeness)
+				require.Len(t, result.Evidence.Units, 2)
+				require.Equal(t, int64(1), result.Evidence.Units[0].Locator.Start)
+				require.Equal(t, int64(3), result.Evidence.Units[1].Locator.Start)
+				require.Len(t, result.Evidence.Omissions, 1)
+				require.Equal(t, "page_unreadable", result.Evidence.Omissions[0].Reason)
+				require.Equal(t, int64(2), result.Evidence.Omissions[0].Locator.Start)
+			})
+		})
+	}
+}
+
+// A page is skipped only when every try was cut off.
+func TestPDFPagesCutOffAfterOutages(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tries := 0
+		p, upload, auth := badPageProvider(t, 2, 2, func(w http.ResponseWriter, r *http.Request) {
+			if tries++; tries < 3 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			finishedReply(`{"text":"wor`, "length")(w, r)
+		})
+		_, err := document.RenderRendition(t.Context(), p, upload, auth)
+		require.Error(t, err)
+		require.True(t, document.IsRenditionProviderErrorRetryable(err))
+	})
 }

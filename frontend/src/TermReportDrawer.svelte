@@ -533,7 +533,7 @@
       [key]: {
         action: canInterpret(candidate) ? "interpret" : "select",
         candidate_id: candidate.id,
-        document: member.document,
+        document: candidate.document,
         evidence_sha256: candidate.locator.evidence_sha256 ?? "",
         reason: "",
       },
@@ -699,6 +699,7 @@
               />
             </div>
             {#if !draft.all_documents}
+              <span class="tool-muted">Email attachments aren't included.</span>
               <div class="collection-list" {@attach overlayScrollbars({ axis: "both" })}>
                 {#each collectionItems as collection (collection.id)}
                   <Checkbox

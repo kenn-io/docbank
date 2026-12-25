@@ -423,6 +423,9 @@ func verifyBackupRepository(
 		return BackupVerifyReport{}, NewError(http.StatusUnprocessableEntity, "validation",
 			"snapshot_id and all are mutually exclusive")
 	}
+	if err := requireBackupSnapshot(repo, in.SnapshotID); err != nil {
+		return BackupVerifyReport{}, err
+	}
 	result, err := backupapp.Verify(ctx, repo, version.Version, backup.VerifyOptions{
 		SnapshotID: in.SnapshotID, All: in.All, Quick: in.Quick, Jobs: in.Jobs,
 		ForceUnlock: in.ForceUnlock, Progress: progress,
@@ -441,6 +444,24 @@ func verifyBackupRepository(
 		})
 	}
 	return report, nil
+}
+
+// requireBackupSnapshot answers not found for a snapshot ID the repository does
+// not hold. Kit reports a missing or malformed ID as an untyped failure.
+func requireBackupSnapshot(repo *backup.Repo, id string) error {
+	if id == "" {
+		return nil // the latest snapshot
+	}
+	entries, err := os.ReadDir(repo.Path("snapshots"))
+	if err != nil {
+		return fromBackupError(err)
+	}
+	if !slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		return strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())) == id
+	}) {
+		return NewError(http.StatusNotFound, "backup_snapshot_not_found", fmt.Sprintf("backup snapshot %q not found", id))
+	}
+	return nil
 }
 
 func prepareBackupRestore(
@@ -534,6 +555,9 @@ func restoreBackupSnapshot(
 		placement.Map = &mapping
 		placement.Bindings = bindings
 		placement.ProtectedFilesystemRoots = protectedFilesystemRoots
+	}
+	if err := requireBackupSnapshot(repo, in.SnapshotID); err != nil {
+		return BackupRestoreReport{}, err
 	}
 	return restoreBackupSnapshotWith(
 		ctx, repo, target, in, coordinator, progress,

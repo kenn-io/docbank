@@ -176,6 +176,21 @@ func TestTextRejectsRehashedNoncanonicalResolvedCollections(t *testing.T) {
 	require.Error(t, err, "adjacent removed spans are not the maximal canonical union")
 }
 
+func TestTextRejectsRehashedWordSplitInsideRetainedRun(t *testing.T) {
+	base := mustResolve(t, redactiontest.Map("1500 EUR"), "redact_selected", nil, testRecipe())
+	require.Equal(t, []string{"1500 ", "EUR"}, []string{base.Runs[0].Text, base.Runs[1].Text})
+
+	plan := clonePlan(base)
+	head, tail := plan.Runs[0], plan.Runs[0]
+	head.Text, head.SourceSpan = "15", &redaction.Span{Start: 0, End: 2}
+	tail.Text, tail.SourceSpan, tail.Anchor = "00 ", &redaction.Span{Start: 2, End: 5}, 2
+	plan.Runs = slices.Replace(plan.Runs, 0, 1, head, tail)
+	rehash(t, &plan)
+
+	_, err := redaction.Text(plan)
+	require.Error(t, err)
+}
+
 func TestTextReturnsTypedLimitsForPageRunsAndRegions(t *testing.T) {
 	m := redactiontest.Map("A")
 	whole := decision(1, "redact", redaction.Selector{Kind: "page", MapSHA256: m.SHA256, Pages: []int{1}})

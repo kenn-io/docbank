@@ -30,13 +30,14 @@ func TestReportCoverageOutputShowsAvailableOnlyLimits(t *testing.T) {
 	require.Contains(t, output.String(), "term 7: 7 searchable")
 	require.Contains(t, output.String(), "warning: synthetic coverage warning")
 	output.Reset()
-	require.NoError(t, writeReportCoverage(&output, report.Summary{State: "needs_review", UnresolvedDates: 2}))
+	require.NoError(t, writeReportCoverage(&output, report.Summary{State: "needs_review", UnresolvedDates: 2, ImportsOnly: true}))
+	require.Contains(t, output.String(), "email attachments aren't included")
 	require.Contains(t, output.String(), "Review the document dates before the report can show counts")
 	require.NotContains(t, output.String(), "documents in date ranges: 0")
 }
 
 func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
-	for _, scope := range []string{"all", "null", "selected"} {
+	for _, scope := range []string{"all", "null", "selected", "imports"} {
 		t.Run(scope, func(t *testing.T) {
 			_ = setupVaultHome(t)
 			source := writeSourceFile(t, "synthetic-alpha.txt", "synthetic alpha")
@@ -56,6 +57,15 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 				request.AllDocuments = false
 				request.SelectedDocuments = &report.SelectedDocuments{Documents: []report.Identity{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash}}}
 			}
+			if scope == "imports" {
+				client, err := daemonconn.Ensure(t.Context())
+				require.NoError(t, err)
+				collections, err := client.API().ListCollections(t.Context(), &apiclient.ListCollectionsRequestOptions{})
+				require.NoError(t, err)
+				require.Len(t, collections.Items, 1)
+				request.AllDocuments = false
+				request.CollectionIDs = []string{collections.Items[0].ID}
+			}
 			encoded, err := json.Marshal(request)
 			require.NoError(t, err)
 			if scope == "null" {
@@ -67,6 +77,11 @@ func TestReportCLIUsesDaemonThenVerifiesPacketOffline(t *testing.T) {
 			output, err := runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.NoError(t, err)
 			require.Contains(t, output, "internally verified")
+			if scope == "imports" {
+				require.Contains(t, output, "email attachments aren't included")
+			} else {
+				require.NotContains(t, output, "email attachments aren't included")
+			}
 			_, err = runCLI(t, "search-export", "create", "--input", input, "--output", packet)
 			require.ErrorContains(t, err, "--overwrite")
 

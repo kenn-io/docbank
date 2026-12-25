@@ -349,6 +349,17 @@ func (ing *Ingester) PreparePushUpload(
 	return prepared, nil
 }
 
+// checkUploadContent reports whether received bytes match their declaration.
+func checkUploadContent(size, expectedSize int64, hash, expectedHash string) error {
+	if size != expectedSize {
+		return fmt.Errorf("declared %d bytes, received %d: %w", expectedSize, size, ErrUploadSizeMismatch)
+	}
+	if hash != expectedHash {
+		return fmt.Errorf("declared SHA-256 %s, computed %s: %w", expectedHash, hash, ErrUploadDigestMismatch)
+	}
+	return nil
+}
+
 func (ing *Ingester) prepareContent(
 	ctx context.Context, name, mimeType string, r io.Reader, expectedHash string, expectedSize int64,
 ) (*PreparedUpload, error) {
@@ -369,15 +380,8 @@ func (ing *Ingester) prepareContent(
 	if err != nil {
 		return nil, errors.Join(err, ing.cleanupLoose(ctx, written.Hash))
 	}
-	if result.ComputedSize != expectedSize {
-		return nil, errors.Join(fmt.Errorf("declared %d bytes, received %d: %w",
-			expectedSize, result.ComputedSize, ErrUploadSizeMismatch),
-			ing.cleanupLoose(ctx, written.Hash))
-	}
-	if result.ComputedHash != expectedHash {
-		return nil, errors.Join(fmt.Errorf("declared SHA-256 %s, computed %s: %w",
-			expectedHash, result.ComputedHash, ErrUploadDigestMismatch),
-			ing.cleanupLoose(ctx, written.Hash))
+	if err := checkUploadContent(result.ComputedSize, expectedSize, result.ComputedHash, expectedHash); err != nil {
+		return nil, errors.Join(err, ing.cleanupLoose(ctx, written.Hash))
 	}
 	return &PreparedUpload{ing: ing, name: name, mimeType: mimeType, result: result}, nil
 }
@@ -580,6 +584,14 @@ func (ing *Ingester) AddPathsWithSelection(
 			progress.report(rep, false)
 			continue
 		}
+		if err := selection.checkSource(src); err != nil {
+			if err := files.flush(ctx, &rep, progress); err != nil {
+				return rep, err
+			}
+			rep.Failed = append(rep.Failed, FileError{Path: src, Err: err})
+			progress.report(rep, false)
+			continue
+		}
 		switch {
 		case info.Mode().IsRegular():
 			if !selection.included(src, src) {
@@ -742,7 +754,7 @@ func (files *filesystemIngest) addTree(
 			}
 			return nil
 		}
-		if selection.excluded(sourceRoot, sourcePath) {
+		if selection.excluded(sourceRoot, sourcePath) || (d.IsDir() && selection.isVault(p)) {
 			rep.Excluded++
 			progress.report(*rep, false)
 			if d.IsDir() {
@@ -1174,7 +1186,7 @@ func (ing *Ingester) prepareLocalFileWith(
 			sourcePath, ErrSourceChanged)
 	}
 
-	head := make([]byte, 512)
+	head := make([]byte, MIMESniffBytes(sourcePath))
 	n, err := io.ReadFull(f, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		if hint := placeholderReadHint(err); hint != "" {

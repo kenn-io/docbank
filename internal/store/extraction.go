@@ -77,9 +77,7 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 }
 
 func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
-	// Match the base media type used by PDFTextTargetsAfter.
-	base, _, _ := strings.Cut(mimeType, ";")
-	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
+	if size > 0 && isPDFType(mimeType) {
 		s.activeWriteTxs.Store(tx, true)
 	}
 	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
@@ -550,7 +548,7 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 			}
 			if suppressed {
 				if s.postgresSchema == "" {
-					if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+					if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1 AND extractor=$2
 				)`, result.BlobHash, result.Extractor); err != nil {
 						return fmt.Errorf("removing suppressed extraction search row: %w", err)
@@ -591,39 +589,8 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("reading stored extraction version: %w", err)
 		}
-		var extractErr, text any
-		if result.Error != "" {
-			extractErr = storedString(s.postgresSchema != "", result.Error)
-		}
-		if result.Status == ExtractionOK {
-			text = storedString(s.postgresSchema != "", result.Text)
-		}
-		projectionColumn, projectionValue, projectionUpdate := "", "", ""
-		args := []any{result.BlobHash, storedString(s.postgresSchema != "", result.Extractor), result.ExtractorVersion,
-			result.Status, extractErr, text, nowRFC3339()}
-		if s.postgresSchema != "" {
-			projectionColumn, projectionValue, projectionUpdate = ",search_text", ",$8", ",search_text=excluded.search_text"
-			args = append(args, lexicalSearchText(result.Text))
-		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO extracted_text(
-			  blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at`+projectionColumn+`
-			) VALUES($1,$2,$3,$4,$5,1,$6,$7`+projectionValue+`)
-			ON CONFLICT(blob_hash,extractor) DO UPDATE SET
-			  extractor_version=excluded.extractor_version,
-			  status=excluded.status,
-			  error=excluded.error,
-			  attempts=extracted_text.attempts+1,
-			  text=excluded.text,
-			  extracted_at=excluded.extracted_at`+projectionUpdate, args...); err != nil {
-			return fmt.Errorf("recording text extraction: %w", err)
-		}
-		// FTS5 is a SQLite projection. PostgreSQL retains the same text and
-		// rendition authority; its ranked search is qualified separately.
-		if s.postgresSchema == "" {
-			if err := replaceContentFTSTx(ctx, tx, result.BlobHash, result.Extractor, text); err != nil {
-				return err
-			}
+		if err := s.storeExtractionTx(ctx, tx, result, nowRFC3339()); err != nil {
+			return err
 		}
 		// Revoke published source text on conversion failure, then clear the queue below.
 		if exactLegacyResult && (result.Status == ExtractionOK || htmlFailed && storedStatus == ExtractionOK) {
@@ -638,6 +605,12 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				if !htmlFailed {
 					return nil
 				}
+			} else if !htmlFailed {
+				// The first publication includes this blob and queues earlier failures for retry.
+				if _, err := s.migrateLegacyPlainTextTx(ctx, tx, ""); err != nil {
+					return fmt.Errorf("migrating legacy text on first publication: %w", err)
+				}
+				return finishTextExtractionTx(ctx, tx, result.BlobHash)
 			}
 		}
 		if storedText != (sql.NullString{String: result.Text, Valid: result.Status == ExtractionOK}) {
@@ -645,13 +618,53 @@ func (s *Store) RecordExtraction(ctx context.Context, result ExtractionResult) e
 				return err
 			}
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM text_extraction_queue WHERE blob_hash = $1`, result.BlobHash,
-		); err != nil {
-			return fmt.Errorf("finishing text extraction: %w", err)
-		}
-		return nil
+		return finishTextExtractionTx(ctx, tx, result.BlobHash)
 	})
+}
+
+func (s *Store) storeExtractionTx(ctx context.Context, tx *sql.Tx, result ExtractionResult, extractedAt string) error {
+	var extractErr, text any
+	if result.Error != "" {
+		extractErr = storedString(s.postgresSchema != "", result.Error)
+	}
+	if result.Status == ExtractionOK {
+		text = storedString(s.postgresSchema != "", result.Text)
+	}
+	projectionColumn, projectionValue, projectionUpdate := "", "", ""
+	args := []any{result.BlobHash, storedString(s.postgresSchema != "", result.Extractor), result.ExtractorVersion,
+		result.Status, extractErr, text, extractedAt}
+	if s.postgresSchema != "" {
+		projectionColumn, projectionValue, projectionUpdate = ",search_text", ",$8", ",search_text=excluded.search_text"
+		args = append(args, lexicalSearchText(result.Text))
+	}
+	if _, err := tx.ExecContext(ctx, `
+			INSERT INTO extracted_text(
+			  blob_hash,extractor,extractor_version,status,error,attempts,text,extracted_at`+projectionColumn+`
+			) VALUES($1,$2,$3,$4,$5,1,$6,$7`+projectionValue+`)
+			ON CONFLICT(blob_hash,extractor) DO UPDATE SET
+			  extractor_version=excluded.extractor_version,
+			  status=excluded.status,
+			  error=excluded.error,
+			  attempts=extracted_text.attempts+1,
+			  text=excluded.text,
+			  extracted_at=excluded.extracted_at`+projectionUpdate, args...); err != nil {
+		return fmt.Errorf("recording text extraction: %w", err)
+	}
+	// FTS5 is a SQLite projection. PostgreSQL retains the same text and
+	// rendition authority; its ranked search is qualified separately.
+	if s.postgresSchema == "" {
+		if err := replaceContentFTSTx(ctx, tx, result.BlobHash, result.Extractor, text); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func finishTextExtractionTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM text_extraction_queue WHERE blob_hash = $1`, blobHash); err != nil {
+		return fmt.Errorf("finishing text extraction: %w", err)
+	}
+	return nil
 }
 
 // Check the converted form against purges even after a rename. Only publish it
@@ -736,7 +749,7 @@ func replaceContentFTSTx(
 		return fmt.Errorf("resolving extracted-text row: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM content_fts WHERE rowid = $1`, rowID,
+		`DELETE FROM content_index WHERE row_id = $1`, rowID,
 	); err != nil {
 		return fmt.Errorf("removing prior content search row: %w", err)
 	}
@@ -744,7 +757,7 @@ func replaceContentFTSTx(
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO content_fts(rowid,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
+		`INSERT INTO content_index(row_id,blob_hash,extractor,text) VALUES($1,$2,$3,$4)`,
 		rowID, blobHash, extractor, text,
 	); err != nil {
 		return fmt.Errorf("indexing extracted text: %w", err)

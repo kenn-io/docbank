@@ -90,7 +90,7 @@ func ScanLFP(ctx context.Context, source io.Reader, profile Profile, visit func(
 			relPath = strings.TrimSuffix(directory, "/") + "/" + group[2]
 		}
 		if err := visit(ImageRef{
-			ImageKey: values[1], Volume: strings.TrimPrefix(group[0], "@"), RelPath: relPath,
+			ImageKey: values[1], Volume: strings.TrimPrefix(group[0], "@"), RelPath: slashPath(relPath),
 			DocumentBreak: documentBreak, PageOrdinal: pageOrdinal, Boundary: boundary, Rotation: rotation,
 		}); err != nil {
 			return err

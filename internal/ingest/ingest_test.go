@@ -1825,6 +1825,34 @@ func TestPreflightAndImportShareGlobSelection(t *testing.T) {
 	assert.ErrorIs(t, err, store.ErrNotFound)
 }
 
+// The vault holds its own API key, so it stays out however the walk reaches it.
+func TestImportLeavesOutTheVault(t *testing.T) {
+	ing := newTestIngester(t)
+	src := writeTree(t, map[string]string{"notes.txt": "keep", "vault/config.toml": "api_key", "vault/blobs/ab": "blob"})
+	vault := filepath.Join(src, "vault")
+	selection, err := CompileSelection(Options{})
+	require.NoError(t, err)
+	selection, err = selection.KeepOut(vault)
+	require.NoError(t, err)
+	sources := []string{src, vault, filepath.Join(vault, "config.toml")}
+
+	preflight, err := PreflightWithSelection(t.Context(), sources, selection)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), preflight.Files)
+	assert.Equal(t, int64(1), preflight.Excluded)
+	assert.Equal(t, int64(2), preflight.Errors)
+
+	report, err := ing.AddPathsWithSelection(t.Context(), sources, "/inbox", Options{}, selection)
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	assert.Equal(t, 1, report.Excluded)
+	require.Len(t, report.Failed, 2)
+	for i, failed := range report.Failed {
+		assert.Equal(t, sources[i+1], failed.Path)
+		require.ErrorIs(t, failed.Err, errVaultSource)
+	}
+}
+
 func TestPreflightIncludeDoesNotHideLaterErrors(t *testing.T) {
 	root := t.TempDir()
 	for i := range maxPreflightFindings + 10 {
