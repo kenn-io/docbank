@@ -1087,7 +1087,7 @@ it("adds a whole-photo mark for a person marked on an earlier version", async ()
   const faces = new PhotoFaces("session", vi.fn());
   await faces.load("version-a");
   render(PhotoPeople, { faces, session: "session" });
-  screen.getByRole("heading", { name: "Marked on an earlier version" });
+  screen.getByRole("heading", { name: "Marked on another file or version" });
   await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Ada" }));
   await screen.findByRole("button", { name: "Clear whole-photo mark" });
   expect(write).toHaveBeenCalledExactlyOnceWith(
@@ -1096,6 +1096,6 @@ it("adds a whole-photo mark for a person marked on an earlier version", async ()
     expect.objectContaining({ session: "session" }),
   );
   expect(screen.getAllByText("Ada")).toHaveLength(1);
-  expect(screen.queryByRole("heading", { name: "Marked on an earlier version" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Marked on another file or version" })).toBeNull();
   faces.dispose();
 });

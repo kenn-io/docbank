@@ -293,7 +293,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 		require.NoError(t, err)
 		return people
 	}
-	require.Empty(t, earlier())
+	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
 
 	raw.BlobHash = fakeHash("raw-v2")
 	edited := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
@@ -305,7 +305,7 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 
 	current := edited.Nodes[0].CurrentVersionID
 	marked := mustMarkPerson(t, s, current, ada.PersonID, "")
-	require.Empty(t, earlier())
+	require.Equal(t, []PhotoFacePerson{offeredAda}, earlier())
 	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
 	require.Empty(t, earlier())
 
@@ -350,6 +350,26 @@ func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testi
 	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
 	shown = superseded
 	require.Empty(t, earlier())
+}
+
+func checkPhotoFacePeopleWhenRAWJoins(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := newStore(t)
+	run := mustIngestRun(t, s, "photo-import", t.TempDir())
+	root := filepath.Join(t.TempDir(), "cam")
+	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw"), "image/x-sony-arw")
+	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	alone := mustIngestGroup(t, s, run, photoImportTestGroup(jpeg)).Nodes[0]
+	maria := mustPerson(t, s, "Maria", "operator")
+	mustPhotoFace(t, s, alone.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, maria.PersonID)
+	rawNode := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[0]
+	asset := mustAssetOf(t, s, rawNode.ID)
+	require.Equal(t, new(fileByRole(asset.Files, PhotoRoleRAW).ID), asset.DisplayFileID)
+	faces, _, _, earlier, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
+	require.NoError(t, err)
+	require.Empty(t, faces)
+	require.Equal(t, []PhotoFacePerson{{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated", CreatedAt: maria.CreatedAt}}, earlier)
 }
 
 func checkPhotoFaceMergeRetargetsDuplicateAssertions(t *testing.T, newStore func(*testing.T) *Store) {
