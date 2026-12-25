@@ -227,8 +227,9 @@ func TestMailboxImportRefusesCompletedRepeat(t *testing.T) {
 	refuse("import", source, "--id", "another")
 	refuse("import", source, "--dialect=")
 	succeed("import", source, "--id", "first")
-	succeed("import", source, "--id", "other", "--dest", "/other")
-	succeed("watch", "other")
+	// The ID holds characters a request address reserves.
+	succeed("import", source, "--id", "mail/2024 100%?#", "--dest", "/other")
+	succeed("watch", "mail/2024 100%?#")
 
 	// The empty second message is rejected, which leaves the import partial.
 	rejecting := writeSourceFile(t, "rejecting.mbox", syntheticMbox+"\nFrom b@example.test Sat Sep 12 10:00:01 2026\n")
