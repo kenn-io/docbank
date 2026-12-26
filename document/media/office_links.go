@@ -50,11 +50,10 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		links[key] = link
 	}
 	if drawing {
-		// The tooltip is text and hlinkfile names an action. The relationship
-		// holds the file target and still requires review.
+		// Action names aren't targets. External relationships still require review.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
-				attr.Name.Local == "action" && attr.Value == "ppaction://hlinkfile")
+				attr.Name.Local == "action" && strings.HasPrefix(attr.Value, "ppaction://"))
 		})
 	}
 	if click {
@@ -65,6 +64,28 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		})
 	}
 	return element.Attr
+}
+
+// These attributes identify vocabularies, formatting, or the saved folder.
+// None supplies a resource to load.
+func officeMetadata(part string, element, attr xml.Name) bool {
+	switch element.Space {
+	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main",
+		"http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
+		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
+	case wordNamespace, strictWordNamespace:
+		return element.Local == "compatSetting" && attr == (xml.Name{Space: element.Space, Local: "uri"})
+	case "http://schemas.openxmlformats.org/officeDocument/2006/customXml", "http://purl.oclc.org/ooxml/officeDocument/customXml":
+		return element.Local == "schemaRef" && attr == (xml.Name{Space: element.Space, Local: "uri"})
+	case "http://www.w3.org/2001/XMLSchema":
+		return strings.HasPrefix(part, "customXml/") && attr.Space == "" &&
+			(element.Local == "schema" && attr.Local == "targetNamespace" || element.Local == "import" && attr.Local == "namespace")
+	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main", "http://schemas.openxmlformats.org/drawingml/2006/diagram", "http://purl.oclc.org/ooxml/drawingml/diagram", "http://schemas.microsoft.com/office/drawing/2008/diagram":
+		return attr == (xml.Name{Local: "minVer"}) || attr == (xml.Name{Local: "uri"}) && (element.Local == "graphicData" || element.Local == "ext")
+	case "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac":
+		return element.Local == "absPath" && attr == (xml.Name{Local: "url"})
+	}
+	return false
 }
 
 func officeHyperlink(element xml.StartElement) (click, drawing bool) {
@@ -126,17 +147,40 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	return true
 }
 
-// Keep unrelated attributes (including XML Base) in the generic URI scan.
-func (container *zipContainer) inspectODFLinks(part, home string, element xml.StartElement) []xml.Attr {
+// Calc can save external formulas without a cached sheet. Check the formula
+// itself and ignore the source URL in a cached sheet's name.
+func (container *zipContainer) inspectODFLinks(part string, scope xmlScope, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
-		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
-			return false
-		}
-		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
-		if reviewable && !referenceInArchive(attr.Value, part, home, container.archiveNames) {
-			container.odfReview = true
+		switch {
+		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "expression"}):
+			container.odfReview = container.odfReview || referencesWorkbook(attr.Value) || isExternalXMLURI(attr.Value, scope.url, scope.home)
 			return true
+		case attr.Name == (xml.Name{Space: odfTableNamespace, Local: "formula"}) && referencesWorkbook(attr.Value):
+			container.odfReview = true
+		case attr.Name == (xml.Name{Space: "http://www.w3.org/1999/xlink", Local: "href"}):
+			passive, reviewable := formatdetect.ODFLink(element, attr.Value)
+			review := reviewable && !referenceInArchive(attr.Value, part, scope.home, container.archiveNames)
+			container.odfReview = container.odfReview || review
+			return passive || review
 		}
-		return passive
+		return element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"})
 	})
+}
+
+// Calc puts # after a single-quoted workbook name. Double quotes delimit
+// text, and doubled delimiters close and reopen the same quoted span.
+func referencesWorkbook(formula string) bool {
+	var quote rune
+	for i, c := range formula {
+		switch {
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote == c:
+			if c == '\'' && strings.HasPrefix(formula[i+1:], "#") {
+				return true
+			}
+			quote = 0
+		}
+	}
+	return false
 }

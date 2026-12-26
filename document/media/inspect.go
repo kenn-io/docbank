@@ -1007,8 +1007,8 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 		scope.url = parsed
 	}
 	// Resolve embedded images against both inherited and element-local XML Base.
-	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml") {
-		element.Attr = container.inspectODFLinks(part, scope.home, element)
+	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml" || part == "meta.xml") {
+		element.Attr = container.inspectODFLinks(part, scope, element)
 	}
 	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)
@@ -1032,7 +1032,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute):
+		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil
@@ -1072,8 +1072,8 @@ func nonLocatorXMLAttribute(attribute xml.Attr) bool {
 	switch strings.ToLower(attribute.Name.Local) {
 	// alttext holds the alternative text for a MathML formula, which is
 	// commonly TeX and therefore full of backslashes. It names no resource.
-	case "about", "alttext", "datatype", "prefix", "property", "rel", "resource",
-		"type", "typeof", "vocab":
+	case "about", "alttext", "datatype", "descr", "prefix", "property", "rel", "resource",
+		"title", "type", "typeof", "vocab":
 		return true
 	}
 	return false
