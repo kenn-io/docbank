@@ -222,10 +222,10 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 	entries := validXLSXEntries(
 		zipEntry{"xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
 		zipEntry{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><c/><c/><hyperlinks><hyperlink ref="A1" display="https://example.invalid/" r:id="rId1"/></hyperlinks></worksheet>`},
+		zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0_);\(\$#,##0\)"/></styleSheet>`},
+		zipEntry{"xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:numFmt formatCode="\$#,##0_);\(\$#,##0\)"/></c:chartSpace>`},
 	)
 	entries[1].body = `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><ac:absPath xmlns:ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac" url="C:\Budgets\"/></workbook>`
-	entries = append(entries, zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0_);\(\$#,##0\)"/></styleSheet>`})
-	entries = append(entries, zipEntry{"xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:numFmt formatCode="\$#,##0_);\(\$#,##0\)"/></c:chartSpace>`})
 	data := zipBytes(t, entries)
 	policy := inspectionPolicy(data, "table.xlsx", mime)
 	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
