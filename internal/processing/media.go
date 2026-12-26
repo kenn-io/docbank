@@ -427,7 +427,7 @@ func (service *Service) SubmitSuppliedMedia(
 			return MediaReceipt{}, err
 		}
 	}
-	if stored, err = service.completeMediaAdmission(ctx, stored); err != nil {
+	if stored, err = service.completeMediaAdmission(ctx, stored, true); err != nil {
 		return MediaReceipt{}, err
 	}
 	stored, err = service.mediaOperationState(ctx, stored)

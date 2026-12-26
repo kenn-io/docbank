@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -682,6 +684,24 @@ func TestRenditionWorkerClassifiesRetainedTaskFailure(t *testing.T) {
 	}
 }
 
+// A returned result that can't be saved waits for an operator, and the log
+// says why.
+func TestRenditionWorkerLogsWhyAResultWasNotSaved(t *testing.T) {
+	t.Parallel()
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	job := fixture.queueRendition(t, provider.Descriptor())
+	var logs bytes.Buffer
+	now := time.Now().UTC()
+	worker := fixture.worker(t, RenditionWorkerConfig{
+		Blobs: &failOnceRenditionBlobWriter{delegate: fixture.blobs}, Runtime: workerRuntime{provider: provider},
+		Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+
+	mustRunRendition(t, worker)
+	assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobOperatorRequired, store.RenditionFailureAmbiguous)
+	assert.Contains(t, logs.String(), "synthetic local staging failure")
+}
+
 func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.T, newFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture := newFixture(t)
@@ -873,6 +893,55 @@ func TestRenditionWorkerFailsSourceRefusedAtRuntime(t *testing.T) {
 			assert.Equal(t, 1, provider.calls)
 			current = mustRenditionJob(t, fixture.catalog, job.ID)
 			assert.Equal(t, store.RenditionJobCompleted, current.State)
+		})
+	}
+}
+
+// A cause the user can fix is stored as its own code, and every failure is logged.
+func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		cause document.RenditionErrorCode
+		text  string
+		// refused marks an error the provider returned for the file.
+		refused bool
+		want    store.RenditionFailureCode
+	}{
+		{name: "rejected key", cause: document.RenditionErrorAuthentication, want: store.RenditionFailureProviderAuthentication},
+		{name: "unsupported type", cause: document.RenditionErrorUnsupportedInput, want: store.RenditionFailureUnsupportedInput},
+		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: store.RenditionFailureDocumentCharsExceeded},
+		{name: "refused request", cause: document.RenditionErrorPolicyRejected, refused: true, want: store.RenditionFailureProviderRejected},
+		{name: "local policy check", cause: document.RenditionErrorPolicyRejected, want: store.RenditionFailureTerminal},
+		{name: "other failure", cause: document.RenditionErrorMalformedEvidence, want: store.RenditionFailureTerminal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newPublicationFixture(t)
+			provider := newWorkerProvider(t)
+			provider.text = tc.text
+			if tc.cause != "" {
+				provider.renderErr = workerProviderError(t, tc.cause)
+			}
+			if tc.refused {
+				refused, err := document.NewRenditionProviderError(tc.cause, 0, document.ErrRenditionRequestRefused)
+				require.NoError(t, err)
+				provider.renderErr = refused
+			}
+			job := fixture.queueRendition(t, provider.Descriptor())
+			var logs bytes.Buffer
+			now := time.Now().UTC()
+			worker := fixture.worker(t, RenditionWorkerConfig{Runtime: workerRuntime{provider: provider},
+				Clock: func() time.Time { return now }, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+			mustRunRendition(t, worker)
+			assertRenditionOutcome(t, fixture.catalog, job.ID, store.RenditionJobFailed, tc.want)
+			failed, err := fixture.catalog.RenditionJobByID(t.Context(), job.ID)
+			require.NoError(t, err)
+			if tc.text != "" {
+				assert.Equal(t, 100_001, failed.FailureCharacters)
+				assert.Equal(t, 100_000, failed.FailureCharacterLimit)
+			}
+			assert.Contains(t, logs.String(), "code="+string(tc.want))
+			assert.Contains(t, logs.String(), "version="+fixture.versionID)
 		})
 	}
 }
@@ -1374,6 +1443,7 @@ func (runtime resumableWorkerRuntime) ResumeProvider(
 
 type workerProvider struct {
 	textForSource  bool
+	text           string
 	descriptor     document.RenditionDescriptor
 	renderErr      error
 	calls          int
@@ -1587,7 +1657,7 @@ func (provider *workerProvider) Render(
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
-	text := "Synthetic worker output"
+	text := cmp.Or(provider.text, "Synthetic worker output")
 	if provider.textForSource {
 		text += " " + authorization.SourceSHA256
 	}

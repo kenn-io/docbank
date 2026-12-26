@@ -475,7 +475,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	watchProfiles := watchProfileNames(cfg.Watches)
 	processingService, err := processing.NewService(sigCtx, processing.ServiceConfig{
-		Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: processingProfiles,
+		Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: processingProfiles,
 		Clock:             processingServiceClock,
 		WatchProfiles:     watchProfiles,
 		RenditionRuntimes: runtimeRegistry,
@@ -545,7 +545,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, fmt.Errorf("configuring previous local text profile: %w", err)
 		}
-		previous, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: previousProfiles,
+		previous, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: previousProfiles,
 			EmbeddingHoldsFrom: processingService, MediaMaxBytes: cfg.Media.MaxSourceBytes,
 			Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		if err != nil {
@@ -559,7 +559,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, err
 		}
-		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
 			EmbeddingHoldsFrom: processingService,
 			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
 			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
@@ -574,7 +574,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, retained, err
 		}
-		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Profiles: profiles,
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
 			EmbeddingHoldsFrom: processingService,
 			MediaMaxBytes:      cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, retained, err

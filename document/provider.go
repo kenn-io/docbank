@@ -56,6 +56,10 @@ var (
 	// ErrRenditionUploadInvalid means the upload metadata can never be sent
 	// to a provider.
 	ErrRenditionUploadInvalid = errors.New("rendition upload is invalid")
+	// ErrRenditionRequestRefused means the provider itself refused the
+	// submitted file. Docbank's own policy checks share the policy_rejected
+	// class and don't carry it.
+	ErrRenditionRequestRefused = errors.New("the provider refused the request")
 )
 
 var errRenditionAuthorizationPolicyMismatch = fmt.Errorf(

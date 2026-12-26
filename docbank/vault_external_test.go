@@ -607,8 +607,13 @@ func TestEmbeddedProcessingWaitsForRenditionOutcome(t *testing.T) {
 						require.ErrorIs(t, err, test.want)
 						require.Zero(t, embedding.calls.Load())
 						_, err = vault.StartProcessing(t.Context(), start)
+						if test.name == "failed" {
+							require.NoError(t, err, "starting again sends a failed file once more")
+							require.Equal(t, int32(2), provider.calls.Load())
+							return
+						}
 						require.ErrorIs(t, err, test.want)
-						require.Equal(t, int32(1), provider.calls.Load(), "terminal work must not be retried")
+						require.Equal(t, int32(1), provider.calls.Load(), "a submission in doubt must not be resent")
 						return
 					}
 					require.NoError(t, err)

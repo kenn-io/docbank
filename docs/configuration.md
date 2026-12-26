@@ -1023,7 +1023,10 @@ provenance can be mapped. Its description or classification stays an omission.
 
 Other formats use bounded Markdown with explicitly degraded provenance. The
 existing upload authorization, sanitization, publication, and lexical indexing
-checks still apply, and original bytes remain unchanged. After you change the
+checks still apply, and original bytes remain unchanged. A document whose text is
+longer than the processing profile's `max_document_chars` fails with
+`document_chars_exceeded`; the job reports both character counts. Raise the
+limit, restart Docbank, and build again. After you change the
 descriptor, queued work fails with `stale_authority`; plan and grant consent
 for the changed profile before retrying.
 
@@ -1158,7 +1161,7 @@ consent_fingerprint = "777777777777777777777777777777777777777777777777777777777
 lexical_segmenter_fingerprint = "8888888888888888888888888888888888888888888888888888888888888888"
 normalizer_fingerprint = "9999999999999999999999999999999999999999999999999999999999999999"
 sanitizer_fingerprint = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-max_document_chars = 100000
+max_document_chars = 4000000
 max_segment_runes = 2000
 max_unit_runes = 100000
 retain_provider_markdown = true
@@ -1309,6 +1312,12 @@ or language. Without it, normalized evidence remains readable but
 `artifact_sha256` and retained language are unavailable. Strict conversation
 consumers require that artifact identity. A runtime with no selecting profile
 remains staged and cannot execute.
+
+A transcript longer than `max_transcript_chars` fails with
+`document_chars_exceeded`. After you raise the limit, restart the daemon: it
+refuses to start and prints the new `descriptor_fingerprint`. Copy it into the
+rendition profile, recalculate `disclosure_fingerprint` as described below, and
+restart again.
 
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile

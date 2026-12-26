@@ -61,6 +61,12 @@ const (
 	RenditionFailureStaleAuthority      RenditionFailureCode = "stale_authority"
 	RenditionFailurePDFPasswordRequired RenditionFailureCode = "pdf_password_required"
 	RenditionFailureProviderTaskFailed  RenditionFailureCode = "provider_task_failed"
+	// RenditionFailureProviderAuthentication and the next three name a cause
+	// the user can fix.
+	RenditionFailureProviderAuthentication RenditionFailureCode = "provider_authentication"
+	RenditionFailureUnsupportedInput       RenditionFailureCode = "unsupported_input"
+	RenditionFailureDocumentCharsExceeded  RenditionFailureCode = "document_chars_exceeded"
+	RenditionFailureProviderRejected       RenditionFailureCode = "provider_rejected"
 )
 
 var (
@@ -80,6 +86,19 @@ var (
 	// can run that job, so nothing else joins it; the published result is reused later.
 	ErrRenditionJobUnfinished = errors.New("a file is still converting; try again later")
 )
+
+// RenditionJobFailedError is ErrRenditionJobTerminal with the job's stored cause.
+type RenditionJobFailedError struct {
+	Code RenditionFailureCode
+	// Both are zero unless Code is RenditionFailureDocumentCharsExceeded.
+	Characters, CharacterLimit int
+}
+
+func (e *RenditionJobFailedError) Error() string {
+	return fmt.Sprintf("%s: %s", ErrRenditionJobTerminal, e.Code)
+}
+
+func (e *RenditionJobFailedError) Unwrap() error { return ErrRenditionJobTerminal }
 
 // doclingRecordingSQL matches a job that transcribes a recording through Docling.
 func (s *Store) doclingRecordingSQL() string {
@@ -195,6 +214,9 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
+	// RetryFailed marks a person's request, which sends a failed provider
+	// conversion again in case its cause is fixed.
+	RetryFailed bool
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -210,8 +232,12 @@ type RenditionJob struct {
 	ClaimEpoch                        int64
 	ProviderAttempts                  int
 	FailureCode                       RenditionFailureCode
-	WaiterCount                       int
-	PublishedWaiterCount              int
+	// FailureCharacters and FailureCharacterLimit size a document that
+	// exceeded its profile's max_document_chars.
+	FailureCharacters     int
+	FailureCharacterLimit int
+	WaiterCount           int
+	PublishedWaiterCount  int
 }
 
 // RenditionJobWaiter is one version/profile authority waiting to attach the
@@ -490,16 +516,28 @@ func (s *Store) EnqueueRenditionJob(
 				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
 			}
 		}
-		var state RenditionJobState
-		if err := tx.QueryRowContext(ctx,
-			`SELECT state FROM rendition_jobs WHERE job_id=$1`, jobID).Scan(&state); err != nil {
+		if request.RetryFailed {
+			if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
+				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
+				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
+				selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
+				authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$2
+				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`,
+				now, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed rendition on request: %w", err)
+			}
+		}
+		current, err := loadRenditionJobTx(ctx, tx, jobID)
+		if err != nil {
 			return fmt.Errorf("checking rendition job join state: %w", err)
 		}
-		switch state {
+		switch current.State {
 		case RenditionJobOperatorRequired:
 			return ErrRenditionJobOperatorRequired
 		case RenditionJobFailed:
-			return ErrRenditionJobTerminal
+			return &RenditionJobFailedError{Code: current.FailureCode,
+				Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
 		case RenditionJobQueued, RenditionJobRunning, RenditionJobRetryWait,
 			RenditionJobCompleted:
 		}
@@ -1412,23 +1450,38 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
 ) error {
 	return s.finishRenditionJobClaim(
-		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous)
+		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous, textSize{})
 }
 
 // MarkRenditionJobFailed records a bounded terminal authority classification.
 func (s *Store) MarkRenditionJobFailed(
 	ctx context.Context, claim RenditionJobClaim, code RenditionFailureCode, at time.Time,
 ) error {
-	if code != RenditionFailureTerminal && code != RenditionFailureConsent &&
-		code != RenditionFailureStaleAuthority && code != RenditionFailurePDFPasswordRequired && code != RenditionFailureProviderTaskFailed {
+	switch code {
+	case RenditionFailureTerminal, RenditionFailureConsent, RenditionFailureStaleAuthority,
+		RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication,
+		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
+	default:
 		return errors.New("rendition job failure class is not terminal")
 	}
-	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code)
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code, textSize{})
 }
+
+// MarkRenditionJobTooLong fails a job whose text exceeds the profile's
+// character limit and records both sizes.
+func (s *Store) MarkRenditionJobTooLong(
+	ctx context.Context, claim RenditionJobClaim, characters, limit int, at time.Time,
+) error {
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, RenditionFailureDocumentCharsExceeded,
+		textSize{characters: sql.NullInt64{Int64: int64(characters), Valid: true},
+			limit: sql.NullInt64{Int64: int64(limit), Valid: true}})
+}
+
+type textSize struct{ characters, limit sql.NullInt64 }
 
 func (s *Store) finishRenditionJobClaim(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
-	state RenditionJobState, code RenditionFailureCode,
+	state RenditionJobState, code RenditionFailureCode, size textSize,
 ) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		job, err := requireRenditionClaimTx(ctx, tx, claim, at)
@@ -1455,9 +1508,10 @@ func (s *Store) finishRenditionJobClaim(
 			}
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET state=$1,
-			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3
-			WHERE job_id=$4 AND claim_epoch=$5`, state, code,
-			at.UTC().Format(timestampLayout), claim.JobID, claim.Epoch)
+			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3,
+			failure_characters=$4,failure_character_limit=$5
+			WHERE job_id=$6 AND claim_epoch=$7`, state, code,
+			at.UTC().Format(timestampLayout), size.characters, size.limit, claim.JobID, claim.Epoch)
 		if err != nil {
 			return fmt.Errorf("finishing rendition job: %w", err)
 		}
@@ -2026,6 +2080,13 @@ func loadRenditionJobTx(ctx context.Context, query rowQuerier, id string) (Rendi
 		job.FailureCode != "" && !validRenditionFailureCode(job.FailureCode) {
 		return RenditionJob{}, errors.New("rendition job has invalid durable status")
 	}
+	// Read apart from the row, so only an over-limit job depends on these columns.
+	if job.FailureCode == RenditionFailureDocumentCharsExceeded {
+		if err := query.QueryRowContext(ctx, `SELECT COALESCE(failure_characters,0),COALESCE(failure_character_limit,0)
+			FROM rendition_jobs WHERE job_id=$1`, id).Scan(&job.FailureCharacters, &job.FailureCharacterLimit); err != nil {
+			return RenditionJob{}, fmt.Errorf("reading rendition job text size: %w", err)
+		}
+	}
 	return job, nil
 }
 
@@ -2251,7 +2312,8 @@ func validRenditionJobPhase(value RenditionJobPhase) bool {
 func validRenditionFailureCode(value RenditionFailureCode) bool {
 	switch value {
 	case RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
-		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed:
+		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed,
+		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
 		return true
 	default:
 		return false

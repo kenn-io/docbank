@@ -930,6 +930,7 @@ func getProcessingStatusSchemas() (schema, schema) {
 	output := rootObjectSchema(withPrivateCache(schema{
 		schemaJobIDField: sha256Schema(), "content_version_id": uuidSchema(), schemaStateField: stringSchema(64), "phase": stringSchema(64),
 		"failure_code": stringSchema(64), "embedding_job_ids": arraySchema(sha256Schema(), 64),
+		"failure_characters": integerSchema(0, math.MaxInt32), "failure_character_limit": integerSchema(0, math.MaxInt32),
 		"completed_bindings": integerSchema(0, 64), "reused_rows": integerSchema(0, 0), "provider_calls": schema{"type": "integer", minField: 0, "description": "Provider batches, not HTTP requests."},
 	}), cacheRequired(schemaJobIDField, schemaStateField, "phase", "embedding_job_ids", "completed_bindings", "reused_rows", "provider_calls")...)
 	return input, output

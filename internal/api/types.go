@@ -213,6 +213,10 @@ type ProcessingStatus struct {
 	FailureCode       string   `json:"failure_code,omitzero"`
 	EmbeddingJobIDs   []string `json:"embedding_job_ids"`
 	CompletedBindings int      `json:"completed_bindings" minimum:"0"`
+	// Both are set when the text exceeded the profile's max_document_chars
+	// or max_transcript_chars.
+	FailureCharacters     int `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit int `json:"failure_character_limit,omitzero" minimum:"0"`
 }
 
 // RenditionSelectorRequest reads the active rendition for one exact source

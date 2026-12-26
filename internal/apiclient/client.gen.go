@@ -33167,7 +33167,7 @@ type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
 
-type ApplyLocalTextResponse = api.LocalTextPlan
+type ApplyLocalTextResponse = api.LocalTextResult
 
 type ApplyLocalTextErrorResponse = Error
 
@@ -34403,6 +34403,10 @@ type LocalTextPlan = api.LocalTextPlan
 type LocalTextPlanRequest = api.LocalTextPlanRequest
 
 type LocalTextProfilePlan = processing.LocalTextProfilePlan
+
+type LocalTextResult = api.LocalTextResult
+
+type LocalTextSkipped = processing.LocalTextSkipped
 
 type LocalTextStatus = api.LocalTextStatus
 

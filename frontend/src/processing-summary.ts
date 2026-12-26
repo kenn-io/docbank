@@ -175,6 +175,36 @@ export function ineligibleSentence(reason: string): string {
   );
 }
 
+export const conversionFailures: Record<string, { what: string; remedy: string }> = {
+  operator_required: {
+    what: "Docbank couldn't finish converting this file and won't send it again. Check the daemon log, then add a re-exported copy to convert it.",
+    remedy: "",
+  },
+  provider_task_failed: {
+    what: "The worker couldn't process this file.",
+    remedy:
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then select Extract text or Transcribe on the file.",
+  },
+  provider_authentication: {
+    what: "The provider rejected the API key.",
+    remedy: "Correct the key, restart Docbank, then select Extract text or Transcribe on the file.",
+  },
+  unsupported_input: {
+    what: "The provider doesn't accept this file type.",
+    remedy: "Rename or convert the file, then select Extract text or Transcribe on the file.",
+  },
+  provider_rejected: {
+    what: "The provider refused this file.",
+    remedy:
+      "Check the provider's size and page limits, then select Extract text or Transcribe on the file.",
+  },
+  document_chars_exceeded: {
+    what: "The text is longer than this profile's character limit.",
+    remedy:
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+  },
+};
+
 const classWords: Record<string, string> = {
   original_file: "Original file",
   original_file_automatic: "Eligible MP4 originals throughout this vault, sent automatically",

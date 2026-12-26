@@ -66,6 +66,13 @@ type LocalTextPlan struct {
 	Target   *processing.LocalTextTarget       `json:"target,omitempty"`
 }
 
+// LocalTextResult is the approved plan and the files setup could not convert.
+type LocalTextResult struct {
+	LocalTextPlan
+
+	Skipped []processing.LocalTextSkipped `json:"skipped,omitempty"`
+}
+
 func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
 	return LocalTextPlan{Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
 		ProfileFingerprint: p.ProfileFingerprint, Models: p.Models, VectorEffect: p.VectorEffect,
@@ -170,9 +177,10 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			return out, nil
 		})
 	type applyInput struct{ Body LocalTextApplyRequest }
+	type applyOutput struct{ Body LocalTextResult }
 	huma.Register(api, huma.Operation{OperationID: "applyLocalText", Method: http.MethodPost,
 		Path: "/api/v1/processing/local/setup", Summary: "Approve vault-wide and ongoing text indexing"},
-		func(ctx context.Context, input *applyInput) (*output, error) {
+		func(ctx context.Context, input *applyInput) (*applyOutput, error) {
 			if browserSessionRequest(ctx) && input.Body.EmbeddingServer != "" {
 				return nil, NewError(http.StatusForbidden, "web_session_read_only", "Browser sessions cannot select an embedding server.")
 			}
@@ -190,6 +198,6 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: fromLocalTextPlan(plan)}, nil
+			return &applyOutput{Body: LocalTextResult{LocalTextPlan: fromLocalTextPlan(plan), Skipped: plan.Skipped}}, nil
 		})
 }

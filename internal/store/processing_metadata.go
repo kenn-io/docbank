@@ -230,6 +230,8 @@ type metadataRenditionJob struct {
 	AuthorizationRevocationFence      *int64                                 `json:"authorization_revocation_fence"`
 	LexicalGenerationID               *string                                `json:"lexical_generation_id"`
 	FailureCode                       *RenditionFailureCode                  `json:"failure_code"`
+	FailureCharacters                 *int64                                 `json:"failure_characters,omitempty"`
+	FailureCharacterLimit             *int64                                 `json:"failure_character_limit,omitempty"`
 	CreatedAt                         string                                 `json:"created_at"`
 	UpdatedAt                         string                                 `json:"updated_at"`
 }
@@ -256,10 +258,13 @@ type metadataRenditionJobWaiter struct {
 }
 
 // processingMetadataTables exports the processing records in dependency order.
-var processingMetadataTables = processingMetadataTablesForDialect(metadataJSONDialect{})
-var postgresProcessingMetadataTables = processingMetadataTablesForDialect(metadataJSONDialect{postgres: true})
+var processingMetadataTables = processingMetadataTablesForDialect(metadataJSONDialect{}, true)
+var postgresProcessingMetadataTables = processingMetadataTablesForDialect(metadataJSONDialect{postgres: true}, true)
 
-func processingMetadataTablesForDialect(d metadataJSONDialect) []metadataRecordCodec {
+// processingMetadataTablesBeforeFailureSizes reads released SQLite databases.
+var processingMetadataTablesBeforeFailureSizes = processingMetadataTablesForDialect(metadataJSONDialect{}, false)
+
+func processingMetadataTablesForDialect(d metadataJSONDialect, failureSizes bool) []metadataRecordCodec {
 	return []metadataRecordCodec{
 		newMetadataTable(metadataTable[metadataProcessingIncarnation]{
 			record: metadataProcessingIncarnation{Type: metadataProcessingIncarnationType}, table: "processing_incarnations",
@@ -306,7 +311,7 @@ func processingMetadataTablesForDialect(d metadataJSONDialect) []metadataRecordC
 		newMetadataTable(metadataTable[metadataRenditionJob]{
 			record: metadataRenditionJob{Type: metadataRenditionJobType}, table: "rendition_jobs",
 			validate: validateMetadataRenditionJob, exportAll: func(ctx context.Context, q metadataQuerier, write metadataWrite) error {
-				return exportRenditionJobs(ctx, q, write, d)
+				return exportRenditionJobs(ctx, q, write, d, failureSizes)
 			}, insert: importMetadataRenditionJob}),
 		newMetadataTable(metadataTable[metadataRenditionJobWaiter]{
 			record: metadataRenditionJobWaiter{Type: metadataRenditionJobWaiterType}, table: "rendition_job_waiters",
@@ -351,7 +356,13 @@ func backedUpRenditionJobs(d metadataJSONDialect) string {
 	return "job_id IN (SELECT job_id FROM rendition_jobs WHERE " + d.text("execution_identity_json", "upload.input_kind") + "<>'derived_upload')"
 }
 
-func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadataWrite, d metadataJSONDialect) error {
+func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadataWrite, d metadataJSONDialect,
+	failureSizes bool,
+) error {
+	sizeColumns := "failure_characters,failure_character_limit"
+	if !failureSizes {
+		sizeColumns = "NULL,NULL"
+	}
 	rows, err := tx.QueryContext(ctx, `
 		SELECT job_id,vault_uid,source_sha256,rendition_request_fingerprint,
 		       evidence_lexical_fingerprint,captured_artifact_policy_fingerprint,
@@ -360,7 +371,8 @@ func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadata
 		       claim_epoch,lease_expires_at,available_at,provider_started,provider_attempts,
 		       provider_resume_handle,selected_waiter_id,authorization_grant_id,
 		       authorization_incarnation_id,authorization_revocation_fence,
-		       lexical_generation_id,failure_code,created_at,updated_at
+		       lexical_generation_id,failure_code,created_at,updated_at,
+		       `+sizeColumns+`
 		FROM rendition_jobs WHERE `+backedUpRenditionJobs(d)+` ORDER BY job_id`)
 	if err != nil {
 		return fmt.Errorf("exporting rendition jobs: %w", err)
@@ -370,14 +382,14 @@ func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadata
 		record := metadataRenditionJob{Type: metadataRenditionJobType}
 		var policy, identity string
 		var snapshot, owner, lease, handle, waiter, grant, incarnation, generation, failure sql.NullString
-		var fence sql.NullInt64
+		var fence, characters, characterLimit sql.NullInt64
 		if err := rows.Scan(&record.ID, &record.VaultID, &record.SourceSHA256,
 			&record.RenditionRequestFingerprint, &record.EvidenceLexicalFingerprint,
 			&record.CapturedArtifactPolicyFingerprint, &policy,
 			&record.ExecutionIdentityFingerprint, &identity, &snapshot, &record.State,
 			&record.Phase, &owner, &record.ClaimEpoch, &lease, &record.AvailableAt,
 			&record.ProviderStarted, &record.ProviderAttempts, &handle, &waiter, &grant, &incarnation, &fence,
-			&generation, &failure, &record.CreatedAt, &record.UpdatedAt); err != nil {
+			&generation, &failure, &record.CreatedAt, &record.UpdatedAt, &characters, &characterLimit); err != nil {
 			return fmt.Errorf("scanning rendition job metadata: %w", err)
 		}
 		record.CapturedArtifactPolicy = jsontext.Value(policy)
@@ -399,6 +411,7 @@ func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadata
 		record.AuthorizationIncarnationID = stringPtr(incarnation)
 		record.AuthorizationRevocationFence = int64Ptr(fence)
 		record.LexicalGenerationID = stringPtr(generation)
+		record.FailureCharacters, record.FailureCharacterLimit = int64Ptr(characters), int64Ptr(characterLimit)
 		if failure.Valid {
 			code := RenditionFailureCode(failure.String)
 			record.FailureCode = &code
@@ -617,8 +630,8 @@ func importMetadataRenditionJob(ctx context.Context, tx *sql.Tx, value metadataR
 		claim_epoch,lease_expires_at,available_at,provider_started,provider_attempts,
 		provider_resume_handle,selected_waiter_id,authorization_grant_id,
 		authorization_incarnation_id,authorization_revocation_fence,
-		lexical_generation_id,failure_code,created_at,updated_at
-	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)`,
+		lexical_generation_id,failure_code,created_at,updated_at,failure_characters,failure_character_limit
+	) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
 		value.ID, value.VaultID, value.SourceSHA256, value.RenditionRequestFingerprint,
 		value.EvidenceLexicalFingerprint, value.CapturedArtifactPolicyFingerprint,
 		string(value.CapturedArtifactPolicy), value.ExecutionIdentityFingerprint,
@@ -627,7 +640,8 @@ func importMetadataRenditionJob(ctx context.Context, tx *sql.Tx, value metadataR
 		value.ProviderAttempts,
 		value.ProviderResumeHandle, selectedWaiterID, authorizationGrantID,
 		authorizationIncarnationID, authorizationRevocationFence,
-		value.LexicalGenerationID, value.FailureCode, value.CreatedAt, value.UpdatedAt)
+		value.LexicalGenerationID, value.FailureCode, value.CreatedAt, value.UpdatedAt,
+		value.FailureCharacters, value.FailureCharacterLimit)
 	return err
 }
 

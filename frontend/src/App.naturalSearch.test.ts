@@ -1367,7 +1367,11 @@ it.each([false, true])(
       status: () => status,
       apply: () => {
         status = localSaved;
-        return Promise.resolve(Response.json(localPlan));
+        const skipped = [
+          { path: "/Reports/scan.pdf", code: "document_chars_exceeded" },
+          { path: "/Reports/lost.pdf", code: "operator_required" },
+        ];
+        return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
     render(App);
@@ -1377,6 +1381,18 @@ it.each([false, true])(
 
     await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restart required");
+    expect(
+      within(hint).getByText(
+        "/Reports/scan.pdf: The text is longer than this profile's character limit. " +
+          "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/lost.pdf: Docbank couldn't finish converting this file and won't send it again. " +
+          "Check the daemon log, then add a re-exported copy to convert it.",
+      ),
+    ).toBeTruthy();
     expect(harness.localSetups).toHaveLength(1);
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
 

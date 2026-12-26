@@ -171,7 +171,7 @@ func TestDaemonMistralOCRProcessing(t *testing.T) {
 	status, err := daemon.ProcessingStatus(t.Context(), job.ID)
 	require.NoError(t, err)
 	require.Equal(t, "failed", status.State, "%+v", status)
-	require.Equal(t, "terminal", status.FailureCode)
+	require.Equal(t, "unsupported_input", status.FailureCode)
 	require.Positive(t, attempts.Load(), "restart must resend OCR before the old lease expires")
 }
 

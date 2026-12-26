@@ -19,6 +19,7 @@
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import {
     consentLabel,
+    conversionFailures,
     externalDestinations,
     describeClasses,
     ineligibleSentence,
@@ -517,12 +518,18 @@
         {#if running}
           <!-- The run button shows progress. -->
         {:else if failed}
-          {#if status?.failure_code === "provider_task_failed"}
-            <p class="error">Failed: the worker couldn't process this file.</p>
-            <p class="muted">
-              Check the worker's backend key and make sure Docling is running. If you change the
-              key, restart the worker with the same job storage directory. Then try again.
+          {#if status?.failure_character_limit}
+            <p class="error">
+              Failed: the text is {(status.failure_characters ?? 0).toLocaleString("en-US")}
+              characters. This profile allows {status.failure_character_limit.toLocaleString(
+                "en-US",
+              )}.
             </p>
+            <p class="muted">{conversionFailures.document_chars_exceeded?.remedy}</p>
+          {:else if conversionFailures[status?.failure_code ?? ""]}
+            {@const failure = conversionFailures[status?.failure_code ?? ""]}
+            <p class="error">Failed: {failure?.what}</p>
+            <p class="muted">{failure?.remedy}</p>
           {:else}
             <p class="error">
               Failed{status?.failure_code ? `: ${status.failure_code.replaceAll("_", " ")}` : "."}

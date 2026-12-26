@@ -129,6 +129,7 @@ type Store struct {
 	beforeLexicalPinHook     func() // Test hook invoked between reading and pinning a retained lexical generation.
 }
 
+const renditionFailureSizeStorageSchemaVersion = 56
 const photoSuggestionsStorageSchemaVersion = 43
 const photoFaceDetectionStorageSchemaVersion = 43
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -500,7 +501,7 @@ func processingTerminalEvent(job processing.Job, runErr error, status processing
 		if status.State != "operator_required" {
 			status.State = "failed"
 		}
-		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || (status.FailureCode != "pdf_password_required" && status.FailureCode != "provider_task_failed")) {
+		if problem, ok := errors.AsType[*Error](fromProcessingError(runErr)); ok && (problem.Code != "rendition_failed" || slices.Contains([]string{"", "terminal", "stale_authority"}, status.FailureCode)) {
 			status.FailureCode = problem.Code
 		}
 	}
@@ -664,6 +665,7 @@ func fromProcessingCoverage(report processing.Coverage) CoverageReport {
 func fromProcessingStatus(status processing.Status) ProcessingStatus {
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
+		FailureCharacters: status.FailureCharacters, FailureCharacterLimit: status.FailureCharacterLimit,
 		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}
 }
 
@@ -823,6 +825,18 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 	return result
 }
 
+// processingDetail adds what err knows about its cause to a fixed detail.
+func processingDetail(err error, detail string) string {
+	if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
+		return detail + ": " + failure.Cause.Error()
+	}
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
+		return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; "+
+			"raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then try again", failed.Characters, failed.CharacterLimit)
+	}
+	return detail
+}
+
 func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
@@ -857,6 +871,7 @@ func fromProcessingError(err error) error {
 		{processing.ErrEmbeddingAccessRefused, http.StatusUnprocessableEntity, "embedding_access_refused", processing.ErrEmbeddingAccessRefused.Error()},
 		{processing.ErrEmbeddingRuntimeUnavailable, http.StatusServiceUnavailable, "embedding_runtime_unavailable", "the embedding server is unavailable"},
 		{processing.ErrEmbeddingAuthorizationHeld, http.StatusServiceUnavailable, "embedding_authorization_held", processing.ErrEmbeddingAuthorizationHeld.Error()},
+		{processing.ErrConversionKeyRejected, http.StatusUnprocessableEntity, "rendition_failed", processing.ErrConversionKeyRejected.Error()},
 		{processing.ErrRenditionFailed, http.StatusUnprocessableEntity, "rendition_failed", "document rendition failed"},
 		{processing.ErrSourceIneligible, http.StatusUnprocessableEntity, "rendition_source_ineligible",
 			"source is not eligible for the rendition profile; see the plan's rendition_ineligible_reason"},
@@ -889,11 +904,7 @@ func fromProcessingError(err error) error {
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, http.StatusUnprocessableEntity, "similar_search_too_large", "similar search scope exceeds the scoring budget; narrow the source scope"},
 	} {
 		if errors.Is(err, item.target) {
-			detail := item.detail
-			if failure, ok := errors.AsType[*processing.RuntimeUnavailableError](err); ok {
-				detail += ": " + failure.Cause.Error()
-			}
-			return NewError(item.status, item.code, detailPrefix+detail)
+			return NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail))
 		}
 	}
 	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {

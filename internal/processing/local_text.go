@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -26,6 +27,10 @@ import (
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
+
+// ErrConversionKeyRejected stops setup when the conversion provider refuses
+// its API key, since every other file would fail the same way.
+var ErrConversionKeyRejected = errors.New("the conversion provider rejected the API key; correct the key, restart Docbank, and run setup again")
 
 const localTextSkipLimit = 262_144
 
@@ -47,6 +52,38 @@ type LocalTextTarget struct {
 type LocalTextRetained struct {
 	Binding string
 	Reason  string
+}
+
+// LocalTextSkipped is a file that setup finished without converting.
+type LocalTextSkipped struct {
+	Path string `json:"path"`
+	Code string `json:"code"`
+}
+
+// WriteLocalTextResult prints the outcome, then each file setup left unconverted.
+func WriteLocalTextResult(w io.Writer, result string, skipped []LocalTextSkipped) error {
+	if _, err := fmt.Fprintln(w, result); err != nil {
+		return fmt.Errorf("write text indexing result: %w", err)
+	}
+	for _, file := range skipped {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, file.Reason()); err != nil {
+			return fmt.Errorf("write text indexing result: %w", err)
+		}
+	}
+	return nil
+}
+
+// Reason words a setup skip code, adding what to do when the code alone doesn't say.
+func (s LocalTextSkipped) Reason() string {
+	switch s.Code {
+	case "operator_required":
+		return "Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it"
+	case "provider_task_failed":
+		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
+	case "document_chars_exceeded":
+		return "the text is longer than this profile's max_document_chars (audio and video must also fit max_transcript_chars); raise it, restart Docbank, then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
+	}
+	return strings.ReplaceAll(s.Code, "_", " ")
 }
 
 type LocalTextLane struct {
@@ -88,6 +125,9 @@ type LocalTextPlan struct {
 	Target   *LocalTextTarget       `json:"target,omitempty"`
 	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
 	Retained []string               `json:"retained,omitempty"`
+	// Skipped is filled by Apply and ApplyTarget, and is not part of the
+	// reviewed plan.
+	Skipped []LocalTextSkipped `json:"-"`
 }
 
 // LocalTextSetup builds a private service for the reviewed profile. Activation
@@ -111,6 +151,9 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
+	// failures holds, by content version, the files an explicit setup could
+	// not convert. mu guards it.
+	failures map[string]LocalTextSkipped
 
 	CandidateTarget    func(LocalTextTarget, string) (*Service, []LocalTextRetained, error)
 	SaveTarget         func([]string, LocalTextTarget) error
@@ -518,23 +561,30 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		}
 	}
 	names := make([]string, 0, len(plan.Profiles))
+	failures := make(map[string]LocalTextSkipped)
 	for _, profile := range plan.Profiles {
-		if err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name); err != nil {
+		failed, err := setup.rebuildTarget(ctx, services[profile.Name], profile.Name)
+		if err != nil {
 			return LocalTextPlan{}, fmt.Errorf("%w: activate embedding server selection: %w", ErrConsentSaved, err)
 		}
+		maps.Copy(failures, failed)
 		names = append(names, profile.Name)
 	}
 	if err := setup.Service.gate.MutateContext(ctx, func() error { return setup.SaveTarget(names, target) }); err != nil {
 		return LocalTextPlan{}, fmt.Errorf("%w: save embedding server selection: %w", ErrConsentSaved, err)
 	}
+	plan.Skipped = sortedSkipped(failures)
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) error {
+func sortedSkipped(failures map[string]LocalTextSkipped) []LocalTextSkipped {
+	return slices.SortedFunc(maps.Values(failures), func(a, b LocalTextSkipped) int { return cmp.Compare(a.Path, b.Path) })
+}
+
+func (setup *LocalTextSetup) rebuildTarget(ctx context.Context, service *Service, name string) (map[string]LocalTextSkipped, error) {
 	fill := &LocalTextSetup{Service: service, Selected: name, logger: setup.logger, strict: true, retryUnavailable: true}
-	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-		List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-	return errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	err := errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[name].vectorSpaces))))
+	return fill.unconverted(ctx), err
 }
 
 func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPlan, error) {
@@ -585,14 +635,17 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
 	}
-	if err := setup.activate(ctx, service, plan); err != nil {
+	failures, err := setup.activate(ctx, service, plan)
+	if err != nil {
 		return LocalTextPlan{}, err
 	}
-
+	plan.Skipped = sortedSkipped(failures)
 	return plan, nil
 }
 
-func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, plan LocalTextPlan) (err error) {
+func (setup *LocalTextSetup) activate(
+	ctx context.Context, service *Service, plan LocalTextPlan,
+) (failures map[string]LocalTextSkipped, err error) {
 	defer func() {
 		if err != nil {
 			err = fmt.Errorf("%w: activate local text selection: %w", ErrConsentSaved, err)
@@ -600,14 +653,36 @@ func (setup *LocalTextSetup) activate(ctx context.Context, service *Service, pla
 	}()
 	if plan.Profile != config.LocalTextProfile {
 		fill := &LocalTextSetup{Service: service, Selected: plan.Profile, logger: setup.logger, retryUnavailable: true}
-		pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
-			List: fill.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: fill.process}
-		err = errors.Join(pass.Run(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
+		err = errors.Join(fill.drain(ctx), service.rebuildVectorSpaces(ctx, slices.Collect(maps.Values(service.profiles[plan.Profile].vectorSpaces))))
 		if err != nil {
-			return err
+			return nil, err
 		}
+		failures = fill.unconverted(ctx)
 	}
-	return setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
+	return failures, setup.Service.gate.MutateContext(ctx, func() error { return setup.Save(plan.Profile, plan.Server) })
+}
+
+// drain converts each target for an explicit setup, and sends nothing more
+// once the provider rejects the API key.
+func (setup *LocalTextSetup) drain(ctx context.Context) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var rejected error
+	process := func(ctx context.Context, item store.DocumentSummary) error {
+		err := setup.process(ctx, item)
+		if errors.Is(err, ErrConversionKeyRejected) {
+			rejected = err
+			stop()
+		}
+		return err
+	}
+	pass := Backfill[store.DocumentSummary]{Name: "local-text-move", Page: 50, IdleDelay: time.Second, DrainOnce: true,
+		List: setup.targets, Key: func(item store.DocumentSummary) string { return item.ContentVersionID }, Process: process}
+	err := pass.Run(ctx)
+	if rejected != nil {
+		return rejected
+	}
+	return err
 }
 
 func (setup *LocalTextSetup) targets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
@@ -991,7 +1066,17 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		setup.skip(item, "tokenizer_limit")
 		return nil
 	}
-	if errors.Is(err, ErrRenditionFailed) && !setup.strict {
+	// An explicit setup finishes and lists what it could not convert.
+	if setup.finishesPast(err) {
+		if setup.retryUnavailable {
+			code, pathErr := setup.recordFailure(ctx, item, err)
+			if pathErr != nil {
+				return pathErr
+			}
+			if code == store.RenditionFailureProviderAuthentication {
+				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
+			}
+		}
 		setup.skip(item, "rendition_failed")
 		return nil
 	}
@@ -1073,6 +1158,61 @@ func (setup *LocalTextSetup) rejectedServerInput(ctx context.Context, profile co
 		}
 	}
 	return false, nil
+}
+
+// finishesPast reports whether this failure leaves the pass running without the
+// file. A background lane keeps retrying one that waits for an operator.
+func (setup *LocalTextSetup) finishesPast(err error) bool {
+	return errors.Is(err, ErrRenditionFailed) && (setup.retryUnavailable || !setup.strict) ||
+		setup.retryUnavailable && errors.Is(err, ErrRenditionOperatorRequired)
+}
+
+// unconverted drops each failed file that a later copy converted, since copies
+// can share one conversion.
+func (setup *LocalTextSetup) unconverted(ctx context.Context) map[string]LocalTextSkipped {
+	profile := setup.Service.profiles[setup.Selected].record.Fingerprint
+	maps.DeleteFunc(setup.failures, func(version string, _ LocalTextSkipped) bool {
+		_, err := setup.Service.catalog.ActiveRenditionMetadata(ctx, version, profile)
+		return err == nil
+	})
+	return setup.failures
+}
+
+// unresolvedCode names a conversion that waits for an operator, which has no
+// job failure code of its own.
+func unresolvedCode(err error) store.RenditionFailureCode {
+	if errors.Is(err, ErrRenditionOperatorRequired) {
+		return "operator_required"
+	}
+	return ""
+}
+
+// recordFailure keeps a failed file, named by where it is now, for the list
+// setup returns, and returns its cause.
+func (setup *LocalTextSetup) recordFailure(
+	ctx context.Context, item store.DocumentSummary, err error,
+) (store.RenditionFailureCode, error) {
+	code := unresolvedCode(err)
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+		code = failed.Code
+	}
+	path, pathErr := setup.Service.catalog.Path(ctx, item.NodeID)
+	if errors.Is(pathErr, store.ErrNotFound) {
+		path = item.Name
+	} else if pathErr != nil {
+		return code, fmt.Errorf("naming a file that was not converted: %w", pathErr)
+	}
+	reason := string(code)
+	if code == "" || code == store.RenditionFailureTerminal {
+		reason = "rendition_failed"
+	}
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	if setup.failures == nil {
+		setup.failures = make(map[string]LocalTextSkipped)
+	}
+	setup.failures[item.ContentVersionID] = LocalTextSkipped{Path: path, Code: reason}
+	return code, nil
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {

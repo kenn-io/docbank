@@ -332,7 +332,38 @@ describe("processing dialog", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("tells the user how to retry a failed retained conversion", async () => {
+  it.each([
+    [
+      "provider_task_failed",
+      {},
+      "Failed: The worker couldn't process this file.",
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "provider_authentication",
+      {},
+      "Failed: The provider rejected the API key.",
+      "Correct the key, restart Docbank, then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "unsupported_input",
+      {},
+      "Failed: The provider doesn't accept this file type.",
+      "Rename or convert the file, then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "provider_rejected",
+      {},
+      "Failed: The provider refused this file.",
+      "Check the provider's size and page limits, then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "document_chars_exceeded",
+      { failure_characters: 131900, failure_character_limit: 100000 },
+      "Failed: the text is 131,900 characters. This profile allows 100,000.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+    ],
+  ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(
       { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
       async () =>
@@ -344,7 +375,8 @@ describe("processing dialog", () => {
               job_id: job.id,
               state: "failed",
               phase: "failed",
-              failure_code: "provider_task_failed",
+              failure_code: code,
+              ...sizes,
               embedding_job_ids: [],
               completed_bindings: 0,
             },
@@ -354,12 +386,8 @@ describe("processing dialog", () => {
         ),
     );
     await fireEvent.click(await enabledRun());
-    expect(await screen.findByText("Failed: the worker couldn't process this file.")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
-      ),
-    ).toBeTruthy();
+    expect(await screen.findByText(what)).toBeTruthy();
+    expect(screen.getByText(remedy)).toBeTruthy();
   });
 
   it("keeps the job after a truncated status stream", async () => {

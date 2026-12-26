@@ -1336,7 +1336,9 @@ CREATE TABLE {{schema}}.rendition_jobs (
     lexical_generation_id                TEXT COLLATE "C",
     failure_code                         TEXT COLLATE "C",
     created_at                           TEXT COLLATE "C" NOT NULL,
-    updated_at                           TEXT COLLATE "C" NOT NULL
+    updated_at                           TEXT COLLATE "C" NOT NULL,
+    failure_characters BIGINT,
+    failure_character_limit BIGINT
 );
 
 CREATE TABLE {{schema}}.rendition_job_waiters (
