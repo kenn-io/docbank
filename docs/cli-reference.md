@@ -651,7 +651,10 @@ docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 Finds approved answers whose question or alternate phrasing matches the query.
 The limit is 1–10. Matching uses Unicode-normalized token overlap, a fixed
 stopword list, and a minimum Dice score of 0.75. Numeric expressions must agree,
-including decimal and date order. Empty searchable token sets never match.
+including decimal and date order. A question and a phrasing also don't match if
+only one has a negation such as "not" or "can't", or if a name in one is missing
+from the other. A name is any capitalized word after the first. Negations are
+recognized in English only. Empty searchable token sets never match.
 Each phrasing is scored separately; the highest score wins. Ties use the number
 of phrasings above the threshold, then the card path.
 
