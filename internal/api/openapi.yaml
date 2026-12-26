@@ -19791,6 +19791,11 @@ components:
           type: string
         media_type:
           type: string
+        pages:
+          items:
+            format: int64
+            type: integer
+          type: array
         sha256:
           type: string
         size:
@@ -19882,6 +19887,8 @@ components:
           type: array
         profile:
           $ref: "#/components/schemas/RenditionTextProfile"
+        scanned:
+          $ref: "#/components/schemas/RenditionTextScanned"
         source:
           $ref: "#/components/schemas/RenditionTextSource"
         state:
@@ -19944,6 +19951,23 @@ components:
         - version_id
         - blob_hash
         - size
+      type: object
+    RenditionTextScanned:
+      additionalProperties: false
+      properties:
+        artifact:
+          $ref: "#/components/schemas/RenditionTextArtifact"
+        attachment_id:
+          type: string
+        build_id:
+          type: string
+        profile_fingerprint:
+          type: string
+      required:
+        - profile_fingerprint
+        - attachment_id
+        - build_id
+        - artifact
       type: object
     RenditionTextSource:
       additionalProperties: false
