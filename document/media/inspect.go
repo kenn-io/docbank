@@ -670,10 +670,7 @@ func (container *zipContainer) inspectEmbedding(
 	name string, body []byte, policy InspectionPolicy, measurements *CapabilityMeasurements,
 ) CapabilityReason {
 	ext := strings.ToLower(path.Ext(name))
-	format, ok := formatdetect.CandidateFormatByID(strings.TrimPrefix(ext, "."))
-	if !ok {
-		return CapabilityReasonMalformed
-	}
+	format, _ := formatdetect.CandidateFormatByID(strings.TrimPrefix(ext, "."))
 	policy.MaxNestingDepth = 0
 	policy.MaxEntries -= measurements.Entries
 	policy.MaxExpandedBytes -= measurements.ExpandedBytes
@@ -682,11 +679,6 @@ func (container *zipContainer) inspectEmbedding(
 	measurements.Entries += inner.Measurements.Entries
 	measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, inner.Measurements.MaxEntryBytes)
 	measurements.ExpandedBytes += inner.Measurements.ExpandedBytes
-	measurements.Characters = saturatingAdd(measurements.Characters, inner.Measurements.Characters)
-	measurements.TextLines = saturatingAdd(measurements.TextLines, inner.Measurements.TextLines)
-	measurements.Slides = saturatingAdd(measurements.Slides, inner.Measurements.Slides)
-	measurements.Sheets = saturatingAdd(measurements.Sheets, inner.Measurements.Sheets)
-	measurements.Cells = saturatingAdd(measurements.Cells, inner.Measurements.Cells)
 	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
 		return inner.Reason
 	}
