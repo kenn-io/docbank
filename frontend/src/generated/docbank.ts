@@ -632,6 +632,10 @@ export interface Error {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -10621,6 +10625,10 @@ export type GetExportJobEventsDefault = {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;

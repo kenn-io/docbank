@@ -63,7 +63,10 @@
   let unavailable = $state<string[]>([]);
   let coverage = $state<CoverageReport | null>(null);
   let job = $state<ProcessingJob | null>(null);
-  let status = $state<ProcessingStatus | null>(null);
+  let status = $state<Pick<
+    ProcessingStatus,
+    "state" | "failure_code" | "failure_characters" | "failure_character_limit"
+  > | null>(null);
   let consented = $state(false);
   let allowOfficeReferences = $state(false);
   let pdfPassword = $state("");
@@ -126,7 +129,18 @@
       onclose();
       return;
     }
-    error = cause instanceof Error ? cause.message : String(cause);
+    showFailure(cause);
+  }
+
+  // A file that already failed is refused with its sizes instead of streaming a status.
+  function showFailure(cause: unknown): void {
+    if (cause instanceof APIError && cause.characterLimit)
+      status = {
+        state: "failed",
+        failure_code: "document_chars_exceeded",
+        ...cause.characterLimit,
+      };
+    else error = cause instanceof Error ? cause.message : String(cause);
   }
 
   async function planProfile(name: string): Promise<ProcessingPlan> {

@@ -32256,6 +32256,8 @@ type GetExportJobEventsErrorResponse struct {
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	FailureCharacterLimit     *int64               `json:"failure_character_limit,omitempty"`
+	FailureCharacters         *int64               `json:"failure_characters,omitempty"`
 	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
 	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
 	More                      *bool                `json:"more,omitempty"`

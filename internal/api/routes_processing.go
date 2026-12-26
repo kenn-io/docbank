@@ -837,6 +837,14 @@ func processingDetail(err error, detail string) string {
 	return detail
 }
 
+// withFailureSizes adds a stored failure's sizes, since a refused start has no job status to carry them.
+func withFailureSizes(err error, problem *Error) *Error {
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+		problem.FailureCharacters, problem.FailureCharacterLimit = failed.Characters, failed.CharacterLimit
+	}
+	return problem
+}
+
 func fromProcessingError(err error) error {
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {
 		return NewError(http.StatusConflict, "embedding_restart_required", restart.Error())
@@ -904,7 +912,7 @@ func fromProcessingError(err error) error {
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, http.StatusUnprocessableEntity, "similar_search_too_large", "similar search scope exceeds the scoring budget; narrow the source scope"},
 	} {
 		if errors.Is(err, item.target) {
-			return NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail))
+			return withFailureSizes(err, NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail)))
 		}
 	}
 	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {

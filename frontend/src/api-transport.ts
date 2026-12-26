@@ -11,6 +11,8 @@ export interface Problem {
   rendition_ineligible_reason?: string;
   approval_url?: string;
   pending_upload?: boolean;
+  failure_characters?: number;
+  failure_character_limit?: number;
 }
 
 export class APIError extends Error {
@@ -25,6 +27,7 @@ export class APIError extends Error {
     readonly renditionIneligibleReason?: string,
     readonly approvalURL?: string,
     readonly pendingUpload?: boolean,
+    readonly characterLimit?: { failure_characters?: number; failure_character_limit: number },
   ) {
     super(message);
     this.name = "APIError";
@@ -163,6 +166,12 @@ async function send(
       problem.rendition_ineligible_reason,
       typeof problem.approval_url === "string" ? problem.approval_url : undefined,
       problem.pending_upload === true ? true : undefined,
+      problem.failure_character_limit
+        ? {
+            failure_characters: problem.failure_characters,
+            failure_character_limit: problem.failure_character_limit,
+          }
+        : undefined,
     );
     requestSessionByError.set(error, session);
     throw error;

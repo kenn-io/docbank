@@ -390,6 +390,30 @@ describe("processing dialog", () => {
     expect(screen.getByText(remedy)).toBeTruthy();
   });
 
+  it("shows an already failed over-limit file like a fresh failure", async () => {
+    setup(
+      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
+      async () =>
+        Response.json(
+          {
+            code: "rendition_failed",
+            detail: "the text is 131900 characters and this profile's character limit is 100000",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { status: 422 },
+        ),
+    );
+    await fireEvent.click(await enabledRun());
+    expect(
+      await screen.findByText(
+        "Failed: the text is 131,900 characters. This profile allows 100,000.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/^Raise max_document_chars /)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("keeps the job after a truncated status stream", async () => {
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({
