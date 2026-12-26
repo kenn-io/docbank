@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-24
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -361,7 +361,7 @@ before answering. If inspection refuses the source,
 `rendition_source_ineligible`.
 
 For `office_external_reference`, a client can ask the user to approve
-processing a DOCX, PPTX, XLSX, ODT, or ODS file whose converter may contact
+processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
 external sites or read linked files. Send `allow_office_external_references: true` in the start
 request only for that run. A background worker verifies the approved
 inspection against the queued job's checksum. Later runs still require their

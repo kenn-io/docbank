@@ -277,6 +277,40 @@ func TestInspectWordTextOutsideBody(t *testing.T) {
 	}
 }
 
+func TestInspectOpenDocumentPresentation(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.presentation"
+	const slide = `<d:page><d:frame><d:text-box/></d:frame></d:page>`
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"two slides", `<office:presentation>` + slide + `<d:page><d:page-thumbnail/></d:page></office:presentation>`, media.CapabilityReasonEligible},
+		{"over limit", `<office:presentation>` + strings.Repeat(slide, 3) + `</office:presentation>`, media.CapabilityReasonSemanticUnits},
+		{"wrong body", `<office:text>` + slide + `</office:text>`, media.CapabilityReasonMalformed},
+		{"wrong namespace", `<office:presentation><page/></office:presentation>`, media.CapabilityReasonMalformed},
+		{"missing slides", `<office:presentation/>`, media.CapabilityReasonMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body>` + tc.body + `</office:body></office:document-content>`},
+			})
+			policy := inspectionPolicy(data, "deck.odp", mime)
+			policy.MaxSlides = 2
+			policy.AllowOfficeExternalReferences = true
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.Equal(t, tc.reason, record.Reason)
+			if record.Eligible {
+				require.Equal(t, "odp", record.Format)
+				require.Equal(t, "presentation", record.MediaFamily)
+				require.EqualValues(t, 2, record.Measurements.Slides)
+			}
+		})
+	}
+}
+
 func TestInspectOpenDocumentLinks(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
@@ -557,7 +591,7 @@ func TestInspectRejectsArchiveEscapingReference(t *testing.T) {
 }
 
 // A format is inspectable only if detection can confirm it. Macro-enabled
-// Office formats and ODP have no detector candidate, so routing them into
+// Office formats have no detector candidate, so routing them into
 // container inspection reported malformed input for a well-formed file. Say
 // the family is unsupported instead of blaming the document.
 func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
@@ -566,7 +600,6 @@ func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
 	for _, spec := range [][2]string{
 		{"deck.pptm", "application/vnd.ms-powerpoint.presentation.macroEnabled.12"},
 		{"book.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"},
-		{"deck.odp", "application/vnd.oasis.opendocument.presentation"},
 	} {
 		t.Run(spec[0], func(t *testing.T) {
 			t.Parallel()

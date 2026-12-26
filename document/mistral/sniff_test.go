@@ -73,6 +73,19 @@ func TestDetectFormatRecognizesBoundedDocumentFamilies(t *testing.T) {
 	}
 }
 
+func TestDetectFormatExcludesImpressFromMistral(t *testing.T) {
+	const mime = "application/vnd.oasis.opendocument.presentation"
+	data := documentZIP(t, map[string]string{
+		"mimetype": mime, "META-INF/manifest.xml": "<manifest/>", "content.xml": "<presentation/>",
+	})
+	_, err := DetectFormat(bytes.NewReader(data), int64(len(data)), mime)
+	require.Error(t, err)
+	_, found := CandidateFormatByID("odp")
+	require.False(t, found)
+	_, err = ProbeFixtureSentinel("odp")
+	require.Error(t, err)
+}
+
 func TestDetectFormatDoesNotQualifyMIMEOnlyGo(t *testing.T) {
 	content := []byte("arbitrary UTF-8 prose\n")
 	format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "text/x-go")
