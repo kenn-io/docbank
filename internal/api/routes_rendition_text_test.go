@@ -662,15 +662,19 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	}
 	digital, scanned := fixture("born-digital.pdf"), fixture("image-only.pdf")
 	// Remove the image from page one without changing PDF offsets.
-	dataWithFooter := mediatest.PDFScanPages(2, "Typed agreement page one", "Signed footer")
-	contract := add("contract.pdf", bytes.Replace(dataWithFooter, []byte("/Photo Do"), []byte("         "), 1))
+	withFooter := func(pages int) []byte {
+		data := mediatest.PDFScanPages(pages, "Typed agreement page one", "Signed footer")
+		return bytes.Replace(data, []byte("/Photo Do"), []byte("         "), 1)
+	}
+	footer := add("footer.pdf", withFooter(2))
+	contract := add("contract.pdf", withFooter(3))
 	// Every page is a scan with a typed stamp, so the reader reads all of them.
 	stamped := add("stamped.pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
 
 	name, state := text(scanned, nil)
 	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
 
-	for _, node := range []store.Node{digital, scanned, contract, stamped} {
+	for _, node := range []store.Node{digital, scanned, contract, stamped, footer} {
 		process(node, pagesName)
 	}
 	for _, want := range []struct {
@@ -682,11 +686,13 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	}
 
 	assert.Nil(t, resolve(stamped, nil).Scanned)
+	assert.Nil(t, resolve(footer, nil).Scanned)
 	r := resolve(contract, nil)
 	require.NotNil(t, r.Scanned)
 	assert.Equal(t, []int{1, 2}, r.Artifact.Pages)
-	assert.Equal(t, []int{2}, r.Scanned.Artifact.Pages)
-	assert.Empty(t, resolve(scanned, nil).Missing)
+	assert.Equal(t, []int{2, 3}, r.Scanned.Artifact.Pages)
+	assert.Equal(t, []int{3}, r.Missing)
+	assert.NotEmpty(t, resolve(scanned, nil).Missing)
 	assert.Contains(t, download(contract, *r.Scanned), "LEASE AGREEMENT scanned words")
 
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.

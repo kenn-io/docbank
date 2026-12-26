@@ -783,8 +783,9 @@ entries as described in the
 
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
 PDFs** on, the tab shows the scanned reading alone if it covers every page
-with typed text. Otherwise, it shows both readings in page order, with typed
-text first on pages that have both. For other formats,
+with typed text. Otherwise, it shows pages in order and uses the scan
+only for pages without typed text. Even a typed stamp counts as text.
+For other formats,
 configure a [processing profile](../configuration.md) to extract and store text.
 With a configured embedding service, processing also prepares documents for
 search by meaning.

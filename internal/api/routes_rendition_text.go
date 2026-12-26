@@ -140,7 +140,7 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
-// Prefer a scan covering every typed page. Otherwise include it alongside the text layer.
+// Prefer a scan covering every typed page. Otherwise include it only if it adds pages.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, string, error) {
 	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, "", nil
@@ -183,12 +183,11 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		}
 		// A text layer not read yet may have pages the scanned reading lacks.
 		if err == nil {
-			if !slices.ContainsFunc(layer.Build.Units, func(typed store.RenditionUnitRecord) bool {
-				return !slices.ContainsFunc(read.Build.Units, func(u store.RenditionUnitRecord) bool { return u.Locator.Start == typed.Locator.Start })
-			}) {
+			typed, pages := renditionTextPages(layer.Build), renditionTextPages(read.Build)
+			if !slices.ContainsFunc(typed, func(p int) bool { return !slices.Contains(pages, p) }) {
 				return request, selection.configured(d.PDFReader.Profile, scanned), "", nil
 			}
-			if len(renditionTextPages(read.Build)) > 0 {
+			if slices.ContainsFunc(pages, func(p int) bool { return !slices.Contains(typed, p) }) {
 				return request, selection.configured(name, fingerprint), scanned, nil
 			}
 		}
@@ -344,7 +343,6 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	receipt.State = "ready"
 	receipt.Artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
 		Size: view.Artifact.Size, MediaType: "text/markdown; charset=utf-8"}
-	pages := renditionTextPages(view.Rendition.Build)
 	if scanned != "" {
 		binding.ProfileFingerprint = scanned
 		second, err := d.Store.ResolveRenditionText(ctx, binding)
@@ -354,10 +352,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		receipt.Scanned = &renditionTextScanned{ProfileFingerprint: scanned, AttachmentID: second.Rendition.Attachment.ID,
 			BuildID: second.Rendition.Build.ID, Artifact: &renditionTextArtifact{ID: second.Artifact.ID, SHA256: second.Artifact.BlobHash,
 				Size: second.Artifact.Size, MediaType: receipt.Artifact.MediaType, Pages: renditionTextPages(second.Rendition.Build)}}
-		receipt.Artifact.Pages = pages
-		pages = append(pages, receipt.Scanned.Artifact.Pages...)
+		receipt.Artifact.Pages = renditionTextPages(view.Rendition.Build)
 	}
-	receipt.PagesWithoutText = slices.DeleteFunc(receipt.PagesWithoutText, func(page int) bool { return slices.Contains(pages, page) })
 	return receipt, nil
 }
 

@@ -933,15 +933,15 @@ one-based PDF page numbers that have no text layer. Each response inspects at
 most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage` is `partial`, narrow the source fence to inspect more pages.
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
-rendition receipts exclude pages covered by the returned text from the source
-PDF's `pages_without_text` list, or report `page_coverage: "unavailable"` when
-the daemon could not read its evidence. When choosing between the PDF text
-layer and a scanned reading, the daemon returns the scan alone if it covers
-every typed page. Otherwise, it returns the text layer and includes any
-nonempty scanned reading under `scanned` with its own `profile_fingerprint`,
-`attachment_id`, `build_id`, and `artifact`. When both are present, each
-`artifact.pages` lists the one-based page numbers of its Markdown sections
-in order. Show both readings in page order, typed text first on shared pages.
+rendition receipts list PDF pages without a text layer in `pages_without_text`
+regardless of the selected profile, or report `page_coverage: "unavailable"`
+when the daemon could not read the evidence. The daemon returns the scan
+alone if it covers every typed page. Otherwise, it returns the text layer
+and includes `scanned` only if the scan adds pages. This second reading has
+its own `profile_fingerprint`, `attachment_id`, `build_id`, and `artifact`.
+When both readings are present, each `artifact.pages` lists the one-based
+page numbers of its Markdown sections in order. Keep all typed sections,
+add scanned sections only for pages without typed text, and sort by page.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:
