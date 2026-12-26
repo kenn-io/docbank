@@ -93,7 +93,7 @@ func TestDaemonDoclingASRMedia(t *testing.T) {
 				Processing:  &api.MediaProcessingBody{Profile: "asr"},
 			})
 			require.NoError(t, err)
-			require.Equal(t, "queued", queued.OperationState)
+			require.Contains(t, []string{"queued", "running"}, queued.OperationState)
 			// The worker picks up the queued work now instead of at its interval.
 			wakeDaemon(t)
 			select {
@@ -607,7 +607,7 @@ func TestDaemonDoclingASRMetadataRestoreRequiresFreshConsent(t *testing.T) {
 			Processing:  &api.MediaProcessingBody{Profile: "asr"},
 		})
 		require.NoError(t, err)
-		require.Equal(t, "queued", queued.OperationState)
+		require.Contains(t, []string{"queued", "running"}, queued.OperationState)
 		testCase.receipt = queued
 		if index == 0 {
 			// The worker picks up the queued work now instead of at its interval.
@@ -669,7 +669,7 @@ func TestDaemonDoclingASRMetadataRestoreRequiresFreshConsent(t *testing.T) {
 			Processing:  &api.MediaProcessingBody{Profile: "asr"},
 		})
 		require.NoError(t, err)
-		require.Equal(t, "queued", retried.OperationState)
+		require.Contains(t, []string{"queued", "running"}, retried.OperationState)
 	}
 	for index := range cases {
 		testCase := &cases[index]

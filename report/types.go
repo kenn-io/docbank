@@ -156,12 +156,14 @@ type Member struct {
 	Hits                []bool              `json:"hits,omitempty"`
 }
 
-// Relation retains the authority for a parent-child document family edge.
+// Relation retains the authority for a document family link.
 type Relation struct {
 	Parent         Identity `json:"parent"`
 	Child          Identity `json:"child"`
 	EvidenceID     string   `json:"evidence_id"`
 	EvidenceSHA256 string   `json:"evidence_sha256"`
+	// SharedFamily marks two members of one family where neither is the other's parent.
+	SharedFamily bool `json:"shared_family,omitzero"`
 }
 
 // CoverageSelection identifies the processing configuration used for the observation.

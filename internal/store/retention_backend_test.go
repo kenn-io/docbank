@@ -108,7 +108,7 @@ func checkCleanupSharedProcessingPostgres(t *testing.T) {
 			job, waiter := mustEnqueueRendition(t, source, request)
 			_, remaining := mustEnqueueRendition(t, source, other)
 			now := time.Now().UTC()
-			claim, err := source.ClaimRenditionJob(ctx, job.ID, "worker:cleanup", now, time.Minute)
+			claim, err := source.ClaimRenditionJob(ctx, job.ID, "worker:cleanup", now, time.Minute, nil)
 			require.NoError(t, err)
 			_, err = source.BeginRenditionProvider(ctx, claim, waiter.ID, now, renditionJobTestSnapshot(request))
 			require.NoError(t, err)
@@ -339,7 +339,7 @@ func checkCleanupPhotoTimelinePostgres(t *testing.T) {
 	require.NoError(t, err)
 	node, _ = mustReplace(t, source, node.ID, node.Revision, fakeHash("b2"), 9, "image/jpeg")
 	last := mustIngestRun(t, source, "cli", "Later observation")
-	receipt, _, err := source.ReplaceContentForIngest(ctx, last, node.ID, node.Revision, fakeHash("a1"), 8, "image/jpeg", "/later/photo.jpg", "2024-03-04T05:06:07Z")
+	receipt, _, err := source.ReplaceContentForIngest(ctx, last, node.ID, node.Revision, fakeHash("a1"), 8, "image/jpeg", "/first/photo.jpg", "2024-03-04T05:06:07Z")
 	require.NoError(t, err)
 	target, _ := copyRetentionStore(t, source)
 	read := func(s *Store) [3]string {
@@ -352,7 +352,7 @@ func checkCleanupPhotoTimelinePostgres(t *testing.T) {
 		result, err := s.PruneContentVersions(ctx, node.ID, receipt.Node.Revision, VersionPruneSelector{KeepNewest: 1}, true)
 		require.NoError(t, err)
 		require.Equal(t, 2, result.DeletedVersions)
-		require.Equal(t, [3]string{"/later/photo.jpg", "2024-03-04T05:06:07Z", "2024-03-04"}, read(s))
+		require.Equal(t, [3]string{"/first/photo.jpg", "2024-03-04T05:06:07Z", "2024-03-04"}, read(s))
 		checkRetentionMetadata(t, s)
 	}
 }

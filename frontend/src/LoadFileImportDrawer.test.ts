@@ -65,6 +65,17 @@ it("requires a successful review before starting the durable import", async () =
   expect(screen.queryByRole("button", { name: "Import package" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
   expect(await screen.findByText("2")).toBeTruthy();
+  const name = screen.getByLabelText("Package name");
+  for (const [value, refused] of [
+    ["March delivery", true],
+    ["F\u00e9vrier", true],
+    ["March-delivery_1.2", false],
+  ] as const) {
+    await fireEvent.input(name, { target: { value } });
+    expect(
+      (screen.getByRole("button", { name: "Import package" }) as HTMLButtonElement).disabled,
+    ).toBe(refused);
+  }
   await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
   expect(start).toHaveBeenCalledWith(
     "session",
@@ -252,4 +263,63 @@ it("retries preflight with corrected settings and uploads again when the ZIP cha
     "windows-1252",
     expect.any(AbortSignal),
   );
+});
+
+it("waits for each status reply and drops the one a new source makes stale", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
+    container_id: "source",
+    format: "zip",
+    state: "sealed",
+    sha256: "d".repeat(64),
+    size: 3,
+  });
+  vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
+  const running = {
+    operation_id: "operation",
+    job_id: "job",
+    package_id: "package",
+    preflight_id: "preflight",
+    state: "running",
+    committed: 0,
+    total: 2,
+    gap_count: 0,
+    gaps: [],
+    created_at: "now",
+    updated_at: "now",
+  };
+  vi.spyOn(loadfile, "startPackageImport").mockResolvedValue(running);
+  const replies: {
+    resolve: (job: typeof running) => void;
+    reject: (cause: Error) => void;
+  }[] = [];
+  const read = vi
+    .spyOn(loadfile, "readPackageImport")
+    .mockImplementation(
+      () => new Promise<typeof running>((resolve, reject) => replies.push({ resolve, reject })),
+    );
+  render(LoadFileImportDrawer, props);
+  const choose = (file: string) =>
+    fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+      target: { files: [new File(["zip"], file)] },
+    });
+  await choose("review.zip");
+  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+  await vi.advanceTimersByTimeAsync(0);
+  await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
+  await vi.advanceTimersByTimeAsync(1000);
+  replies[0].reject(new Error("Status read failed"));
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("alert").textContent).toBe("Status read failed");
+  replies[1].resolve(running);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
+
+  await choose("second.zip");
+  replies[2].resolve({ ...running, state: "complete" });
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(screen.queryByRole("region", { name: "Import report" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(3);
 });

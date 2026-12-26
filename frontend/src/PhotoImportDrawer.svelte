@@ -852,6 +852,7 @@
             onopen={() => (recoveryRequested = false)}
           />
         </div>
+        <p class="tool-muted">Google Takeout JSON files are read for dates, not stored.</p>
         {#if !recovery && !disabledReason && !error && running}<p class="tool-muted">
             Keep this tab open until the import finishes.
           </p>{/if}

@@ -438,7 +438,8 @@ func (open *vaultOpen) ended(ctx context.Context, request *provider.Request) {
 func (f *Forwarder) current(ctx context.Context, open *vaultOpen, key openKey, expectedRevision string, upload bool) (provider.Access, error) {
 	file, err := f.options.Providers()
 	if err != nil {
-		return provider.Access{}, err
+		f.options.Logger.ErrorContext(ctx, "loading saved provider connections failed", "provider", key.provider, "error", err)
+		return provider.Access{}, refuse(http.StatusServiceUnavailable, "provider_config_invalid", "Saved provider connections could not be loaded")
 	}
 	entry, configured := file.Providers[key.provider]
 	connection := config.HostedProviderConnection(file, entry)

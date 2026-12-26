@@ -6,6 +6,7 @@
   {"id":"rtf","family":"word","query_family":"document","media_type":"application/rtf","extensions":["rtf"],"unit_kind":"page","provider":true},
   {"id":"pptx","family":"presentation","query_family":"presentation","media_type":"application/vnd.openxmlformats-officedocument.presentationml.presentation","extensions":["pptx"],"unit_kind":"slide","provider":true},
   {"id":"ppt","family":"presentation","query_family":"presentation","media_type":"application/vnd.ms-powerpoint","extensions":["ppt"],"unit_kind":"slide","provider":true},
+  {"id":"odp","family":"presentation","query_family":"presentation","media_type":"application/vnd.oasis.opendocument.presentation","extensions":["odp"],"unit_kind":"slide","provider":true},
   {"id":"xlsx","family":"spreadsheet","query_family":"spreadsheet","media_type":"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","extensions":["xlsx"],"unit_kind":"sheet","provider":true},
   {"id":"xls","family":"spreadsheet","query_family":"spreadsheet","media_type":"application/vnd.ms-excel","extensions":["xls"],"unit_kind":"sheet","provider":true},
   {"id":"ods","family":"spreadsheet","query_family":"spreadsheet","media_type":"application/vnd.oasis.opendocument.spreadsheet","extensions":["ods"],"unit_kind":"sheet","provider":true},

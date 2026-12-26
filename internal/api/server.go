@@ -26,6 +26,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"go.kenn.io/docbank/internal/version"
@@ -158,7 +159,7 @@ type Server struct {
 	webDownloads  *webDownloadRegistry
 	hostedStaging *hostedDownloadStaging
 	snapshots     *store.QuerySnapshotService
-	termReports   *store.ReportCache
+	termReports   *reporting.ReportCache
 	reportBudget  report.Budget
 	requestLog    *requestLogger
 	masterOwner   string
@@ -249,7 +250,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
+		s.termReports = reporting.NewReportCache(store.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {

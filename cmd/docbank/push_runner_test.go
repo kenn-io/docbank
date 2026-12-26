@@ -47,12 +47,13 @@ type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
 	// dial opens an in-memory connection to the fixture daemon.
-	dial      func(ctx context.Context, network, address string) (net.Conn, error)
-	store     *store.Store
-	blobs     *blob.Store
-	vaultRoot string
-	uploads   atomic.Int64
-	drop      atomic.Bool
+	dial         func(ctx context.Context, network, address string) (net.Conn, error)
+	store        *store.Store
+	blobs        *blob.Store
+	vaultRoot    string
+	uploads      atomic.Int64
+	stallUploads atomic.Bool
+	drop         atomic.Bool
 	// truncateReceipt sends success headers and only part of a committed receipt.
 	truncateReceipt atomic.Bool
 	// listings counts cursor list requests. In watch mode every scan with
@@ -175,6 +176,11 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			}
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
+			}
+			if f.stallUploads.Swap(false) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
 			}
 			if status := f.unavailable.Swap(0); status != 0 {
 				w.Header().Set("Content-Type", "application/problem+json")
@@ -330,6 +336,25 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 			assert.Equal(t, hex.EncodeToString(sum[:]), node.BlobHash)
 		})
 	}
+}
+
+func TestPushLeavesOutTheLocalVault(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	t.Setenv("DOCBANK_HOME", vault)
+	require.NoError(t, os.MkdirAll(filepath.Join(vault, "logs"), 0700))
+	for _, ref := range []string{"notes.txt", "vault/config.toml", "vault/logs/daemon.log"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ref), []byte(ref), 0600))
+	}
+	report, err := executePush(t.Context(), f.connection, options(dir))
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	_, err = f.store.NodeByPath(t.Context(), "/archive/vault")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	t.Chdir(filepath.Join(vault, "logs"))
+	_, err = executePush(t.Context(), f.connection, options("."))
+	require.ErrorContains(t, err, "inside the local vault")
 }
 
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
@@ -1185,7 +1210,10 @@ func TestPushWatchCountsInterruptedFile(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				if stage == "upload" {
-					stop := func() { cancel() }
+					stop := func() {
+						f.stallUploads.Store(true)
+						cancel()
+					}
 					f.onUpload.Store(&stop)
 				} else {
 					// The first listing is the startup read; the second belongs to a scan.

@@ -611,7 +611,7 @@ func TestPhotoTechnicalProjectionRecipeIsPinnedToMapData(t *testing.T) {
 		"ne_10m_admin_1_states_provinces.geojson",
 		"ne_10m_populated_places.geojson",
 	} {
-		compressed, err := os.ReadFile(filepath.Join("geodata", name+".gz"))
+		compressed, err := os.ReadFile(filepath.Join("..", "geo", "geodata", name+".gz"))
 		require.NoError(t, err)
 		reader, err := gzip.NewReader(bytes.NewReader(compressed))
 		require.NoError(t, err)
@@ -620,7 +620,7 @@ func TestPhotoTechnicalProjectionRecipeIsPinnedToMapData(t *testing.T) {
 		sum := sha256.Sum256(data)
 		sums[name] = hex.EncodeToString(sum[:])
 	}
-	assert.Equal(t, "photo-technical/v5", PhotoTechnicalProjectionRecipe)
+	assert.Equal(t, "photo-technical/v6", PhotoTechnicalProjectionRecipe)
 	assert.Equal(t, map[string]string{
 		"ne_10m_admin_0_countries.geojson":        "27db73de0818a97f9c7beda9590d39a0c39e9ff45e8f2f32fe6c9f284945d572",
 		"ne_10m_admin_1_states_provinces.geojson": "ae0d6d65975daead72e054f3715273eda770e89386df5fc299b4cc198f9f4f20",

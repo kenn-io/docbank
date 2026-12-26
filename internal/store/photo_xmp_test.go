@@ -335,6 +335,12 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 	}
 }
 
+func TestPhotoXMPConflictRowsKeepKeywordsApart(t *testing.T) {
+	t.Parallel()
+	rows := PhotoXMPConflictRows(PhotoAuthored{}, []string{"Boston, MA"}, PhotoXMPPacket{Keywords: []string{"Boston", `say "MA"`}}, PhotoXMPKeywordsBit)
+	assert.Equal(t, []PhotoXMPRow{{Field: "Keywords", Catalog: `"Boston, MA"`, Sidecar: `"Boston", "say \"MA\""`}}, rows)
+}
+
 func TestPhotoXMPPreservesKeywordSpaces(t *testing.T) {
 	t.Parallel()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))

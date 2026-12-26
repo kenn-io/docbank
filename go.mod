@@ -28,7 +28,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/jackc/pgx/v5 v5.13.0
-	github.com/kenn-io/kennembed v0.0.0-20261222231105-2252464de241
+	github.com/kenn-io/kennembed v0.4.0
 	github.com/klippa-app/go-pdfium v1.21.4
 	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/modelcontextprotocol/go-sdk v1.9.0
@@ -46,7 +46,7 @@ require (
 	github.com/xdg-go/stringprep v1.0.4
 	github.com/yuin/goldmark/v2 v2.1.16
 	go.kenn.io/kata v0.28.0
-	go.kenn.io/kit v0.72.1-0.20261225055912-53cb73ac13ec
+	go.kenn.io/kit v0.72.1-0.20261226015835-27b309ef2be3
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0

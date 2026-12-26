@@ -903,20 +903,21 @@ if err != nil {
 ```
 
 The DOCX, DOC, ODT, and RTF profiles emit FODT, PPT emits FODP, and XLS, ODS,
-and XLSX emit FODS. Normalization strips unsafe external and active constructs
-where LibreOffice can remove them, and the normalized scan rejects any such
-constructs that survive. It rejects every `xml:base` attribute, so local
-fragment links cannot inherit an external base URI. Local formulas, internal
-fragment links, and embedded raster images remain valid. The scanner rejects
-ordinary hyperlinks to external sites or relative files if they survive
-normalization. It also rejects embedded OLE objects, plugins, applets, and
-nested documents. The scanner admits two LibreOffice metadata forms: an empty Basic
-script container whose library list is empty or contains only the Standard
-embedded-library marker, and presentation layout placeholders for all ODF
-object types. Local spreadsheet filter and sort ranges are also admitted. The
-scanner still rejects script code, event handlers, external or relative links,
-DDE, external formulas, database sources, charts, OLE, plugins, embedded
-documents, and other active objects. The render policy limits normalized bytes,
+and XLSX emit FODS. Ordinary web and email links on text or shapes can pass
+when they require a click. Local formulas, fragment links, and embedded
+raster images remain valid.
+
+If `errors.Is(err, renderpdf.ErrOfficeExternalReference)` is true, ask the
+user whether to convert this file with its linked images or hyperlinks.
+After approval, call `policy.WithOfficeExternalReferences(source.SHA256)`
+and retry `Convert` with the returned policy and a fresh source reader.
+The exception applies only to those exact bytes. The sandbox still blocks
+network access, so linked images may be missing from the PDF.
+
+The scanner rejects XML Base, scripts, event handlers, DDE, external
+formulas, database sources, charts, OLE, plugins, and nested documents.
+It accepts empty Basic script metadata, presentation layout placeholders,
+and local spreadsheet filter and sort ranges. The render policy limits normalized bytes,
 PDF bytes, work bytes, XML depth and elements, and generated PDF pages.
 `MaxPages` sets the limit for generated PDF pages.
 

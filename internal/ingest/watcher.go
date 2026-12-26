@@ -302,6 +302,7 @@ type Watcher struct {
 	ing              *Ingester
 	vaultRoot        string
 	vaultDirs        []fs.FileInfo
+	skipDir          string
 	config           config.WatchConfig
 	excludes         exclusions
 	mutate           func(context.Context, func() error) error
@@ -319,6 +320,9 @@ type Watcher struct {
 	notificationErr  error
 	// scanFailure is the fatal scan cause held while admissions remain pending.
 	scanFailure error
+	// tagHold is why new files were held for an unavailable tag. It stays until
+	// every configured tag resolves.
+	tagHold error
 	// worked records that a scan changed the vault since the worker last
 	// parked between scans.
 	worked bool
@@ -333,13 +337,14 @@ type pendingAdmission struct {
 
 const admissionSummary = "Processing couldn't be queued; retrying automatically."
 
-func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
+func (w *Watcher) reportAdmission(ctx context.Context, causes ...error) {
+	scanErr := errors.Join(causes...)
 	jobs.ReportRetryPending(ctx, len(w.admissions) > 0)
 	if len(w.admissions) > 0 {
 		summary := admissionSummary
 		if scanErr != nil {
 			summary = "Watch scan has errors; processing couldn't be queued and will retry automatically."
-			if safe := scanSummary(scanErr); safe != "" {
+			if safe := scanSummary(causes); safe != "" {
 				summary = safe + " " + admissionSummary
 			}
 		}
@@ -350,15 +355,63 @@ func (w *Watcher) reportAdmission(ctx context.Context, scanErr error) {
 		jobs.ReportErrorSummary(ctx, errors.Join(errs...), summary)
 		return
 	}
-	jobs.ReportErrorSummary(ctx, scanErr, scanSummary(scanErr))
+	jobs.ReportErrorSummary(ctx, scanErr, scanSummary(causes))
 }
 
-// scanSummary returns the browser-safe summary a scan error carries, if any.
-func scanSummary(scanErr error) string {
-	if safe, ok := errors.AsType[*jobs.SummaryError](scanErr); ok {
-		return safe.Summary
+const otherFailureSummary = "Another watch error occurred; inspect with the Docbank CLI for details."
+
+// scanSummary joins the browser-safe summaries the scan causes carry.
+func scanSummary(causes []error) string {
+	var summaries []string
+	for _, cause := range causes {
+		if safe, ok := errors.AsType[*jobs.SummaryError](cause); ok {
+			summaries = append(summaries, safe.Summary)
+		}
 	}
-	return ""
+	return strings.Join(noteUnsummarized(summaries, causes), " ")
+}
+
+// noteUnsummarized mentions a cause with no browser-safe summary, so it doesn't
+// vanish beside the causes that have one.
+func noteUnsummarized(summaries []string, causes []error) []string {
+	unsummarized := func(cause error) bool {
+		_, safe := errors.AsType[*jobs.SummaryError](cause)
+		return cause != nil && !safe
+	}
+	if len(summaries) != 0 && slices.ContainsFunc(causes, unsummarized) {
+		return append(summaries, otherFailureSummary)
+	}
+	return summaries
+}
+
+// holdForTag records why new files are held.
+func (w *Watcher) holdForTag(tagErr *store.TagResolutionError) {
+	// The name is already public in the watch's tag_error, so browsers may see it.
+	w.tagHold = jobs.WithSummary(tagErr, "New files are held: "+tagErr.Error()+".")
+}
+
+// resolveTags returns why the first unresolvable configured tag can't be used.
+func (w *Watcher) resolveTags(ctx context.Context) error {
+	for _, name := range w.config.Tags {
+		if _, err := w.ing.Store.ResolveWatchTag(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearTagHold ends a tag hold once every configured tag resolves, and until
+// then names a tag that is still unavailable.
+func (w *Watcher) clearTagHold(ctx context.Context) {
+	if w.tagHold == nil {
+		return
+	}
+	err := w.resolveTags(ctx)
+	if tagErr, ok := errors.AsType[*store.TagResolutionError](err); ok {
+		w.holdForTag(tagErr)
+	} else if err == nil {
+		w.tagHold = nil
+	}
 }
 
 // reportWork marks the job busy and records that this scan did work.
@@ -499,7 +552,10 @@ func (w *Watcher) run(ctx context.Context, root *watchRoot, beforeScan func()) e
 	degraded := false
 	blocked := false
 	var notificationFailure, inventoryFailure error
-	report := func() { w.reportAdmission(ctx, errors.Join(notificationFailure, inventoryFailure, w.scanFailure)) }
+	report := func() {
+		w.clearTagHold(ctx)
+		w.reportAdmission(ctx, w.tagHold, notificationFailure, inventoryFailure, w.scanFailure)
+	}
 	retryEnrollment := w.config.CaptureOnChange
 	reportFailure := func(err error) {
 		if !degraded {
@@ -1616,6 +1672,15 @@ func (w *Watcher) scanDirectory(
 				}
 				return fmt.Errorf("checking directory %q identity: %w", rel, infoErr)
 			}
+			if isDirectory(childInfo, w.skipDir) {
+				_ = child.Close()
+				if w.excluded != nil {
+					if err := w.excluded(ctx, rel); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if matchesWatchDirectory(childInfo, w.vaultDirs) {
 				_ = child.Close()
 				return fmt.Errorf("directory %q is vault storage through a filesystem alias", rel)
@@ -1905,6 +1970,12 @@ func (w *Watcher) finishBatch(ctx context.Context, batch []pendingWatch, pending
 		inventory.blockDeniedFile(f.source.ref, fileErr)
 		if fileErr == nil {
 			finishCtx = admission
+		}
+		if tagErr, ok := errors.AsType[*store.TagResolutionError](fileErr); ok && onlyHeldWatchErrors(fileErr) {
+			if w.tagHold == nil {
+				w.logger.Warn("watch is holding new files for an unavailable tag", "watch", w.config.Name, "error", tagErr)
+			}
+			w.holdForTag(tagErr)
 		}
 		if errors.Is(fileErr, store.ErrExists) && onlyHeldWatchErrors(fileErr) {
 			w.logger.Warn("skipping this watched file because its name is taken in Docbank", "watch", w.config.Name, "source", f.source.ref, "error", fileErr)

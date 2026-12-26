@@ -3114,7 +3114,7 @@ func SearchRequiredTerms(query string) []string {
 }
 
 func analyzeSearch(query string) (lexical.Natural, string, error) {
-	quotes := strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(query)
+	quotes := lexical.StraightQuotes(query)
 	if strings.Count(quotes, `"`)%2 != 0 {
 		return lexical.Natural{}, quotes, errors.New("query requires literal analysis")
 	}

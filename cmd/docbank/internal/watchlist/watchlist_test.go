@@ -32,6 +32,16 @@ func TestWriteEscapesMachineAndVirtualPaths(t *testing.T) {
 	assert.Contains(t, out.String(), "prompt")
 }
 
+func TestWriteStatesTagErrorOnce(t *testing.T) {
+	const unavailable = `tag "receipts" is unavailable`
+	var out bytes.Buffer
+	require.NoError(t, Write(&out, []api.WatchedInbox{{
+		Name: "inbox", Tags: []string{"receipts"}, TagError: unavailable,
+		Job: &api.Job{Status: "running", Error: unavailable},
+	}}))
+	assert.Equal(t, 1, strings.Count(out.String(), "is unavailable"), out.String())
+}
+
 func TestWriteLinesUpWideNames(t *testing.T) {
 	var out bytes.Buffer
 	require.NoError(t, Write(&out, []api.WatchedInbox{

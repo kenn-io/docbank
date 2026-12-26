@@ -434,13 +434,19 @@ as workspace queries.
 Role-specific behavior:
 
 - **Text and pages.** Text roles export retained, verified sanitized Markdown
-  and record the actual processing profile, attachment, and build. Set
+  and record the actual processing profile fingerprint, attachment, and build. Set
   `profile_fingerprint` to pick a specific profile. Page roles select one
   complete retained page-image recipe, and the export includes its physical
   frames and the recipe itself. Set `recipe_sha256` to pin the selected recipe.
   Export never starts rendering. If you omit a selector, Docbank selects and
-  freezes the lowest available profile or complete recipe fingerprint.
-  Unavailable roles have no file and no placeholder.
+  freezes the lowest complete recipe fingerprint, or the lowest profile
+  fingerprint that has text (except for PDFs, below). Unavailable roles have no
+  file and no placeholder.
+- **PDF text.** Without `profile_fingerprint`, a PDF exports every reading that
+  has text, as `text.md`, `text-2.md`, and so on. File order carries no meaning,
+  and a page that two readers read appears in both. Naming a profile exports only
+  its text. If any reading found text without saved Markdown, the text role is
+  unavailable unless you name a profile whose text was saved.
 - **Email PDFs.** Email PDF roles require either `profile_fingerprint` or
   `recipe_sha256`, not both. A profile is specific to one source, while a
   recipe can cover multiple messages. After sealing the source, call

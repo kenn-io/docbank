@@ -80,6 +80,9 @@ func executePush(ctx context.Context, connection *daemonconn.Connection, opts pu
 	}
 	p := &pusher{connection: connection, opts: opts, report: &report, trashed: map[string]struct{}{}, claims: map[string]string{}}
 	scanner, err := ingest.NewFolderScanner(opts.Folder, p.process, p.reject)
+	if err == nil {
+		err = leaveOutLocalVault(scanner, opts.Folder.Source)
+	}
 	if err != nil {
 		return report, err
 	}

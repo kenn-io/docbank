@@ -109,7 +109,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling turns with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -304,6 +304,7 @@ type WatchEmbeddingConsentPlan struct {
 type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
+type officeExternalReferencesKey struct{}
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -311,6 +312,8 @@ type StartRequest struct {
 	PlanFingerprint string
 	Consent         bool
 	PDFPassword     string `json:"-"`
+
+	AllowOfficeExternalReferences bool
 }
 
 type ConsentGrantRequest struct {
@@ -475,7 +478,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	}
 	renditionRuntimes := config.RenditionRuntimes
 	if renditionRuntimes == nil {
-		renditionRuntimes = NewRenditionRuntimeRegistry()
+		renditionRuntimes = renditionRegistryBeside(config.EmbeddingHoldsFrom)
 	}
 	mediaOrigins := make(map[string]MediaOriginPolicy, len(config.MediaOrigins))
 	maps.Copy(mediaOrigins, config.MediaOrigins)
@@ -1009,6 +1012,10 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
 	}
+	// Approval belongs only to this reviewed run. No grant is saved for watches or later builds.
+	if request.AllowOfficeExternalReferences {
+		ctx = context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
+	}
 	var prepared *preparedRendition
 	if request.PDFPassword != "" && profile.portable.Rendition != nil {
 		ctx = context.WithValue(ctx, pdfPasswordKey{}, request.PDFPassword)
@@ -1443,7 +1450,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
+		// Background setup always sets run options; a person's start sets none.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1491,11 +1499,12 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		if err != nil {
+		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
-			current.FailureCode == store.RenditionFailureAmbiguous {
+		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous) {
 			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
@@ -2742,7 +2751,7 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 	profile configuredProfile,
 ) (preparedRendition, error) {
 	execution, err := prepareProviderExecution(ctx, service.catalog, service.blobs, service.spoolDirectory,
-		node, version, profile, service.clock, false)
+		node, version, profile, service.clock, nil)
 	if err != nil {
 		return preparedRendition{}, err
 	}
@@ -2818,13 +2827,13 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	profile := configuredProfile{portable: portable, provider: runtime.provider, record: work.Profile,
 		mediaMaxBytes: runtime.mediaMaxBytes}
 	prepared, err := prepareProviderExecution(ctx, runtime.catalog, runtime.blobs, runtime.spoolDirectory, node, version,
-		profile, runtime.clock, true)
+		profile, runtime.clock, &work.ExecutionIdentity.Upload)
 	if err != nil {
 		return RenditionExecution{}, err
 	}
-	if work.ExecutionIdentity.Upload.InputBinding != "" {
+	if identity := work.ExecutionIdentity.Upload; identity.InputBinding != "" || identity.Rereads != "" {
 		metadata := prepared.Upload.Metadata()
-		metadata.InputBinding = work.ExecutionIdentity.Upload.InputBinding
+		metadata.InputBinding, metadata.Rereads = identity.InputBinding, identity.Rereads
 		prepared.Upload = &boundAuthorizedUpload{AuthorizedUpload: prepared.Upload, metadata: metadata}
 	}
 	execution := RenditionExecution{Provider: runtime.provider, Upload: prepared.Upload,
@@ -2854,8 +2863,9 @@ type providerExecution struct {
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
 	node store.Node, version store.ContentVersion, profile configuredProfile, clock func() time.Time,
-	withUpload bool,
+	queued *document.AuthorizedUploadMetadata,
 ) (providerExecution, error) {
+	withUpload := queued != nil
 	if profile.portable.Rendition == nil {
 		return providerExecution{}, errors.New("processing profile has no rendition binding")
 	}
@@ -2865,6 +2875,18 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	capability, err := inspectRenditionSource(ctx, blobs, node, version, profile, false)
 	if err != nil {
 		return providerExecution{}, err
+	}
+	// A background worker has no request context. Only the approved policy
+	// for this exact execution can reproduce the checksum sealed at admission.
+	if queued != nil && capability.Reason == media.CapabilityReasonOfficeExternalReference {
+		approved := context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
+		capability, err = inspectRenditionSource(approved, blobs, node, version, profile, false)
+		if err != nil {
+			return providerExecution{}, err
+		}
+		if capability.Checksum != queued.CapabilityRecordChecksum {
+			return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, media.CapabilityReasonOfficeExternalReference)
+		}
 	}
 	if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
@@ -2972,6 +2994,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
+	if approved, ok := ctx.Value(officeExternalReferencesKey{}).(string); ok && approved == version.ID {
+		policy.AllowOfficeExternalReferences = true
+	}
 	switch {
 	case version.Size == 0:
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
@@ -3039,7 +3064,7 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
@@ -3081,6 +3106,10 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxCharacters := int64(1_000_000_000)
+	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
+		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
+	}
 	contract := profile.portable.Rendition.AdapterContract
 	quickTimeAudioTrack := contract == docling.ASRQuickTimeAdapterContract
 	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType,
@@ -3093,7 +3122,7 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: 1_000_000_000,
+		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,
@@ -3393,7 +3422,10 @@ func extensionForMediaType(value string) string {
 		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
 		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
 		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/epub+zip": ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+		"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+		"application/vnd.oasis.opendocument.presentation":                         ".odp",
+		"application/vnd.oasis.opendocument.text":                                 ".odt",
+		"application/epub+zip":                                                    ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
 	}[base]; extension != "" {

@@ -54,10 +54,7 @@ func SupportsTextExtractionMIME(value string) bool {
 		mediaType == "application/x-subrip"
 }
 
-func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID, mimeType string) error {
-	if !SupportsTextExtractionMIME(mimeType) {
-		return nil
-	}
+func markTextSearchableVersionTx(ctx context.Context, tx *sql.Tx, versionID string) error {
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO text_searchable_versions(version_id) VALUES($1)
 		ON CONFLICT(version_id) DO NOTHING`, versionID); err != nil {
@@ -77,17 +74,11 @@ func enqueueTextBlobTx(ctx context.Context, tx *sql.Tx, blobHash string) error {
 }
 
 func (s *Store) queueVersionTextTx(ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string, size int64) error {
-	// Match the base media type used by PDFTextTargetsAfter.
-	base, _, _ := strings.Cut(mimeType, ";")
-	if size > 0 && strings.EqualFold(strings.Trim(base, " "), "application/pdf") {
-		s.activeWriteTxs.Store(tx, true)
+	v, _ := s.activeWriteTxs.Load(tx)
+	flags, _ := v.(*writeTxFlags)
+	if flags != nil && size > 0 && isPDFType(mimeType) {
+		flags.pdf = true
 	}
-	return queueTextExtractionTx(ctx, tx, versionID, blobHash, mimeType)
-}
-
-func queueTextExtractionTx(
-	ctx context.Context, tx *sql.Tx, versionID, blobHash, mimeType string,
-) error {
 	if !SupportsTextExtractionMIME(mimeType) {
 		return nil
 	}
@@ -98,10 +89,16 @@ func queueTextExtractionTx(
 	if suppressed {
 		return nil
 	}
-	if err := markTextSearchableVersionTx(ctx, tx, versionID, mimeType); err != nil {
+	if err := markTextSearchableVersionTx(ctx, tx, versionID); err != nil {
 		return err
 	}
-	return enqueueTextBlobTx(ctx, tx, blobHash)
+	if err := enqueueTextBlobTx(ctx, tx, blobHash); err != nil {
+		return err
+	}
+	if flags != nil {
+		flags.text = true
+	}
+	return nil
 }
 
 func legacyTextExtractionSuppressedTx(
@@ -228,7 +225,7 @@ func rebuildImportedTextExtractionStateTx(ctx context.Context, tx *sql.Tx) error
 		if suppressed {
 			continue
 		}
-		if err := markTextSearchableVersionTx(ctx, tx, item.versionID, item.mimeType); err != nil {
+		if err := markTextSearchableVersionTx(ctx, tx, item.versionID); err != nil {
 			return err
 		}
 		if item.hasExtraction {
@@ -375,7 +372,7 @@ func (s *Store) SeedTextExtractionQueueBatched(
 						if !current {
 							continue
 						}
-						if err := markTextSearchableVersionTx(ctx, tx, item.versionID, item.mimeType); err != nil {
+						if err := markTextSearchableVersionTx(ctx, tx, item.versionID); err != nil {
 							return err
 						}
 						if !item.needsExtraction {
