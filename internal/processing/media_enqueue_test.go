@@ -7,14 +7,12 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -130,7 +128,7 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 	plan := mustPlan(t, service, selector)
 	authorization := service.renditionConsentRequest(service.profiles["speech"])
 
-	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, authorization, "", false)
+	_, err := service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint, authorization, "")
 	require.ErrorIs(t, err, ErrConsentRequired)
 	require.Zero(t, provider.calls)
 	mustConsent(t, fixture.catalog, store.ProcessingConsentGrantRequest{
@@ -164,7 +162,7 @@ func checkMediaEnqueueAuthorizedReturnsBeforeProvider(t *testing.T, newFixture p
 
 	// A plan obtained before media admission must remain valid with source binding.
 	source := mediaSourceBinding{sourceID: mediaReceipt.SourceID, sourceVersionID: mediaReceipt.SourceVersionID}
-	job, err := service.EnqueueAuthorized(t.Context(), selector, source, plan.Fingerprint, authorization, "", false)
+	job, err := service.EnqueueAuthorized(t.Context(), selector, source, plan.Fingerprint, authorization, "")
 	require.NoError(t, err)
 	require.NotEmpty(t, job.ID)
 	require.Zero(t, provider.calls, "enqueue must not invoke the provider")
@@ -524,7 +522,7 @@ func (f mediaStateFixture) enqueue(t *testing.T, selector Selector) Job {
 	t.Helper()
 	plan := mustPlan(t, f.service, selector)
 	job, err := f.service.EnqueueAuthorized(t.Context(), selector, mediaSourceBinding{}, plan.Fingerprint,
-		f.service.renditionConsentRequest(f.service.profiles["speech"]), "", false)
+		f.service.renditionConsentRequest(f.service.profiles["speech"]), "")
 	require.NoError(t, err)
 	return job
 }
@@ -606,9 +604,7 @@ func checkMediaBackfillPreservesCompletedRevokedInput(t *testing.T, newFixture p
 	}
 }
 
-// A recording that failed converts after `media retry`. The background pass
-// leaves an interrupted admission failed, and its refusal to resend must not
-// fail a retry that records its job first.
+// A background pass finishes a retry interrupted after its receipt was saved.
 func TestMediaRetryReopensFailedRecording(t *testing.T) {
 	t.Parallel()
 	f := newMediaStateFixture(t)
@@ -633,69 +629,13 @@ func TestMediaRetryReopensFailedRecording(t *testing.T) {
 	for _, target := range mustMediaTargets(t, service) {
 		if target.JobID == "" {
 			interrupted++
-			require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), target), ErrRenditionFailed)
+			require.NoError(t, service.ContinueMediaProcessing(t.Context(), target))
 		}
 	}
 	require.Equal(t, 1, interrupted)
-	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
-
-	const operationID = "00000000-0000-4000-8000-000000000733"
-	// The recording's first receipt is also still listed; take this retry's.
-	listed := func() store.MediaPublicationReceipt {
-		targets := mustMediaTargets(t, service)
-		at := slices.IndexFunc(targets, func(receipt store.MediaPublicationReceipt) bool {
-			return receipt.OperationID == operationID
-		})
-		require.GreaterOrEqual(t, at, 0, "the retried receipt stays queued")
-		return targets[at]
-	}
-	// The background pass takes the receipt once it commits, and writes its
-	// refusal only after the retry has recorded its job.
-	refused, release, background := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	race := &retryRaceGate{processingOperationGate: gate, refused: refused, release: release}
-	race.committed = func() {
-		stale := listed()
-		require.Empty(t, stale.JobID)
-		go func() { background <- service.ContinueMediaProcessing(t.Context(), stale) }()
-		<-refused
-	}
-	service.gate = race
-	retried, err := service.RetryMedia(t.Context(), operationID, failed.SourceID,
-		MediaProcessingRequest{Profile: "speech"})
-	close(release)
-	require.ErrorIs(t, <-background, ErrRenditionFailed)
-	service.gate = gate
-	require.NoError(t, err)
-	require.Equal(t, "queued", retried.OperationState)
-	require.NotEmpty(t, listed().JobID)
-	require.NoError(t, f.run(t, retried.JobID))
+	require.Equal(t, "queued", mustStatus(t, service, failed.JobID).State)
+	require.NoError(t, f.run(t, failed.JobID))
 	require.Equal(t, 2, f.provider.calls)
-}
-
-// retryRaceGate runs committed after the first write, and holds the writer
-// refused a failed job until release closes.
-type retryRaceGate struct {
-	processingOperationGate
-
-	once             sync.Once
-	committed        func()
-	refused, release chan struct{}
-}
-
-func (gate *retryRaceGate) MutateContext(ctx context.Context, fn func() error) error {
-	err := gate.processingOperationGate.MutateContext(ctx, fn)
-	first := false
-	if err == nil {
-		gate.once.Do(func() { first = true })
-	}
-	if first {
-		gate.committed()
-	}
-	if errors.Is(err, store.ErrRenditionJobTerminal) {
-		close(gate.refused)
-		<-gate.release
-	}
-	return err
 }
 
 // TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill catches a

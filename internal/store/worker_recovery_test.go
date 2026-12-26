@@ -14,7 +14,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 			s := open(t)
 			versions := seedRenditionCatalogVersions(t, s)
 			request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
-			request.RetryFailed = new(RenditionRetry)
+			request.RetryFailedBefore = time.Now()
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker")
 			beginRendition(t, s, claim, waiter.ID, request, now)
@@ -24,7 +24,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
 			require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
 
-			request.RetryFailed = new(RenditionRetry)
+			request.RetryFailedBefore = now.Add(4 * time.Second)
 			retried, _ := mustEnqueueRendition(t, s, request)
 			require.Equal(t, job.ID, retried.ID)
 			resumed, at := claimRendition(t, s, retried.ID, "retry")
@@ -49,7 +49,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	job, waiter := queueRendition(t, s, request)
 	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, RenditionFailureProviderRejected, RenditionFailureDocumentCharsExceeded} {
+		RenditionFailureUnsupportedInput, RenditionFailureProviderRejected, RenditionFailureProviderTaskFailed, RenditionFailureDocumentCharsExceeded} {
 		at := time.Now().UTC().Add(time.Second)
 		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
 		require.NoError(t, err)
@@ -72,7 +72,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 		require.Equal(t, code, failed.Code)
 
 		retry := request
-		retry.RetryFailed = new(RenditionRetry)
+		retry.RetryFailedBefore = at.Add(time.Second)
 		if code == RenditionFailureDocumentCharsExceeded {
 			// Only a new limit, which makes a new job, can change this result.
 			_, _, err = s.EnqueueRenditionJob(t.Context(), retry)

@@ -311,7 +311,7 @@ type WatchEmbeddingConsentPlan struct {
 
 type processingRunOptions struct {
 	retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool
-	retryFailed                                                                    *store.RenditionRetry
+	retryFailedBefore                                                              time.Time
 }
 
 type pdfPasswordKey struct{}
@@ -1462,9 +1462,9 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
-	retry := options.retryFailed
+	retryBefore := options.retryFailedBefore
 	if !options.noTaskWait {
-		retry = new(store.RenditionRetry)
+		retryBefore = service.clock()
 	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
@@ -1474,7 +1474,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Background setup always sets run options; a person's start sets none.
 		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
-		retry, prepared)
+		retryBefore, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

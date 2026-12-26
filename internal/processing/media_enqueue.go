@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -76,7 +77,6 @@ func (service *Service) EnqueueAuthorized(
 	planFingerprint string,
 	authorization store.ProviderOperationAuthorizationRequest,
 	suppliedInputID string,
-	retryFailed bool,
 ) (Job, error) {
 	node, version, _, err := service.resolve(ctx, selector)
 	if err != nil {
@@ -107,12 +107,11 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	var retry *store.RenditionRetry
-	if retryFailed {
-		retry = new(store.RenditionRetry)
+	var retryBefore time.Time
+	if authorization.PriorAuthorization != nil {
+		retryBefore = authorization.PriorAuthorization.AuthorizedAt
 	}
-	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
-		false, retry, nil)
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, retryBefore, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -129,7 +128,7 @@ func (service *Service) enqueueRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, time.Time{}, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -139,7 +138,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool, retryFailed *store.RenditionRetry,
+	explicitStart bool, retryBefore time.Time,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -166,7 +165,7 @@ func (service *Service) enqueuePreparedRendition(
 		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, store.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart, RetryFailed: retryFailed,
+			Authorization: authorization, ExplicitStart: explicitStart, RetryFailedBefore: retryBefore,
 		})
 		return enqueueErr
 	})
@@ -212,9 +211,8 @@ func (service *Service) resolveMediaInputBinding(
 
 // completeMediaAdmission binds the rendition job for a processing receipt
 // whose admission committed without one. Other receipts return unchanged.
-// retryFailed marks a person's submit or retry.
 func (service *Service) completeMediaAdmission(
-	ctx context.Context, stored store.MediaPublicationReceipt, retryFailed bool,
+	ctx context.Context, stored store.MediaPublicationReceipt,
 ) (store.MediaPublicationReceipt, error) {
 	if stored.ProcessingProfile == "" || stored.JobID != "" || stored.OperationState != "queued" {
 		return stored, nil
@@ -227,7 +225,7 @@ func (service *Service) completeMediaAdmission(
 		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
 	job, err := service.EnqueueAuthorized(ctx, selector, source, plan.Fingerprint,
-		stored.ProcessingAuthorization, stored.SuppliedInputID, retryFailed)
+		stored.ProcessingAuthorization, stored.SuppliedInputID)
 	if err != nil {
 		return store.MediaPublicationReceipt{}, errors.Join(err, service.failMediaProcessing(ctx, stored, err))
 	}
@@ -340,7 +338,7 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 		}
 	}
 	if continuation.JobID == "" {
-		_, err = service.completeMediaAdmission(ctx, continuation, false)
+		_, err = service.completeMediaAdmission(ctx, continuation)
 		return err
 	}
 	status, err := service.Status(ctx, continuation.JobID)
@@ -438,7 +436,7 @@ func (service *Service) failMediaProcessing(
 	}
 	return service.mediaMutation(context.WithoutCancel(ctx), func() error {
 		_, updateErr := service.catalog.FailMediaProcessing(context.WithoutCancel(ctx),
-			continuation.OperationID, continuation.ProcessingPrincipal, continuation.JobID)
+			continuation.OperationID, continuation.ProcessingPrincipal)
 		return updateErr
 	})
 }

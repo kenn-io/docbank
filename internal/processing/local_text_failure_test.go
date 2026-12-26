@@ -288,6 +288,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
 				}
 				for run := 1; run <= 2; run++ {
+					time.Sleep(time.Millisecond)
 					saved = "previous-profile"
 					var applied LocalTextPlan
 					if server {
@@ -377,6 +378,7 @@ func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
 		require.ErrorIs(t, err, ErrRenditionFailed)
 		require.Equal(t, 1, renderer.calls, "a background lane must not send a failed file again")
 
+		time.Sleep(time.Millisecond)
 		mustStart(t, source, request)
 		require.Equal(t, 2, renderer.calls)
 	})

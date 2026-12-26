@@ -24,6 +24,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+type localTextReranker struct{}
+
+func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]retrieval.RerankScore, error) {
+	return nil, errors.New("unexpected reranking during text setup")
+}
+
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -42,7 +48,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 		Profiles: map[string]ProfileConfig{"local-text": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
 			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-			RerankingProvider:   consumerReranker{source: &consumerSource{}},
+			RerankingProvider:   localTextReranker{},
 			RerankingProfile:    retrieval.RerankingProfile{ID: "synthetic-reranker", MaxCandidates: 2, MaxExcerptBytes: 4096},
 			RerankingDeadline:   time.Second,
 			RerankingDisclosure: RuntimeDisclosure{ImmediateProcessor: "synthetic", UltimateProcessor: "synthetic", Endpoint: "https://rerank.example.invalid", Deployment: workerHash("reranker")},
@@ -601,7 +607,7 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		done = nil
 		ready.Store(true)
-		_, rebuildErr := setup.rebuildTarget(t.Context(), setup.Service, "pdf", new(store.RenditionRetry))
+		_, rebuildErr := setup.rebuildTarget(t.Context(), setup.Service, "pdf", setup.Service.clock())
 		require.ErrorContains(t, rebuildErr, "invalid_response")
 		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
 	})
