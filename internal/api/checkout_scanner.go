@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -112,6 +113,17 @@ func lookupTrackedEntry(tracked, normalized map[string]store.PhotoCheckoutEntry,
 	return entry, true
 }
 
+// isMacCompanion reports a "._" file that macOS keeps beside another file on
+// drives such as exFAT. It holds that file's attributes, not a new photo.
+func isMacCompanion(ref string, lstat func(string) (os.FileInfo, error)) bool {
+	name, ok := strings.CutPrefix(path.Base(ref), "._")
+	if !ok {
+		return false
+	}
+	_, err := lstat(filepath.FromSlash(path.Join(path.Dir(ref), name)))
+	return err == nil
+}
+
 func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoCheckout, process func(context.Context, ingest.FolderFile, store.PhotoCheckoutEntry) error, save func([]store.PhotoCheckoutObservation) error, hooks scanHooks) (CheckoutScanResult, error) {
 	result := CheckoutScanResult{Results: make(map[string]int64), Paths: []CheckoutScanPath{}, Untracked: []string{}}
 	root := hooks.root
@@ -177,6 +189,10 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 		state := "pending"
 		if hash == entry.Hash && file.Info.Size() == entry.Size {
 			state = "clean"
+		} else if file.Info.Size() == 0 {
+			// Never an edit: publication on a drive without hard links can
+			// leave an empty file here if it is interrupted.
+			state = "pending"
 		} else if now.Sub(since) >= s.settlement() {
 			state = "edited"
 		}
@@ -216,6 +232,9 @@ func (s PhotoCheckoutService) scanWorking(ctx context.Context, c store.PhotoChec
 			return fs.ReadDir(root.FS(), parent)
 		})
 		if !ok {
+			if isMacCompanion(ref, root.Lstat) {
+				return filepath.SkipDir
+			}
 			result.Results["untracked"]++
 			if len(result.Untracked) < receiptPathLimit {
 				result.Untracked = append(result.Untracked, ref)

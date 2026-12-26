@@ -77,8 +77,7 @@ func TestRootStageRejectsChangedDestinationIdentity(t *testing.T) {
 			defer func() { require.NoError(t, stage.Cleanup()) }()
 			_, err = stage.File.WriteString("verified")
 			require.NoError(t, err)
-			require.NoError(t, stage.File.Close())
-			stage.File = nil
+			require.NoError(t, stage.Close())
 			relativePath := "photo.jpg"
 			parent := root
 			if tc.parent {
@@ -163,10 +162,12 @@ func TestRootStageHonorsNoReplaceAndReportsPostInstallDurability(t *testing.T) {
 	stage, err := CreateRootStage(root)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, stage.Cleanup()) }()
+	// FAT and exFAT drives on macOS give a file another inode number at its first write.
+	stage.info, err = root.Stat(relativePath)
+	require.NoError(t, err)
 	_, err = stage.File.WriteString("replacement")
 	require.NoError(t, err)
-	require.NoError(t, stage.File.Close())
-	stage.File = nil
+	require.NoError(t, stage.Close())
 	installed, err := stage.Install(relativePath)
 	if runtime.GOOS == "windows" {
 		var status interface{ Errno() syscall.Errno }
@@ -235,8 +236,7 @@ func TestRootStageCleanupPreservesDecoysAndUserFiles(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	stage, err = CreateRootStage(root)
 	require.NoError(t, err)
-	require.NoError(t, stage.File.Close())
-	stage.File = nil
+	require.NoError(t, stage.Close())
 	decoy := rootStagePrefix + strings.Repeat("c", 32)
 	wrongName := rootStagePrefix + "user-file"
 	require.NoError(t, root.Mkdir(decoy, 0700))
