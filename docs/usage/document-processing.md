@@ -1013,13 +1013,13 @@ Docling credential, or another permanent error, ends the job. Correct the cause,
 then build again: `processing build`, a text search setup that converts files,
 `media submit`, and `media retry` send a failed file once more. Background
 indexing doesn't. Text search setup sends each copy of a failed file once per
-run. A file with more text than `max_document_chars`, or
-`max_transcript_chars` for audio and video, is sent again only after you raise
-the limit and restart Docbank.
+run. A file with more text than `max_document_chars` (audio and video must also
+fit `max_transcript_chars`) is sent again only after you raise the limit and
+restart Docbank.
 
 The failure names a rejected API key, a file type the provider doesn't accept,
-or text longer than the profile's `max_document_chars`, or
-`max_transcript_chars` for audio and video. Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
+or text longer than the profile's `max_document_chars` (audio and video must
+also fit `max_transcript_chars`). Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
 conversion, because the result never arrived or couldn't be saved, it won't
 send that file again. Check the daemon log, then add a re-exported copy.
 A rejected API key stops setup instead: correct the key, restart

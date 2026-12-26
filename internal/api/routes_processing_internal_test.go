@@ -127,8 +127,8 @@ func TestFromProcessingErrorReportsAnOverLimitRefusal(t *testing.T) {
 	problem, ok := errors.AsType[*Error](err)
 	require.True(t, ok)
 	assert.Equal(t, "rendition_failed", problem.Code)
-	assert.Equal(t, "the text is 131900 characters and this profile's max_document_chars (max_transcript_chars for audio and video) is 100000; "+
-		"raise it, restart Docbank, then try again", problem.Detail)
+	assert.Equal(t, "the text is 131900 characters and this profile's character limit is 100000; "+
+		"raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then try again", problem.Detail)
 }
 
 func TestFromProcessingCoveragePreservesPartialAndUnavailable(t *testing.T) {

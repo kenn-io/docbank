@@ -201,7 +201,7 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
   document_chars_exceeded: {
     what: "The text is longer than this profile's character limit.",
     remedy:
-      "Raise max_document_chars (max_transcript_chars for audio and video), restart Docbank, then select Extract text or Transcribe on the file.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
   },
 };
 

@@ -364,8 +364,8 @@ type ProcessingStatus struct {
 	State         string `json:"state"`
 	Phase         string `json:"phase"`
 	FailureCode   string `json:"failure_code,omitzero"`
-	// Both are set when the text exceeded the profile's max_document_chars,
-	// or max_transcript_chars for audio and video.
+	// Both are set when the text exceeded the profile's max_document_chars
+	// or max_transcript_chars.
 	FailureCharacters     int      `json:"failure_characters,omitzero"`
 	FailureCharacterLimit int      `json:"failure_character_limit,omitzero"`
 	EmbeddingJobIDs       []string `json:"embedding_job_ids"`
