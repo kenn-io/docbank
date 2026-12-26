@@ -675,9 +675,12 @@ func (container *zipContainer) inspectEmbedding(
 		return CapabilityReasonMalformed
 	}
 	policy.MaxNestingDepth = 0
+	policy.MaxEntries -= measurements.Entries
 	policy.MaxExpandedBytes -= measurements.ExpandedBytes
 	measurements.NestingDepth = max(measurements.NestingDepth, 1)
 	inner := inspectZIP(body, ext, format.MediaType, policy)
+	measurements.Entries += inner.Measurements.Entries
+	measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, inner.Measurements.MaxEntryBytes)
 	measurements.ExpandedBytes += inner.Measurements.ExpandedBytes
 	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
 		return inner.Reason

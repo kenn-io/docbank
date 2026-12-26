@@ -216,6 +216,24 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 	}
 }
 
+func TestInspectOfficeEmbeddingEntryLimits(t *testing.T) {
+	t.Parallel()
+	large := strings.Repeat("a", 4096)
+	workbook := validXLSXEntries(zipEntry{"xl/media/data.bin", large})
+	sheet := string(zipBytes(t, workbook))
+	deck := validPPTXEntries(zipEntry{"ppt/embeddings/one.xlsx", sheet}, zipEntry{"ppt/embeddings/two.xlsx", sheet})
+	data := zipBytes(t, deck)
+	policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+	policy.MaxEntries = int64(len(deck) + 2*len(workbook))
+	record := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, record.Eligible, record.Reason)
+	require.Equal(t, policy.MaxEntries, record.Measurements.Entries)
+	require.Equal(t, int64(len(large)), record.Measurements.MaxEntryBytes)
+
+	policy.MaxEntries--
+	require.Equal(t, media.CapabilityReasonEntryCount, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
 func TestInspectOfficeRelationships(t *testing.T) {
 	t.Parallel()
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
