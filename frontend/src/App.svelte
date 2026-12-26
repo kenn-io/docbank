@@ -2793,18 +2793,11 @@
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
-    const shown = localText.status?.download_bytes;
     localText.pending = true;
     localText.error = "";
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
-      // A plan whose download size differs from the one on screen isn't consented to: show the new size and stop.
-      if (session === webSession && (plan.download_bytes ?? 0) !== shown) {
-        localText.pending = false;
-        if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
-        return;
-      }
       await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
@@ -2817,9 +2810,14 @@
     if (session !== webSession) return;
     localText.pending = false;
     localText.error = error;
-    // Saving always leaves a restart pending, so a failed re-read still shows the restart step.
-    if (!error && localText.status) localText.status.restart_required = true;
-    readLocalTextStatus();
+    if (error) return readLocalTextStatus();
+    // Saving always leaves a restart pending. A read still in flight predates the save, and
+    // another would reach Docbank as it shuts down.
+    localTextRead?.abort();
+    localText.reading = false;
+    localText.readError = "";
+    if (localText.status) localText.status.restart_required = true;
+    await restart.restart();
   }
 
   // The hint needs the download size, and only Settings reads the status otherwise.
@@ -6089,8 +6087,8 @@
                       aria-live="polite"
                     >
                       {#if status?.restart_required}
-                        Restart required
-                        <RestartDocbank {restart} size="sm" />
+                        {restart.underway ? "Restarting" : "Restart required"}
+                        <RestartDocbank {restart} size="sm" automatic />
                       {:else if localText.pending}
                         Turning on search by meaning…
                       {:else if status?.active}

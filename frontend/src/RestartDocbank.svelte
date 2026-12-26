@@ -2,16 +2,17 @@
   import { Button } from "@kenn-io/kit-ui";
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
 
-  let { restart, size }: { restart: DocbankRestart; size?: "sm" } = $props();
+  // automatic: Docbank restarts without being asked, so the button only offers another try.
+  let {
+    restart,
+    size,
+    automatic = false,
+  }: { restart: DocbankRestart; size?: "sm"; automatic?: boolean } = $props();
 </script>
 
 {#if restart.hint}
-  <p role="status">
-    {#each restart.hint.split("docbank daemon restart") as part, i}{#if i}<code
-          >docbank daemon restart</code
-        >{/if}{part}{/each}
-  </p>
-{:else}
+  <p role="status">{restart.hint}</p>
+{:else if !(automatic && restart.underway)}
   <Button
     {size}
     tone="info"
@@ -24,9 +25,19 @@
 {#if restart.timedOut && restart.embedded}
   <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
 {:else if restart.timedOut}
-  <p class="error" role="alert">If a new window didn't open, run <code>docbank web</code>.</p>
+  <p class="error" role="alert">
+    Docbank is taking longer than usual to restart. Reload this page shortly.
+  </p>
 {:else if restart.started}
-  <p role="status">{restart.embedded ? "Docbank is restarting" : "Continuing in a new window"}</p>
+  <p role="status">
+    {#if restart.embedded}
+      Docbank is restarting
+    {:else if restart.openedWindow}
+      Continuing in a new window
+    {:else}
+      Reload this page and sign in again.
+    {/if}
+  </p>
 {/if}
 {#if restart.error}<p class="error" role="alert">{restart.error}</p>{/if}
 
@@ -38,12 +49,5 @@
   }
   .error {
     color: var(--accent-red);
-  }
-  code {
-    padding: 0.1em 0.4em;
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface-hover);
-    font-size: 0.85em;
-    white-space: nowrap;
   }
 </style>

@@ -374,7 +374,7 @@ function installHarness(options: HarnessOptions) {
     }
     if (options.localText && url === "/api/v1/settings/restart") {
       restarts.push(JSON.parse(String(init?.body)));
-      return options.localText.restart?.() ?? new Response(null, { status: 202 });
+      return options.localText.restart?.() ?? Response.json({ open_window: true }, { status: 202 });
     }
     if (url.startsWith("/api/v1/audit/status?"))
       return Response.json({ enabled: false, scopes: [] });
@@ -1376,16 +1376,37 @@ it.each([false, true])(
     expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
 
     await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-    await within(hint).findByText("Restart required");
-    expect(harness.localSetups).toHaveLength(1);
-    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
-
-    await submitSearch("notes again");
-    const currentHint = await meaningHint();
-    await fireEvent.click(within(currentHint).getByRole("button", { name: "Restart Docbank" }));
+    await within(hint).findByText("Restarting");
     await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
+    expect(harness.localSetups).toHaveLength(1);
+    expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
+    expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   },
 );
+
+it("offers Restart after the automatic restart fails", async () => {
+  let status: unknown = localOff;
+  let restarts = 0;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    apply: () => {
+      status = localSaved;
+      return Promise.resolve(Response.json(localPlan));
+    },
+    restart: () =>
+      ++restarts === 1
+        ? Response.json({ detail: "Failed to launch restart." }, { status: 502 })
+        : Response.json({ open_window: false }, { status: 202 }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText("Failed to launch restart.")).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
+  expect(await within(hint).findByText("Reload this page and sign in again.")).toBeTruthy();
+  expect(harness.restarts).toHaveLength(2);
+});
 
 it("hides Turn on while a later search's read is pending", async () => {
   let release: () => void = () => {};
@@ -1429,38 +1450,17 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it.each([false, true])("asks again when setup size changes (refresh: %s)", async (refresh) => {
-  let status: unknown = { ...localOff, download_bytes: 0 };
-  let reads = 0;
-  let releasePlan: (plan: typeof localPlan) => void = () => {};
-  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+it("turns on in one click when the download size changed", async () => {
   const harness = searchWithMeaningOff({
-    status: () => {
-      reads++;
-      return status;
-    },
-    plan: () => pendingPlan,
+    status: () => ({ ...localOff, download_bytes: 0 }),
+    plan: () => Promise.resolve(localPlan),
   });
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
-  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
-  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
-  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
-  if (refresh) {
-    status = localOff;
-    await submitSearch("notes again");
-    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
-  }
-  releasePlan(localPlan);
-  const currentHint = await meaningHint();
-  await waitFor(() =>
-    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
-  );
-  expect(harness.localSetups).toHaveLength(0);
-  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
-  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.restarts).toHaveLength(1));
+  expect(harness.localSetups).toHaveLength(1);
 });
 
 it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
@@ -1516,7 +1516,7 @@ it("keeps setup running across Settings visits", async () => {
   applied(Response.json(localPlan));
   await submitSearch("notes again");
   drawer = await openSearchByMeaningSettings();
-  expect(await within(drawer).findByText("Restart required")).toBeTruthy();
+  expect(await within(drawer).findByText("Restarting")).toBeTruthy();
   expect(within(drawer).queryByRole("button", { name: "Turn on" })).toBeNull();
   expect(harness.localSetups).toHaveLength(1);
   await closeSettings();
@@ -1578,13 +1578,13 @@ it("keeps the restart step after setup when the first re-read fails", async () =
   await submitSearch("notes");
   let drawer = await openSearchByMeaning();
   await fireEvent.click(await within(drawer).findByRole("button", { name: "Turn on" }));
-  expect(await within(drawer).findByText("Restart required")).toBeTruthy();
+  expect(await within(drawer).findByText("Restarting")).toBeTruthy();
   await closeSettings();
 
   status = Response.json({ detail: "Daemon busy" }, { status: 503 });
   drawer = await openSearchByMeaningSettings();
   expect(await within(drawer).findByText("Daemon busy")).toBeTruthy();
-  expect(within(drawer).getByText("Restart required")).toBeTruthy();
+  expect(within(drawer).getByText("Restarting")).toBeTruthy();
 });
 
 it.each(["reading status", "turning on"])(

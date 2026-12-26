@@ -168,7 +168,7 @@
             state={meaningRow}
             itemNoun="documents"
             labels={meaning?.restart_required
-              ? { name: "", on: "Restart required" }
+              ? { name: "", on: restart.underway ? "Restarting" : "Restart required" }
               : {
                   name: "",
                   keepsIndex: "",
@@ -191,7 +191,7 @@
         <Button size="sm" onclick={() => onreadsearchbymeaning()}>Try again</Button>
       {/if}
       {#if meaning?.restart_required}
-        <RestartDocbank {restart} />
+        <RestartDocbank {restart} automatic />
       {/if}
     </div>
   </SettingsSection>

@@ -7,6 +7,7 @@ export class DocbankRestart {
   restarting = $state(false);
   started = $state(false);
   timedOut = $state(false);
+  openedWindow = $state(true);
   // Set when the server only restarts for the computer running Docbank.
   hint = $state("");
   error = $state("");
@@ -21,26 +22,29 @@ export class DocbankRestart {
     private readonly onauthfailure: (cause: unknown) => void,
   ) {}
 
+  get underway(): boolean {
+    return this.restarting || (this.started && !this.timedOut);
+  }
+
   async restart(): Promise<void> {
+    clearTimeout(this.timer);
+    this.started = false;
+    this.timedOut = false;
     this.restarting = true;
     this.error = "";
     this.hint = "";
     try {
-      await generated.restartForSettings(
+      const reply = await generated.restartForSettings(
         { open_window: !this.embedded },
         { session: this.session() },
       );
+      this.openedWindow = reply.open_window;
       this.started = true;
-      this.timedOut = false;
-      clearTimeout(this.timer);
       this.timer = setTimeout(() => (this.timedOut = true), 15_000);
     } catch (cause) {
       if (cause instanceof APIError && cause.status === 401) this.onauthfailure(cause);
       else if (cause instanceof APIError && cause.code === "restart_not_required") {
-        // The server has nothing to restart, so a restart shown as started is over.
-        clearTimeout(this.timer);
-        this.started = false;
-        this.timedOut = false;
+        // The server has nothing to restart, so each view reloads.
         this.notRequired++;
       } else if (cause instanceof APIError && cause.code === "loopback_only")
         this.hint = errorText(cause);
