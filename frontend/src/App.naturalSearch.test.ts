@@ -1383,8 +1383,8 @@ it.each([false, true])(
     await within(hint).findByText("Restart required");
     expect(
       within(hint).getByText(
-        "/Reports/scan.pdf: The text is longer than this profile's max_document_chars. " +
-          "Raise max_document_chars, restart Docbank, then select Extract text or Transcribe on the file.",
+        "/Reports/scan.pdf: The text is longer than this profile's character limit. " +
+          "Raise max_document_chars (max_transcript_chars for audio and video), restart Docbank, then select Extract text or Transcribe on the file.",
       ),
     ).toBeTruthy();
     expect(

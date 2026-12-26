@@ -271,7 +271,7 @@ func TestProcessingClientRejectsFailedStatesAndPreservesOptionalResults(t *testi
 		{"failed", "unsupported_input", store.ErrRenditionJobTerminal, "rename or convert the file, then build again"},
 		{"failed", "provider_rejected", store.ErrRenditionJobTerminal, "size and page limits, then build again"},
 		{"failed", "document_chars_exceeded", store.ErrRenditionJobTerminal,
-			"the text is 131900 characters and this profile's max_document_chars is 100000; raise it, restart Docbank, then build again"},
+			"the text is 131900 characters and this profile's max_document_chars (max_transcript_chars for audio and video) is 100000; raise it, restart Docbank, then build again"},
 		{"operator_required", "rendition_operator_required", store.ErrRenditionJobOperatorRequired, ""},
 		{"failed", "processing_consent_expired", daemonconn.ErrProcessingConsent, ""},
 		{"partial", "authorization", nil, ""},

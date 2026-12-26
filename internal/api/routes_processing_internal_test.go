@@ -127,7 +127,7 @@ func TestFromProcessingErrorReportsAnOverLimitRefusal(t *testing.T) {
 	problem, ok := errors.AsType[*Error](err)
 	require.True(t, ok)
 	assert.Equal(t, "rendition_failed", problem.Code)
-	assert.Equal(t, "the text is 131900 characters and this profile's max_document_chars is 100000; "+
+	assert.Equal(t, "the text is 131900 characters and this profile's max_document_chars (max_transcript_chars for audio and video) is 100000; "+
 		"raise it, restart Docbank, then try again", problem.Detail)
 }
 

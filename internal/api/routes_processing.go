@@ -831,7 +831,7 @@ func processingDetail(err error, detail string) string {
 		return detail + ": " + failure.Cause.Error()
 	}
 	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
-		return fmt.Sprintf("the text is %d characters and this profile's max_document_chars is %d; "+
+		return fmt.Sprintf("the text is %d characters and this profile's max_document_chars (max_transcript_chars for audio and video) is %d; "+
 			"raise it, restart Docbank, then try again", failed.Characters, failed.CharacterLimit)
 	}
 	return detail

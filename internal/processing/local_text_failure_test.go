@@ -367,7 +367,7 @@ func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
 	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
 		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it)\n"+
 		"Not converted: /docs/call.mp3 (the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again)\n"+
-		"Not converted: /docs/long.pdf (the text is longer than this profile's max_document_chars; raise it, restart Docbank, then run `docbank processing build` on this file with that profile and `--consent`)\n", output.String())
+		"Not converted: /docs/long.pdf (the text is longer than this profile's max_document_chars (max_transcript_chars for audio and video); raise it, restart Docbank, then run `docbank processing build` on this file with that profile and `--consent`)\n", output.String())
 }
 
 func TestStartReportsDocumentCharacterLimit(t *testing.T) {
