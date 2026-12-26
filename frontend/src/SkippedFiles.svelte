@@ -31,4 +31,8 @@
     overflow: auto;
     padding-left: var(--space-6);
   }
+
+  li + li {
+    margin-top: var(--space-4);
+  }
 </style>
