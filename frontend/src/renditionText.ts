@@ -323,13 +323,17 @@ export async function readVerifiedRenditionText(
   signal: AbortSignal,
   onScanFailed: () => void,
 ): Promise<string> {
-  const read = (r: Reading) => readSections(session, source, authorizationRevision, r, signal);
+  const read = (r: Reading, readSignal = signal) =>
+    readSections(session, source, authorizationRevision, r, readSignal);
   const typed = await read(ready);
   if (!ready.scanned) return typed[0].text;
   let extra: typeof typed = [];
   try {
     if (ready.scanned.artifact.size > maxTextBytes) throw new Error("Scanned text is too large.");
-    extra = (await read(ready.scanned)).filter((s) => !ready.artifact.pages?.includes(s.page));
+    const scanSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+    extra = (await read(ready.scanned, scanSignal)).filter(
+      (s) => !ready.artifact.pages?.includes(s.page),
+    );
   } catch (cause) {
     if (signal.aborted || (cause instanceof APIError && cause.status === 401)) throw cause;
     onScanFailed();

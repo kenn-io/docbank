@@ -785,8 +785,8 @@ A PDF's text layer appears in the **Text** tab without setup. With **Scanned
 PDFs** on, the tab shows the scanned reading alone if it covers every page
 with typed text. Otherwise, it shows pages in order and uses the scan
 only for pages without typed text. Even a typed stamp counts as text.
-If the scanned text can't be loaded, the tab shows only the pages with typed
-text, under a notice that some pages are missing.
+If the extra scanned pages fail to load within five seconds, the tab shows
+only the typed pages with a notice that some pages are missing.
 For other formats,
 configure a [processing profile](../configuration.md) to extract and store text.
 With a configured embedding service, processing also prepares documents for

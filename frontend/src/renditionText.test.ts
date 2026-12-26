@@ -403,8 +403,19 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
 
   fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));
   await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+
+  const timer = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timer.signal);
+  fetch.mockResolvedValueOnce(first()).mockImplementationOnce(async (_, init) => {
+    timer.abort(new DOMException("Timed out", "TimeoutError"));
+    init?.signal?.throwIfAborted();
+    return new Response(scan, { headers });
+  });
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+  expect(signal.aborted).toBe(false);
+
   ready.scanned.artifact.pages = [2];
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
-  expect(lost).toHaveBeenCalledTimes(2);
+  expect(lost).toHaveBeenCalledTimes(3);
 });
