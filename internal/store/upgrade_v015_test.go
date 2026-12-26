@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -432,7 +433,7 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 
 			var version int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata`).Scan(&version))
-			assert.Equal(t, currentStorageSchemaVersion, version)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 			var upgraded bytes.Buffer
 			require.NoError(t, s.ExportMetadata(t.Context(), &upgraded))
 			assert.Equal(t, normalizeReleasedUpgradeSnapshot(t, released.Bytes()), normalizeReleasedUpgradeSnapshot(t, upgraded.Bytes()))
@@ -508,7 +509,7 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				assert.False(t, secondRun.Photos)
 				var current int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata`).Scan(&current))
-				assert.Equal(t, currentStorageSchemaVersion, current)
+				assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, current)
 				asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 				require.NoError(t, err)
 				require.Nil(t, asset.HiddenAt)
@@ -545,13 +546,13 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 		}
 		fixture, ok := releasedSchemaFixtures[version]
 		require.Truef(t, ok, "released storage schema %d needs an exact fixture in releasedSchemaFixtures", version)
-		if version == currentStorageSchemaVersion {
+		if version == vaultrecord.CurrentStorageSchemaVersion {
 			for _, driver := range v090UpgradeDrivers() {
 				t.Run(driver.name, func(t *testing.T) {
 					path := t.TempDir()
 					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
 					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
-					message := fmt.Sprintf("schema.sql differs from released schema %d; bump currentStorageSchemaVersion and add a cutover adapter", version)
+					message := fmt.Sprintf("schema.sql differs from released schema %d; bump vaultrecord.CurrentStorageSchemaVersion and add a cutover adapter", version)
 					changes, after := releasedSchemaChanges(t, released, current)
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
@@ -1102,7 +1103,7 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 	var versionID, ingestID string
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT current_version_id FROM nodes WHERE id=?", nodeID).Scan(&versionID))
 	ingestID = "40000000-0000-4000-8000-000000000010"
-	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: nodeID, IngestID: ingestID, OriginalPath: "/shots/released.jpg", OriginalMTime: &mtime}
+	fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: nodeID, IngestID: ingestID, OriginalPath: "/shots/released.jpg", OriginalMTime: &mtime}
 	identity, err := provenanceIdentity(fact)
 	require.NoError(t, err)
 	for _, statement := range []struct {
@@ -1111,7 +1112,7 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 	}{
 		{"INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,?,?)", []any{ingestID, at, "cli", "released"}},
 		{"INSERT INTO provenance(identity,node_id,ingest_id,original_path,original_mtime) VALUES(?,?,?,?,?)", []any{identity, nodeID, ingestID, "/shots/released.jpg", mtime}},
-		{"INSERT INTO provenance_version_bindings(provenance_identity,content_version_id,observed_at,basis_ref) VALUES(?,?,?,?)", []any{identity, versionID, at, provenanceVersionBindingBasis}},
+		{"INSERT INTO provenance_version_bindings(provenance_identity,content_version_id,observed_at,basis_ref) VALUES(?,?,?,?)", []any{identity, versionID, at, vaultrecord.ProvenanceVersionBindingBasis}},
 	} {
 		_, err := db.ExecContext(t.Context(), statement.query, statement.args...)
 		require.NoError(t, err)

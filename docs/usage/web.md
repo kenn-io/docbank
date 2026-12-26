@@ -782,9 +782,12 @@ entries as described in the
 ## Process a version and read its text
 
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
-PDFs** on, the tab shows what the reader read instead when that includes every
-page that has a text layer. Otherwise it shows the text layer, so words read
-from the other pages of a mixed PDF don't appear there. For other formats,
+PDFs** on, the tab shows the scanned reading alone if it covers every page
+with typed text. Otherwise, it shows pages in order and uses the scan
+only for pages without typed text. Even a typed stamp counts as text.
+If the extra scanned pages fail to load within five seconds, the tab shows
+only the typed pages with a notice that some pages are missing.
+For other formats,
 configure a [processing profile](../configuration.md) to extract and store text.
 With a configured embedding service, processing also prepares documents for
 search by meaning.
@@ -1332,10 +1335,13 @@ zero failures or complete processing, and a configured policy does not mean an
 extraction adapter is running.
 
 Coverage distinguishes complete, partial, failed, unprocessed, and activated
-output with no text. Retained searchable output takes precedence over a failed
-retry, and the existing worker rejects blank provider output as a failed
-attempt. Quality reads are bounded to 250,000 members, a 64 MiB census, and
-five seconds; exceeding a limit returns an error instead of a partial summary.
+output with no text. A text file that search can find by its own text counts as
+complete if the chosen profile has no result for it. If that profile failed on
+the file, or produced partial output or no text, coverage reports that result
+instead. Retained searchable output takes precedence over a failed retry, and
+the existing worker rejects blank provider output as a failed attempt. Quality
+reads are bounded to 250,000 members, a 64 MiB census, and five seconds;
+exceeding a limit returns an error instead of a partial summary.
 
 Select extensions, media types, or media families and choose **New query** to
 open a collection-scoped draft. Multiple selected values use OR. This does not

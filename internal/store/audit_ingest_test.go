@@ -11,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestLegacyAuditedIngestCreationRoundTripsWithoutBindings(t *testing.T) {
@@ -22,8 +24,8 @@ func TestLegacyAuditedIngestCreationRoundTripsWithoutBindings(t *testing.T) {
 	scope := mustNodeAt(t, s, "/Projects")
 	seedInitialAuditAuthority(t, s, scope.ID)
 
-	run := IngestRun{record: metadataIngest{
-		Type: metadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+	run := IngestRun{record: vaultrecord.MetadataIngest{
+		Type: vaultrecord.MetadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 		StartedAt: testAuditTimestamp, SourceKind: "cli", SourceDesc: "Synthetic legacy ingest",
 	}}
 	operation := contentVersionOperation{
@@ -55,7 +57,7 @@ func TestLegacyAuditedIngestCreationRoundTripsWithoutBindings(t *testing.T) {
 		}
 		originalMtime := "2026-07-16T08:00:00Z"
 		provenance := metadataProvenance{
-			Type: metadataProvenanceType, NodeID: created.ID, IngestID: run.ID(),
+			Type: vaultrecord.MetadataProvenanceType, NodeID: created.ID, IngestID: run.ID(),
 			OriginalPath: "/synthetic/legacy-ingest.txt", OriginalMTime: &originalMtime,
 		}
 		provenance.Identity, err = provenanceIdentity(provenance)
@@ -88,12 +90,12 @@ func TestLegacyAuditedIngestCreationRoundTripsWithoutBindings(t *testing.T) {
 	var bindings int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM provenance_version_bindings`).Scan(&bindings))
 	assert.Zero(t, bindings)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], 2)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], 2)
 	require.NoError(t, err)
-	attachmentCount, err := auditUnsignedField(
-		mutations[2].record, auditAttachedMetadataChangeCountField,
+	attachmentCount, err := audithistory.AuditUnsignedField(
+		mutations[2].Record, audithistory.AuditAttachedMetadataChangeCountField,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), attachmentCount,
@@ -124,13 +126,13 @@ func TestLegacyAuditedIngestCreationRoundTripsWithoutBindings(t *testing.T) {
 }
 
 func makeLegacyAuditedIngestCreationMetadata(
-	ingest metadataIngest, provenance metadataProvenance, ingestAdded bool, operationID string,
+	ingest vaultrecord.MetadataIngest, provenance metadataProvenance, ingestAdded bool, operationID string,
 ) (auditedCreationMetadata, error) {
-	ingestRecord, err := ingestAuditRecord(ingest)
+	ingestRecord, err := audithistory.IngestAuditRecord(ingest)
 	if err != nil {
 		return auditedCreationMetadata{}, err
 	}
-	provenanceRecord, err := provenanceAuditRecord(
+	provenanceRecord, err := audithistory.ProvenanceAuditRecord(
 		provenance.Identity, provenance.NodeID, provenance.IngestID,
 		provenance.OriginalPath, nullString(provenance.OriginalMTime), nullString(provenance.Supersedes),
 	)
@@ -138,7 +140,7 @@ func makeLegacyAuditedIngestCreationMetadata(
 		return auditedCreationMetadata{}, err
 	}
 	baseline := []audit.Record{ingestRecord, provenanceRecord}
-	if err := sortAuditRecordsByCanonicalIdentity(baseline, attachedAuditIdentity); err != nil {
+	if err := audithistory.SortAuditRecordsByCanonicalIdentity(baseline, audithistory.AttachedAuditIdentity); err != nil {
 		return auditedCreationMetadata{}, err
 	}
 	changes := make([]audit.Record, 0, 2)
@@ -229,10 +231,10 @@ func TestAuditedIngestRecordsProvenanceAndRoundTrips(t *testing.T) {
 		require.NoError(t, rows.Scan(&raw))
 		record, err := audit.UnmarshalJSONRecord(raw)
 		require.NoError(t, err)
-		groupingID, err := auditUUIDField(record, "grouping_id")
+		groupingID, err := audithistory.AuditUUIDField(record, "grouping_id")
 		require.NoError(t, err)
 		assert.Equal(t, run.ID(), groupingID)
-		count, err := auditUnsignedField(record, auditAttachedMetadataChangeCountField)
+		count, err := audithistory.AuditUnsignedField(record, audithistory.AuditAttachedMetadataChangeCountField)
 		require.NoError(t, err)
 		attachmentCounts = append(attachmentCounts, count)
 	}
@@ -243,7 +245,7 @@ func TestAuditedIngestRecordsProvenanceAndRoundTrips(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, bindings, 1)
 		assert.Equal(t, run.record.StartedAt, bindings[0].ObservedAt)
-		assert.Equal(t, provenanceVersionBindingBasis, bindings[0].BasisRef)
+		assert.Equal(t, vaultrecord.ProvenanceVersionBindingBasis, bindings[0].BasisRef)
 	}
 
 	exported, restored := assertAuditMetadataRoundTrip(t, s)
@@ -326,33 +328,33 @@ func TestAuditReplayRejectsGenesisProvenanceFromLaterIngest(t *testing.T) {
 
 	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
-	deltaChanges, err := auditRecordListField(records["attached_metadata_delta"][0].record, "changes")
+	deltaChanges, err := audithistory.AuditRecordListField(records["attached_metadata_delta"][0].Record, "changes")
 	require.NoError(t, err)
 	var laterProvenance audit.Record
 	for _, change := range deltaChanges {
-		post, postErr := auditNestedField(change, "post")
+		post, postErr := audithistory.AuditNestedField(change, "post")
 		require.NoError(t, postErr)
-		if post.Kind == metadataProvenanceType {
+		if post.Kind == vaultrecord.MetadataProvenanceType {
 			laterProvenance = post
 		}
 	}
-	require.Equal(t, metadataProvenanceType, laterProvenance.Kind)
+	require.Equal(t, vaultrecord.MetadataProvenanceType, laterProvenance.Kind)
 
 	genesis := initial["attached_metadata_genesis"][0]
-	genesisAttachments, err := auditRecordListField(genesis.record, "records")
+	genesisAttachments, err := audithistory.AuditRecordListField(genesis.Record, "records")
 	require.NoError(t, err)
 	genesisAttachments = append(genesisAttachments, laterProvenance)
-	genesis.record, err = replaceAuditRecordField(
-		genesis.record, "records", audit.List(auditNestedValues(genesisAttachments)...),
+	genesis.Record, err = audithistory.ReplaceAuditRecordField(
+		genesis.Record, "records", audit.List(auditNestedValues(genesisAttachments)...),
 	)
 	require.NoError(t, err)
 	initial["attached_metadata_genesis"][0] = genesis
 
-	_, err = newAuditedHistoryReplay(authority, scope, initial)
+	_, err = audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 	require.ErrorContains(t, err, "genesis provenance references missing ingest "+run.ID())
 }
 
@@ -366,7 +368,7 @@ func omitMetadataProvenance(t *testing.T, input []byte, nodeID int64) []byte {
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
-		if header.Type == metadataProvenanceType {
+		if header.Type == vaultrecord.MetadataProvenanceType {
 			var provenance metadataProvenance
 			require.NoError(t, json.Unmarshal(line, &provenance))
 			if provenance.NodeID == nodeID {

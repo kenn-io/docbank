@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
@@ -26,7 +27,7 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	require.NoError(t, err)
 	successorMTime := "2026-07-01T12:00:00.000000000Z"
 	successor := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: node.ID, IngestID: successorIngest,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: successorIngest,
 		OriginalPath: "/corrected/report.txt", OriginalMTime: &successorMTime,
 		Supersedes: &originalIdentity,
 	}

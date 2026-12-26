@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type queryPopulationMember struct {
@@ -17,7 +18,7 @@ type queryPopulationMember struct {
 type queryPopulationFixture struct {
 	store *Store
 	nodes map[string]Node
-	tags  map[string]Tag
+	tags  map[string]vaultrecord.Tag
 }
 
 func newQueryPopulationFixture(t *testing.T) queryPopulationFixture {
@@ -69,7 +70,7 @@ func newQueryPopulationFixture(t *testing.T) queryPopulationFixture {
 	_, err = s.CreateSavedQuery(ctx, "Named alpha", "", SavedQueryKindQuery,
 		[]byte(`{"syntax":"advanced","text":"name:\"alpha beta\""}`))
 	require.NoError(t, err)
-	return queryPopulationFixture{s, nodes, map[string]Tag{"outer": outer, "keep": keep}}
+	return queryPopulationFixture{s, nodes, map[string]vaultrecord.Tag{"outer": outer, "keep": keep}}
 }
 
 func (fixture queryPopulationFixture) MatchedPopulation(

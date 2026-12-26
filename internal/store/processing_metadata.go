@@ -19,6 +19,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -422,7 +423,7 @@ func exportRenditionJobs(ctx context.Context, tx metadataQuerier, write metadata
 			return err
 		}
 	}
-	return rowsError("rendition job", rows)
+	return vaultrecord.RowsError("rendition job", rows.Err())
 }
 
 func exportLexicalGenerations(
@@ -2050,7 +2051,7 @@ func validateProcessingIncarnations(ctx context.Context, tx metadataQuerier) err
 			return err
 		}
 	}
-	return rowsError("processing incarnation", incarnations)
+	return vaultrecord.RowsError("processing incarnation", incarnations.Err())
 }
 
 func validateCurrentRenditionRootState(ctx context.Context, tx metadataQuerier) (_ error) {
@@ -2184,7 +2185,7 @@ func validateCurrentRenditionRootState(ctx context.Context, tx metadataQuerier) 
 			return errors.New("rendition job staged generation root is missing")
 		}
 	}
-	if err := rowsError("staged rendition job", jobs); err != nil {
+	if err := vaultrecord.RowsError("staged rendition job", jobs.Err()); err != nil {
 		return err
 	}
 	return derivativePurgeSuppressionMetadata.validateRows(ctx, tx)

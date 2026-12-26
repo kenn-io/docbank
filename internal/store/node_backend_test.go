@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Queries use setup-owned DDL and an explicitly granted runtime login. This
@@ -75,9 +76,9 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "snapshot-before", nodeKindDir, nil, recordedAt)
+	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "snapshot-before", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
-	childID, err := s.insertNodeTx(ctx, tx, dirID, "original", nodeKindDir, nil, recordedAt)
+	childID, err := s.insertNodeTx(ctx, tx, dirID, "original", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 
@@ -101,7 +102,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name='snapshot-after' WHERE id=$1`, dirID); err != nil {
 				return err
 			}
-			_, err := s.insertNodeTx(ctx, tx, dirID, "added", nodeKindDir, nil, recordedAt)
+			_, err := s.insertNodeTx(ctx, tx, dirID, "added", vaultrecord.NodeKindDir, nil, recordedAt)
 			return err
 		})
 	}}
@@ -153,9 +154,9 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
-	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "café", nodeKindDir, nil, recordedAt)
+	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "café", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
-	fileID, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", nodeKindFile, new(versionID), recordedAt)
+	fileID, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", vaultrecord.NodeKindFile, new(versionID), recordedAt)
 	require.NoError(t, err)
 	require.NotEqual(t, dirID, fileID)
 	mustExec(t, tx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
@@ -171,10 +172,10 @@ func checkNodeQueries(t *testing.T, s *Store) {
 
 	dir, err := s.ChildByName(ctx, s.RootID(), "cafe\u0301")
 	require.NoError(t, err)
-	require.Equal(t, Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: nodeKindDir,
+	require.Equal(t, Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: vaultrecord.NodeKindDir,
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, dir)
 	file := mustNode(t, s, fileID)
-	require.Equal(t, Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: nodeKindFile,
+	require.Equal(t, Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: vaultrecord.NodeKindFile,
 		CurrentVersionID: versionID, BlobHash: hash, MD5: md5, Size: 17, MimeType: "application/pdf",
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, file)
 	t.Run("path queries", func(t *testing.T) { checkPathQueries(t, s, dir, file) })
@@ -190,9 +191,9 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		folderID, err := s.insertNodeTx(ctx, tx, dirID, "z-folder", nodeKindDir, nil, recordedAt)
+		folderID, err := s.insertNodeTx(ctx, tx, dirID, "z-folder", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		trashID, err := s.insertNodeTx(ctx, tx, dirID, "discarded-folder", nodeKindDir, nil, recordedAt)
+		trashID, err := s.insertNodeTx(ctx, tx, dirID, "discarded-folder", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		mustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
 		require.NoError(t, tx.Commit())
@@ -225,12 +226,12 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		var orderedDir int64
 		err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 			var err error
-			orderedDir, err = s.insertNodeTx(ctx, tx, s.RootID(), "ordered", nodeKindDir, nil, recordedAt)
+			orderedDir, err = s.insertNodeTx(ctx, tx, s.RootID(), "ordered", vaultrecord.NodeKindDir, nil, recordedAt)
 			if err != nil {
 				return err
 			}
 			for _, name := range []string{"b", "_x", "é", "Z", "a", "B"} {
-				if _, err := s.insertNodeTx(ctx, tx, orderedDir, name, nodeKindDir, nil, recordedAt); err != nil {
+				if _, err := s.insertNodeTx(ctx, tx, orderedDir, name, vaultrecord.NodeKindDir, nil, recordedAt); err != nil {
 					return err
 				}
 			}
@@ -252,9 +253,9 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		parentID, err := s.insertNodeTx(ctx, tx, s.RootID(), "before", nodeKindDir, nil, recordedAt)
+		parentID, err := s.insertNodeTx(ctx, tx, s.RootID(), "before", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		nodeID, err := s.insertNodeTx(ctx, tx, parentID, "old", nodeKindDir, nil, recordedAt)
+		nodeID, err := s.insertNodeTx(ctx, tx, parentID, "old", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit())
 
@@ -283,7 +284,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		id, err := s.insertNodeTx(ctx, tx, dirID, "discarded", nodeKindDir, nil, recordedAt)
+		id, err := s.insertNodeTx(ctx, tx, dirID, "discarded", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Rollback())
 		_, err = s.NodeByID(ctx, id)
@@ -301,7 +302,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		id, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", nodeKindDir, nil, recordedAt)
+		id, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit())
 		live, err := s.ChildByName(ctx, dirID, "report.pdf")

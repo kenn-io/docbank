@@ -107,6 +107,8 @@ Debuggers need a source mapping for trimmed binaries:
 | Area | Owns | Must not own |
 |------|------|--------------|
 | `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
+| `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
 | `internal/backupapp` | frozen logical enumeration, fidelity stats, restore paths, mixed backup reads, packed restore policy | repository orchestration or CLI policy |
 | `internal/ingest` | source traversal and bytes-before-reference pipeline | daemon discovery or UI behavior |
@@ -247,7 +249,7 @@ JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-Every `currentStorageSchemaVersion` needs a record. Its layout hash
+Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -260,11 +262,11 @@ or digits, with words separated by single hyphens. The test also prints sorted
 need another record with their lines. If you change or remove an index in your
 own unmerged record, remove the record, rerun the test, and add its replacement.
 If `main` already records the index, preserve its record and bump
-`currentStorageSchemaVersion`.
+`vaultrecord.CurrentStorageSchemaVersion`.
 If you change your own unmerged layout, replace its record with the newly named
 file. If `main` already records that version, preserve its record, remove your
-old record, bump `currentStorageSchemaVersion`, rerun the test against the
-combined layout, and add the new record.
+old record, bump `vaultrecord.CurrentStorageSchemaVersion`, rerun the test
+against the combined layout, and add the new record.
 
 Keep the record after release. Registering a version does not lift its freeze.
 Before bumping past a version recorded on main from 51 onward, register it and

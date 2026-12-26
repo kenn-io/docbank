@@ -3087,6 +3087,7 @@ var backendSuites = []backendSuite{
 			checkQuerySnapshotLexicalGenerationPinning(t, newPostgresQueryStore)
 		}},
 		{"DocumentSnapshotSavedFacets", func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newPostgresQueryStore) }},
+		{"DocumentSnapshotNativeTextCoverage", func(t *testing.T) { t.Helper(); checkDocumentSnapshotNativeTextCoverage(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotNativeTextCoverage(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalTerms", func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalNUL", nil, checkDocumentSnapshotLexicalNULPostgres},
 		{"DocumentSnapshotMediaFamilies", func(t *testing.T) {

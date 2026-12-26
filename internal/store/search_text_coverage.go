@@ -11,7 +11,8 @@ import (
 )
 
 // SearchTextCoverage counts files whose missing text can be recovered by
-// processing, and current native-text files still waiting for extraction.
+// processing, current native-text files still waiting for extraction, and
+// native-text files whose extraction failed for good.
 type SearchTextCoverage struct {
 	NoText                     int
 	Families                   []string
@@ -20,6 +21,8 @@ type SearchTextCoverage struct {
 	PagesWithoutText           int
 	PDFPageCoverageUnavailable int
 	PDFPageCoveragePartial     bool
+	TextTooLarge               int
+	TextUnreadable             int
 }
 
 func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfProfile, scannedProfile string, noTextLayer func(context.Context, string) ([]int, error), unqueuedPDF, unqueuedScanned func(string, int64) bool) (out SearchTextCoverage, err error) {
@@ -62,6 +65,7 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=cv.version_id) native,
 		 EXISTS(SELECT 1 FROM text_extraction_queue tq WHERE tq.blob_hash=cv.blob_hash) pending,
 		 EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=cv.blob_hash AND e.status='ok' AND `+nonemptyLegacyTextSQL("e.text", d.postgres)+`) extracted,
+		 COALESCE((SELECT e.error FROM extracted_text e WHERE e.blob_hash=cv.blob_hash AND e.status='failed' ORDER BY e.extractor LIMIT 1),'') text_failure,
 		 EXISTS(SELECT 1 FROM rendition_heads h
 		 JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
 		  AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
@@ -71,8 +75,8 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		 cv.size source_size
 
 		 `+scope+`)
-		 SELECT mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued,MAX(source_size),COUNT(*) FROM coverage
-		 GROUP BY mime_type,native,pending,extracted,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued
+		 SELECT mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued,MAX(source_size),COUNT(*) FROM coverage
+		 GROUP BY mime_type,native,pending,extracted,text_failure,serving,pdf_evidence,pdf_waiting,pdf_unqueued,pdf_scanned_unqueued
 		 ORDER BY pdf_evidence`, args...)
 		if err != nil {
 			return fmt.Errorf("counting search text coverage: %w", err)
@@ -85,15 +89,24 @@ func (s *Store) SearchTextCoverage(ctx context.Context, opts SearchOptions, pdfP
 		}
 		var checks []evidenceCheck
 		for rows.Next() {
-			var mediaType, pdfEvidence, pdfUnqueued, scannedUnqueued string
+			var mediaType, textFailure, pdfEvidence, pdfUnqueued, scannedUnqueued string
 			var sourceSize int64
 			var native, pending, extracted, serving, waiting bool
 			var count int
-			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &scannedUnqueued, &sourceSize, &count); err != nil {
+			if err := rows.Scan(&mediaType, &native, &pending, &extracted, &textFailure, &serving, &pdfEvidence, &waiting, &pdfUnqueued, &scannedUnqueued, &sourceSize, &count); err != nil {
 				return err
 			}
 			if native && pending && !serving && (generation.ID != "" || !extracted) {
 				out.Pending += count
+			}
+			if native && !pending && !serving && !extracted {
+				switch textFailure {
+				case "":
+				case TextLimitFailure:
+					out.TextTooLarge += count
+				default:
+					out.TextUnreadable += count
+				}
 			}
 			mediaType, _, err = mime.ParseMediaType(mediaType)
 			if err != nil {

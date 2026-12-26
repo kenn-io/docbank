@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -52,7 +53,7 @@ func TestOpenBootstrapsVaultCopiedFromSchemaTemplate(t *testing.T) {
 	var version int
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
 		`SELECT schema_version FROM vault_metadata WHERE singleton = 1`).Scan(&version))
-	assert.Equal(t, currentStorageSchemaVersion, version)
+	assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 }
 
 func TestOpenRefusesPopulatedVaultWithoutIdentity(t *testing.T) {

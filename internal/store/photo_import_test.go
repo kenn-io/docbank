@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoSourceClassification(t *testing.T) {
@@ -879,7 +880,7 @@ func TestPhotoSidecarImageLifecycle(t *testing.T) {
 	require.Len(t, restoredAsset.Files, 3)
 
 	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{})
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	asset, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, imageFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
 	require.NoError(t, err)
 	assert.Empty(t, asset.Files)
@@ -1151,7 +1152,7 @@ func checkPhotoImportDestinationRollsBackOnInvalidComponent(t *testing.T, open f
 	require.NoError(t, err)
 
 	_, err = s.EnsurePhotoImportDestination(ctx, "/rollback/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 
 	_, err = s.NodeByPath(ctx, "/rollback")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -1220,7 +1221,7 @@ func checkPreparePhotoImportDestination(t *testing.T, open func(*testing.T) *Sto
 	_, err = s.PreparePhotoImportDestination(ctx, "/file/child")
 	require.ErrorIs(t, err, ErrNotDir)
 	_, err = s.PreparePhotoImportDestination(ctx, "/missing/.")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
 
 func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) *Store) {
@@ -1449,7 +1450,7 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	root := filepath.Join(t.TempDir(), "camera")
 	run, err := s.BeginIngest(ctx, "photo-import", root)
 	require.NoError(t, err)
-	edit := func(assetID, role string, patch PhotoAuthoredPatch) {
+	edit := func(assetID, role string, patch vaultrecord.PhotoAuthoredPatch) {
 		t.Helper()
 		file := fileByRole(mustAsset(t, s, assetID).Files, role)
 		_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: patch}})
@@ -1472,7 +1473,7 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 
 	// Importing the card folder shows the RAW with every decision.
 	jpg, id := importJPEG("IMG_0001")
-	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
+	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5), Flag: new("pick"), Label: new("red"),
 		Caption: new("Harbor"), Creator: new("Ada"), Copyright: new("2026 Ada"), Rotation: new(90)})
 	rated := fileByRole(mustAsset(t, s, id).Files, PhotoRoleImage).Authored()
 	joined := importWithRAW("IMG_0001", jpg)
@@ -1484,17 +1485,17 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 	}
 
 	_, id = importJPEG("IMG_0002")
-	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(5)})
+	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 	raw := mustFile(t, s, s.RootID(), "attached.cr2", fakeHash("fill-raw"), 4, "image/x-canon-cr2")
 	detachEnrolledImage(t, s, raw)
 	attached := mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
 	assert.Equal(t, 5, fileByRole(attached.Files, PhotoRoleRAW).Rating)
 
 	// A reattached file keeps its confirmed zero and gains the label it lacks.
-	edit(id, PhotoRoleRAW, PhotoAuthoredPatch{Rating: new(0)})
+	edit(id, PhotoRoleRAW, vaultrecord.PhotoAuthoredPatch{Rating: new(0)})
 	current := mustAsset(t, s, id)
 	mustDetach(t, s, id, current.Revision, fileByRole(current.Files, PhotoRoleRAW).ID, PhotoDetachOptions{})
-	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Label: new("red")})
+	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Label: new("red")})
 	attached = mustAttach(t, s, id, mustAsset(t, s, id).Revision, raw.ID, PhotoRoleRAW, nil)
 	reattached := fileByRole(attached.Files, PhotoRoleRAW)
 	assert.Zero(t, reattached.Rating)
@@ -1502,7 +1503,7 @@ func checkPhotoJoiningFileFillsOnlyMissingDecisions(t *testing.T, open func(*tes
 
 	// An import reaches a locked hidden photo.
 	jpg, id = importJPEG("IMG_0003")
-	edit(id, PhotoRoleImage, PhotoAuthoredPatch{Rating: new(4)})
+	edit(id, PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 	mustHideAsset(t, s, id, mustAsset(t, s, id).Revision, true)
 	assert.Equal(t, 4, fileByRole(importWithRAW("IMG_0003", jpg).Files, PhotoRoleRAW).Rating)

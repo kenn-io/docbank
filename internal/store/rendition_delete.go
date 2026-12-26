@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/audithistory"
 	"time"
 )
 
@@ -316,7 +317,7 @@ func (s *Store) reconcileRenditionJobsAfterWaiterDeletionTx(
 func (s *Store) purgeRenditionJobWaitersTx(
 	ctx context.Context, tx *sql.Tx, versionSet, attachmentSet, buildSet map[string]struct{},
 	all bool, purgedAt string,
-) (_ []derivativePurgeSuppression, retErr error) {
+) (_ []audithistory.DerivativePurgeSuppression, retErr error) {
 	rows, err := tx.QueryContext(ctx, `
 		SELECT j.job_id,j.source_sha256,w.waiter_id,w.content_version_id,
 		       w.profile_fingerprint,w.attachment_id
@@ -328,7 +329,7 @@ func (s *Store) purgeRenditionJobWaitersTx(
 	}
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 	var waiterIDs []string
-	scopes := make([]derivativePurgeSuppression, 0)
+	scopes := make([]audithistory.DerivativePurgeSuppression, 0)
 	seenScopes := make(map[string]struct{})
 	jobIDs := make(map[string]struct{})
 	for rows.Next() {
@@ -351,23 +352,23 @@ func (s *Store) purgeRenditionJobWaitersTx(
 		}
 		jobIDs[jobID] = struct{}{}
 		if selectedJob {
-			scope := derivativePurgeSuppression{
-				sourceSHA256: sourceSHA256, profileFingerprint: derivativeBuildSuppressionProfile,
-				buildID: jobID, purgedAt: purgedAt, active: true,
+			scope := audithistory.DerivativePurgeSuppression{
+				SourceSHA256: sourceSHA256, ProfileFingerprint: derivativeBuildSuppressionProfile,
+				BuildID: jobID, PurgedAt: purgedAt, Active: true,
 			}
-			key := scope.sourceSHA256 + "\x00" + scope.profileFingerprint + "\x00" + scope.buildID
+			key := scope.SourceSHA256 + "\x00" + scope.ProfileFingerprint + "\x00" + scope.BuildID
 			if _, exists := seenScopes[key]; !exists {
 				seenScopes[key] = struct{}{}
 				scopes = append(scopes, scope)
 			}
 		} else {
-			scope := derivativePurgeSuppression{
-				sourceSHA256: sourceSHA256,
-				profileFingerprint: derivativeAttachmentSuppressionScope(
+			scope := audithistory.DerivativePurgeSuppression{
+				SourceSHA256: sourceSHA256,
+				ProfileFingerprint: derivativeAttachmentSuppressionScope(
 					versionID.String, profileFingerprint.String),
-				buildID: jobID, purgedAt: purgedAt, active: true,
+				BuildID: jobID, PurgedAt: purgedAt, Active: true,
 			}
-			key := scope.sourceSHA256 + "\x00" + scope.profileFingerprint + "\x00" + scope.buildID
+			key := scope.SourceSHA256 + "\x00" + scope.ProfileFingerprint + "\x00" + scope.BuildID
 			if _, exists := seenScopes[key]; !exists {
 				seenScopes[key] = struct{}{}
 				scopes = append(scopes, scope)

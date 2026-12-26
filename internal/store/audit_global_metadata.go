@@ -39,7 +39,7 @@ func (s *Store) persistAuditedGlobalMetadataChanges(
 		return err
 	}
 	allocation, err = addAttachedMetadataToAllocation(
-		allocation, uint64(len(changes)), digest.value)
+		allocation, uint64(len(changes)), digest.Value)
 	if err != nil {
 		return err
 	}

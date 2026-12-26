@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 )
 
@@ -32,7 +33,7 @@ type metadataPhotoSuggestion struct {
 
 var photoSuggestionMetadata = newMetadataTable(metadataTable[metadataPhotoSuggestion]{
 	record: metadataPhotoSuggestion{Type: "photo_suggestion"}, table: "photo_suggestions",
-	suffix:   fmt.Sprintf("CROSS JOIN (SELECT %d AS confirmed_rotation) ORDER BY suggestion_id", PhotoConfirmedRotation),
+	suffix:   fmt.Sprintf("CROSS JOIN (SELECT %d AS confirmed_rotation) ORDER BY suggestion_id", vaultrecord.PhotoConfirmedRotation),
 	validate: validatePhotoSuggestionMetadata, checkExport: true, insert: insertPhotoSuggestionMetadata,
 })
 
@@ -41,8 +42,8 @@ func validatePhotoSuggestionMetadata(value metadataPhotoSuggestion) error {
 		return errors.New("invalid photo suggestion record")
 	}
 	for i, name := range value.ResolvedTags {
-		if normalized, err := NormalizeTagName(name); err != nil || normalized != name || slices.Contains(value.ResolvedTags[:i], name) {
-			return errors.Join(ErrInvalidTag, err)
+		if normalized, err := vaultrecord.NormalizeTagName(name); err != nil || normalized != name || slices.Contains(value.ResolvedTags[:i], name) {
+			return errors.Join(vaultrecord.ErrInvalidTag, err)
 		}
 	}
 	if err := validateCatalogSHA256(value.ProducerFingerprint, "suggestion producer"); err != nil {

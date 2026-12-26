@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/recordtime"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func check(err error) {
@@ -385,7 +386,7 @@ func main() {
 		check(err)
 		prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{first.ID}})
 		check(err)
-		_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rotation: new(90)}})
+		_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}})
 		check(err)
 		if *rotateCover {
 			cover := &first.ID
@@ -410,7 +411,7 @@ func seedRejects(ctx context.Context, s *store.Store) {
 	}
 	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
 	check(err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Flag: new("reject")}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: editTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 	check(err)
 	member, err := s.PhotoAssetByID(ctx, page.Items[3].AssetID)
 	check(err)

@@ -11,6 +11,7 @@ import (
 	"math"
 	"sort"
 
+	"go.kenn.io/docbank/internal/audithistory"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -279,7 +280,7 @@ func placementMembersTx(
 	if !node.IsDir() {
 		return []int64{node.ID}, nil
 	}
-	auditTargetID, err := positiveAuditNodeID(targetID)
+	auditTargetID, err := audithistory.PositiveAuditNodeID(targetID)
 	if err != nil {
 		return nil, err
 	}

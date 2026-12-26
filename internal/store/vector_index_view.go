@@ -12,6 +12,7 @@ import (
 	"go.kenn.io/kit/vector"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -481,7 +482,7 @@ func (v *VectorIndexView) locateRowsTx(ctx context.Context, q metadataQuerier, i
 		wanted[identity] = struct{}{}
 		setIDs = append(setIDs, identity.SetID)
 	}
-	setIDs = uniqueSorted(setIDs)
+	setIDs = vaultrecord.UniqueSorted(setIDs)
 	out := locatedVectorRows{
 		rows:       make(map[vectorindex.RowIdentity]vectorRowLocation, len(identities)),
 		byLocation: make(map[vectorRowLocation]vectorindex.RowIdentity, len(identities)),
@@ -505,7 +506,7 @@ func (v *VectorIndexView) locateRowsTx(ctx context.Context, q metadataQuerier, i
 		}
 		return nil
 	}, v.generationID)
-	out.sets = uniqueSorted(indexedSets)
+	out.sets = vaultrecord.UniqueSorted(indexedSets)
 	return out, err
 }
 
@@ -519,7 +520,7 @@ func (v *VectorIndexView) neighborsTx(ctx context.Context, q metadataQuerier, hi
 	for _, hit := range hits {
 		keys = append(keys, hit.Doc)
 	}
-	keys = uniqueSorted(keys)
+	keys = vaultrecord.UniqueSorted(keys)
 	identities := make(map[vectorRowLocation]vectorindex.RowIdentity, len(hits))
 	err := queryInChunks(ctx, q, `SELECT d.set_key, r.row_order, r.vector_set_id, r.input_id, r.checksum
 		FROM vector_index_sets d JOIN embedding_vector_rows r ON r.vector_set_id=d.vector_set_id

@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
@@ -34,7 +35,7 @@ func TestPhotoExportPlanRetainsAndRechecksCapturedAuthority(t *testing.T) {
 	asset, err := s.PhotoAssetForNode(ctx, n.ID)
 	require.NoError(t, err)
 	rating := 4
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Rating: &rating}}})
+	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: &rating}}})
 	require.NoError(t, err)
 	pinnedRequest := r
 	pinnedRequest.SourceID, pinnedRequest.MemberHash = pinnedSource.ID, pinnedSource.MemberHash
