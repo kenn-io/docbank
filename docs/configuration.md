@@ -1097,8 +1097,8 @@ daemon pins `standard` retention, `default-opt-out` training, the EU region,
 `max_units` accepts 3 to 5,000, subject to manifest authority, while document
 and response limits are 500 MiB and 512 MiB.
 
-The probe prints both fingerprints, and startup reports the expected
-`descriptor_fingerprint` if it drifts. You can also compute
+The probe prints both fingerprints, and startup reports the expected values if
+they drift. You can also compute
 `disclosure_fingerprint` with the
 [Python disclosure command](#supplied-audio-transcription) or Go's
 `mistral.DisclosureFingerprint`. After a model re-pin, re-probe and recompute
@@ -1314,10 +1314,14 @@ consumers require that artifact identity. A runtime with no selecting profile
 remains staged and cannot execute.
 
 A transcript longer than `max_transcript_chars` fails with
-`document_chars_exceeded`. After you raise the limit, restart the daemon: it
-refuses to start and prints the new `descriptor_fingerprint`. Copy it into the
-rendition profile, recalculate `disclosure_fingerprint` as described below, and
-restart again.
+`document_chars_exceeded`. To raise the limit:
+
+1. Raise `max_transcript_chars`, and `max_document_chars` if the transcript is
+   longer than that too.
+2. Run `docbank daemon restart`. It fails and prints the new
+   `descriptor_fingerprint` and `disclosure_fingerprint`.
+3. Copy both into the rendition profile and restart again.
+4. Plan the recording again, grant consent, and transcribe it.
 
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile
@@ -1329,8 +1333,8 @@ changes; the daemon rejects a mismatched binding before starting provider work.
 To find the descriptor fingerprint, set `descriptor_id` to `docling.serve-v1`
 and use 64 zeroes as a placeholder `descriptor_fingerprint`. Configure a
 selecting processing profile and start the daemon. Startup reports the expected
-fingerprint; copy it into the rendition profile before calculating the
-disclosure fingerprint below. Go applications can call
+descriptor and disclosure fingerprints; copy both into the rendition profile.
+Go applications can call
 `docling.ASRDisclosureFingerprint` for v1,
 `docling.ASRM4ADisclosureFingerprint` for v2,
 `docling.ASRVideoDisclosureFingerprint` for v3, or

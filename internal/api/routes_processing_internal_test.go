@@ -128,7 +128,7 @@ func TestFromProcessingErrorReportsAnOverLimitRefusal(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "rendition_failed", problem.Code)
 	assert.Equal(t, "the text is 131900 characters and this profile's character limit is 100000; "+
-		"raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then try again", problem.Detail)
+		"raise max_document_chars (audio and video must also fit max_transcript_chars), then restart Docbank; if you changed max_transcript_chars, the restart fails and prints two fingerprints: copy them into the rendition profile and restart again; then try again with a new plan", problem.Detail)
 }
 
 func TestFromProcessingCoveragePreservesPartialAndUnavailable(t *testing.T) {

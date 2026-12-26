@@ -123,14 +123,14 @@ func TestExecutableProcessingProfilesRegistersDoclingASR(t *testing.T) {
 
 func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 	t.Run("descriptor drift", func(t *testing.T) {
-		cfg, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
+		cfg, descriptor := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
 		profile := cfg.RenditionProfiles["asr"]
 		profile.DescriptorFingerprint = strings.Repeat("0", 64)
 		cfg.RenditionProfiles["asr"] = profile
 		require.NoError(t, cfg.Validate())
 
 		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-		require.ErrorContains(t, err, "descriptor differs from portable binding")
+		require.ErrorContains(t, err, `expected descriptor_fingerprint = "`+descriptor.Fingerprint+`", disclosure_fingerprint = "`+profile.DisclosureFingerprint+`"`)
 	})
 
 	t.Run("identical settings share provider", func(t *testing.T) {
@@ -156,7 +156,7 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 	})
 
 	t.Run("disclosure binds endpoint", func(t *testing.T) {
-		cfg, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
+		cfg, descriptor := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
 		profile := cfg.RenditionProfiles["asr"]
 		profile.Runtime = cloneRenditionRuntime(profile.Runtime)
 		profile.Runtime.Endpoint = "http://127.0.0.1:5002"
@@ -164,7 +164,8 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 		require.NoError(t, cfg.Validate())
 
 		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-		require.ErrorContains(t, err, "disclosure fingerprint does not bind the runtime endpoint")
+		require.ErrorContains(t, err, `disclosure fingerprint does not bind the runtime endpoint; expected disclosure_fingerprint = "`+
+			docling.ASRDisclosureFingerprint(descriptor, profile.Runtime.Endpoint, profile.DeploymentFingerprint)+`"`)
 	})
 
 	t.Run("stale processing profile is rejected", func(t *testing.T) {

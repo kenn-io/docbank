@@ -361,7 +361,7 @@ describe("processing dialog", () => {
       "document_chars_exceeded",
       { failure_characters: 131900, failure_character_limit: 100000 },
       "Failed: the text is 131,900 characters. This profile allows 100,000.",
-      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), then restart Docbank. If you changed max_transcript_chars, the restart fails and prints two fingerprints: copy them into the rendition profile and restart again. Then select Extract text or Transcribe on the file.",
     ],
   ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(

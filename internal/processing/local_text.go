@@ -73,6 +73,12 @@ func WriteLocalTextResult(w io.Writer, result string, skipped []LocalTextSkipped
 	return nil
 }
 
+// RaiseCharacterLimit says how to raise the limit a file's text exceeded. A new
+// max_transcript_chars changes the rendition profile's fingerprints, so startup
+// refuses the old ones.
+const RaiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then restart Docbank; " +
+	"if you changed max_transcript_chars, the restart fails and prints two fingerprints: copy them into the rendition profile and restart again"
+
 // Reason words a setup skip code, adding what to do when the code alone doesn't say.
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
@@ -81,7 +87,7 @@ func (s LocalTextSkipped) Reason() string {
 	case "provider_task_failed":
 		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":
-		return "the text is longer than this profile's max_document_chars (audio and video must also fit max_transcript_chars); raise it, restart Docbank, then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
+		return "the text is longer than this profile's character limit; " + RaiseCharacterLimit + "; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
 	}
 	return strings.ReplaceAll(s.Code, "_", " ")
 }
