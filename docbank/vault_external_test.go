@@ -606,6 +606,7 @@ func TestEmbeddedProcessingWaitsForRenditionOutcome(t *testing.T) {
 					if test.want != nil {
 						require.ErrorIs(t, err, test.want)
 						require.Zero(t, embedding.calls.Load())
+						time.Sleep(time.Millisecond)
 						_, err = vault.StartProcessing(t.Context(), start)
 						if test.name == "failed" {
 							require.NoError(t, err, "starting again sends a failed file once more")
