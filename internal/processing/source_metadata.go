@@ -56,7 +56,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v27"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v28"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -762,7 +762,7 @@ func ExtractSourceMetadata(ctx context.Context, spoolParent string, data []byte)
 		collector.extractPDF(ctx, data)
 	case bytes.HasPrefix(data, []byte("PK\x03\x04")):
 		collector.extractOOXML(data)
-	case bytes.HasPrefix(data, []byte("BEGIN:VCALENDAR")):
+	case bytes.HasPrefix(bytes.TrimPrefix(data, []byte("\ufeff")), []byte("BEGIN:VCALENDAR")):
 		collector.extractCalendar(data)
 	case bytes.HasPrefix(data, []byte("ID3")):
 		collector.extractID3(data)
@@ -1058,7 +1058,7 @@ func (c *metadataCollector) extractPDF(ctx context.Context, data []byte) {
 		return
 	}
 	c.string("title", "pdf.info", "Title", metadata.Info.Title, false)
-	c.strings("creators", "pdf.info", "Author", splitValues(metadata.Info.Author))
+	c.strings("creators", "pdf.info", "Author", splitCreators(metadata.Info.Author))
 	c.string("subject", "pdf.info", "Subject", metadata.Info.Subject, false)
 	c.strings("keywords", "pdf.info", "Keywords", splitValues(metadata.Info.Keywords))
 	c.timestamp("created", "pdf.info", "CreationDate", metadata.Info.CreationDate)
@@ -1296,7 +1296,7 @@ func (c *metadataCollector) extractXMLValue(namespace, name, text string) {
 	case "title":
 		c.string("title", namespace, name, text, false)
 	case "creator", "author":
-		c.strings("creators", namespace, name, splitValues(text))
+		c.strings("creators", namespace, name, splitCreators(text))
 	case "subject":
 		c.string("subject", namespace, name, text, false)
 	case "description":
@@ -1478,7 +1478,7 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 	}
 	var received []string
 	for _, header := range root.Headers {
-		if header.Name == nil || (*header.Name != "date" && *header.Name != "received") {
+		if header.Name == nil || !slices.Contains([]string{"date", "received", "x-original-sender"}, *header.Name) {
 			continue
 		}
 		value, err := emailmime.HeaderValue(raw, header)
@@ -1486,10 +1486,15 @@ func (c *metadataCollector) extractEmail(ctx context.Context, spoolParent string
 			c.warn("unparseable_metadata", "email", "headers", "email raw header could not be read")
 			continue
 		}
-		if *header.Name == "received" {
+		switch *header.Name {
+		case "received":
 			received = append(received, value)
-		} else if len(message.Date.Fields) == 1 {
-			c.emailTimestamp(message.Date, value)
+		case "x-original-sender":
+			c.string("email.original_sender", "email", "X-Original-Sender", value, false)
+		case "date":
+			if len(message.Date.Fields) == 1 {
+				c.emailTimestamp(message.Date, value)
+			}
 		}
 	}
 	c.strings("email.received", "email", "Received", received)
@@ -1543,7 +1548,7 @@ func (c *metadataCollector) emailTimestamp(date document.EmailDateV1, raw string
 }
 
 func (c *metadataCollector) extractCalendar(data []byte) {
-	lines := unfoldCalendar(string(data))
+	lines := unfoldCalendar(strings.TrimPrefix(string(data), "\ufeff"))
 	// Only component keys can establish an all-day range. A malformed component
 	// stack cannot prove which event owns a field, so retain flat facts instead.
 	validComponents := true
@@ -1551,13 +1556,14 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 	for _, line := range lines {
 		// Preserve the calendar's descriptive fields before event dates can
 		// exhaust the shared source-metadata field budget.
-		if name, value, found := strings.Cut(line, ":"); found {
+		// A reminder's text describes the alarm, not the event.
+		if name, value, found := cutCalendarLine(line); found && !slices.Contains(components, "VALARM") {
 			base, _, _ := strings.Cut(name, ";")
 			switch strings.ToUpper(base) {
 			case "SUMMARY":
-				c.string("title", "calendar", name, value, false)
+				c.string("title", "calendar", name, calendarText.Replace(value), false)
 			case "DESCRIPTION":
-				c.string("description", "calendar", name, value, false)
+				c.string("description", "calendar", name, calendarText.Replace(value), false)
 			case "ORGANIZER":
 				c.strings("creators", "calendar", name, []string{value})
 			}
@@ -1613,7 +1619,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 				continue
 			}
 		}
-		name, value, found := strings.Cut(line, ":")
+		name, value, found := cutCalendarLine(line)
 		if !found {
 			continue
 		}
@@ -1829,7 +1835,7 @@ func (c *metadataCollector) addID3Frame(frame, value string) {
 	case "TIT2":
 		c.string("title", "media.id3", "TIT2", value, false)
 	case "TPE1":
-		c.strings("creators", "media.id3", "TPE1", splitValues(value))
+		c.strings("creators", "media.id3", "TPE1", splitCreators(value))
 	case "TALB":
 		c.string("media.id3.album", "media.id3", "TALB", value, false)
 	case "TDRC":
@@ -2135,7 +2141,7 @@ func (c *metadataCollector) extractExifRoot(reader exifReader, root map[uint16][
 		c.integer("image.exif.orientation", "image.exif", "Orientation", orientation)
 	}
 	if artist := exifASCII(root[0x013b]); artist != "" {
-		c.strings("creators", "image.exif", "Artist", splitValues(artist))
+		c.strings("creators", "image.exif", "Artist", splitCreators(artist))
 	}
 	if stamp := exifASCII(root[0x0132]); stamp != "" {
 		c.timestamp("modified", "image.exif", "DateTime", stamp)
@@ -2362,6 +2368,14 @@ func (c *metadataCollector) exifGPSCoordinates(latitude, longitude float64) {
 	)
 }
 
+// splitCreators separates the names in an author or artist field. Only a
+// semicolon separates names: a comma is common inside one, as in
+// "Records Office, Inc." or "Clerk, Casey".
+func splitCreators(value string) []string {
+	return strings.Split(value, ";")
+}
+
+// splitValues separates the terms in a keyword field.
 func splitValues(value string) []string {
 	return strings.FieldsFunc(value, func(r rune) bool { return r == ';' || r == ',' })
 }
@@ -2374,6 +2388,25 @@ func canonicalFieldName(value string) string {
 		return '_'
 	}, value), "_")
 }
+
+// calendarText undoes the escapes of an iCalendar TEXT value (RFC 5545 3.3.11).
+var calendarText = strings.NewReplacer(`\\`, `\`, `\;`, `;`, `\,`, `,`, `\n`, "\n", `\N`, "\n")
+
+// cutCalendarLine splits a content line at its first colon outside quotes. A
+// quoted parameter such as CN="Budget: Office" may contain one.
+func cutCalendarLine(line string) (string, string, bool) {
+	quoted := false
+	for index, char := range line {
+		switch {
+		case char == '"':
+			quoted = !quoted
+		case char == ':' && !quoted:
+			return line[:index], line[index+1:], true
+		}
+	}
+	return line, "", false
+}
+
 func unfoldCalendar(value string) []string {
 	value = strings.ReplaceAll(value, "\r\n", "\n")
 	value = strings.ReplaceAll(value, "\n ", "")
