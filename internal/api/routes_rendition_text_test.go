@@ -70,11 +70,6 @@ func publishRenditionTextSourceFixture(
 	t *testing.T, s *testStore, cfg config.Config, node store.Node, source string,
 ) renditionTextFixture {
 	t.Helper()
-	return publishRenditionTextPages(t, s, cfg, node, document.EvidenceIndexOriginOne, source)
-}
-
-func publishRenditionTextPages(t *testing.T, s *testStore, cfg config.Config, node store.Node, origin document.EvidenceIndexOrigin, pages ...string) renditionTextFixture {
-	t.Helper()
 	resolved, err := cfg.ProcessingProfile("archive")
 	require.NoError(t, err)
 	canonicalProfile, fingerprints, err := document.CanonicalProfile(resolved.Document)
@@ -91,18 +86,14 @@ func publishRenditionTextPages(t *testing.T, s *testStore, cfg config.Config, no
 	}
 	evidencePolicy, renditionPolicy, err := document.RenditionExecutionPoliciesForProfileV1(resolved.Document)
 	require.NoError(t, err)
-	var source []document.SourceEvidenceUnitV1
-	for i, text := range pages {
-		page := int64(i)
-		if origin == document.EvidenceIndexOriginOne {
-			page++
-		}
-		source = append(source, document.SourceEvidenceUnitV1{Order: i, Text: text,
-			Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: origin, Start: page, End: page}})
-	}
 	normalized, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{
 		ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceComplete,
-		Family: "pdf", UnitKind: document.EvidenceUnitPage, Units: source,
+		Family: "pdf", UnitKind: document.EvidenceUnitPage,
+		Units: []document.SourceEvidenceUnitV1{{
+			Order: 0, Text: source,
+			Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
+				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
+		}},
 	}, evidencePolicy)
 	require.NoError(t, err)
 	evidenceBytes, evidenceHash, err := document.MarshalNormalizedEvidenceV1(normalized)
@@ -124,7 +115,7 @@ func publishRenditionTextPages(t *testing.T, s *testStore, cfg config.Config, no
 	buildID := testHash("rendition-build:" + node.CurrentVersionID)
 	attachmentID := testHash("rendition-attachment:" + node.CurrentVersionID)
 	artifactID := "artifact_" + testHash("markdown-artifact:"+node.CurrentVersionID)
-	providerReceipt, err := json.Marshal(document.RenditionReceipt{ProviderID: document.PDFTextProviderID, DescriptorFingerprint: testHash("descriptor"), PolicyFingerprint: testHash("policy"), RenditionRequestFingerprint: profile.RenditionRequestFingerprint, AuthorizationFingerprint: testHash("publication-authorization"), SourceSHA256: node.BlobHash, OperationID: "synthetic-pdf-operation", StartedAt: "2026-09-11T12:00:00.000000000Z", CompletedAt: "2026-09-11T12:00:00.000000000Z", Usage: document.RenditionUsage{Requests: 1, InputBytes: node.Size, Units: int64(len(pages))}})
+	providerReceipt, err := json.Marshal(document.RenditionReceipt{ProviderID: document.PDFTextProviderID, DescriptorFingerprint: testHash("descriptor"), PolicyFingerprint: testHash("policy"), RenditionRequestFingerprint: profile.RenditionRequestFingerprint, AuthorizationFingerprint: testHash("publication-authorization"), SourceSHA256: node.BlobHash, OperationID: "synthetic-pdf-operation", StartedAt: "2026-09-11T12:00:00.000000000Z", CompletedAt: "2026-09-11T12:00:00.000000000Z", Usage: document.RenditionUsage{Requests: 1, InputBytes: node.Size, Units: 1}})
 	require.NoError(t, err)
 	build := store.RenditionBuildRecord{
 		ID: buildID, VaultID: s.VaultID(), SourceSHA256: node.BlobHash,
@@ -250,15 +241,16 @@ func TestRenditionTextHTTPExactRendition(t *testing.T) {
 //nolint:paralleltest // PDFium uses process-wide resources.
 func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	var runner *processing.PDFTextRunner
-	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
-		cfg = d.Cfg
 		runner = configureAutomaticPDFText(t, d)
 	})
 	pdf, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
 	require.NoError(t, err)
-	node := createStoredFile(t, s, s.RootID(), "mixed.pdf", string(pdf), "application/pdf")
+	hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(pdf))
+	require.NoError(t, err)
+	node, err := s.CreateFile(t.Context(), s.RootID(), "mixed.pdf", hash, size, "application/pdf")
+	require.NoError(t, err)
 	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: processing.PDFTextProfileName}
 	plan, err := runner.Service.Plan(t.Context(), selector)
 	require.NoError(t, err)
@@ -268,19 +260,25 @@ func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"pages_without_text":1`)
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "profile": processing.PDFTextProfileName}
-	receipt := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request, http.StatusOK)
-	require.Equal(t, []int64{2}, receipt.PagesWithoutText)
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var receipt struct {
+		Pages   []int  `json:"pages_without_text"`
+		BuildID string `json:"build_id"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+	require.Equal(t, []int{2}, receipt.Pages)
+	buildID := receipt.BuildID
 	request["profile"] = "archive"
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-	archiveReceipt := decodeReply[apiclient.RenditionTextReceipt](t, http.StatusOK, resp, body)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	var archiveReceipt struct {
+		Pages []int `json:"pages_without_text"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &archiveReceipt))
 	require.Contains(t, body, `"state":"unprocessed"`)
-	require.Equal(t, []int64{2}, archiveReceipt.PagesWithoutText)
-	// A reader that counts from zero identifies the missing second page as 1.
-	publishRenditionTextPages(t, s, cfg, node, document.EvidenceIndexOriginZero, "Agreement", "Signature")
-	archiveReceipt = doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request, http.StatusOK)
-	require.Equal(t, apiclient.Ready, archiveReceipt.State)
-	require.Empty(t, archiveReceipt.PagesWithoutText)
-	build, err := s.RenditionBuild(t.Context(), receipt.BuildID)
+	require.Equal(t, []int{2}, archiveReceipt.Pages)
+	build, err := s.RenditionBuild(t.Context(), buildID)
 	require.NoError(t, err)
 	for _, artifact := range build.Artifacts {
 		if artifact.Role == "normalized_evidence" {

@@ -203,11 +203,7 @@ func renditionTextPages(build store.RenditionBuildRecord) []int {
 	var pages []int
 	for _, unit := range build.Units {
 		if hasText[unit.ID] && unit.Locator.Kind == document.EvidenceLocatorPage {
-			page := int(unit.Locator.Start)
-			if unit.Locator.IndexOrigin == document.EvidenceIndexOriginZero {
-				page++
-			}
-			pages = append(pages, page)
+			pages = append(pages, int(unit.Locator.Start))
 		}
 	}
 	return pages
