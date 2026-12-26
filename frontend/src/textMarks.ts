@@ -1,4 +1,4 @@
-import { foldText } from "@kenn-io/kit-ui";
+import { findMatches } from "@kenn-io/kit-ui";
 import type { HighlightTerm } from "./query.js";
 
 export type TextMarkSource = "find" | "highlight" | "query";
@@ -50,7 +50,7 @@ export function markText(text: string, options: MarkOptions): TextMarkResult {
   for (const term of terms) {
     if ([...term.text].length < 1 || [...term.text].length > 256) continue;
     // Saved highlight lists are literal text; typed words follow the matching rule.
-    const ranges = term.source === "highlight" ? literalRanges : foldedRanges;
+    const ranges = term.source === "highlight" ? literalRanges : findMatches;
     let count = 0;
     for (const [start, end] of ranges(text, term.text)) {
       candidates.push({
@@ -97,52 +97,4 @@ export function markText(text: string, options: MarkOptions): TextMarkResult {
 function* literalRanges(text: string, term: string): Generator<[number, number]> {
   const expression = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
   for (const match of text.matchAll(expression)) yield [match.index, match.index + match[0].length];
-}
-
-// Ranges in the original text whose folded form holds the folded term, widened
-// to whole letters.
-function* foldedRanges(text: string, term: string): Generator<[number, number]> {
-  const needle = foldText(term);
-  if (!needle) return;
-  const { folded, starts, ends } = foldDocument(text);
-  let previousEnd = 0;
-  for (let at = folded.indexOf(needle); at >= 0; at = folded.indexOf(needle, at + needle.length)) {
-    const last = at + needle.length - 1;
-    const start = starts ? starts[at]! : at;
-    // One letter can fold to several, such as ß to ss.
-    if (start < previousEnd) continue;
-    previousEnd = ends ? ends[last]! : last + 1;
-    yield [start, previousEnd];
-  }
-}
-
-interface FoldedDocument {
-  text: string;
-  folded: string;
-  // The original letter behind each folded code unit. ASCII text keeps its offsets.
-  starts?: number[];
-  ends?: number[];
-}
-
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-// Each keystroke in Find marks the same text again, so keep its folded form.
-let lastFolded: FoldedDocument | undefined;
-
-function foldDocument(text: string): FoldedDocument {
-  if (lastFolded?.text === text) return lastFolded;
-  if (!/[\u0080-\uffff]/.test(text)) return (lastFolded = { text, folded: text.toLowerCase() });
-  const parts: string[] = [];
-  const starts: number[] = [];
-  const ends: number[] = [];
-  const known = new Map<string, string>();
-  for (const { segment, index } of graphemes.segment(text)) {
-    let part = known.get(segment);
-    if (part === undefined) known.set(segment, (part = foldText(segment)));
-    parts.push(part);
-    for (let unit = 0; unit < part.length; unit++) {
-      starts.push(index);
-      ends.push(index + segment.length);
-    }
-  }
-  return (lastFolded = { text, folded: parts.join(""), starts, ends });
 }

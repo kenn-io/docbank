@@ -59,7 +59,7 @@ var lsCmd = &cobra.Command{
 				return err
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n",
-				formatNodeSelector(k.ID), k.Kind, k.Size, modifiedAt, k.Name)
+				formatNodeSelector(k.ID), k.Kind, k.Size, modifiedAt, displayName(k.Name))
 		}
 		return w.Flush()
 	},

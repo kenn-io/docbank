@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"go.kenn.io/docbank/internal/audithistory"
 	"go.kenn.io/docbank/internal/vaultrecord"
+	"path"
 	"slices"
 	"strings"
 )
@@ -140,6 +141,12 @@ func (s *Store) planBatchMove(
 		destinationPath, err := canonicalBatchMoveDestination(request.DestinationPath)
 		if err != nil {
 			return batchMovePlan{}, fmt.Errorf("batch move item %d: %w", index, err)
+		}
+		// A trailing slash reads as "into this folder", but a plan names each
+		// final path, so the folder's name would replace the file's own.
+		if !source.IsDir() && strings.HasSuffix(request.DestinationPath, "/") && path.Base(destinationPath) != source.Name {
+			return batchMovePlan{}, fmt.Errorf("batch move item %d: destination %q ends with \"/\"; add the file's name: %w",
+				index, request.DestinationPath, ErrInvalidBatchMove)
 		}
 		sources[source.ID] = source
 		plan.priorPaths[source.ID] = priorPath

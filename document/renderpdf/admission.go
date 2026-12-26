@@ -198,7 +198,7 @@ func inspectStartElement(element xml.StartElement) error {
 	case local == "dde" || strings.Contains(local, "dde-") || strings.Contains(local, "database") ||
 		local == "datasource" || local == "data-source" || local == "external-data":
 		return errors.New("normalized ODF contains a DDE or database source")
-	case local == "section-source" || local == "linked-section" || local == "linked-image" || local == "linked-object":
+	case local == "linked-section" || local == "linked-image" || local == "linked-object":
 		return errors.New("normalized ODF contains a linked section or object")
 	case local == "object" || local == "object-ole" || local == "ole" || local == "plugin" ||
 		local == "applet" || local == "nested-document" || local == "embedded-document" || local == "subdocument":
@@ -271,7 +271,7 @@ func inspectAttribute(element xml.StartElement, attribute xml.Attr) error {
 		}
 	}
 	if (local == "value" && strings.Contains(attribute.Name.Space, "field")) ||
-		local == "formula" || local == "f" || local == "instr" || local == "command" {
+		formulaElement(attribute.Name) || local == "instr" || local == "command" {
 		if hasUnsafeFormula(attribute.Value) {
 			return errors.New("normalized ODF contains an external or linked formula")
 		}

@@ -357,7 +357,7 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
 	for _, h := range rep.Hits {
 		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-			formatNodeSelector(h.Node.ID), h.Match, h.Path)
+			formatNodeSelector(h.Node.ID), h.Match, displayName(h.Path))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing search results: %w", err)
@@ -460,7 +460,7 @@ func writeSimilarSearchReport(cmd *cobra.Command, report api.DocumentSimilarRepo
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tDUPLICATES\tPATH")
 	for _, result := range report.Results {
-		_, _ = fmt.Fprintf(w, "%d\t%.6g\tid:%d\t%s\t%d\t%s\n", result.Rank, result.Score, result.NodeID, result.ContentVersionID, result.DuplicateCount, result.Path)
+		_, _ = fmt.Fprintf(w, "%d\t%.6g\tid:%d\t%s\t%d\t%s\n", result.Rank, result.Score, result.NodeID, result.ContentVersionID, result.DuplicateCount, displayName(result.Path))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing similar results: %w", err)
@@ -647,7 +647,7 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 			excerpt := strings.Split(strings.ReplaceAll(result.Excerpt, "\f", "\n"), "\n")
 			rows = append(rows, append([]string{
 				strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID),
-				result.ContentVersionID, result.Path + documentValidityReason(result),
+				result.ContentVersionID, displayName(result.Path) + documentValidityReason(result),
 			}, strings.Split(excerpt[0], "\t")...))
 			for _, line := range excerpt[1:] {
 				rows = append(rows, strings.Split(line, "\t"))
@@ -708,7 +708,7 @@ func writeFolderSearchHits(cmd *cobra.Command, folders []api.SearchHit, separate
 	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(w, "SELECTOR\tMATCH\tPATH")
 	for _, hit := range folders {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", formatNodeSelector(hit.Node.ID), hit.Match, hit.Path)
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", formatNodeSelector(hit.Node.ID), hit.Match, displayName(hit.Path))
 	}
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("writing folder search results: %w", err)
