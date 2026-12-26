@@ -184,6 +184,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		return err
 	}
 	var selected *document.EmailAlternativeV1
+	var root document.EmailMessageV1
 	var header string
 	if view.Evidence.Inventory != nil {
 		for _, message := range view.Evidence.Inventory.Messages {
@@ -192,6 +193,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 			}
 			// Mail whose body can't be indexed is still found by its sender and subject.
 			header = emailHeaderText(message.Fields)
+			root = message
 			if message.SelectedBodyPath == nil {
 				continue
 			}
@@ -217,7 +219,7 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 		}
 	default:
 		partPath = new(selected.PartPath)
-		text, err = readEmailBodyText(ctx, blobs, *selected)
+		text, err = emailSearchText(ctx, blobs, view.Evidence.Inventory.Parts, root, *selected, emailBodyMaxBytes)
 		if unavailable, ok := errors.AsType[emailBodyUnavailableError](err); ok {
 			text, reason = "", string(unavailable)
 		} else if err != nil {
@@ -251,6 +253,105 @@ func publishEmailBody(ctx context.Context, catalog emailCatalog, blobs emailBlob
 	_, err = publisher.PublishRendition(ctx, staged)
 	return err
 }
+
+// emailSearchText returns the text a mail program shows for one message: each
+// inline text part in order, and one version of each multipart/alternative. The
+// version holding the selected body wins unless it has no text. Parts that would
+// take the text past maxBytes are left out.
+func emailSearchText(ctx context.Context, blobs emailBlobs, parts []document.EmailPartV1, message document.EmailMessageV1, selected document.EmailAlternativeV1, maxBytes int) (string, error) {
+	children := map[string][]string{}
+	mediaTypes := map[string]string{}
+	var doubtful []string
+	for _, part := range parts {
+		if part.MessagePath != message.Path {
+			continue
+		}
+		if part.ParentPath != nil && part.Path != message.Path {
+			children[*part.ParentPath] = append(children[*part.ParentPath], part.Path)
+		}
+		if part.Media.Declared != nil {
+			mediaTypes[part.Path] = *part.Media.Declared
+		}
+		if part.TextDoubtful() {
+			doubtful = append(doubtful, part.Path)
+		}
+	}
+	bodies := map[string]document.EmailAlternativeV1{}
+	for _, alternative := range message.Alternatives {
+		if alternative.DisplayState == document.EmailDisplayAvailable {
+			bodies[alternative.PartPath] = alternative
+		}
+	}
+	var out strings.Builder
+	// Leave room for the text of the selected body until the walk reaches it.
+	selectedText, err := readEmailBodyText(ctx, blobs, selected)
+	if err != nil {
+		return "", err
+	}
+	reserved := 0
+	if strings.TrimSpace(selectedText) != "" {
+		reserved = len("\n\n") + len(selectedText)
+	}
+	var walk func(path string) error
+	walk = func(path string) error {
+		if body, ok := bodies[path]; ok {
+			text, err := selectedText, error(nil)
+			if path == selected.PartPath {
+				reserved = 0
+			} else {
+				// Any other part that can't be indexed is left out.
+				text, err = readEmailBodyText(ctx, blobs, body)
+				if _, unavailable := errors.AsType[emailBodyUnavailableError](err); unavailable || strings.ContainsRune(text, '\x00') {
+					return nil
+				}
+			}
+			if err != nil || strings.TrimSpace(text) == "" {
+				return err
+			}
+			separator := ""
+			if out.Len() > 0 {
+				separator = "\n\n"
+			}
+			if out.Len()+len(separator)+len(text)+reserved <= maxBytes {
+				out.WriteString(separator + text)
+			}
+			return nil
+		}
+		versions := children[path]
+		if mediaTypes[path] != "multipart/alternative" {
+			for _, child := range versions {
+				if err := walk(child); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+		// Later versions are richer, so try them first after the selected one. A
+		// damaged version comes last.
+		slices.Reverse(versions)
+		rank := func(child string) int {
+			within := func(path string) bool { return path == child || strings.HasPrefix(path, child+".") }
+			switch {
+			case within(selected.PartPath):
+				return 0
+			case slices.ContainsFunc(doubtful, within):
+				return 2
+			}
+			return 1
+		}
+		slices.SortStableFunc(versions, func(a, b string) int { return rank(a) - rank(b) })
+		before := out.Len()
+		for _, child := range versions {
+			if err := walk(child); err != nil || out.Len() > before {
+				return err
+			}
+		}
+		return nil
+	}
+	err = walk(message.Path)
+	return out.String(), err
+}
+
 func readEmailBodyText(ctx context.Context, blobs emailBlobs, selected document.EmailAlternativeV1) (string, error) {
 	ref := selected.Display
 	stream, size, err := blobs.OpenStreamContext(ctx, ref.SHA256)

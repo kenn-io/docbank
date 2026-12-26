@@ -149,11 +149,16 @@ type rawMIMEParameter struct {
 }
 
 func parseRawMIMEParameters(value string) []rawMIMEParameter {
-	semicolon := strings.IndexByte(value, ';')
-	if semicolon < 0 {
+	value = strings.TrimSpace(value)
+	head, rest, found := strings.Cut(value, ";")
+	// Some programs leave out the first semicolon.
+	if space := strings.IndexAny(head, " \t"); space >= 0 && strings.Contains(head[space:], "=") {
+		rest, found = value[space+1:], true
+	}
+	if !found {
 		return nil
 	}
-	value = value[semicolon+1:]
+	value = rest
 	var result []rawMIMEParameter
 	for len(value) > 0 {
 		end, quoted, escaped := len(value), false, false
@@ -192,7 +197,8 @@ func parseRawMIMEParameters(value string) []rawMIMEParameter {
 
 func decodeRawMIMEParameterValue(value string) (string, bool) {
 	if value == "" || value[0] != '"' {
-		return value, validMIMEParameterToken(value)
+		// Unquoted values with spaces or brackets are invalid but readable.
+		return value, value != ""
 	}
 	if len(value) < 2 || value[len(value)-1] != '"' {
 		return "", false
@@ -218,18 +224,6 @@ func decodeRawMIMEParameterValue(value string) (string, bool) {
 		decoded.WriteByte(value[index])
 	}
 	return decoded.String(), true
-}
-
-func validMIMEParameterToken(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, char := range []byte(value) {
-		if char < 33 || char > 126 || strings.ContainsRune("()<>@,;:\\\"/[]?=", rune(char)) {
-			return false
-		}
-	}
-	return true
 }
 
 func decodeFilenameParameter(params []rawMIMEParameter, base string, limit int64) (string, bool, document.EmailInterpretationState) {

@@ -1,5 +1,7 @@
 package document
 
+import "slices"
+
 const (
 	EmailContractV1       = "docbank-email/v1"
 	EmailRecipeContractV1 = "docbank-email-decoder/v1"
@@ -237,6 +239,16 @@ func (part EmailPartV1) IsAttachmentLike() bool {
 		}
 	}
 	return dispositions > 1 || dispositions > 0 && part.Disposition == nil
+}
+
+// ExcludedFromBody is IsAttachmentLike, except that a message's own part named
+// only by its Content-Type is still its text, as mail programs show it.
+func (part EmailPartV1) ExcludedFromBody() bool {
+	ownText := part.Path == part.MessagePath && part.Disposition == nil &&
+		!slices.ContainsFunc(part.Headers, func(header EmailHeaderV1) bool {
+			return header.Name != nil && *header.Name == "content-disposition"
+		})
+	return part.IsAttachmentLike() && !ownText
 }
 
 type EmailMediaV1 struct {
