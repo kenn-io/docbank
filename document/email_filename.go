@@ -2,6 +2,7 @@ package document
 
 import (
 	"errors"
+	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -9,7 +10,11 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-const maxSafeEmailFilenameBytes = 240
+const (
+	maxSafeEmailFilenameBytes = 240
+	// maxEmailExtensionBytes is the longest suffix treated as an extension.
+	maxEmailExtensionBytes = 32
+)
 
 var reservedEmailFilenames = map[string]bool{
 	"con": true, "prn": true, "aux": true, "nul": true,
@@ -20,6 +25,12 @@ var reservedEmailFilenames = map[string]bool{
 }
 
 func SafeEmailFilename(decoded, partPath string) (string, error) {
+	return safeEmailFilename(decoded, partPath, true)
+}
+
+// safeEmailFilename without keepExtension rebuilds the names stored by
+// decoder revisions 1 to 6, which cut long names at the end.
+func safeEmailFilename(decoded, partPath string, keepExtension bool) (string, error) {
 	if !utf8.ValidString(decoded) {
 		return "", errors.New("email filename is not valid UTF-8")
 	}
@@ -42,9 +53,9 @@ func SafeEmailFilename(decoded, partPath string) (string, error) {
 	if value == "" {
 		value = fallback
 	}
-	value = truncateEmailFilename(value, maxSafeEmailFilenameBytes)
+	value = truncateEmailFilename(value, maxSafeEmailFilenameBytes, keepExtension)
 	if value == "" {
-		value = truncateEmailFilename(fallback, maxSafeEmailFilenameBytes)
+		value = truncateEmailFilename(fallback, maxSafeEmailFilenameBytes, false)
 	}
 	base := value
 	if dot := strings.IndexByte(base, '.'); dot >= 0 {
@@ -52,18 +63,22 @@ func SafeEmailFilename(decoded, partPath string) (string, error) {
 	}
 	base = strings.TrimRight(base, " ")
 	if reservedEmailFilenames[strings.ToLower(base)] {
-		value = "_" + truncateEmailFilename(value, maxSafeEmailFilenameBytes-1)
+		value = "_" + truncateEmailFilename(value, maxSafeEmailFilenameBytes-1, keepExtension)
 	}
 	return value, nil
 }
 
-func truncateEmailFilename(value string, limit int) string {
+func truncateEmailFilename(value string, limit int, keepExtension bool) string {
+	extension := ""
 	if len(value) > limit {
-		end := limit
+		if suffix := path.Ext(value); keepExtension && len(suffix) <= maxEmailExtensionBytes {
+			extension = suffix
+		}
+		end := limit - len(extension)
 		for end > 0 && !utf8.RuneStart(value[end]) {
 			end--
 		}
 		value = value[:end]
 	}
-	return strings.TrimRight(value, ". ")
+	return strings.TrimRight(value, ". ") + extension
 }
