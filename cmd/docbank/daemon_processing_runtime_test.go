@@ -122,15 +122,27 @@ func TestExecutableProcessingProfilesRegistersDoclingASR(t *testing.T) {
 }
 
 func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
-	t.Run("descriptor drift", func(t *testing.T) {
-		cfg, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
+	t.Run("descriptor and disclosure drift", func(t *testing.T) {
+		cfg, descriptor := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
 		profile := cfg.RenditionProfiles["asr"]
+		bindingError := func() error {
+			t.Helper()
+			cfg.RenditionProfiles["asr"] = profile
+			require.NoError(t, cfg.Validate())
+			_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
+			return err
+		}
 		profile.DescriptorFingerprint = strings.Repeat("0", 64)
-		cfg.RenditionProfiles["asr"] = profile
-		require.NoError(t, cfg.Validate())
+		wantDescriptor := `expected descriptor_fingerprint = "` + descriptor.Fingerprint + `"`
+		err := bindingError()
+		require.ErrorContains(t, err, wantDescriptor)
+		require.NotContains(t, err.Error(), "disclosure_fingerprint")
 
-		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-		require.ErrorContains(t, err, "descriptor differs from portable binding")
+		profile.Runtime.Endpoint = "http://127.0.0.1:5002"
+		wantDisclosure := `disclosure_fingerprint = "` + docling.ASRDisclosureFingerprint(descriptor, profile.Runtime.Endpoint, profile.DeploymentFingerprint) + `"`
+		require.ErrorContains(t, bindingError(), wantDescriptor+", "+wantDisclosure)
+		profile.DescriptorFingerprint = descriptor.Fingerprint
+		require.ErrorContains(t, bindingError(), "disclosure fingerprint does not bind the runtime endpoint; expected "+wantDisclosure)
 	})
 
 	t.Run("identical settings share provider", func(t *testing.T) {
@@ -153,18 +165,6 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 		require.NoError(t, err)
 		assert.Same(t, profiles["asr"].RenditionProvider, profiles["alternate"].RenditionProvider)
 		assert.Equal(t, strings.Repeat("a", 64), profiles["alternate"].RenditionDisclosure.Deployment)
-	})
-
-	t.Run("disclosure binds endpoint", func(t *testing.T) {
-		cfg, _ := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
-		profile := cfg.RenditionProfiles["asr"]
-		profile.Runtime = cloneRenditionRuntime(profile.Runtime)
-		profile.Runtime.Endpoint = "http://127.0.0.1:5002"
-		cfg.RenditionProfiles["asr"] = profile
-		require.NoError(t, cfg.Validate())
-
-		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-		require.ErrorContains(t, err, "disclosure fingerprint does not bind the runtime endpoint")
 	})
 
 	t.Run("stale processing profile is rejected", func(t *testing.T) {

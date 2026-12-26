@@ -1015,7 +1015,8 @@ then build again: `processing build`, a text search setup that converts files,
 indexing doesn't. Text search setup sends each copy of a failed file once per
 run. A file with more text than `max_document_chars` (audio and video must also
 fit `max_transcript_chars`) is sent again only after you raise the limit and
-restart Docbank.
+restart Docbank. Raising `max_transcript_chars` also
+[changes two fingerprints](../configuration.md#supplied-audio-transcription).
 
 The failure names a rejected API key, a file type the provider doesn't accept,
 or text longer than the profile's `max_document_chars` (audio and video must

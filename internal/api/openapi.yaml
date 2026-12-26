@@ -7072,6 +7072,14 @@ components:
             type: string
           maxItems: 20
           type: array
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         hidden_face_conflict:
           type: boolean
         inaccessible_face_conflict:
@@ -27297,6 +27305,14 @@ paths:
                       type: string
                     maxItems: 20
                     type: array
+                  failure_character_limit:
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  failure_characters:
+                    format: int64
+                    minimum: 0
+                    type: integer
                   hidden_face_conflict:
                     type: boolean
                   inaccessible_face_conflict:

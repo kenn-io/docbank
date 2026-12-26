@@ -233,10 +233,13 @@ func configureExternalRendition(cfg config.Config, name string,
 	}
 	descriptor := adapter.descriptor
 	if err := validateRenditionBinding(configured, descriptor); err != nil {
+		if configured.DisclosureFingerprint != adapter.disclosureFingerprint {
+			err = fmt.Errorf("%w, disclosure_fingerprint = %q", err, adapter.disclosureFingerprint)
+		}
 		return nil, disclosure, err
 	}
 	if configured.DisclosureFingerprint != adapter.disclosureFingerprint {
-		return nil, disclosure, errors.New("disclosure fingerprint does not bind the runtime endpoint")
+		return nil, disclosure, fmt.Errorf("disclosure fingerprint does not bind the runtime endpoint; expected disclosure_fingerprint = %q", adapter.disclosureFingerprint)
 	}
 	credential, ok := cfg.CredentialBindings[adapter.secretBinding]
 	if !ok {

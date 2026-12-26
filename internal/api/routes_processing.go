@@ -832,9 +832,17 @@ func processingDetail(err error, detail string) string {
 	}
 	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
 		return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; "+
-			"raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then try again", failed.Characters, failed.CharacterLimit)
+			"%s; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first", failed.Characters, failed.CharacterLimit, processing.RaiseCharacterLimit)
 	}
 	return detail
+}
+
+// withFailureSizes adds a stored failure's sizes, since a refused start has no job status to carry them.
+func withFailureSizes(err error, problem *Error) *Error {
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+		problem.FailureCharacters, problem.FailureCharacterLimit = failed.Characters, failed.CharacterLimit
+	}
+	return problem
 }
 
 func fromProcessingError(err error) error {
@@ -904,7 +912,7 @@ func fromProcessingError(err error) error {
 		{vectorindex.ErrSimilarSearchScoringBudgetExceeded, http.StatusUnprocessableEntity, "similar_search_too_large", "similar search scope exceeds the scoring budget; narrow the source scope"},
 	} {
 		if errors.Is(err, item.target) {
-			return NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail))
+			return withFailureSizes(err, NewError(item.status, item.code, detailPrefix+processingDetail(err, item.detail)))
 		}
 	}
 	if scopeError, ok := errors.AsType[*store.ProcessingSourceFenceScopeError](err); ok {
