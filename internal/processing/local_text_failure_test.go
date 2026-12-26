@@ -240,13 +240,14 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 
 func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-		const odt = "application/vnd.oasis.opendocument.text"
+	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	const odt = "application/vnd.oasis.opendocument.text"
+	run := func(t *testing.T, formats ...string) []LocalTextSkipped {
+		t.Helper()
 		renderer := newWorkerProvider(t)
 		descriptor := renderer.descriptor
 		descriptor.Fingerprint = ""
-		for _, mime := range []string{docx, odt} {
+		for _, mime := range formats {
 			descriptor.SupportedFormats = append(descriptor.SupportedFormats, document.RenditionFormatCapability{
 				MediaFamily: "word", MediaType: mime, InputKind: document.RenditionInputOriginalFile,
 			})
@@ -284,10 +285,20 @@ func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "pdf", saved)
 		require.Zero(t, renderer.calls)
-		require.Equal(t, []LocalTextSkipped{
-			{Path: "/notes.odt", Code: "document_chars_exceeded"},
-			{Path: "/report.docx", Code: "document_chars_exceeded"},
-		}, applied.Skipped)
+		return applied.Skipped
+	}
+	t.Run("supported", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			require.Equal(t, []LocalTextSkipped{
+				{Path: "/notes.odt", Code: "document_chars_exceeded"},
+				{Path: "/report.docx", Code: "document_chars_exceeded"},
+			}, run(t, docx, odt))
+		})
+	})
+	t.Run("PDF only", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			require.Empty(t, run(t))
+		})
 	})
 }
 
