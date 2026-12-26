@@ -70,7 +70,7 @@ func writeCardsTable(out io.Writer, items []answercard.ReportItem) error {
 		if row.Citation != nil && rowReason != "" {
 			displayReason = fmt.Sprintf("citation %d: %s", *row.Citation, rowReason)
 		}
-		rows = append(rows, []string{row.State, displayReason, row.Path})
+		rows = append(rows, []string{row.State, displayReason, displayName(row.Path)})
 		for _, issue := range row.CitationIssues {
 			issueReason := strings.Join(strings.Fields(issue.Reason), " ")
 			if row.Citation != nil && issue.Citation == *row.Citation && issueReason == rowReason {
