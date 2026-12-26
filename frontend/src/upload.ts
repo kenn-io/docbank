@@ -520,7 +520,6 @@ export class VerifiedUploadChannel implements UploadTransport, PhotoImportTransp
         throw this.protocolError();
       const indexes = [...plan.groups.flat(), ...plan.unsupported];
       if (
-        indexes.length !== files.length ||
         new Set(indexes).size !== files.length ||
         indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= files.length)
       )

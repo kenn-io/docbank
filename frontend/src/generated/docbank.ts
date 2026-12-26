@@ -8529,6 +8529,7 @@ export interface RenditionSelectorRequest {
 export interface RenditionTextArtifact {
   id: string;
   media_type: string;
+  pages?: number[];
   sha256: string;
   size: number;
 }
@@ -8602,6 +8603,13 @@ export const RenditionTextReceiptState = {
   historical_unavailable: 'historical_unavailable',
 } as const;
 
+export interface RenditionTextScanned {
+  artifact: RenditionTextArtifact;
+  attachment_id: string;
+  build_id: string;
+  profile_fingerprint: string;
+}
+
 export interface RenditionTextSource {
   blob_hash: string;
   media_type: string;
@@ -8621,6 +8629,7 @@ export interface RenditionTextReceipt {
   page_coverage?: RenditionTextReceiptPageCoverage;
   pages_without_text?: number[];
   profile: RenditionTextProfile;
+  scanned?: RenditionTextScanned;
   source: RenditionTextSource;
   state: RenditionTextReceiptState;
 }
@@ -9179,6 +9188,16 @@ export interface SearchTextCoverage {
   pdfs_without_text: number;
   /** @minimum 0 */
   pending: number;
+  /**
+     * Text files whose text is over the 16 MiB index limit
+     * @minimum 0
+     */
+  text_too_large: number;
+  /**
+     * Text files whose content could not be read as text
+     * @minimum 0
+     */
+  text_unreadable: number;
 }
 
 export interface SetBackupScheduleRequest {
@@ -9325,6 +9344,8 @@ export interface SplitPersonRequest {
 export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Process this version with external Office relationships that the converter may follow. Requires separate provider consent. */
+  allow_office_external_references?: boolean;
   consent: boolean;
   /** @maxLength 1024 */
   pdf_password?: string;

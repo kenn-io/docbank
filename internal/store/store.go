@@ -56,9 +56,17 @@ func (s *Store) PDFAdded() <-chan struct{} { return s.pdfAdded.channel() }
 // ScannedPDFAdded wakes the OCR scan independently of embedded text extraction.
 func (s *Store) ScannedPDFAdded() <-chan struct{} { return s.scannedPDFAdded.channel() }
 
+// TextAdded wakes the text extractor after a text version commits.
+func (s *Store) TextAdded() <-chan struct{} { return s.textAdded.channel() }
+
 func (s *Store) notifyPDFReaders() {
 	s.pdfAdded.notify()
 	s.scannedPDFAdded.notify()
+}
+
+type writeTxFlags struct {
+	pdf  bool
+	text bool
 }
 
 // RenditionQueued wakes one worker to drain ready jobs.
@@ -68,6 +76,7 @@ func (s *Store) RenditionQueued() <-chan struct{} { return s.renditionQueued.cha
 type Store struct {
 	pdfAdded                 workSignal
 	scannedPDFAdded          workSignal
+	textAdded                workSignal
 	renditionQueued          workSignal
 	db                       *sql.DB
 	writeDB                  *sql.DB
@@ -97,7 +106,7 @@ type Store struct {
 	vectorSourceMu           sync.Mutex
 	vectorSourceMemos        map[string]vectorSourceMemo
 	vectorBackend            vectorStoreState
-	activeWriteTxs           sync.Map // *sql.Tx -> bool, whether the active write installed PDF content.
+	activeWriteTxs           sync.Map // *sql.Tx -> *writeTxFlags, whether the active write installed PDF or text content.
 	photoHiddenNow           func() time.Time
 	photoHiddenAuthMu        sync.Mutex // Serialize session creation and revocation across database commits.
 	photoHiddenSessionsMu    sync.Mutex
@@ -713,7 +722,8 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	s.activeWriteTxs.Store(tx, false)
+	flags := &writeTxFlags{}
+	s.activeWriteTxs.Store(tx, flags)
 	defer s.activeWriteTxs.Delete(tx)
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
@@ -759,8 +769,11 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	if commitErr != nil {
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)
 	}
-	if pdf, _ := s.activeWriteTxs.Load(tx); pdf == true {
+	if flags.pdf {
 		s.notifyPDFReaders()
+	}
+	if flags.text {
+		s.textAdded.notify()
 	}
 	if dropped {
 		s.photoEvents.installed.Store(false)

@@ -50,9 +50,11 @@ func checkSearchTextCoverage(t *testing.T, open func(*testing.T) *Store) {
 	mustFile(t, s, s.RootID(), "photo.png", testSHA256([]byte("photo")), 5, "image/png")
 	failed := mustFile(t, s, s.RootID(), "invalid.txt", testSHA256([]byte("invalid")), 7, "text/plain")
 	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: failed.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: "invalid UTF-8"}))
+	large := mustFile(t, s, s.RootID(), "large.log", testSHA256([]byte("large")), MaxExtractTextBytes/2, "text/plain")
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: large.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionFailed, Error: TextLimitFailure}))
 	got, err = s.SearchTextCoverage(t.Context(), SearchOptions{}, "", "", nil, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, SearchTextCoverage{NoText: 2, Families: []string{"pdf", "office"}}, got)
+	require.Equal(t, SearchTextCoverage{NoText: 2, Families: []string{"pdf", "office"}, TextTooLarge: 1, TextUnreadable: 1}, got)
 	t.Run("blank_text_is_not_serving", func(t *testing.T) {
 		t.Parallel()
 		s, _, pdfs, profile := collectionCoverageFixtureWithStore(t, open(t), 1)

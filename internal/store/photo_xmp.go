@@ -866,9 +866,20 @@ func PhotoXMPConflictRows(catalog PhotoAuthored, keywords []string, sidecar Phot
 		rows = append(rows, PhotoXMPRow{Field: strings.ToUpper(field.name[:1]) + field.name[1:], Catalog: field.text(&catalog), Sidecar: field.text(&sidecar.PhotoAuthored)})
 	}
 	if mask&PhotoXMPKeywordsBit != 0 {
-		rows = append(rows, PhotoXMPRow{Field: "Keywords", Catalog: strings.Join(keywords, ", "), Sidecar: strings.Join(sidecar.Keywords, ", ")})
+		rows = append(rows, PhotoXMPRow{Field: "Keywords", Catalog: quotedPhotoXMPKeywords(keywords), Sidecar: quotedPhotoXMPKeywords(sidecar.Keywords)})
 	}
 	return rows
+}
+
+// quotedPhotoXMPKeywords keeps one keyword holding a comma apart from two keywords.
+// strconv.Quote would escape the joiners that some scripts and emoji need.
+func quotedPhotoXMPKeywords(keywords []string) string {
+	escape := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	quoted := make([]string, len(keywords))
+	for i, keyword := range keywords {
+		quoted[i] = `"` + escape.Replace(keyword) + `"`
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // photoXMPReceiptLookupSQL preserves SQLite's required partial-index hint and

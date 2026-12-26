@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -325,12 +326,23 @@ func (s *Store) restoreTargetTx(ctx context.Context, tx *sql.Tx, node Node) (res
 	return target, nil
 }
 
+func (s *Store) restoreDescendantsSQL() string {
+	arrayValues := (metadataJSONDialect{postgres: s.postgresSchema != ""}).arrayValues("$2")
+	return `UPDATE nodes SET trashed_at = NULL, revision = revision + 1, modified_at = $1
+		WHERE id IN (SELECT CAST(value AS BIGINT) FROM ` + arrayValues + `) AND id <> $3
+		RETURNING id,name,parent_id`
+}
+
 func (s *Store) restoreNodeTx(
 	ctx context.Context, tx *sql.Tx, node Node, target restoreTarget, now string,
 ) (Node, error) {
 	ids, err := trashedSubtreeIDsTx(ctx, tx, node.ID, *node.TrashedAt)
 	if err != nil {
 		return Node{}, err
+	}
+	encodedIDs, err := json.Marshal(ids)
+	if err != nil {
+		return Node{}, fmt.Errorf("encoding trashed subtree of node %d: %w", node.ID, err)
 	}
 	// Reattach the top node FIRST — parent, final (possibly re-suffixed)
 	// name, and liveness in one statement. Un-trashing before renaming
@@ -347,17 +359,8 @@ func (s *Store) restoreNodeTx(
 	// Their (parent, name) pairs cannot conflict: nothing could be
 	// created under a trashed directory in the interim.
 	restoredNodes := map[int64]Node{node.ID: {ID: node.ID, Name: target.finalName, ParentID: &target.destID}}
-	if err := queryRows(ctx, tx, `
-		WITH RECURSIVE subtree(id) AS (
-			SELECT id FROM nodes WHERE id = $1
-			UNION ALL
-			SELECT n.id FROM nodes n
-			JOIN subtree st ON n.parent_id = st.id
-			WHERE n.trashed_at = $2
-		)
-		UPDATE nodes SET trashed_at = NULL, revision = revision + 1, modified_at = $3
-		WHERE id IN (SELECT id FROM subtree) AND trashed_at = $4 RETURNING id,name,parent_id`,
-		[]any{node.ID, *node.TrashedAt, now, *node.TrashedAt}, func(rows *sql.Rows) error {
+	if err := queryRows(ctx, tx, s.restoreDescendantsSQL(),
+		[]any{now, string(encodedIDs), node.ID}, func(rows *sql.Rows) error {
 			var descendant Node
 			if err := rows.Scan(&descendant.ID, &descendant.Name, &descendant.ParentID); err != nil {
 				return err

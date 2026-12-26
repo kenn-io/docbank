@@ -1742,7 +1742,19 @@ it("reruns automatic search when reranking changes", async () => {
   await screen.findByText("auto excerpt");
   expect(harness.postBodies.at(-1)?.mode).toBe("hybrid");
   options.rerankReport = rerankedReport(file, "reranked excerpt");
+
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  fetchMock.mockImplementation(async (input, init) => {
+    await held;
+    return original(input, init);
+  });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
+  await waitFor(() => expect(screen.getByRole("status", { name: "Loading vault" })).toBeTruthy());
+  release();
+
   await screen.findByText("reranked excerpt");
   expect(harness.postBodies.at(-1)?.rerank).toBe(true);
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));

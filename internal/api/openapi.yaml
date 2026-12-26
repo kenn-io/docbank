@@ -19791,6 +19791,11 @@ components:
           type: string
         media_type:
           type: string
+        pages:
+          items:
+            format: int64
+            type: integer
+          type: array
         sha256:
           type: string
         size:
@@ -19882,6 +19887,8 @@ components:
           type: array
         profile:
           $ref: "#/components/schemas/RenditionTextProfile"
+        scanned:
+          $ref: "#/components/schemas/RenditionTextScanned"
         source:
           $ref: "#/components/schemas/RenditionTextSource"
         state:
@@ -19944,6 +19951,23 @@ components:
         - version_id
         - blob_hash
         - size
+      type: object
+    RenditionTextScanned:
+      additionalProperties: false
+      properties:
+        artifact:
+          $ref: "#/components/schemas/RenditionTextArtifact"
+        attachment_id:
+          type: string
+        build_id:
+          type: string
+        profile_fingerprint:
+          type: string
+      required:
+        - profile_fingerprint
+        - attachment_id
+        - build_id
+        - artifact
       type: object
     RenditionTextSource:
       additionalProperties: false
@@ -21342,6 +21366,16 @@ components:
           format: int64
           minimum: 0
           type: integer
+        text_too_large:
+          description: Text files whose text is over the 16 MiB index limit
+          format: int64
+          minimum: 0
+          type: integer
+        text_unreadable:
+          description: Text files whose content could not be read as text
+          format: int64
+          minimum: 0
+          type: integer
       required:
         - no_text
         - families
@@ -21350,6 +21384,8 @@ components:
         - pages_without_text
         - pdf_page_coverage_unavailable
         - pdf_page_coverage_partial
+        - text_too_large
+        - text_unreadable
       type: object
       x-go-type: api.SearchTextCoverage
       x-go-type-import:
@@ -21935,6 +21971,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_office_external_references:
+          description: Process this version with external Office relationships that the converter may follow. Requires separate provider consent.
+          type: boolean
         consent:
           type: boolean
         pdf_password:
