@@ -270,11 +270,11 @@ func TestNativeExportLifecycle(t *testing.T) {
 	require.Equal(t, http.StatusConflict, httpStatus)
 	require.NotContains(t, err.Error(), first)
 	require.NotContains(t, err.Error(), second.ID)
-	require.Equal(t, map[string]any{
-		"code": "export_capacity",
-		"message": "No export job slot is available. Check known jobs with get_export_status. " +
-			"Use release_export only for an unneeded finished job you own, or wait for cleanup.",
-	}, exportCall(t, server, "start_export", blocked))
+	capacity := exportCall(t, server, "start_export", blocked)
+	require.Equal(t, "export_capacity", capacity["code"])
+	require.Contains(t, capacity["message"], "Use release_export only for an unneeded finished job you own")
+	require.Contains(t, capacity["message"], first+" (completed, expires ")
+	require.Contains(t, capacity["message"], second.ID+" (completed, expires ")
 	require.Equal(t, true, exportCall(t, server, "release_export", idArgs)["released"])
 	require.Equal(t, "not_found", exportCall(t, server, "release_export", idArgs)["code"])
 	third := objectField(t, exportCall(t, server, "start_export", blocked), "job")

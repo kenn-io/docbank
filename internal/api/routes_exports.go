@@ -60,6 +60,11 @@ func exportProblem(err error) *Error {
 	}
 }
 
+// ExportJobList holds every export job that takes up one of the caller's slots.
+type ExportJobList struct {
+	Items []bundle.Job `json:"items"`
+}
+
 type ExportProgressEvent struct {
 	Delivery       string     `json:"delivery"`
 	RequestedAfter int64      `json:"requested_after"`
@@ -328,6 +333,18 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 			return nil, exportProblem(err)
 		}
 		return &jobOutput{Body: job}, nil
+	})
+	type jobsOutput struct{ Body ExportJobList }
+	huma.Register(api, huma.Operation{OperationID: "listExportJobs", Method: http.MethodGet, Path: "/api/v1/exports/jobs", Summary: "List the caller's retained export jobs"}, func(ctx context.Context, _ *struct{}) (*jobsOutput, error) {
+		owner, err := exportOwner(ctx)
+		if err != nil {
+			return nil, err
+		}
+		jobs, err := d.Store.ExportJobs(ctx, owner)
+		if err != nil {
+			return nil, exportProblem(err)
+		}
+		return &jobsOutput{Body: ExportJobList{Items: jobs}}, nil
 	})
 	huma.Register(api, huma.Operation{OperationID: "getExportJob", Method: http.MethodGet, Path: "/api/v1/exports/jobs/{id}", Summary: "Read current durable export progress and receipt"}, func(ctx context.Context, in *struct {
 		ID string `path:"id"`

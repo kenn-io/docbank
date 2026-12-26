@@ -349,6 +349,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "146" // Before moves refused a missing folder.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that rename on a trailing slash must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 146 daemons")
+	rec.Metadata[metaProtocolVersion] = "147" // Before the export job list.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without the export job list must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 147 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"

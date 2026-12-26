@@ -1,11 +1,13 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"go.kenn.io/docbank/document/bundle"
@@ -76,6 +78,35 @@ func (s *Store) ExportJob(ctx context.Context, owner, id string) (bundle.Job, er
 		err = bundle.ErrExpired
 	}
 	return j, err
+}
+
+// ExportJobs lists the jobs that take up the owner's slots, oldest first. An
+// expired job stays listed until cleanup removes it.
+func (s *Store) ExportJobs(ctx context.Context, owner string) ([]bundle.Job, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT canonical_json FROM export_jobs WHERE owner=$1`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	jobs := []bundle.Job{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if len(raw) > bundle.MaxMemberBytes {
+			return nil, bundle.ErrLimit
+		}
+		var job bundle.Job
+		if err := json.Unmarshal(raw, &job, json.RejectUnknownMembers(true)); err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	slices.SortFunc(jobs, func(a, b bundle.Job) int {
+		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return jobs, rows.Err()
 }
 
 func (s *Store) QueueExportJob(ctx context.Context, owner string, r bundle.JobRequest) (bundle.Job, error) {

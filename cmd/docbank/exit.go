@@ -160,7 +160,7 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	case "backup_repository":
 		return `hint: check --repo and repository permissions, or set [backup] repo in $DOCBANK_HOME/config.toml; initialize a new repository with "docbank backup init --repo <dir>"`
 	case "export_capacity":
-		return `hint: use "docbank export status <job-id>" for known jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
+		return `hint: run "docbank export list" to see your jobs; use "docbank export release <job-id>" only for an unneeded finished job you own, or wait for cleanup`
 	}
 	if errors.Is(err, daemonconn.ErrDaemonConfigInvalid) {
 		return `hint: fix $DOCBANK_HOME/config.toml or its startup environment overrides, then retry; see "docbank daemon start --help"`

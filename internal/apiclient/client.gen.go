@@ -3608,6 +3608,51 @@ func (c *Client) ReadEvidenceWindow(ctx context.Context, options *ReadEvidenceWi
 	return responseParser(ctx, resp)
 }
 
+// ListExportJobs List the caller's retained export jobs
+func (c *Client) ListExportJobs(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListExportJobsResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/exports/jobs",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListExportJobsResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListExportJobsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListExportJobsResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListExportJobsErrorResponse](resp, "ListExportJobsErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/exports/jobs")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // CreateExportJob Admit a durable verified export job
 func (c *Client) CreateExportJob(ctx context.Context, options *CreateExportJobRequestOptions, reqEditors ...runtime.RequestEditorFn) (*CreateExportJobResponse, error) {
 	var err error
@@ -32225,6 +32270,10 @@ type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON500 api.Error
 
 type ReadEvidenceWindowErrorResponseApplicationProblemPlusJSON503 api.Error
 
+type ListExportJobsResponse = api.ExportJobList
+
+type ListExportJobsErrorResponse = Error
+
 type CreateExportJobResponse = bundle.ExportJob
 
 type CreateExportJobErrorResponse = Error
@@ -34261,6 +34310,8 @@ type EvidenceWindow = api.EvidenceWindow
 type EvidenceWindowRequest = api.EvidenceWindowRequest
 
 type ExportJob = bundle.ExportJob
+
+type ExportJobList = api.ExportJobList
 
 type FaceBox = document.FaceBox
 

@@ -7410,6 +7410,27 @@ components:
       x-go-type-import:
         path: go.kenn.io/docbank/document/bundle
         name: bundle
+    ExportJobList:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/ExportJobList.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          items:
+            $ref: "#/components/schemas/ExportJob"
+          type: array
+      required:
+        - items
+      type: object
+      x-go-type: api.ExportJobList
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
     FaceBox:
       additionalProperties: false
       properties:
@@ -27001,6 +27022,22 @@ paths:
           description: Service Unavailable
       summary: Read one exact current/live evidence window
   /api/v1/exports/jobs:
+    get:
+      operationId: listExportJobs
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExportJobList"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: List the caller's retained export jobs
     post:
       operationId: createExportJob
       requestBody:
