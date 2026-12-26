@@ -107,11 +107,8 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	var retryBefore time.Time
-	if authorization.PriorAuthorization != nil {
-		retryBefore = authorization.PriorAuthorization.AuthorizedAt
-	}
-	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, retryBefore, nil)
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
+		authorization.PriorAuthorization != nil, time.Time{}, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}

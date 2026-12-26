@@ -24,7 +24,9 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
 			require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
 
-			request.RetryFailedBefore = now.Add(4 * time.Second)
+			// The failure is ahead of the clock, but a separate build can retry it.
+			request.RetryFailedBefore = time.Time{}
+			request.ExplicitStart = true
 			retried, _ := mustEnqueueRendition(t, s, request)
 			require.Equal(t, job.ID, retried.ID)
 			resumed, at := claimRendition(t, s, retried.ID, "retry")

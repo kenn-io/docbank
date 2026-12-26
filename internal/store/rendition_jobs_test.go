@@ -580,7 +580,6 @@ func checkEnqueueRenditionJobReopensFailedScannedPDF(t *testing.T, open func(*te
 	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
 	require.ErrorIs(t, err, ErrRenditionJobTerminal, "only a person's start reopens a failed job")
 	request.ExplicitStart = true
-	request.RetryFailedBefore = now.Add(2 * time.Second)
 	reopened, _, err := s.EnqueueRenditionJob(t.Context(), request)
 	require.NoError(t, err)
 	assert.Equal(t, RenditionJobQueued, reopened.State)

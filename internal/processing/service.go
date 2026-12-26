@@ -1462,10 +1462,6 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
-	retryBefore := options.retryFailedBefore
-	if !options.noTaskWait {
-		retryBefore = service.clock()
-	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
@@ -1474,7 +1470,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Background setup always sets run options; a person's start sets none.
 		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
-		retryBefore, prepared)
+		options.retryFailedBefore, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

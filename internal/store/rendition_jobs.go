@@ -212,9 +212,9 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart lets a person replace a dismissed photo suggestion.
+	// ExplicitStart marks an individual build or a request to replace a dismissed photo suggestion.
 	ExplicitStart bool
-	// RetryFailedBefore is the start of a person's request, zero for background work.
+	// RetryFailedBefore limits setup to failures from before the batch began.
 	RetryFailedBefore time.Time
 }
 
@@ -491,7 +491,7 @@ func (s *Store) EnqueueRenditionJob(
 			  AND failure_code IN ('consent','stale_authority','pdf_password_required')`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing safe rendition authority failure: %w", err)
 		}
-		retryBefore := request.RetryFailedBefore.UTC().Format(timestampLayout)
+		individual, retryBefore := request.ExplicitStart && request.RetryFailedBefore.IsZero(), request.RetryFailedBefore.UTC().Format(timestampLayout)
 		// A rejected key while polling doesn't invalidate the accepted task.
 		if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
 			state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
@@ -500,13 +500,13 @@ func (s *Store) EnqueueRenditionJob(
 			failure_code=NULL,updated_at=$2
 			WHERE job_id=$3 AND state='failed' AND phase='provider'
 			  AND provider_resume_handle IS NOT NULL AND execution_snapshot_json IS NOT NULL
-			  AND (failure_code IN ('consent','stale_authority') OR (updated_at<$4 AND failure_code='provider_authentication'))`, now, now, jobID, retryBefore); err != nil {
+			  AND (failure_code IN ('consent','stale_authority') OR (($4 OR updated_at<$5) AND failure_code='provider_authentication'))`, now, now, jobID, individual, retryBefore); err != nil {
 			return fmt.Errorf("requeueing sealed rendition resume after authority failure: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,available_at=$1,provider_attempts=0
-			WHERE job_id=$2 AND state='failed' AND updated_at<$3 AND phase IN ('queued','provider')
+			WHERE job_id=$2 AND state='failed' AND ($3 OR updated_at<$4) AND phase IN ('queued','provider')
 			  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected','provider_task_failed')`,
-			now, jobID, retryBefore); err != nil {
+			now, jobID, individual, retryBefore); err != nil {
 			return fmt.Errorf("requeueing failed rendition on request: %w", err)
 		}
 		var state RenditionJobState

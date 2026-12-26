@@ -378,7 +378,7 @@ func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
 		require.ErrorIs(t, err, ErrRenditionFailed)
 		require.Equal(t, 1, renderer.calls, "a background lane must not send a failed file again")
 
-		time.Sleep(time.Millisecond)
+		// A second build is a new request even at the same clock tick.
 		mustStart(t, source, request)
 		require.Equal(t, 2, renderer.calls)
 	})
