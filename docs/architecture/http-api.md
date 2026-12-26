@@ -935,11 +935,13 @@ most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
 rendition receipts exclude pages covered by the returned text from the source
 PDF's `pages_without_text` list, or report `page_coverage: "unavailable"` when
-the daemon could not read its evidence. When a PDF needs both readings, the
-receipt also includes `scanned` with its own `profile_fingerprint`, `attachment_id`,
-`build_id`, and `artifact`. Each `artifact.pages`
-lists the one-based page numbers of its Markdown sections in order. If both
-artifacts cover a page, use the text from the top-level artifact.
+the daemon could not read its evidence. When choosing between the PDF text
+layer and a scanned reading, the daemon returns the scan alone if it covers
+every typed page. Otherwise, it returns the text layer and includes any
+nonempty scanned reading under `scanned` with its own `profile_fingerprint`,
+`attachment_id`, `build_id`, and `artifact`. When both are present, each
+`artifact.pages` lists the one-based page numbers of its Markdown sections
+in order. Show both readings in page order, typed text first on shared pages.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:

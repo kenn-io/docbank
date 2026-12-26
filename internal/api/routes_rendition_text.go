@@ -140,7 +140,7 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
-// For unnamed PDF requests, use scanned text only for pages without typed text.
+// Prefer a scan covering every typed page. Otherwise include it alongside the text layer.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, string, error) {
 	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, "", nil
@@ -183,14 +183,13 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		}
 		// A text layer not read yet may have pages the scanned reading lacks.
 		if err == nil {
-			typed := renditionTextPages(layer.Build)
-			if len(typed) == 0 {
+			if !slices.ContainsFunc(layer.Build.Units, func(typed store.RenditionUnitRecord) bool {
+				return !slices.ContainsFunc(read.Build.Units, func(u store.RenditionUnitRecord) bool { return u.Locator.Start == typed.Locator.Start })
+			}) {
 				return request, selection.configured(d.PDFReader.Profile, scanned), "", nil
 			}
-			for _, page := range renditionTextPages(read.Build) {
-				if !slices.Contains(typed, page) {
-					return request, selection.configured(name, fingerprint), scanned, nil
-				}
+			if len(renditionTextPages(read.Build)) > 0 {
+				return request, selection.configured(name, fingerprint), scanned, nil
 			}
 		}
 	}

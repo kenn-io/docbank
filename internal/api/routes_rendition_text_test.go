@@ -661,7 +661,9 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		return add(name, data)
 	}
 	digital, scanned := fixture("born-digital.pdf"), fixture("image-only.pdf")
-	contract := add("contract.pdf", mediatest.PDFScanPages(2, "Signed on 3 March 2026"))
+	// Remove the image from page one without changing PDF offsets.
+	dataWithFooter := mediatest.PDFScanPages(2, "Typed agreement page one", "Signed footer")
+	contract := add("contract.pdf", bytes.Replace(dataWithFooter, []byte("/Photo Do"), []byte("         "), 1))
 	// Every page is a scan with a typed stamp, so the reader reads all of them.
 	stamped := add("stamped.pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
 
@@ -674,7 +676,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	for _, want := range []struct {
 		node    store.Node
 		profile string
-	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {contract, processing.PDFTextProfileName}, {stamped, processing.PDFTextProfileName}} {
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {contract, processing.PDFTextProfileName}, {stamped, pagesName}} {
 		name, state = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
 	}
@@ -682,9 +684,9 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	assert.Nil(t, resolve(stamped, nil).Scanned)
 	r := resolve(contract, nil)
 	require.NotNil(t, r.Scanned)
-	assert.Equal(t, []int{1}, r.Artifact.Pages)
-	assert.Equal(t, []int{1, 2}, r.Scanned.Artifact.Pages)
-	assert.Empty(t, r.Missing)
+	assert.Equal(t, []int{1, 2}, r.Artifact.Pages)
+	assert.Equal(t, []int{2}, r.Scanned.Artifact.Pages)
+	assert.Empty(t, resolve(scanned, nil).Missing)
 	assert.Contains(t, download(contract, *r.Scanned), "LEASE AGREEMENT scanned words")
 
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
