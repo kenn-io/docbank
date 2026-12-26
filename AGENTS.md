@@ -12,6 +12,8 @@ Docbank separates where a document appears from where its bytes live:
 
 Rely on linters and hooks (`prek`, `make lint`, `make docs-build`) for mechanical enforcement, and read the owning guide below before editing a specialized area.
 
+Follow [Kit's OKF profile](https://github.com/kenn-io/kit/blob/main/docs/adopting-docs.md) for repository documentation. Advance `generated.at` for substantive edits. Stage new files, then run `make docs-frontmatter` to check changes against HEAD. Set `DOCS_BASE` to the PR base commit to check the whole branch.
+
 ## Where to Read Next
 
 | When touching... | Read first |

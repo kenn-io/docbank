@@ -5,6 +5,15 @@ default_install_hook_types = ["pre-commit", "pre-push"]
 repo = "local"
 
 [[repos.hooks]]
+id = "docs-frontmatter"
+name = "docs-frontmatter"
+language = "system"
+entry = "make docs-frontmatter"
+files = '(?i)\.md$'
+pass_filenames = false
+stages = ["pre-commit"]
+
+[[repos.hooks]]
 id = "go-fmt"
 name = "go-fmt"
 language = "system"
