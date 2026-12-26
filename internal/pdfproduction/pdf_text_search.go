@@ -333,10 +333,32 @@ func (f searchForm) value(instance pdfium.Pdfium, text references.FPDF_TEXTPAGE,
 	if err != nil {
 		return "", fmt.Errorf("read PDF field text: %w", err)
 	}
-	if strings.Contains(strings.Join(strings.Fields(shown.Text), " "), strings.Join(strings.Fields(value), " ")) {
+	if containsWords(strings.Join(strings.Fields(shown.Text), " "), strings.Join(strings.Fields(value), " ")) {
 		return "", nil
 	}
 	return value, nil
+}
+
+// containsWords reports whether text holds words, and not only as a part of a
+// longer word or number, which a search for words does not find.
+func containsWords(text, words string) bool {
+	inWord := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }
+	first, _ := utf8.DecodeRuneInString(words)
+	last, _ := utf8.DecodeLastRuneInString(words)
+	for start := 0; ; {
+		at := strings.Index(text[start:], words)
+		if at < 0 {
+			return false
+		}
+		start += at
+		before, _ := utf8.DecodeLastRuneInString(text[:start])
+		after, _ := utf8.DecodeRuneInString(text[start+len(words):])
+		if !(inWord(before) && inWord(first)) && !(inWord(last) && inWord(after)) {
+			return true
+		}
+		_, size := utf8.DecodeRuneInString(text[start:])
+		start += size
+	}
 }
 
 func (f searchForm) selectedLabels(instance pdfium.Pdfium, annot references.FPDF_ANNOTATION) ([]string, error) {

@@ -182,16 +182,19 @@ func pageText(instance pdfium.Pdfium, doc references.FPDF_DOCUMENT, index, maxBy
 	if search == nil || !search.present {
 		return result, nil
 	}
-	values, err := search.values(instance, page, loaded.TextPage, maxBytes-len(result.Text))
-	if err != nil || values == "" {
-		return result, err
-	}
-	if strings.TrimSpace(result.Text) == "" {
+	blank := strings.TrimSpace(result.Text) == ""
+	if blank {
 		// A scanned page under a filled form stays reported as having no text.
 		scanned, err := pageHasImage(instance, page)
 		if err != nil || scanned {
 			return result, err
 		}
+	}
+	values, err := search.values(instance, page, loaded.TextPage, maxBytes-len(result.Text))
+	if err != nil || values == "" {
+		return result, err
+	}
+	if blank {
 		result.Text = values
 	} else {
 		result.Text += "\n" + values

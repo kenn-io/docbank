@@ -104,6 +104,10 @@ func TestPDFSearchTextFormValues(t *testing.T) {
 	damaged := strings.Replace(annots, "[", "[99 0 R (junk) << /Subtype /Widget /FT /Tx /V 5 >> ", 1)
 	assert.Equal(t, filled.Text, readSearchText(t, label, nil, catalog, damaged, fields...).Text, "a damaged field must not cost the page")
 
+	inside := readSearchText(t, "BT /F1 12 Tf 105 103 Td (99123 rosequartz) Tj ET", nil, "/AcroForm << /Fields [7 0 R 8 0 R] >>", "/Annots [7 0 R 8 0 R]",
+		widget("/FT /Tx /T (number) /V (123)", 100), widget("/FT /Tx /T (word) /V (quartz)", 100))
+	assert.Equal(t, "99123 rosequartz\n123\nquartz\n", inside.Text, "a search for whole words does not find a part of a longer one")
+
 	bare := readSearchText(t, "", nil, catalog, annots, fields...)
 	assert.Equal(t, "Ada Example\nIceland\nPrinted\n", bare.Text)
 	assert.Positive(t, bare.Characters)
@@ -113,6 +117,8 @@ func TestPDFSearchTextFormValues(t *testing.T) {
 	assert.Empty(t, scanned.Text)
 
 	data := searchTextPDF(scan, nil, catalog, annots, fields...)
+	require.NoError(t, ReadPDFTextPages(t.Context(), data, 0, 1, 4, func(PDFTextPage) (int, error) { return 4, nil }),
+		"values that a scan leaves out must not count against the limit")
 	_, pages, err := ScannedPDFPages(t.Context(), data, 1, 1)
 	require.NoError(t, err)
 	assert.Equal(t, []int{0}, pages, "form values must not skip OCR")
