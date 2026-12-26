@@ -198,7 +198,12 @@ it.each([
   ).rejects.toThrow(/Malformed rendition text receipt/);
 });
 
-function renditionArtifact(markdown: string, completeness = "complete", image = false) {
+function renditionArtifact(
+  markdown: string,
+  completeness = "complete",
+  image = false,
+  buildID = observation.buildID,
+) {
   const entries = image
     ? [
         ["    ALPHA", "Visible text (best-effort transcription)"],
@@ -226,7 +231,7 @@ function renditionArtifact(markdown: string, completeness = "complete", image = 
         media_type: image ? "image/png" : "text/plain",
       },
       rendition: {
-        build_id: "e".repeat(64),
+        build_id: buildID,
         rendition_request_fingerprint: "a".repeat(64),
         evidence_lexical_fingerprint: "b".repeat(64),
         normalized_evidence_contract: "normalized-evidence/v1",
@@ -362,7 +367,8 @@ it("interleaves verified PDF sections and keeps typed text when the reader also 
   const pdf = { ...source, mimeType: "application/pdf" };
   const signal = new AbortController().signal;
   const typed = renditionArtifact("Start\n\n\\-\\-\\-\n\ncontinued\n\n---\n\nFooter\n");
-  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n");
+  const scanBuild = "3".repeat(64);
+  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n", "complete", false, scanBuild);
   const file = (bytes: Uint8Array, pages: number[]) => ({
     ...artifact,
     pages,
@@ -371,13 +377,14 @@ it("interleaves verified PDF sections and keeps typed text when the reader also 
   });
   const reply = receipt({
     source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    profile: { ...(receipt().profile as object), name: "docbank-pdf-text" },
     generation_id: "",
     artifact: file(typed, [1, 3]),
     scanned: {
       profile_fingerprint: "1".repeat(64),
       attachment_id: "2".repeat(64),
-      build_id: observation.buildID,
-      artifact: file(scan, [2, 3]),
+      build_id: scanBuild,
+      artifact: { ...file(scan, [2, 3]), id: `artifact_${"4".repeat(64)}` },
     },
   });
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(reply));

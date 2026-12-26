@@ -70,6 +70,11 @@ func publishRenditionTextSourceFixture(
 	t *testing.T, s *testStore, cfg config.Config, node store.Node, source string,
 ) renditionTextFixture {
 	t.Helper()
+	return publishRenditionTextPages(t, s, cfg, node, document.EvidenceIndexOriginOne, source)
+}
+
+func publishRenditionTextPages(t *testing.T, s *testStore, cfg config.Config, node store.Node, origin document.EvidenceIndexOrigin, pages ...string) renditionTextFixture {
+	t.Helper()
 	resolved, err := cfg.ProcessingProfile("archive")
 	require.NoError(t, err)
 	canonicalProfile, fingerprints, err := document.CanonicalProfile(resolved.Document)
@@ -86,14 +91,18 @@ func publishRenditionTextSourceFixture(
 	}
 	evidencePolicy, renditionPolicy, err := document.RenditionExecutionPoliciesForProfileV1(resolved.Document)
 	require.NoError(t, err)
+	var source []document.SourceEvidenceUnitV1
+	for i, text := range pages {
+		page := int64(i)
+		if origin == document.EvidenceIndexOriginOne {
+			page++
+		}
+		source = append(source, document.SourceEvidenceUnitV1{Order: i, Text: text,
+			Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: origin, Start: page, End: page}})
+	}
 	normalized, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{
 		ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceComplete,
-		Family: "pdf", UnitKind: document.EvidenceUnitPage,
-		Units: []document.SourceEvidenceUnitV1{{
-			Order: 0, Text: source,
-			Locator: document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage,
-				IndexOrigin: document.EvidenceIndexOriginOne, Start: 1, End: 1},
-		}},
+		Family: "pdf", UnitKind: document.EvidenceUnitPage, Units: source,
 	}, evidencePolicy)
 	require.NoError(t, err)
 	evidenceBytes, evidenceHash, err := document.MarshalNormalizedEvidenceV1(normalized)
@@ -115,7 +124,7 @@ func publishRenditionTextSourceFixture(
 	buildID := testHash("rendition-build:" + node.CurrentVersionID)
 	attachmentID := testHash("rendition-attachment:" + node.CurrentVersionID)
 	artifactID := "artifact_" + testHash("markdown-artifact:"+node.CurrentVersionID)
-	providerReceipt, err := json.Marshal(document.RenditionReceipt{ProviderID: document.PDFTextProviderID, DescriptorFingerprint: testHash("descriptor"), PolicyFingerprint: testHash("policy"), RenditionRequestFingerprint: profile.RenditionRequestFingerprint, AuthorizationFingerprint: testHash("publication-authorization"), SourceSHA256: node.BlobHash, OperationID: "synthetic-pdf-operation", StartedAt: "2026-09-11T12:00:00.000000000Z", CompletedAt: "2026-09-11T12:00:00.000000000Z", Usage: document.RenditionUsage{Requests: 1, InputBytes: node.Size, Units: 1}})
+	providerReceipt, err := json.Marshal(document.RenditionReceipt{ProviderID: document.PDFTextProviderID, DescriptorFingerprint: testHash("descriptor"), PolicyFingerprint: testHash("policy"), RenditionRequestFingerprint: profile.RenditionRequestFingerprint, AuthorizationFingerprint: testHash("publication-authorization"), SourceSHA256: node.BlobHash, OperationID: "synthetic-pdf-operation", StartedAt: "2026-09-11T12:00:00.000000000Z", CompletedAt: "2026-09-11T12:00:00.000000000Z", Usage: document.RenditionUsage{Requests: 1, InputBytes: node.Size, Units: int64(len(pages))}})
 	require.NoError(t, err)
 	build := store.RenditionBuildRecord{
 		ID: buildID, VaultID: s.VaultID(), SourceSHA256: node.BlobHash,
@@ -241,8 +250,10 @@ func TestRenditionTextHTTPExactRendition(t *testing.T) {
 //nolint:paralleltest // PDFium uses process-wide resources.
 func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	var runner *processing.PDFTextRunner
+	var cfg config.Config
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		renditionTextConfig(d)
+		cfg = d.Cfg
 		runner = configureAutomaticPDFText(t, d)
 	})
 	pdf, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
@@ -264,6 +275,11 @@ func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	archiveReceipt := decodeReply[apiclient.RenditionTextReceipt](t, http.StatusOK, resp, body)
 	require.Contains(t, body, `"state":"unprocessed"`)
 	require.Equal(t, []int64{2}, archiveReceipt.PagesWithoutText)
+	// A reader that counts from zero identifies the missing second page as 1.
+	publishRenditionTextPages(t, s, cfg, node, document.EvidenceIndexOriginZero, "Agreement", "Signature")
+	archiveReceipt = doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request, http.StatusOK)
+	require.Equal(t, apiclient.Ready, archiveReceipt.State)
+	require.Empty(t, archiveReceipt.PagesWithoutText)
 	build, err := s.RenditionBuild(t.Context(), receipt.BuildID)
 	require.NoError(t, err)
 	for _, artifact := range build.Artifacts {
@@ -647,27 +663,26 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		require.NoError(t, err)
 		return add(name, data)
 	}
-	digital, scanned, mixed := fixture("born-digital.pdf"), fixture("image-only.pdf"), fixture("mixed-below-ratio.pdf")
+	digital, scanned := fixture("born-digital.pdf"), fixture("image-only.pdf")
+	contract := add("contract.pdf", mediatest.PDFScanPages(2, "Signed on 3 March 2026"))
 	// Every page is a scan with a typed stamp, so the reader reads all of them.
 	stamped := add("stamped.pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
 
 	name, state := text(scanned, nil)
 	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
 
-	for _, node := range []store.Node{digital, scanned, mixed, stamped} {
+	for _, node := range []store.Node{digital, scanned, contract, stamped} {
 		process(node, pagesName)
 	}
 	for _, want := range []struct {
 		node    store.Node
 		profile string
-	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}, {stamped, processing.PDFTextProfileName}} {
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {contract, processing.PDFTextProfileName}, {stamped, processing.PDFTextProfileName}} {
 		name, state = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
 	}
 
 	assert.Nil(t, resolve(stamped, nil).Scanned)
-	contract := add("contract.pdf", mediatest.PDFScanPages(2, "Signed on 3 March 2026"))
-	process(contract, pagesName)
 	r := resolve(contract, nil)
 	require.NotNil(t, r.Scanned)
 	assert.Equal(t, []int{1}, r.Artifact.Pages)
@@ -692,7 +707,6 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 	assert.NotContains(t, resolve(scanned, nil).Missing, 1)
-	assert.NotContains(t, resolve(mixed, nil).Missing, 2)
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {

@@ -205,10 +205,17 @@ func renditionTextPages(build store.RenditionBuildRecord) []int {
 	var pages []int
 	for _, unit := range build.Units {
 		if hasText[unit.ID] && unit.Locator.Kind == document.EvidenceLocatorPage {
-			pages = append(pages, int(unit.Locator.Start))
+			pages = append(pages, renditionPageNumber(unit.Locator))
 		}
 	}
 	return pages
+}
+
+func renditionPageNumber(locator document.EvidenceLocatorV1) int {
+	if locator.IndexOrigin == document.EvidenceIndexOriginZero {
+		return int(locator.Start) + 1
+	}
+	return int(locator.Start)
 }
 
 // A recording request keeps an active rendition for the selected profile, else reads supplied text.
