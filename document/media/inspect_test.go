@@ -246,6 +246,9 @@ func TestInspectWordDrawingMetadata(t *testing.T) {
 	for _, tc := range []struct {
 		name, drawing string
 	}{
+		{"extension", `<a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="http://schemas.microsoft.com/office/drawing/2008/diagram"/>`},
+		{"diagram version", `<dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
+		{"diagram layout", `<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
 		{"description", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" descr="Chart from https://example.invalid/"/>`},
 		{"title", `<pic:cNvPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" title="https://example.invalid/"/>`},
 	} {
