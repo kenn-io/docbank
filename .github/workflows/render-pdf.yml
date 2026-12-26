@@ -218,6 +218,8 @@ jobs:
       contents: read
     container:
       image: ${{ needs.ensure_image.outputs.image }}
+      # The setup step needs root to set kernel options. It then gives the
+      # checkout to the proof user, which runs the tests.
       options: --privileged
     steps:
       - name: Check out repository

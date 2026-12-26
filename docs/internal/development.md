@@ -2583,7 +2583,7 @@ uses the internal import/export entry points described above.
 For PostgreSQL tests, start a disposable server, never an operator database:
 
 ```sh
-docker run --detach --rm --name docbank-pg-test \
+docker run --detach --rm --user postgres --name docbank-pg-test \
   --publish 127.0.0.1:15432:5432 \
   --tmpfs /pgdata --env PGDATA=/pgdata/data \
   --env POSTGRES_USER=docbank_test \

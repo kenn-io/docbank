@@ -52,17 +52,20 @@ image is rebuilt.
 ## Install
 
 Choose an owner-private model directory outside a source checkout, then copy
-this deployment and build its patched download client before fetching models:
+this deployment and build its patched download client before fetching models.
+The containers run as `GLMOCR_USER`, the `uid:gid` that owns the model
+directory:
 
 ```bash
 umask 077
 export GLMOCR_MODEL_ROOT=/var/lib/docbank-glmocr/models
+export GLMOCR_USER="$(id -u):$(id -g)"
 sudo install -d -m 0700 -o "$USER" -g "$USER" "$GLMOCR_MODEL_ROOT"
 sudo install -d -m 0755 /opt/docbank-glmocr
-sudo cp Dockerfile compose.yaml config.yaml deployment.json engine_identity.py \
-  requirements.lock safe_server.py /opt/docbank-glmocr/
+sudo install -m 0644 Dockerfile compose.yaml config.yaml deployment.json \
+  engine_identity.py requirements.lock safe_server.py /opt/docbank-glmocr/
 GLMOCR_MODEL_ROOT=/var/lib/docbank-glmocr/models \
-  sudo --preserve-env=GLMOCR_MODEL_ROOT \
+  sudo --preserve-env=GLMOCR_MODEL_ROOT,GLMOCR_USER \
   docker compose --project-directory /opt/docbank-glmocr build
 ```
 
@@ -70,7 +73,7 @@ Download only the two pinned public model repositories through the rebuilt
 image:
 
 ```bash
-docker run --rm \
+docker run --rm --user "$GLMOCR_USER" -e HOME=/tmp \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
   docbank-glmocr:ef1d6a22b4e8 \
@@ -78,7 +81,7 @@ docker run --rm \
   --revision ca5d8b3e287e52589e37c28385d9655ee4372f9d \
   --local-dir /models/glm-ocr
 
-docker run --rm \
+docker run --rm --user "$GLMOCR_USER" -e HOME=/tmp \
   -v "$GLMOCR_MODEL_ROOT:/models" \
   --entrypoint hf \
   docbank-glmocr:ef1d6a22b4e8 \
@@ -87,14 +90,14 @@ docker run --rm \
   --local-dir /models/pp-doclayout-v3
 
 GLMOCR_MODEL_ROOT=/var/lib/docbank-glmocr/models \
-  sudo --preserve-env=GLMOCR_MODEL_ROOT \
+  sudo --preserve-env=GLMOCR_MODEL_ROOT,GLMOCR_USER \
   docker compose --project-directory /opt/docbank-glmocr config --quiet
 ```
 
 Install the lifecycle unit and its non-secret environment file:
 
 ```bash
-echo 'GLMOCR_MODEL_ROOT=/var/lib/docbank-glmocr/models' | \
+printf 'GLMOCR_MODEL_ROOT=%s\nGLMOCR_USER=%s\n' "$GLMOCR_MODEL_ROOT" "$GLMOCR_USER" | \
   sudo tee /etc/docbank-glmocr.env >/dev/null
 sudo chmod 0600 /etc/docbank-glmocr.env
 sudo cp docbank-glmocr.service /etc/systemd/system/
@@ -102,9 +105,9 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now docbank-glmocr.service
 ```
 
-The service has no hosted-provider credentials. Both containers run with a
-read-only root filesystem and no added privileges. The model engine is visible
-only to the private Compose network. The document endpoint is bound to
+The service has no hosted-provider credentials. Both containers run as
+`GLMOCR_USER` with a read-only root filesystem and no added privileges. The
+model engine is visible only to the private Compose network. The document endpoint is bound to
 `127.0.0.1:30004`; do not change it to a wildcard address without adding an
 authenticated reverse proxy and a new privacy review.
 
@@ -214,6 +217,22 @@ adapters, engine command, engine environment, and image recipe as one output
 identity. Update the deployment manifest and Go policy together, build a newly
 tagged image, run the synthetic benchmark, and only then change the systemd
 deployment.
+
+### Upgrade a deployment that runs as root
+
+Earlier versions ran both containers as root and had no `GLMOCR_USER`. The
+deployment fingerprint is the same, so Docbank keeps its existing OCR output.
+
+1. Give the downloaded models to the account that will run the containers:
+
+   ```bash
+   sudo chown -R "$(id -u):$(id -g)" /var/lib/docbank-glmocr/models
+   ```
+
+2. Repeat the [install](#install) commands, except the two model downloads.
+   Rebuild the image even though its tag is the same: files that an earlier
+   install copied into it may be readable only by root.
+3. Run `sudo systemctl restart docbank-glmocr.service`.
 
 ### Regenerate the deployment identity
 
