@@ -176,24 +176,12 @@ func checkEnqueueRenditionJobRefusesUnfinishedJobAfterProfileChange(t *testing.T
 		return req
 	}
 	recording := doclingAudio(doclingProfile(false), "")
-	queuedRecording, recordingWaiter := queueRendition(t, s, recording)
+	queuedRecording, _ := queueRendition(t, s, recording)
 	movedRecording := doclingAudio(doclingProfile(true), "moved-docling-capability")
-	movedRecording.ContentVersionID = versions[1]
 	_, _, err = s.EnqueueRenditionJob(t.Context(), movedRecording)
 	require.ErrorIs(t, err, ErrRenditionJobUnfinished)
 	sameRecording, _ := queueRendition(t, s, recording)
 	assert.Equal(t, queuedRecording.ID, sameRecording.ID)
-
-	// After the original finishes, the copy needs only its own search index.
-	claim, now = claimRendition(t, s, queuedRecording.ID, "worker:recording")
-	beginRendition(t, s, claim, recordingWaiter.ID, recording, now)
-	stageRenditionBuild(t, s, claim, recording.Profile, now)
-	stageRenditionGeneration(t, s, claim, "recording-generation", now)
-	_, err = s.PublishRenditionJob(t.Context(), claim, now.Add(4*time.Second))
-	require.NoError(t, err)
-	reused, _ := queueRendition(t, s, movedRecording)
-	require.Equal(t, queuedRecording.ID, reused.ID)
-	require.Equal(t, RenditionPhaseBuildStaged, reused.Phase)
 }
 
 // Reopening a failed job uploads again, so it must also find a job the

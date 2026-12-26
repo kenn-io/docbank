@@ -1,4 +1,4 @@
-package processing
+package processing_test
 
 import (
 	"context"
@@ -15,7 +15,60 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/store"
 )
+
+func TestBackfillReportsBusyUntilEveryConcurrentItemFinishes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
+		defer func() { require.NoError(t, supervisor.Shutdown(context.Background())) }()
+		var paused atomic.Bool
+		paused.Store(true)
+		first, second := make(chan struct{}), make(chan struct{})
+		listed := false
+		worker := &processing.Backfill[string]{
+			Name: "previews", Page: 2, IdleDelay: time.Second,
+			List: func(context.Context, string, int) ([]string, error) {
+				if listed {
+					return nil, nil
+				}
+				listed = true
+				return []string{"a", "b"}, nil
+			},
+			Key: func(key string) string { return key },
+			Control: func(context.Context) (store.LaneControl, error) {
+				return store.LaneControl{Paused: paused.Load(), Concurrency: 2}, nil
+			},
+			Process: func(ctx context.Context, key string) error {
+				release := first
+				if key == "b" {
+					release = second
+				}
+				select {
+				case <-release:
+					return nil
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			},
+		}
+		require.NoError(t, supervisor.Start("derive:visual-previews", worker.Run))
+		synctest.Wait()
+		assert.False(t, supervisor.Snapshot()[0].Busy, "paused before dispatch")
+		paused.Store(false)
+		time.Sleep(jobs.LanePollInterval)
+		synctest.Wait()
+		assert.True(t, supervisor.Snapshot()[0].Busy)
+		close(first)
+		synctest.Wait()
+		assert.True(t, supervisor.Snapshot()[0].Busy, "second item is still processing")
+		close(second)
+		synctest.Wait()
+		assert.False(t, supervisor.Snapshot()[0].Busy, "worker is waiting for more work")
+	})
+}
 
 type fakeBackfillCatalog struct {
 	mu       sync.Mutex
@@ -68,14 +121,14 @@ func newFakeBackfillCatalog(keys ...string) *fakeBackfillCatalog {
 	}
 }
 
-func newTestBackfill(catalog *fakeBackfillCatalog, page int, drain bool) *Backfill[string] {
-	return &Backfill[string]{
+func newTestBackfill(catalog *fakeBackfillCatalog, page int, drain bool) *processing.Backfill[string] {
+	return &processing.Backfill[string]{
 		Name: "test", Page: page, IdleDelay: time.Millisecond, DrainOnce: drain,
 		List: catalog.list, Key: func(key string) string { return key }, Process: catalog.process,
 	}
 }
 
-func boundBackfillLists(t *testing.T, backfill *Backfill[string], cancel context.CancelFunc) {
+func boundBackfillLists(t *testing.T, backfill *processing.Backfill[string], cancel context.CancelFunc) {
 	t.Helper()
 	const limit = 100000
 	var calls atomic.Int64
@@ -112,20 +165,20 @@ func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- backfill.Run(ctx) }()
 			synctest.Wait()
-			time.Sleep(3 * backfillMaxIdleDelay)
+			time.Sleep(3 * processing.BackfillMaxIdleDelay)
 			synctest.Wait()
 			catalog.mu.Lock()
 			listed := catalog.listed
 			assert.True(t, catalog.done["a"])
 			catalog.mu.Unlock()
-			time.Sleep(3 * backfillMaxIdleDelay)
+			time.Sleep(3 * processing.BackfillMaxIdleDelay)
 			synctest.Wait()
 			catalog.mu.Lock()
 			assert.Equal(t, listed, catalog.listed, "a drained catalog stays idle")
 			catalog.keys = append(catalog.keys, "b")
 			catalog.mu.Unlock()
 			revision.Add(1)
-			time.Sleep(backfillMaxIdleDelay)
+			time.Sleep(processing.BackfillMaxIdleDelay)
 			synctest.Wait()
 			cancel()
 			require.ErrorIs(t, <-done, context.Canceled)
@@ -147,7 +200,7 @@ func TestBackfillSettlesUntilWriteRevisionChanges(t *testing.T) {
 			defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
 			require.NoError(t, supervisor.StartWorker("test", backfill.Run))
 			synctest.Wait()
-			time.Sleep(3 * backfillMaxIdleDelay)
+			time.Sleep(3 * processing.BackfillMaxIdleDelay)
 			synctest.Wait()
 			listed := listCount()
 			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -251,7 +304,7 @@ func TestBackfillNewTargetIsNotHeldByABackedOffTarget(t *testing.T) {
 			assert.True(t, processed, "new target should be processed within 30 seconds")
 		})
 		for i, at := range catalog.times["m2998"][1:] {
-			delay := min(backfillFirstRetryDelay<<min(i, 7), backfillMaxRetryDelay)
+			delay := min(processing.BackfillFirstRetryDelay<<min(i, 7), processing.BackfillMaxRetryDelay)
 			assert.GreaterOrEqual(t, at.Sub(catalog.times["m2998"][i]), delay)
 		}
 	})
@@ -321,14 +374,14 @@ func TestBackfillBusyKeepsListingUntilReleased(t *testing.T) {
 		go func() { done <- backfill.Run(ctx) }()
 		synctest.Wait()
 		first := listCount()
-		time.Sleep(3 * backfillMaxIdleDelay)
+		time.Sleep(3 * processing.BackfillMaxIdleDelay)
 		synctest.Wait()
 		require.Greater(t, listCount(), first, "busy work keeps the lane polling")
 		busy.Store(false)
-		time.Sleep(backfillMaxIdleDelay)
+		time.Sleep(processing.BackfillMaxIdleDelay)
 		synctest.Wait()
 		settled := listCount()
-		time.Sleep(3 * backfillMaxIdleDelay)
+		time.Sleep(3 * processing.BackfillMaxIdleDelay)
 		synctest.Wait()
 		require.Equal(t, settled, listCount(), "the lane settles once busy work ends")
 		cancel()
@@ -356,7 +409,7 @@ func TestBackfillWriteDuringEmptyListingWakesNextScan(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- backfill.Run(ctx) }()
-		time.Sleep(backfillMaxIdleDelay)
+		time.Sleep(processing.BackfillMaxIdleDelay)
 		synctest.Wait()
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
@@ -408,7 +461,7 @@ func TestBackfillQuarantinesFailingTargetsWithoutBlockingOthers(t *testing.T) {
 			return catalog.done["a"] && catalog.done["c"] && catalog.attempts["b"] == 1
 		}(), "siblings progress while b is quarantined")
 		nowMu.Lock()
-		now = now.Add(backfillFirstRetryDelay)
+		now = now.Add(processing.BackfillFirstRetryDelay)
 		nowMu.Unlock()
 		require.NoError(t, <-done, "the retry of b succeeds and the drain completes")
 		assert.True(t, catalog.done["b"])
@@ -482,7 +535,7 @@ func TestBackfillKeepsWatchingWhenNotDraining(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- backfill.Run(ctx) }()
 		synctest.Wait()
-		time.Sleep(backfillBatchPause + backfill.IdleDelay)
+		time.Sleep(processing.BackfillBatchPause + backfill.IdleDelay)
 		synctest.Wait()
 		require.True(t, func() bool {
 			catalog.mu.Lock()
@@ -496,35 +549,152 @@ func TestBackfillKeepsWatchingWhenNotDraining(t *testing.T) {
 
 func TestBackfillRejectsIncompleteConfiguration(t *testing.T) {
 	t.Parallel()
-	backfill := &Backfill[string]{Page: 1, IdleDelay: time.Millisecond}
+	backfill := &processing.Backfill[string]{Page: 1, IdleDelay: time.Millisecond}
 	require.Error(t, backfill.Run(t.Context()))
 }
 
-func TestBackfillRetrySetDropsTargetsAbsentFromCompletedScan(t *testing.T) {
+func TestBackfillBatchesEmptyWakeScans(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC)
-	retries := newBackfillRetrySet()
-	retries.failed("gone", now)
-	retries.failed("present", now)
-	retries.retainSeen()
-	retries.seen("present")
-	retries.retainSeen()
-	assert.Equal(t, []string{"present"}, retryKeys(retries))
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var batch batchScan
+		lane := batch.lane(wake)
+		lane.List = func(context.Context, string, int) ([]string, error) {
+			batch.scans.Add(1)
+			return nil, nil
+		}
+		go func() { _ = lane.Run(ctx) }()
+		synctest.Wait()
+		batch.revision.Add(1) // An unrelated write triggers the next scheduled scan.
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(2), batch.scans.Load())
+		for range 2 {
+			batch.revision.Add(1) // Oversized PDFs signal but yield no targets.
+			wake <- struct{}{}
+			synctest.Wait()
+			require.Equal(t, int32(3), batch.scans.Load())
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		require.Equal(t, int32(4), batch.scans.Load())
+	})
 }
 
-func TestBackfillRetrySetWaitDelay(t *testing.T) {
+func TestBackfillWakesAfterIdleAndBatchesArrivals(t *testing.T) {
 	t.Parallel()
-	now := time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC)
-	retries := newBackfillRetrySet()
-	retries.failed("target", now)
-	assert.Equal(t, time.Second, retries.waitDelay(now, time.Second))
-	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Minute))
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		wake := make(chan struct{}, 1)
+		var batch batchScan
+		lane := batch.lane(wake)
+		go func() { _ = lane.Run(ctx) }()
+		synctest.Wait()
+		batch.revision.Add(1)
+		wake <- struct{}{}
+		synctest.Wait()
+		require.Equal(t, 2, int(batch.scans.Load()))
+
+		for i := range 4 {
+			time.Sleep(200 * time.Millisecond)
+			batch.revision.Add(1) // Unrelated writes change the revision without signaling.
+			if i%2 == 1 {
+				select {
+				case wake <- struct{}{}:
+				default:
+				}
+			}
+			synctest.Wait()
+			require.Equal(t, 2, int(batch.scans.Load()))
+		}
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		require.Equal(t, 3, int(batch.scans.Load()))
+	})
 }
 
-func retryKeys(retries backfillRetrySet) []string {
-	keys := make([]string, 0, len(retries))
-	for key := range retries {
-		keys = append(keys, key)
+type batchScan struct {
+	revision atomic.Uint64
+	scans    atomic.Int32
+}
+
+func (b *batchScan) lane(wake <-chan struct{}) processing.Backfill[string] {
+	return processing.Backfill[string]{
+		Name: "pdf", Page: 50, IdleDelay: time.Second, Wake: wake,
+		WriteRevision: b.revision.Load,
+		List: func(_ context.Context, cursor string, _ int) ([]string, error) {
+			if cursor == "" {
+				if b.scans.Add(1) == 2 {
+					return []string{"pdf"}, nil
+				}
+			}
+			return nil, nil
+		},
+		Key:     func(s string) string { return s },
+		Process: func(context.Context, string) error { return nil },
 	}
-	return keys
+}
+
+func TestControlledBackfillRetriesFailedTarget(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		catalog := newFakeBackfillCatalog("a", "b")
+		catalog.failing["a"] = 1
+		backfill := newTestBackfill(catalog, 2, true)
+		backfill.Control = func(context.Context) (store.LaneControl, error) { return store.LaneControl{Concurrency: 2}, nil }
+		require.NoError(t, backfill.Run(t.Context()))
+		require.Equal(t, 2, catalog.attempts["a"])
+		require.Equal(t, 1, catalog.attempts["b"])
+	})
+}
+
+func TestControlledBackfillRelistsPageAfterControlFailure(t *testing.T) {
+	t.Parallel()
+	t.Run("relist order", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			catalog := newFakeBackfillCatalog("a", "b", "c", "d")
+			backfill := newTestBackfill(catalog, 2, true)
+			var order []string
+			process := backfill.Process
+			backfill.Process = func(ctx context.Context, key string) error {
+				order = append(order, key)
+				return process(ctx, key)
+			}
+			var calls atomic.Int32
+			backfill.Control = func(context.Context) (store.LaneControl, error) {
+				if calls.Add(1) == 2 {
+					return store.LaneControl{}, errors.New("read failed")
+				}
+				return store.LaneControl{Concurrency: 1}, nil
+			}
+			require.NoError(t, backfill.Run(t.Context()))
+			require.Equal(t, []string{"a", "b", "c", "d"}, order)
+		})
+	})
+	t.Run("backoff duration", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			catalog := newFakeBackfillCatalog("a")
+			catalog.failing["a"] = 1
+			backfill := newTestBackfill(catalog, 2, false)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var calls atomic.Int32
+			backfill.Control = func(context.Context) (store.LaneControl, error) {
+				switch n := calls.Add(1); {
+				case n == 1:
+					return store.LaneControl{Concurrency: 1}, nil
+				case n > 10:
+					cancel()
+				}
+				return store.LaneControl{}, errors.New("read failed")
+			}
+			started := time.Now()
+			require.ErrorIs(t, backfill.Run(ctx), context.Canceled)
+			require.GreaterOrEqual(t, time.Since(started), 9*processing.BackfillListRetryDelay,
+				"each control failure waits before relisting, even with an overdue retry")
+		})
+	})
 }

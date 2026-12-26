@@ -3109,7 +3109,7 @@ func officeCharacterFailure(capability media.CapabilityRecord, profile configure
 		return nil
 	}
 	return &store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
-		Characters: int(capability.Measurements.Characters), CharacterLimit: int(limit)}
+		Characters: int(capability.Measurements.Characters), CharacterLimit: limit}
 }
 
 func renditionInspectionPolicy(

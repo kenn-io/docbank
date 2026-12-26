@@ -65,9 +65,6 @@ type LocalTextSkipped struct {
 const raiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts"
 
 func CharacterLimitMessage(characters, limit int) string {
-	if limit == 0 {
-		return "the text is longer than this profile's character limit; " + raiseCharacterLimit
-	}
 	return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; %s", characters, limit, raiseCharacterLimit)
 }
 

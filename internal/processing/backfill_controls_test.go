@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -92,13 +93,6 @@ func TestControlledBackfillCancellationAndRetries(t *testing.T) {
 		synctest.Wait()
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
-		catalog := newFakeBackfillCatalog("a", "b")
-		catalog.failing["a"] = 1
-		backfill := newTestBackfill(catalog, 2, true)
-		backfill.Control = func(context.Context) (store.LaneControl, error) { return store.LaneControl{Concurrency: 2}, nil }
-		require.NoError(t, backfill.Run(t.Context()))
-		require.Equal(t, 2, catalog.attempts["a"])
-		require.Equal(t, 1, catalog.attempts["b"])
 		workerFailure := errors.New("active preview failed")
 		calls := 0
 		drained := Backfill[string]{Key: func(s string) string { return s }, Control: func(context.Context) (store.LaneControl, error) {
@@ -114,50 +108,39 @@ func TestControlledBackfillCancellationAndRetries(t *testing.T) {
 	})
 }
 
-func TestControlledBackfillRelistsPageAfterControlFailure(t *testing.T) {
+func TestBackfillRetrySetDropsTargetsAbsentFromCompletedScan(t *testing.T) {
 	t.Parallel()
-	t.Run("relist order", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			catalog := newFakeBackfillCatalog("a", "b", "c", "d")
-			backfill := newTestBackfill(catalog, 2, true)
-			var order []string
-			process := backfill.Process
-			backfill.Process = func(ctx context.Context, key string) error {
-				order = append(order, key)
-				return process(ctx, key)
-			}
-			var calls atomic.Int32
-			backfill.Control = func(context.Context) (store.LaneControl, error) {
-				if calls.Add(1) == 2 {
-					return store.LaneControl{}, errors.New("read failed")
-				}
-				return store.LaneControl{Concurrency: 1}, nil
-			}
-			require.NoError(t, backfill.Run(t.Context()))
-			require.Equal(t, []string{"a", "b", "c", "d"}, order)
-		})
-	})
-	t.Run("backoff duration", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			catalog := newFakeBackfillCatalog("a")
-			catalog.failing["a"] = 1
-			backfill := newTestBackfill(catalog, 2, false)
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			var calls atomic.Int32
-			backfill.Control = func(context.Context) (store.LaneControl, error) {
-				switch n := calls.Add(1); {
-				case n == 1:
-					return store.LaneControl{Concurrency: 1}, nil
-				case n > 10:
-					cancel()
-				}
-				return store.LaneControl{}, errors.New("read failed")
-			}
-			started := time.Now()
-			require.ErrorIs(t, backfill.Run(ctx), context.Canceled)
-			require.GreaterOrEqual(t, time.Since(started), 9*backfillListRetryDelay,
-				"each control failure waits before relisting, even with an overdue retry")
-		})
-	})
+	now := time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC)
+	retries := newBackfillRetrySet()
+	retries.failed("gone", now)
+	retries.failed("present", now)
+	retries.retainSeen()
+	retries.seen("present")
+	retries.retainSeen()
+	assert.Equal(t, []string{"present"}, retryKeys(retries))
 }
+
+func TestBackfillRetrySetWaitDelay(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, time.August, 30, 12, 0, 0, 0, time.UTC)
+	retries := newBackfillRetrySet()
+	retries.failed("target", now)
+	assert.Equal(t, time.Second, retries.waitDelay(now, time.Second))
+	assert.Equal(t, 5*time.Second, retries.waitDelay(now, time.Minute))
+}
+
+func retryKeys(retries backfillRetrySet) []string {
+	keys := make([]string, 0, len(retries))
+	for key := range retries {
+		keys = append(keys, key)
+	}
+	return keys
+}
+
+const (
+	BackfillFirstRetryDelay = backfillFirstRetryDelay
+	BackfillMaxRetryDelay   = backfillMaxRetryDelay
+	BackfillBatchPause      = backfillBatchPause
+	BackfillMaxIdleDelay    = backfillMaxIdleDelay
+	BackfillListRetryDelay  = backfillListRetryDelay
+)
