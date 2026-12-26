@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type membershipCountingQuerier struct {
@@ -52,7 +53,7 @@ func checkSnapshotSourceBatchChecksOverlappingMembershipInOneQuery(t *testing.T,
 			if i == 2 && id == ids[0] {
 				continue
 			}
-			provenanceID, err := provenanceIdentity(metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID, IngestID: id, OriginalPath: node.Name})
+			provenanceID, err := provenanceIdentity(metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: id, OriginalPath: node.Name})
 			require.NoError(t, err)
 			mustExec(t, s.db, `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.ID, id, node.Name)
 		}
@@ -222,7 +223,7 @@ func checkSealCollectionSnapshotStreamValidatesFamilyAcrossBatches(t *testing.T,
 			if sourceIndex == 1 && node.ordinal != count {
 				continue
 			}
-			provenanceID, err := provenanceIdentity(metadataProvenance{Type: metadataProvenanceType, NodeID: node.id, IngestID: sourceID, OriginalPath: node.name})
+			provenanceID, err := provenanceIdentity(metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.id, IngestID: sourceID, OriginalPath: node.name})
 			require.NoError(t, err)
 			mustExec(t, tx, `INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES($1,$2,$3,$4)`, provenanceID, node.id, sourceID, node.name)
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func publishXMPOrientation(t *testing.T, s *Store, nodeID int64, fingerprint string) {
@@ -30,7 +31,7 @@ func xmpSidecarPhoto(t *testing.T, s *Store) (*Store, PhotoAsset, PhotoFile) {
 }
 
 // importXMP syncs sidecar values through publication and returns the undoable import.
-func importXMP(t *testing.T, s *Store, fileID string, values PhotoAuthored, keywords ...string) PhotoAuthoredReceipt {
+func importXMP(t *testing.T, s *Store, fileID string, values vaultrecord.PhotoAuthored, keywords ...string) PhotoAuthoredReceipt {
 	t.Helper()
 	f, err := photoFileByIDQuery(t.Context(), s.db, fileID)
 	require.NoError(t, err)
@@ -38,7 +39,7 @@ func importXMP(t *testing.T, s *Store, fileID string, values PhotoAuthored, keyw
 	work, run, err := s.ClassifyPhotoXMP(t.Context(), fileID)
 	require.NoError(t, err)
 	require.True(t, run)
-	packet := PhotoXMPPacket{PhotoAuthored: values, Present: values.Confirmed | PhotoXMPKeywordsBit, Keywords: PhotoXMPKeywords(keywords)}
+	packet := vaultrecord.PhotoXMPPacket{PhotoAuthored: values, Present: values.Confirmed | PhotoXMPKeywordsBit, Keywords: vaultrecord.PhotoXMPKeywords(keywords)}
 	packet.Confirmed = 0
 	packet.FlagOwner = ""
 	plan, mask := planXMP(work, packet, "")
@@ -55,7 +56,7 @@ func importXMP(t *testing.T, s *Store, fileID string, values PhotoAuthored, keyw
 }
 
 // planXMP compares packet as the sidecar's current version.
-func planXMP(work PhotoXMPWork, packet PhotoXMPPacket, choice string) (PhotoXMPPlan, PhotoAuthoredFields) {
+func planXMP(work PhotoXMPWork, packet vaultrecord.PhotoXMPPacket, choice string) (PhotoXMPPlan, vaultrecord.PhotoAuthoredFields) {
 	steps := work.Steps()
 	steps[len(steps)-1].Packet = packet
 	return PlanPhotoXMP(work, steps, choice)
@@ -90,8 +91,8 @@ func checkPhotoXMPTargetCursorVisitsEveryOriginalOnce(t *testing.T, newStore fun
 		jpeg := fileByRole(asset.Files, PhotoRoleImage)
 		publishXMPOrientation(t, s, jpeg.NodeID, fakeHash("ee"))
 		_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{
-			{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Rating: new(3)}},
-			{FileID: jpeg.ID, Revision: jpeg.Revision, Patch: PhotoAuthoredPatch{Rating: new(3)}},
+			{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}},
+			{FileID: jpeg.ID, Revision: jpeg.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}},
 		})
 		require.NoError(t, err)
 		var seen []string
@@ -148,7 +149,7 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 		t   *testing.T
 		s   *Store
 		raw PhotoFile
-		tag Tag
+		tag vaultrecord.Tag
 	}
 	restoreOriginal := func(audited bool) func(fixture) {
 		return func(f fixture) {
@@ -243,7 +244,7 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 			asset, err := f.s.PhotoAssetByID(f.t.Context(), f.raw.AssetID)
 			require.NoError(f.t, err)
 			jpeg := fileByRole(asset.Files, PhotoRoleImage)
-			_, err = editPhotoAuthored(f.t.Context(), f.s, []PhotoAuthoredTarget{{FileID: jpeg.ID, Revision: jpeg.Revision, Patch: PhotoAuthoredPatch{Rating: new(3)}}})
+			_, err = editPhotoAuthored(f.t.Context(), f.s, []PhotoAuthoredTarget{{FileID: jpeg.ID, Revision: jpeg.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 			require.NoError(f.t, err)
 		}, PhotoXMPStatePending},
 		{"sidecar rename", func(f fixture) {
@@ -272,7 +273,7 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 			sidecar := requireNodeByID(f.t, f.s, fileByRole(asset.Files, PhotoRoleSidecar).NodeID)
 			_, _, err = f.s.ReplaceContent(f.t.Context(), sidecar.ID, sidecar.Revision, fakeHash("d4"), 50, "application/rdf+xml")
 			require.NoError(f.t, err)
-			importXMP(f.t, f.s, f.raw.ID, PhotoAuthored{Rating: 2, Confirmed: PhotoConfirmedRating}, "Travel")
+			importXMP(f.t, f.s, f.raw.ID, vaultrecord.PhotoAuthored{Rating: 2, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
 			_, _, err = f.s.Trash(f.t.Context(), n.ID, n.Revision)
 			require.NoError(f.t, err)
 		}, PhotoXMPStatePending},
@@ -307,7 +308,7 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 			other, err := f.s.CreateFile(f.t.Context(), f.s.RootID(), "unrelated.txt", fakeHash("e5"), 4, "text/plain")
 			require.NoError(f.t, err)
 			seedInitialAuditAuthority(f.t, f.s, f.s.RootID())
-			importXMP(f.t, f.s, f.raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating}, "Travel")
+			importXMP(f.t, f.s, f.raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
 			_, _, err = f.s.ReplaceContent(f.t.Context(), other.ID, other.Revision, fakeHash("e6"), 5, "text/plain")
 			require.NoError(f.t, err)
 		}, PhotoXMPStateSynced},
@@ -315,7 +316,7 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, _, raw := xmpSidecarPhoto(t, newStore(t))
-			importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating}, "Travel")
+			importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
 			tag, err := s.TagByName(t.Context(), "Travel")
 			require.NoError(t, err)
 			raw, err = photoFileByIDQuery(t.Context(), s.db, raw.ID)
@@ -335,10 +336,16 @@ func checkPhotoXMPInvalidation(t *testing.T, newStore func(*testing.T) *Store) {
 	}
 }
 
+func TestPhotoXMPConflictRowsKeepKeywordsApart(t *testing.T) {
+	t.Parallel()
+	rows := PhotoXMPConflictRows(vaultrecord.PhotoAuthored{}, []string{"Boston, MA"}, vaultrecord.PhotoXMPPacket{Keywords: []string{"Boston", `say "MA"`}}, PhotoXMPKeywordsBit)
+	assert.Equal(t, []PhotoXMPRow{{Field: "Keywords", Catalog: `"Boston, MA"`, Sidecar: `"Boston", "say \"MA\""`}}, rows)
+}
+
 func TestPhotoXMPPreservesKeywordSpaces(t *testing.T) {
 	t.Parallel()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, s, raw.ID, PhotoAuthored{}, " TAX ")
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{}, " TAX ")
 	tags, _, err := s.NodeTags(t.Context(), raw.NodeID, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, tags, 1)
@@ -349,7 +356,7 @@ func TestPhotoXMPPreservesKeywordSpaces(t *testing.T) {
 func TestPhotoXMPNewerReceiptStatusAndPruneRefusal(t *testing.T) {
 	t.Parallel()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	work, _, err := s.ClassifyPhotoXMP(t.Context(), raw.ID)
 	require.NoError(t, err)
 	sc := work.Sidecar.Node
@@ -370,7 +377,7 @@ func TestPhotoXMPNewerReceiptStatusAndPruneRefusal(t *testing.T) {
 		assert.Contains(t, state.Reason, "could not be read")
 	}
 	_, err = s.PruneContentVersions(t.Context(), sc.ID, changed.Revision, VersionPruneSelector{AllPrior: true}, true)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	require.ErrorContains(t, err, "unsupported XMP receipt version 2")
 	require.Equal(t, changed, requireNodeByID(t, s, sc.ID), "refused pruning must leave the node unchanged")
 }
@@ -433,13 +440,13 @@ func TestPhotoXMPQueryFilters(t *testing.T) {
 	} {
 		assert.ElementsMatch(t, want, match(text), text)
 	}
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
+	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 	require.NoError(t, err)
 	work, run, err := s.ClassifyPhotoXMP(ctx, raw.ID)
 	require.NoError(t, err)
 	require.True(t, run)
-	plan, _ := planXMP(work, PhotoXMPPacket{Rating: 4, Present: PhotoConfirmedRating, Keywords: []string{}}, "")
-	require.Equal(t, PhotoConfirmedRating, plan.Conflicts)
+	plan, _ := planXMP(work, vaultrecord.PhotoXMPPacket{Rating: 4, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}, "")
+	require.Equal(t, vaultrecord.PhotoConfirmedRating, plan.Conflicts)
 	_, err = s.PublishPhotoXMP(ctx, plan, "", 0, BlobPhysical{})
 	require.NoError(t, err)
 	assert.Equal(t, PhotoXMPStateConflict, xmpState(t, s, raw.ID).State)
@@ -447,7 +454,7 @@ func TestPhotoXMPQueryFilters(t *testing.T) {
 	assert.Empty(t, match("xmp:PENDING"))
 
 	// A catalog edit makes the original Pending while retaining its conflict.
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: work.Original.Revision, Patch: PhotoAuthoredPatch{Rating: new(2)}}})
+	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: work.Original.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(2)}}})
 	require.NoError(t, err)
 	assert.Equal(t, []string{asset.ID}, match("xmp:CONFLICT"))
 	assert.Equal(t, []string{asset.ID}, match("xmp:PENDING"))
@@ -503,7 +510,7 @@ func restoredXMPStore(t *testing.T, s *Store) *Store {
 func syncedPhoto(t *testing.T) (*Store, PhotoFile) {
 	t.Helper()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 	return s, raw
 }
 
@@ -515,7 +522,7 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 		s, raw := syncedPhoto(t)
 		current, err := photoFileByIDQuery(ctx, s.db, raw.ID)
 		require.NoError(t, err)
-		_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
+		_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 		require.NoError(t, err)
 		prior, _, err := s.ClassifyPhotoXMP(ctx, raw.ID)
 		require.NoError(t, err)
@@ -524,9 +531,9 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 		work, run, err := s.ClassifyPhotoXMP(ctx, raw.ID)
 		require.NoError(t, err)
 		require.True(t, run)
-		packet := PhotoXMPPacket{Rating: 4, Present: PhotoConfirmedRating, Keywords: []string{}}
+		packet := vaultrecord.PhotoXMPPacket{Rating: 4, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}
 		plan, _ := planXMP(work, packet, "")
-		require.Equal(t, PhotoConfirmedRating, plan.Conflicts)
+		require.Equal(t, vaultrecord.PhotoConfirmedRating, plan.Conflicts)
 		_, err = s.PublishPhotoXMP(ctx, plan, "", 0, BlobPhysical{})
 		require.NoError(t, err)
 		before := xmpState(t, s, raw.ID)
@@ -569,7 +576,7 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 			t.Run(test.name, func(t *testing.T) {
 				s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 				if !test.first {
-					importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "Travel")
+					importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
 				}
 				if test.oversized {
 					tag, err := s.CreateTag(t.Context(), strings.Repeat("x", maxPhotoExportKeywordBytes+1))
@@ -581,7 +588,7 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 				require.NoError(t, err)
 				current, err := photoFileByIDQuery(t.Context(), s.db, raw.ID)
 				require.NoError(t, err)
-				_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
+				_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 				require.NoError(t, err)
 				folder, err := s.Mkdir(t.Context(), s.RootID(), "sidecars")
 				require.NoError(t, err)
@@ -635,7 +642,7 @@ func TestPhotoXMPBackupRoundTrip(t *testing.T) {
 				_, _, err = s.IngestFileWithMembership(t.Context(), run, s.RootID(), rawNode.Name, rawNode.BlobHash, rawNode.Size, "application/octet-stream", strings.TrimSuffix(tc.source, ".xmp")+".cr2", "")
 				require.NoError(t, err)
 
-				importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+				importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 				work, _, err = s.ClassifyPhotoXMP(t.Context(), raw.ID)
 				require.NoError(t, err)
 				sources, err := s.photoXMPSourceVersionsTx(t.Context(), s.db, sc.ID)
@@ -717,8 +724,8 @@ func checkPhotoXMPURLSidecarPairingAndClaim(t *testing.T, newStore func(*testing
 			require.NotNil(t, work.Sidecar)
 			require.NoError(t, s.CheckPhotoXMPPairing(ctx, work, "jpg"))
 			require.NoError(t, s.CheckPhotoXMPClaim(ctx, work, tc.source, "jpg"))
-			require.ErrorIs(t, s.CheckPhotoXMPPairing(ctx, work, "png"), ErrInvalidPhotoAsset)
-			require.ErrorIs(t, s.CheckPhotoXMPClaim(ctx, work, tc.source, "png"), ErrInvalidPhotoAsset)
+			require.ErrorIs(t, s.CheckPhotoXMPPairing(ctx, work, "png"), vaultrecord.ErrInvalidPhotoAsset)
+			require.ErrorIs(t, s.CheckPhotoXMPClaim(ctx, work, tc.source, "png"), vaultrecord.ErrInvalidPhotoAsset)
 		})
 	}
 }
@@ -792,7 +799,7 @@ func TestPhotoXMPSourceVersionRetention(t *testing.T) {
 		require.NoError(t, err)
 		reverted, version, _, err := s.RevertContent(t.Context(), sc.ID, changed.Revision, sc.CurrentVersionID)
 		require.NoError(t, err)
-		importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+		importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 		work, _, err = s.ClassifyPhotoXMP(t.Context(), raw.ID)
 		require.NoError(t, err)
 		result, err := s.PruneContentVersions(t.Context(), sc.ID, reverted.Revision, VersionPruneSelector{AllPrior: true}, true)
@@ -839,7 +846,7 @@ func TestPhotoXMPSidecarSelectionSurvivesRestore(t *testing.T) {
 	t.Parallel()
 	s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
 	lower := requireNodeByID(t, s, fileByRole(asset.Files, PhotoRoleSidecar).NodeID)
-	importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	higher, err := s.CreateFile(t.Context(), s.RootID(), "capture.cr2.xmp", fakeHash("e5"), 4, "application/rdf+xml")
 	require.NoError(t, err)
 	_, err = s.AttachPhotoFile(t.Context(), asset.ID, asset.Revision, higher.ID, PhotoRoleSidecar, &raw.ID)
@@ -856,7 +863,7 @@ func TestPhotoXMPSidecarSelectionSurvivesRestore(t *testing.T) {
 	require.True(t, run)
 	require.NotNil(t, work.Sidecar)
 	assert.Equal(t, higher.ID, work.Sidecar.Node.ID)
-	plan, mask := planXMP(work, PhotoXMPPacket{Rating: 4, Present: PhotoConfirmedRating, Keywords: []string{}}, "")
+	plan, mask := planXMP(work, vaultrecord.PhotoXMPPacket{Rating: 4, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}, "")
 	require.Zero(t, mask)
 	_, err = s.PublishPhotoXMP(t.Context(), plan, "", 0, BlobPhysical{})
 	require.NoError(t, err)
@@ -871,7 +878,7 @@ func TestPhotoXMPSidecarSelectionSurvivesRestore(t *testing.T) {
 func TestPhotoXMPMetadataRejectsDanglingReceipt(t *testing.T) {
 	t.Parallel()
 	s, _, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 	var backup bytes.Buffer
 	require.NoError(t, s.ExportMetadata(t.Context(), &backup))
 	version := xmpReceipt(t, s, raw.ID).Sync.Settled.VersionID
@@ -886,10 +893,10 @@ func checkPhotoXMPReceiptLimit(t *testing.T, newStore func(*testing.T) *Store) {
 		t.Run(scenario, func(t *testing.T) {
 			s, _, raw := xmpSidecarPhoto(t, newStore(t))
 			ctx := t.Context()
-			text := strings.Repeat("x", MaxPhotoAuthoredTextBytes)
-			values := PhotoAuthored{Rating: 3, Caption: text, Creator: text, Copyright: text, Confirmed: PhotoConfirmedRating | PhotoConfirmedCaption | PhotoConfirmedCreator | PhotoConfirmedCopyright}
+			text := strings.Repeat("x", vaultrecord.MaxPhotoAuthoredTextBytes)
+			values := vaultrecord.PhotoAuthored{Rating: 3, Caption: text, Creator: text, Copyright: text, Confirmed: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption | vaultrecord.PhotoConfirmedCreator | vaultrecord.PhotoConfirmedCopyright}
 			importXMP(t, s, raw.ID, values)
-			packet := PhotoXMPPacket{PhotoAuthored: values, Present: values.Confirmed, Keywords: []string{}}
+			packet := vaultrecord.PhotoXMPPacket{PhotoAuthored: values, Present: values.Confirmed, Keywords: []string{}}
 			packet.Confirmed = 0
 			work, _, err := s.ClassifyPhotoXMP(ctx, raw.ID)
 			require.NoError(t, err)
@@ -952,7 +959,7 @@ func checkPhotoXMPReceiptLimit(t *testing.T, newStore func(*testing.T) *Store) {
 			editRating := func(rating int) PhotoXMPWork {
 				current, err := photoFileByIDQuery(ctx, s.db, raw.ID)
 				require.NoError(t, err)
-				_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(rating)}}})
+				_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(rating)}}})
 				require.NoError(t, err)
 				work, pending, err := s.ClassifyPhotoXMP(ctx, raw.ID)
 				require.NoError(t, err)
@@ -1007,8 +1014,8 @@ func checkPhotoXMPReceiptLimit(t *testing.T, newStore func(*testing.T) *Store) {
 		})
 	}
 	t.Run("the removal reserve holds legacy control characters", func(t *testing.T) {
-		control := strings.Repeat("\x01", MaxPhotoAuthoredTextBytes)
-		data, err := json.Marshal(PhotoXMPRemoval{Catalog: PhotoAuthored{Caption: control, Creator: control, Copyright: control, Rating: 5, Rotation: 270, Confirmed: PhotoConfirmedAll}, KeywordFingerprint: strings.Repeat("f", 64)}, json.Deterministic(true))
+		control := strings.Repeat("\x01", vaultrecord.MaxPhotoAuthoredTextBytes)
+		data, err := json.Marshal(PhotoXMPRemoval{Catalog: vaultrecord.PhotoAuthored{Caption: control, Creator: control, Copyright: control, Rating: 5, Rotation: 270, Confirmed: vaultrecord.PhotoConfirmedAll}, KeywordFingerprint: strings.Repeat("f", 64)}, json.Deterministic(true))
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(data), photoXMPRemovalReserve)
 	})
@@ -1037,13 +1044,13 @@ func TestPhotoXMPAuditQueueEligibility(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.AttachPhotoFile(t.Context(), other.ID, other.Revision, sidecar.ID, PhotoRoleSidecar, &jpeg.ID)
 	require.NoError(t, err)
-	importXMP(t, s, jpeg.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
-	importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, s, jpeg.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
+	importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	trashed, err := s.CreateFile(t.Context(), s.RootID(), "trashed.jpg", fakeHash("d4"), 4, "image/jpeg")
 	require.NoError(t, err)
 	trashedAsset, err := s.PhotoAssetForNode(t.Context(), trashed.ID)
 	require.NoError(t, err)
-	_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: trashedAsset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(3)}}})
+	_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: trashedAsset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 	require.NoError(t, err)
 	_, _, err = s.Trash(t.Context(), trashed.ID, UnconditionalRev)
 	require.NoError(t, err)
@@ -1079,7 +1086,7 @@ func checkPhotoXMPAuditClassification(t *testing.T, newStore func(*testing.T) *S
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, asset, raw := xmpSidecarPhoto(t, newStore(t))
-			importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+			importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 			scope, err := s.Mkdir(t.Context(), s.RootID(), "Audited")
 			require.NoError(t, err)
 			if tc.name != "photo outside scope" {
@@ -1097,7 +1104,7 @@ func checkPhotoXMPAuditClassification(t *testing.T, newStore func(*testing.T) *S
 				_, _, err = s.Trash(t.Context(), n.ID, n.Revision)
 				require.NoError(t, err)
 				// A new decision reopens sync after explicit sidecar removal.
-				_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(5)}})
+				_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 				require.NoError(t, err)
 			}
 			seedInitialAuditAuthority(t, s, scope.ID)
@@ -1117,7 +1124,7 @@ func TestPhotoXMPQueryFiltersWithStacks(t *testing.T) {
 	ids := burstPhotos(t, s, 3)
 	_, err := s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{
 		Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids}),
-		Patch:   PhotoAuthoredPatch{Rating: new(5)},
+		Patch:   vaultrecord.PhotoAuthoredPatch{Rating: new(5)},
 	})
 	require.NoError(t, err)
 	request := captureRequest(t, "asc")
@@ -1140,8 +1147,8 @@ func TestPhotoXMPQueryFiltersWithStacks(t *testing.T) {
 		work, run, err := s.ClassifyPhotoXMP(t.Context(), file.ID)
 		require.NoError(t, err)
 		require.True(t, run)
-		plan, _ := planXMP(work, PhotoXMPPacket{Rating: 4, Present: PhotoConfirmedRating, Keywords: []string{}}, "")
-		require.Equal(t, PhotoConfirmedRating, plan.Conflicts)
+		plan, _ := planXMP(work, vaultrecord.PhotoXMPPacket{Rating: 4, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}, "")
+		require.Equal(t, vaultrecord.PhotoConfirmedRating, plan.Conflicts)
 		_, err = s.PublishPhotoXMP(t.Context(), plan, "", 0, BlobPhysical{})
 		require.NoError(t, err)
 	}
@@ -1157,7 +1164,7 @@ func checkPhotoXMPBatchRenameInvalidation(t *testing.T, open func(*testing.T) *S
 	t.Helper()
 	ctx := t.Context()
 	s, _, raw := xmpSidecarPhoto(t, open(t))
-	rating := PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}
+	rating := vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}
 	want := []PhotoSidecarTarget{{FileID: raw.ID, NodeID: raw.NodeID, AssetID: raw.AssetID}}
 	staging, err := s.Mkdir(ctx, s.RootID(), "staging")
 	require.NoError(t, err)

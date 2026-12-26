@@ -2,6 +2,7 @@ package mistral
 
 import (
 	"fmt"
+	"slices"
 
 	"go.kenn.io/docbank/document/internal/formatdetect"
 )
@@ -16,16 +17,24 @@ const (
 // candidate does not authorize an upload.
 type CandidateFormat = formatdetect.CandidateFormat
 
-var candidateFormats = formatdetect.CandidateFormats()
+// The Mistral probe manifest has a fixed roster. ODP is a Docling opt-in.
+var candidateFormats = slices.DeleteFunc(formatdetect.CandidateFormats(), func(format CandidateFormat) bool {
+	return format.ID == "odp"
+})
 
 // CandidateFormats returns a defensive copy in stable probe order.
 func CandidateFormats() []CandidateFormat {
-	return formatdetect.CandidateFormats()
+	return slices.Clone(candidateFormats)
 }
 
 // CandidateFormatByID returns the candidate with the given stable identifier.
 func CandidateFormatByID(id string) (CandidateFormat, bool) {
-	return formatdetect.CandidateFormatByID(id)
+	for _, candidate := range candidateFormats {
+		if candidate.ID == id {
+			return candidate, true
+		}
+	}
+	return CandidateFormat{}, false
 }
 
 // ProbeFixtureSentinel returns the synthetic phrase required in one fixture.

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 type auditedTrashSnapshot struct {
@@ -173,17 +174,17 @@ func makeAuditedTrashPathEffects(snapshot auditedTrashSnapshot) ([]audit.Record,
 	if err != nil {
 		return nil, err
 	}
-	live, err := audit.Text(auditNodeStateLive)
+	live, err := audit.Text(audithistory.AuditNodeStateLive)
 	if err != nil {
 		return nil, err
 	}
-	trash, err := audit.Text(auditNodeStateTrash)
+	trash, err := audit.Text(audithistory.AuditNodeStateTrash)
 	if err != nil {
 		return nil, err
 	}
 	effects := make([]audit.Record, 0, len(snapshot.subtreeIDs))
 	for _, nodeID := range snapshot.subtreeIDs {
-		auditNodeID, err := positiveAuditNodeID(nodeID)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -193,13 +194,13 @@ func makeAuditedTrashPathEffects(snapshot auditedTrashSnapshot) ([]audit.Record,
 		}
 		trashPath := append([]byte("@trash/known"), []byte(priorPath)...)
 		effects = append(effects, audit.Record{Kind: "path_effect", Fields: []audit.Field{
-			{Name: auditScopeIDField, Value: scopeID},
+			{Name: audithistory.AuditScopeIDField, Value: scopeID},
 			{Name: "member_node_id", Value: audit.Unsigned(auditNodeID)},
-			{Name: "old", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes([]byte(priorPath))}, {Name: auditStateField, Value: live},
+			{Name: "old", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes([]byte(priorPath))}, {Name: audithistory.AuditStateField, Value: live},
 			}})},
-			{Name: "new", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes(trashPath)}, {Name: auditStateField, Value: trash},
+			{Name: "new", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes(trashPath)}, {Name: audithistory.AuditStateField, Value: trash},
 			}})},
 		}})
 	}

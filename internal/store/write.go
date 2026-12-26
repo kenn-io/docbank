@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"strings"
 )
 
@@ -51,7 +52,7 @@ func (s *Store) Mkdir(ctx context.Context, parentID int64, name string) (Node, e
 func (s *Store) MkdirWithPath(
 	ctx context.Context, parentID int64, name string,
 ) (Node, string, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return Node{}, "", err
 	}
@@ -77,11 +78,11 @@ func (s *Store) MkdirWithPath(
 // identity.
 func (s *Store) MkdirPath(ctx context.Context, path string) (Node, string, error) {
 	if !strings.HasPrefix(path, "/") {
-		return Node{}, "", fmt.Errorf("directory path must be absolute: %w", ErrInvalidName)
+		return Node{}, "", fmt.Errorf("directory path must be absolute: %w", vaultrecord.ErrInvalidName)
 	}
 	segments := splitPath(path)
 	for index, segment := range segments {
-		normalized, err := NormalizeName(segment)
+		normalized, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return Node{}, "", fmt.Errorf("directory path %q: %w", path, err)
 		}
@@ -157,7 +158,7 @@ func (s *Store) mkdirTx(
 	if _, err := liveDirTx(ctx, tx, parentID); err != nil {
 		return Node{}, err
 	}
-	id, err := s.insertNodeTx(ctx, tx, parentID, name, nodeKindDir, nil, recordedAt)
+	id, err := s.insertNodeTx(ctx, tx, parentID, name, vaultrecord.NodeKindDir, nil, recordedAt)
 	if s.isUniqueViolation(err) {
 		return Node{}, fmt.Errorf("mkdir %q under node %d: %w", name, parentID, ErrExists)
 	}
@@ -199,7 +200,7 @@ func (s *Store) insertNodeTx(ctx context.Context, tx *sql.Tx, parentID int64, na
 
 // ChildByName returns the live child of parentID named name.
 func (s *Store) ChildByName(ctx context.Context, parentID int64, name string) (Node, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return Node{}, err
 	}
@@ -239,7 +240,7 @@ func (s *Store) MkdirAll(ctx context.Context, path string) (Node, error) {
 // purpose: callers that resolved a destination once (ingest) must not
 // re-derive it from a path, which a concurrent move or trash can redirect.
 func (s *Store) EnsureDir(ctx context.Context, parentID int64, name string) (Node, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return Node{}, err
 	}
@@ -367,7 +368,7 @@ func (s *Store) createFileWithOperationTx(
 	if err := s.EnsureBlobTx(ctx, tx, blobHash, size, physical...); err != nil {
 		return Node{}, ContentVersion{}, err
 	}
-	id, err := s.insertNodeTx(ctx, tx, parentID, name, nodeKindFile, &operation.versionID, operation.recordedAt)
+	id, err := s.insertNodeTx(ctx, tx, parentID, name, vaultrecord.NodeKindFile, &operation.versionID, operation.recordedAt)
 	if s.isUniqueViolation(err) {
 		return Node{}, ContentVersion{}, fmt.Errorf(
 			"creating file %q under node %d: %w", name, parentID, ErrExists)
@@ -427,7 +428,7 @@ func (s *Store) CreateFileWithReceipt(
 	ctx context.Context, parentID int64, name, blobHash string, size int64, mimeType string,
 	physical ...BlobPhysical,
 ) (ContentWriteReceipt, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return ContentWriteReceipt{}, err
 	}
@@ -654,7 +655,7 @@ func (s *Store) resolveMoveTargetTx(
 	// collapsed into a rename at the root.
 	segs := splitPath(destPath)
 	for i, seg := range segs {
-		seg, err := NormalizeName(seg)
+		seg, err := vaultrecord.NormalizeName(seg)
 		if err != nil {
 			return 0, "", fmt.Errorf("destination %q: %w", destPath, err)
 		}
@@ -695,7 +696,7 @@ func (s *Store) moveAtTx(
 	if id == s.rootID {
 		return Node{}, ErrIsRoot
 	}
-	newName, err := NormalizeName(newName)
+	newName, err := vaultrecord.NormalizeName(newName)
 	if err != nil {
 		return Node{}, err
 	}

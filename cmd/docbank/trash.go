@@ -56,7 +56,7 @@ var trashListCmd = &cobra.Command{
 				return err
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-				formatNodeSelector(n.ID), trashedAt, n.Name)
+				formatNodeSelector(n.ID), trashedAt, displayName(n.Name))
 		}
 		return w.Flush()
 	},

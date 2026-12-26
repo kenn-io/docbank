@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *Store) {
@@ -47,13 +49,13 @@ func checkPhotoReviewRepresentatives(t *testing.T, newStore func(*testing.T) *St
 		require.Empty(t, asset.Files[0].Flag, "representative choices leave file flags alone")
 	}
 	// Asset revisions participate in the export input even when flags did not change.
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 	file := bestShotPreparation(t, s, ids[:1]).Targets[0].FileID
 	work, run, err := s.ClassifyPhotoXMP(ctx, file)
 	require.NoError(t, err)
 	require.True(t, run)
 	plan, _ := PlanPhotoXMP(work, work.Steps(), "")
-	plan.Packet = PhotoXMPPacket{Rating: 3, Present: PhotoConfirmedRating, Keywords: []string{}}
+	plan.Packet = vaultrecord.PhotoXMPPacket{Rating: 3, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}
 	plan.Write = true
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("d4"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
 	require.NoError(t, err)
@@ -142,7 +144,7 @@ func checkPhotoReviewRollbackPostgres(t *testing.T) {
 				undoID = receipt.ReceiptID
 			}
 			before := bestShotPreparation(t, s, ids)
-			burst, err := photoBurstSettingsTx(ctx, s.db)
+			burst, err := audithistory.PhotoBurstSettingsTx(ctx, s.db)
 			require.NoError(t, err)
 			queue := xmpTargets(t, s)
 			var receipts int
@@ -160,7 +162,7 @@ func checkPhotoReviewRollbackPostgres(t *testing.T) {
 			require.ErrorContains(t, err, "permission denied for table photo_change_receipts")
 			require.Empty(t, events)
 			require.Equal(t, before, bestShotPreparation(t, s, ids))
-			afterBurst, err := photoBurstSettingsTx(ctx, s.db)
+			afterBurst, err := audithistory.PhotoBurstSettingsTx(ctx, s.db)
 			require.NoError(t, err)
 			require.Equal(t, burst, afterBurst)
 			require.Equal(t, queue, xmpTargets(t, s))

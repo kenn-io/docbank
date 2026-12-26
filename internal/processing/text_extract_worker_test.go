@@ -71,6 +71,10 @@ func (c *workerCatalogStub) RecordExtraction(context.Context, store.ExtractionRe
 	return nil
 }
 
+func (c *workerCatalogStub) TextAdded() <-chan struct{} {
+	return nil
+}
+
 type workerBlobReaderStub struct {
 	calls atomic.Int32
 }
@@ -446,4 +450,21 @@ func TestWorkerIndexesWindowsText(t *testing.T) {
 	pending, err := s.PendingTextExtractions(ctx, 10)
 	require.NoError(t, err)
 	assert.Empty(t, pending)
+}
+
+func TestWorkerWakesOnTextAdd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
+		worker, err := NewTextExtractWorker(s, blobs, nil)
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("text", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+
+		storeFile(t, s, blobs, "first.md", []byte("first aurora note"), "text/markdown")
+		synctest.Wait()
+		require.Len(t, mustSearchPage(t, s, "aurora"), 1)
+	})
 }

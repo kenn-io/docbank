@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"time"
 )
 
@@ -40,8 +41,8 @@ func normalizeSavedQueryRunMetadata(raw jsontext.Value) (jsontext.Value, error) 
 	return json.Marshal(fields, json.Deterministic(true))
 }
 
-func savedQueryRunProjection(layout metadataSourceLayout) string {
-	if layout.schemaVersion < photoSavedQueryRunsStorageSchemaVersion {
+func savedQueryRunProjection(layout vaultrecord.MetadataSourceLayout) string {
+	if layout.SchemaVersion < photoSavedQueryRunsStorageSchemaVersion {
 		return `SELECT
 			run_id,saved_query_id,saved_query_revision,query_fingerprint,snapshot_id,
 			member_hash,total,total_bytes,ran_at,expires_at,previous_run_id,
@@ -51,7 +52,7 @@ func savedQueryRunProjection(layout metadataSourceLayout) string {
 	return savedQueryRunSelect
 }
 
-func exportSavedQueryRuns(ctx context.Context, q metadataQuerier, write metadataWrite, layout metadataSourceLayout) error {
+func exportSavedQueryRuns(ctx context.Context, q metadataQuerier, write metadataWrite, layout vaultrecord.MetadataSourceLayout) error {
 	rows, err := q.QueryContext(ctx, savedQueryRunProjection(layout)+`
 		ORDER BY saved_query_id,ran_at,run_id`)
 	if err != nil {
@@ -71,7 +72,7 @@ func exportSavedQueryRuns(ctx context.Context, q metadataQuerier, write metadata
 			return err
 		}
 	}
-	return rowsError("saved query run", rows)
+	return vaultrecord.RowsError("saved query run", rows.Err())
 }
 
 func savedQueryRunMetadata(run SavedQueryRun) metadataSavedQueryRun {
@@ -135,7 +136,7 @@ func validateSavedQueryRunMetadataRecord(record metadataSavedQueryRun) error {
 	return validateSavedQueryRun(run)
 }
 
-func validateSavedQueryRunMetadataState(ctx context.Context, q metadataQuerier, layout metadataSourceLayout) error {
+func validateSavedQueryRunMetadataState(ctx context.Context, q metadataQuerier, layout vaultrecord.MetadataSourceLayout) error {
 	if err := exportSavedQueryRuns(ctx, q, func(any) error { return nil }, layout); err != nil {
 		return err
 	}

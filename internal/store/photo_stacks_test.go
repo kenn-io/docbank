@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // stackPhoto imports one synthetic frame from source. An empty stamp leaves
@@ -385,7 +386,7 @@ func TestPhotoStackGroupsRejectInvalidInputs(t *testing.T) {
 	s := newTestStore(t)
 	a1 := burstPhotos(t, s, 1)[0]
 	_, _, gap, incomplete, err := s.PhotoStackGroups(t.Context(), []string{a1, a1}, false, "")
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	require.Zero(t, gap)
 	require.False(t, incomplete)
 	_, _, gap, incomplete, err = s.PhotoStackGroups(t.Context(), []string{a1}, true, "")
@@ -442,7 +443,7 @@ func checkPhotoStackCursorMembershipFrontier(t *testing.T, open func(*testing.T)
 					expected = append(expected, stackPhoto(t, s, run, "/B/other-2.jpg", stamp.Add(step).Format(time.RFC3339Nano), document.SourceMetadataPrecisionFraction))
 				}
 				expected = append(expected, stackPhoto(t, s, run, "/C/end.jpg", base.Add(10*time.Minute).Format(time.RFC3339), document.SourceMetadataPrecisionSecond), stackPhoto(t, s, run, "/C/start.jpg", base.Add(-10*time.Minute).Format(time.RFC3339), document.SourceMetadataPrecisionSecond))
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 				request := captureRequest(t, direction)
 				request.PageSize = 4
 				if offset == 2 {
@@ -457,7 +458,7 @@ func checkPhotoStackCursorMembershipFrontier(t *testing.T, open func(*testing.T)
 				} else {
 					require.Len(t, unchanged.Items, 1)
 				}
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: PhotoAuthoredPatch{Flag: new("")}})
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: []string{joined}}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("")}})
 				_, err := s.ListPhotoAssets(t.Context(), request, first.Next)
 				require.ErrorIs(t, err, ErrInvalidPhotoCursor)
 				pages, stacks := stackPages(t, s, request)
@@ -572,7 +573,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 			finalCurrent := ids[1]
 			switch scenario {
 			case "rating":
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(4)}})
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 			case "selected":
 				decide("current", ids[1])
 				decide("selected", ids[0])
@@ -621,7 +622,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 				}
 				var receipt PhotoAuthoredReceipt
 				for _, flag := range flags {
-					receipt = mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new(flag)}})
+					receipt = mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(flag)}})
 				}
 				require.NotEmpty(t, receipt.ReceiptID)
 				switch scenario {
@@ -678,7 +679,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 					}
 				}
 			}
-			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, false))
+			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 		})
 	}
 	t.Run("receipt order across clock ticks", func(t *testing.T) {
@@ -730,7 +731,7 @@ func TestPhotoStackReturnOwnership(t *testing.T) {
 		}
 		decide(ids[:2], 2, ids[0])
 		decide(ids[2:], 2, ids[2])
-		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}})
 		mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{BurstGapSeconds: new(3)})
 		require.Equal(t, [][]int{{0, 1, 2, 3}}, stackIndexes(t, s, ids))
 		decide(ids, 3, ids[1])
@@ -749,14 +750,14 @@ func checkPhotoStackDecisionAfterSidecarPublication(t *testing.T, newStore func(
 	s := newStore(t)
 	ctx := t.Context()
 	ids := burstPhotos(t, s, 2)
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids[:1]}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 	request := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: ids}), Decision: "current", CurrentID: ids[0]}
 	original := request.Targets[0]
 	work, run, err := s.ClassifyPhotoXMP(ctx, original.FileID)
 	require.NoError(t, err)
 	require.True(t, run)
 	plan, _ := PlanPhotoXMP(work, work.Steps(), "")
-	plan.Packet = PhotoXMPPacket{Rating: 3, Present: PhotoConfirmedRating, Keywords: []string{}}
+	plan.Packet = vaultrecord.PhotoXMPPacket{Rating: 3, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{}}
 	plan.Write = true
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("f6"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
 	require.NoError(t, err)
@@ -786,7 +787,7 @@ func TestPhotoStackDecisionsAndUndo(t *testing.T) {
 			t.Parallel()
 			s := newTestStore(t)
 			ids := burstPhotos(t, s, 3)
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new(tc.seed)}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[:1], Limit: MaxPhotoStackTargets}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(tc.seed)}})
 			request := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: tc.decision, CurrentID: ids[1], SelectedIDs: []string{ids[2]}}
 			receipt := mustDecideStack(t, s, request)
 			require.NotEmpty(t, receipt.ReceiptID)
@@ -808,7 +809,7 @@ func TestPhotoStackDecisionsAndUndo(t *testing.T) {
 			require.Empty(t, noop.ReceiptID)
 			mustUndoAuthored(t, s, receipt.ReceiptID)
 			require.Equal(t, []string{tc.seed, "", ""}, flags())
-			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, false))
+			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 		})
 	}
 }
@@ -837,7 +838,7 @@ func checkPhotoStackRejectsStaleMembershipAndTargetsWithoutWrites(t *testing.T, 
 			invalid := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: slices.Clone(targets), Decision: "selected", CurrentID: ids[0], SelectedIDs: ids[:1]}
 			tc.change(&invalid)
 			_, err := s.DecidePhotoStack(t.Context(), invalid)
-			require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+			require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 			require.ErrorContains(t, err, tc.detail)
 		})
 	}
@@ -863,7 +864,7 @@ func checkPhotoStackRejectsStaleMembershipAndTargetsWithoutWrites(t *testing.T, 
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM photo_change_receipts`).Scan(&count))
 	require.Zero(t, count)
 	// A concurrent reject changes the revision the photographer saw, so Keep selected cannot overwrite it.
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets[1:2], Patch: PhotoAuthoredPatch{Flag: new("reject")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: targets[1:2], Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 	staleTargets := preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
 	staleTargets[1].Revision = targets[1].Revision
 	_, err = s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: staleTargets, Decision: "selected", CurrentID: ids[1], SelectedIDs: ids[1:2]})
@@ -897,7 +898,7 @@ func checkPhotoStackAutomaticDecisionsPreserveCompanionFlags(t *testing.T, newSt
 			rawFile := pair.Files[slices.IndexFunc(pair.Files, func(file PhotoFile) bool { return file.Role == PhotoRoleRAW })]
 			mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image")})
 			rawFlag := "pick"
-			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: rawFile.ID, Revision: rawFile.Revision, Patch: PhotoAuthoredPatch{Flag: new(rawFlag)}}})
+			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: rawFile.ID, Revision: rawFile.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(rawFlag)}}})
 			mustDecideStack(t, s, PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: decision, CurrentID: ids[1], SelectedIDs: ids[1:]})
 			kept := mustPhotoFile(t, s, rawFile.ID)
 			require.Equal(t, rawFlag, kept.Flag)
@@ -933,7 +934,7 @@ func TestPhotoStackRejectedRepresentativeEligibility(t *testing.T) {
 	s := newTestStore(t)
 	ids := burstPhotos(t, s, 2)
 	reject := func(ids []string) {
-		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 	}
 	choose := func() (PhotoAuthoredReceipt, error) {
 		return s.DecidePhotoStack(t.Context(), PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets}), Decision: "representative", CurrentID: ids[1]})
@@ -941,7 +942,7 @@ func TestPhotoStackRejectedRepresentativeEligibility(t *testing.T) {
 	reject(ids[1:])
 	before := metadataExport(t, s)
 	_, err := choose()
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	require.Equal(t, before, metadataExport(t, s), "a refused choice must leave metadata unchanged")
 	reject(ids[:1])
 	receipt, err := choose()
@@ -959,8 +960,8 @@ func TestPhotoStackRepresentativePreservesFlagsAcrossUndoAndRestore(t *testing.T
 	s := newTestStore(t)
 	ids := burstPhotos(t, s, 4)
 	// Two picks use the first picked frame until someone chooses.
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[1:3], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("pick")}})
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[3:], Limit: MaxPhotoStackTargets}), Patch: PhotoAuthoredPatch{Flag: new("reject")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[1:3], Limit: MaxPhotoStackTargets}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(t.Context(), t, s, PhotoSetSelection{AssetIDs: ids[3:], Limit: MaxPhotoStackTargets}), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 	representative := func(s *Store) (string, []string) {
 		page := mustBrowse(t, s, PhotoBrowseRequest{Stacks: true, Query: captureRequest(t, "asc").Query}, nil)
 		require.Len(t, page.Stacks, 1)
@@ -1055,7 +1056,7 @@ func TestPhotoSettingsUpdates(t *testing.T) {
 		{BackupIntervalSeconds: new(int64(9223372037))},
 	} {
 		_, err := s.SetPhotoSettings(t.Context(), 1, invalid)
-		require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+		require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	}
 	both := mustSetPhotoSettings(t, s, 1, PhotoSettingsUpdate{Preference: new("image"), BurstGapSeconds: new(30)})
 	require.Equal(t, PhotoSettings{BurstGapSeconds: 30, Preference: new("image"), Revision: 2, UpdatedAt: both.UpdatedAt}, both)

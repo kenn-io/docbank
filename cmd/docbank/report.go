@@ -263,7 +263,7 @@ history lists recorded runs; download saves a retained report.`,
 		if err != nil {
 			return err
 		}
-		return json.MarshalWrite(cmd.OutOrStdout(), page)
+		return writeCLIJSON(cmd.OutOrStdout(), page)
 	}
 
 	revise := &cobra.Command{

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seededPackageImportJob(t *testing.T, s *Store) (IngestRun, PackageRequest, PackageImportJobRequest) {
@@ -617,7 +618,7 @@ func checkPackageImportDiscardRepairsOrRetainsPhotoAssets(t *testing.T, newStore
 			require.Empty(t, repaired.Files)
 			require.Equal(t, asset.Revision+1, repaired.Revision)
 			require.Equal(t, 1, purges)
-			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
+			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != ""))
 		})
 	}
 }

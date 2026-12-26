@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 	"strconv"
 )
@@ -74,7 +75,7 @@ func (s *Store) photoXMPHeadsTx(ctx context.Context, q metadataQuerier, w PhotoX
 		head := PhotoXMPHead{Path: s.Path, Digest: s.Digest, VersionID: s.VersionID, Size: s.Size}
 		// A source with no packet of its own may hold bytes another source already supplied.
 		if own < 0 {
-			own = slices.IndexFunc(entries, func(e PhotoXMPSource) bool { return e.Digest == s.Digest })
+			own = slices.IndexFunc(entries, func(e vaultrecord.PhotoXMPSource) bool { return e.Digest == s.Digest })
 		}
 		if own >= 0 {
 			head.Base = &entries[own].PhotoXMPSnapshot

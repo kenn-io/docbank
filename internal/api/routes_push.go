@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const pushUploadPath = "/api/v1/push/uploads"
@@ -108,7 +109,7 @@ func checkPushSource(d Deps, source store.PushSource) *Error {
 
 func handlePushUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate) {
 	query := r.URL.Query()
-	name, err := store.NormalizeName(query.Get("name"))
+	name, err := vaultrecord.NormalizeName(query.Get("name"))
 	if err != nil {
 		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error()))
 		return

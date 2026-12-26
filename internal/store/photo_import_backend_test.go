@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkBrowserPhotoRecovery(t *testing.T, open func(*testing.T) *Store) {
@@ -179,7 +180,7 @@ func checkPhotoImportAcceptedSidecarPostgres(t *testing.T) {
 	work, active, err := source.ClassifyPhotoXMP(ctx, image.ID)
 	require.NoError(t, err)
 	require.True(t, active)
-	plan, conflicts := planXMP(work, PhotoXMPPacket{Keywords: []string{}, Present: PhotoXMPKeywordsBit}, "")
+	plan, conflicts := planXMP(work, vaultrecord.PhotoXMPPacket{Keywords: []string{}, Present: PhotoXMPKeywordsBit}, "")
 	require.Zero(t, conflicts)
 	plan.Write = true
 	_, err = source.PublishPhotoXMP(ctx, plan, fakeHash("83"), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8})

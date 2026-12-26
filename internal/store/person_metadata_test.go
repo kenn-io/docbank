@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestExternalIdentityWritesRemainExportable(t *testing.T) {
@@ -256,7 +257,7 @@ func TestPersonMetadataRejectsInvalidCandidateAndAliasBounds(t *testing.T) {
 		) INSERT INTO person_match_candidates(candidate_id,actor_key,display_name,reason,evidence_json,evidence_sha256,occurrence_count,revision,state,created_at)
 		SELECT printf('80000000-0000-4000-8000-%012x',value),printf('name_alias:synthetic-%d',value),'Synthetic','name_only',?,?,1,1,'open',? FROM seq`,
 			maxOpenPersonCandidates+1, evidence, digest, nowRFC3339())
-		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, currentStorageSchemaVersion), "candidate queue")
+		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion), "candidate queue")
 	})
 
 	t.Run("external UID alias hop limit", func(t *testing.T) {
@@ -265,7 +266,7 @@ func TestPersonMetadataRejectsInvalidCandidateAndAliasBounds(t *testing.T) {
 			VALUES(0) UNION ALL SELECT value+1 FROM seq WHERE value<32
 		) INSERT INTO person_external_uid_aliases(system,archive_id,retired_uid,surviving_uid,observed_at)
 		SELECT 'msgvault','synthetic',printf('uid-%02d',value),printf('uid-%02d',value+1),? FROM seq`, nowRFC3339())
-		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, currentStorageSchemaVersion), "hop limit")
+		require.ErrorContains(t, validatePersonMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion), "hop limit")
 	})
 }
 

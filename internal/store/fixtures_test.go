@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // The package size ceiling counts tests, so some live in package store_test.
@@ -90,7 +91,7 @@ func mustPerson(tb testing.TB, s *Store, name, origin string) Person {
 	return person
 }
 
-func mustTag(tb testing.TB, s *Store, name string) Tag {
+func mustTag(tb testing.TB, s *Store, name string) vaultrecord.Tag {
 	tb.Helper()
 	tag, err := s.CreateTag(tb.Context(), name)
 	require.NoError(tb, err)

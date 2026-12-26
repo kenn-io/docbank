@@ -223,7 +223,7 @@ func (client *RenditionClient) Render(
 func (client *RenditionClient) verifySource(ctx context.Context,
 	source []byte, metadata document.AuthorizedUploadMetadata,
 ) (CandidateFormat, int64, error) {
-	candidate, err := formatdetect.DetectFormat(bytes.NewReader(source), int64(len(source)), metadata.MediaType)
+	candidate, err := DetectFormat(bytes.NewReader(source), int64(len(source)), metadata.MediaType)
 	if err != nil {
 		return CandidateFormat{}, 0, renditionProvider.Classified(document.RenditionErrorUnsupportedInput,
 			"Mistral input format could not be verified", err)

@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -665,7 +666,7 @@ func TestRevalidateSearchCandidatesRechecksPhotoMetadataMatch(t *testing.T) {
 		captioned := browsePhotoNode(t, s, "plain.jpg", browseHash("captioned"), "image/jpeg")
 		named := browsePhotoNode(t, s, "sunset-b.jpg", browseHash("named"), "image/jpeg")
 		file := mustPhotoAsset(t, s, captioned.ID).Files[0]
-		_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Caption: new("sunset")}}})
+		_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("sunset")}}})
 		require.NoError(t, err)
 		authored := snapshotTestQuery(t, `{"text":"sunset"}`)
 		opts := SearchOptions{PhotoScope: &PhotoBrowseRequest{Query: snapshotTestQuery(t, `{}`)}, PhotoLexicalQuery: &authored}
@@ -678,7 +679,7 @@ func TestRevalidateSearchCandidatesRechecksPhotoMetadataMatch(t *testing.T) {
 				Evidence: []SearchEvidenceIdentity{{NodeID: hit.Node.ID, ContentVersionID: hit.Node.CurrentVersionID, Kind: "node_name", NodeName: hit.Node.Name}}})
 		}
 		file = mustPhotoAsset(t, s, captioned.ID).Files[0]
-		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Caption: new("")}}})
+		_, err = editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("")}}})
 		require.NoError(t, err)
 
 		revalidation, err := s.RevalidateSearchCandidates(t.Context(), requested, opts, "", "")

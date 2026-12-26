@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"reflect"
 	"slices"
 	"strings"
@@ -195,7 +196,7 @@ func (t *metadataTable[T]) scan(ctx context.Context, q metadataQuerier, check bo
 			}
 		}
 	}
-	return rowsError(words, rows)
+	return vaultrecord.RowsError(words, rows.Err())
 }
 
 func (t *metadataTable[T]) importRecord(ctx context.Context, tx *sql.Tx, raw jsontext.Value, postgres bool) error {

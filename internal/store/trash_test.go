@@ -39,6 +39,14 @@ func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
 	}
 }
 
+func TestRestoreFindsFilesByIDSQLite(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	plan := explainQueryPlan(t, s, s.restoreDescendantsSQL(), "2026-01-01T00:00:01Z", "[1,2,3]", s.RootID())
+	require.Contains(t, plan, "INTEGER PRIMARY KEY")
+	require.NotContains(t, plan, "nodes_trashed")
+}
+
 func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

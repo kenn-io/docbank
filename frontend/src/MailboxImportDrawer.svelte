@@ -55,6 +55,7 @@
     dialect = $state("mboxrd"),
     busy = $state(false),
     error = $state(""),
+    refreshError = $state(""),
     stage = $state("");
   let processed = $state(0),
     total = $state(0),
@@ -91,9 +92,12 @@
     controller?.abort();
     lifecycle.abort();
   });
-  function fail(cause: unknown): void {
+  // A failed status read is cleared by the next good one; errors from actions stay.
+  function fail(cause: unknown, fromRefresh = false): void {
     if (cause instanceof DOMException && cause.name === "AbortError") return;
-    error = cause instanceof Error ? cause.message : String(cause);
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (fromRefresh) refreshError = message;
+    else error = message;
     if (cause instanceof APIError && cause.status === 401) onauthfailure(cause);
   }
   async function refreshJobs(): Promise<void> {
@@ -121,8 +125,9 @@
         if (["running", "queued"].includes(previous) && !["running", "queued"].includes(job.state))
           await oncomplete();
       } else if (!file && prior.length) job = prior[0];
+      refreshError = "";
     } catch (cause) {
-      fail(cause);
+      fail(cause, true);
     } finally {
       refreshing = false;
     }
@@ -169,6 +174,7 @@
     jobID = "";
     job = null;
     error = "";
+    refreshError = "";
   }
   async function upload(): Promise<void> {
     if (!file || busy || disabledReason) return;
@@ -361,7 +367,9 @@
           />
         </div>
       </div>
-      {#if error}<p role="alert" class="tool-error">{shownError}</p>{/if}
+      {#if error || refreshError}<p role="alert" class="tool-error">
+          {shownError || refreshError}
+        </p>{/if}
       {#if busy}
         <progress aria-label="Mailbox source upload" value={processed} max={total || 1}></progress>
       {/if}

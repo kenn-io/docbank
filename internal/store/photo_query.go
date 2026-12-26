@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/search/sqlquery"
 )
 
@@ -30,7 +31,7 @@ type PhotoFlagRow struct {
 func (s *Store) LookupPhotoFlags(ctx context.Context, assetIDs []string) ([]PhotoFlagRow, error) {
 	for _, id := range assetIDs {
 		if err := validateUUIDv4(id); err != nil {
-			return nil, fmt.Errorf("%w: asset ID %q: %w", ErrInvalidPhotoAsset, id, err)
+			return nil, fmt.Errorf("%w: asset ID %q: %w", vaultrecord.ErrInvalidPhotoAsset, id, err)
 		}
 	}
 	encoded, err := json.Marshal(assetIDs, json.FormatNilSliceAsNull(false))
@@ -1296,6 +1297,9 @@ func (s *Store) hydratePhotoPreviews(ctx context.Context, q metadataQuerier, req
 		row.Previews = make(map[string]PhotoPreviewSlot, 3)
 		for _, size := range []string{"grid", "fit", "large"} {
 			slot := PhotoPreviewSlot{State: "missing"}
+			if row.Kind == PhotoKindVideo && (size == "grid" || !photoPreviewable(row.MediaType)) {
+				slot.State = "unsupported"
+			}
 			if preview, ok := previews[row.ContentVersionID][request.Recipes[size]]; ok {
 				if preview.VaultID != s.vaultID || preview.Preview.SourceSHA256 != row.sourceHash {
 					return errors.New("preview source binding mismatch")

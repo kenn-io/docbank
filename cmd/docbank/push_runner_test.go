@@ -47,12 +47,13 @@ type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
 	// dial opens an in-memory connection to the fixture daemon.
-	dial      func(ctx context.Context, network, address string) (net.Conn, error)
-	store     *store.Store
-	blobs     *blob.Store
-	vaultRoot string
-	uploads   atomic.Int64
-	drop      atomic.Bool
+	dial         func(ctx context.Context, network, address string) (net.Conn, error)
+	store        *store.Store
+	blobs        *blob.Store
+	vaultRoot    string
+	uploads      atomic.Int64
+	stallUploads atomic.Bool
+	drop         atomic.Bool
 	// truncateReceipt sends success headers and only part of a committed receipt.
 	truncateReceipt atomic.Bool
 	// listings counts cursor list requests. In watch mode every scan with
@@ -175,6 +176,11 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 			}
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
+			}
+			if f.stallUploads.Swap(false) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
 			}
 			if status := f.unavailable.Swap(0); status != 0 {
 				w.Header().Set("Content-Type", "application/problem+json")
@@ -1204,7 +1210,10 @@ func TestPushWatchCountsInterruptedFile(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				if stage == "upload" {
-					stop := func() { cancel() }
+					stop := func() {
+						f.stallUploads.Store(true)
+						cancel()
+					}
 					f.onUpload.Store(&stop)
 				} else {
 					// The first listing is the startup read; the second belongs to a scan.

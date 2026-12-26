@@ -26,6 +26,7 @@ import (
 	processing "go.kenn.io/docbank/internal/processing"
 	query "go.kenn.io/docbank/internal/query"
 	store "go.kenn.io/docbank/internal/store"
+	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
 )
 
@@ -34742,13 +34743,13 @@ type PhotoAlbumSummary = api.PhotoAlbumSummary
 
 type PhotoAsset = api.PhotoAsset
 
-type PhotoAuthored = store.PhotoAuthored
+type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
 type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
 
-type PhotoAuthoredPatch = store.PhotoAuthoredPatch
+type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
 type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
@@ -34756,7 +34757,7 @@ type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
 type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
 
-type PhotoAuthoredSnapshot = store.PhotoAuthoredSnapshot
+type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
@@ -34880,7 +34881,7 @@ type PhotoRepresentativeChange = store.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
-type PhotoSidecarProvenance = store.PhotoSidecarProvenance
+type PhotoSidecarProvenance = vaultrecord.PhotoSidecarProvenance
 
 type PhotoStack = api.PhotoStack
 
@@ -35171,10 +35172,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -35202,6 +35204,7 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
 }
@@ -35219,6 +35222,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {

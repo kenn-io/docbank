@@ -327,8 +327,17 @@ it("merges continued date evidence into one document card and retains its choice
     "value",
     "Checked the first source date",
   );
-  expect(screen.getByRole("radio", { name: /2026-03-17/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Load more dates" })).toBeNull();
+
+  await fireEvent.click(screen.getByRole("radio", { name: /2026-03-17/ }));
+  await fireEvent.click(screen.getByRole("button", { name: "Review dates" }));
+  await waitFor(() => expect(screen.queryByText("Document 2")).toBeNull());
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Give a reason for document 2. Select Load more dates to show it.",
+  );
 });
 
 it.each([false, true])(
@@ -407,7 +416,7 @@ it.each([false, true])(
     );
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
-      "Enter a reviewed date and source timezone for each interpreted date.",
+      "Enter a reviewed date and source timezone for document 1.",
     );
     expect(revisions).toHaveLength(0);
     expect(screen.getByRole("radio", { name: /2026-02-31/ }).hasAttribute("disabled")).toBe(true);
