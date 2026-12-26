@@ -19,7 +19,8 @@ the other profiles use a trusted flat ODF warm-up for their family.
 
 LibreOffice imports the original inside a Linux private-root sandbox and writes
 a bounded FODT, FODP, or FODS file. The converter scans those exact bytes with
-`encoding/xml`. The scan rejects external and relative links, DDE and
+`encoding/xml`. The scan accepts ordinary web and email links on text and shapes that require
+a click. It rejects linked resources, automatic and relative links, DDE and
 database sources, scripts, event handlers, linked sections, external formulas,
 and opaque active objects such as OLE, plugins, applets, and nested documents.
 It also rejects every `xml:base` attribute, so internal fragment links cannot
@@ -29,7 +30,7 @@ LibreOffice metadata forms: an empty Basic script container whose library list
 is empty or contains only the Standard embedded-library marker, and
 presentation layout object attributes whose values are handout, title, or
 subtitle. It still rejects script code,
-event handlers, external or relative links, DDE, external formulas, database
+event handlers, automatic or relative links, DDE, external formulas, database
 ranges, charts, OLE, plugins, embedded documents, and other active objects.
 
 Only admitted flat ODF reaches the second private-root LibreOffice process.

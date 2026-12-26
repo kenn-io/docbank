@@ -61,6 +61,8 @@ const (
 	CapabilityReasonExternalReference   CapabilityReason = "external_reference"
 	CapabilityReasonSemanticUnits       CapabilityReason = "semantic_units_exceeded"
 	CapabilityReasonVisualBounds        CapabilityReason = "visual_bounds_exceeded"
+	// CapabilityReasonOfficeExternalReference requires a decision for this run.
+	CapabilityReasonOfficeExternalReference CapabilityReason = "office_external_reference"
 	// CapabilityReasonEmptySource marks a zero-byte source. InspectCapability
 	// rejects such a policy outright; callers report this reason instead.
 	CapabilityReasonEmptySource CapabilityReason = "empty_source"
@@ -69,6 +71,9 @@ const (
 // InspectionPolicy binds finite preflight limits and downstream authority to
 // one exact source. Every supported family must have an enforceable bound.
 type InspectionPolicy struct {
+	// AllowOfficeExternalReferences permits external PPTX and XLSX relationships for this source.
+	AllowOfficeExternalReferences bool `json:"allow_office_external_references,omitzero"`
+
 	PDFTextOnly       bool     `json:"pdf_text_only,omitzero"`
 	PDFImageStreams   bool     `json:"pdf_image_streams,omitzero"`
 	PDFPasswords      []string `json:"-"`
@@ -170,6 +175,10 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 	if err := validateInspectionPolicy(policy); err != nil {
 		return CapabilityRecord{}, err
 	}
+	// Only seal approval when inspection actually requires it. A worker
+	// inspecting an ordinary file must reproduce the same checksum without it.
+	allowOfficeReferences := policy.AllowOfficeExternalReferences
+	policy.AllowOfficeExternalReferences = false
 	baseType, _, _ := mime.ParseMediaType(policy.DeclaredMediaType)
 	ext := strings.ToLower(filepath.Ext(policy.Filename))
 	if quickTimeAudioCandidate(policy, baseType, ext) || streamingAudio(baseType, ext) || policy.VideoAudioTrack && baseType == "video/mp4" && ext == ".mp4" {
@@ -200,6 +209,10 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = inspectText(data, ext, baseType, policy)
 	case isZIPFamily(ext, baseType, data):
 		record = inspectZIP(data, ext, baseType, policy)
+		if record.Reason == CapabilityReasonOfficeExternalReference && allowOfficeReferences {
+			policy.AllowOfficeExternalReferences = true
+			record.Eligible, record.Reason = true, CapabilityReasonEligible
+		}
 	case strings.HasPrefix(baseType, "image/") || strings.HasPrefix(baseType, "video/"):
 		record = inspectVisualCapability(data, baseType, policy)
 	case baseType == "application/pdf" || ext == ".pdf":
@@ -212,7 +225,7 @@ func InspectCapability(ctx context.Context, reader io.Reader, policy InspectionP
 		record = CapabilityRecord{Eligible: false, Reason: CapabilityReasonUnboundedFamily,
 			MediaFamily: "document", MediaType: baseType, Format: strings.TrimPrefix(ext, ".")}
 	}
-	if record.Eligible && requiresDocumentFormatDetection(record.MediaFamily) {
+	if (record.Eligible || record.Reason == CapabilityReasonOfficeExternalReference) && requiresDocumentFormatDetection(record.MediaFamily) {
 		detected, detectErr := formatdetect.DetectFormat(
 			bytes.NewReader(data), int64(len(data)), baseType)
 		if detectErr != nil || !filenameAllowsFormat(ext, detected.ID) {
@@ -425,7 +438,7 @@ func inspectText(data []byte, ext, mediaType string, policy InspectionPolicy) Ca
 		record.Measurements.Records = 1
 	}
 	if mediaType == "application/xml" {
-		external, err := inspectXML(data, &record.Measurements, xmlMeasureNone, "")
+		external, err := inspectXML(data, &record.Measurements, xmlMeasureNone, "", nil)
 		if err != nil {
 			record.Reason = CapabilityReasonMalformed
 			return record
@@ -495,6 +508,9 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		ext: ext, epubPackages: epubPackages,
 		declaredTypes: declaredTypes, archiveNames: archiveNames,
 	}
+	if ext == ".pptx" || ext == ".xlsx" {
+		container.links = make(officeLinks)
+	}
 	for _, file := range zr.File {
 		reason := container.inspectEntry(file, policy.MaxEntryBytes, &record.Measurements)
 		if reason == "" {
@@ -511,6 +527,10 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		record.Measurements.SpineItems > policy.MaxSpineItems ||
 		record.Measurements.Resources > policy.MaxResources {
 		record.Reason = CapabilityReasonSemanticUnits
+		return record
+	}
+	if container.links.needsReview() {
+		record.Reason = CapabilityReasonOfficeExternalReference
 		return record
 	}
 	record.Eligible, record.Reason = true, CapabilityReasonEligible
@@ -571,6 +591,7 @@ func boundZIPEntries(
 // zipContainer is what one entry needs to know about the container holding it:
 // which format it is, and what that format declares about its parts.
 type zipContainer struct {
+	links         officeLinks
 	ext           string
 	epubPackages  map[string]bool
 	declaredTypes contentDeclarations
@@ -593,7 +614,7 @@ func (container zipContainer) inspectEntry(
 	isWorksheet, isSlide := container.countsAs(file.Name)
 	if container.isMarkup(file.Name) {
 		external, err := inspectXML(body, measurements, container.measurement(file.Name, isWorksheet),
-			referenceOrigin(file.Name))
+			file.Name, container.links)
 		if err != nil {
 			return CapabilityReasonMalformed
 		}
@@ -673,8 +694,13 @@ func (container zipContainer) measurement(name string, isWorksheet bool) xmlMeas
 }
 
 func inspectXML(
-	data []byte, measurements *CapabilityMeasurements, mode xmlMeasurement, home string,
+	data []byte, measurements *CapabilityMeasurements, mode xmlMeasurement, name string, links officeLinks,
 ) (bool, error) {
+	home := ""
+	if name != "" {
+		home = referenceOrigin(name)
+	}
+	relationships := false
 	entryHome := home
 	home = documentBaseOrigin(data, home)
 	decoder := xml.NewDecoder(bytes.NewReader(data))
@@ -742,6 +768,17 @@ func inspectXML(
 				// where the document resolves from, so it resolves from where
 				// the document sits rather than from its own answer.
 				inherited.home = entryHome
+			}
+			if links != nil {
+				if depth == 0 {
+					relationships = path.Base(path.Dir(name)) == "_rels" && strings.HasSuffix(name, ".rels") &&
+						value.Name == (xml.Name{Space: packageRelationships, Local: "Relationships"})
+				}
+				if relationships && depth == 1 && links.externalRelationship(name, value) {
+					value.Attr = nil
+				} else {
+					value.Attr = links.inspectUse(name, value)
+				}
 			}
 			scope, external, attrErr := inspectXMLAttributes(value.Attr, inherited)
 			if attrErr != nil {

@@ -153,6 +153,72 @@ func TestInspectBoundsZIPContainers(t *testing.T) {
 	}
 }
 
+func TestInspectOfficeRelationships(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	const click = `<a:hlinkClick r:id="rId1"/>`
+	const web = "https://example.invalid/"
+	for _, tc := range []struct {
+		name, use, kind, target string
+		review                  bool
+	}{
+		{"web link", click, "hyperlink", web, false},
+		{"email link", click, "hyperlink", "mailto:info@example.invalid", false},
+		{"linked image", `<a:blip r:link="rId1"/>`, "image", web, true},
+		{"file link", click, "hyperlink", "file:///example.xlsx", true},
+		{"hover", `<a:hlinkHover r:id="rId1"/>`, "hyperlink", web, true},
+		{"action", `<a:hlinkClick r:id="rId1" action="custom"/>`, "hyperlink", web, true},
+		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
+		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
+		{"unreferenced", "", "hyperlink", web, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := validPPTXEntries(
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `">` + tc.use + `</slide>`},
+				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="` + ns + "/" + tc.kind + `" Target="` + tc.target + `"/></Relationships>`},
+			)
+			data := zipBytes(t, entries)
+			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			if !tc.review {
+				require.True(t, record.Eligible, record.Reason)
+				return
+			}
+			require.False(t, record.Eligible)
+			require.Equal(t, media.CapabilityReasonOfficeExternalReference, record.Reason)
+			policy.AllowOfficeExternalReferences = true
+			approved := mustInspect(t, bytes.NewReader(data), policy)
+			require.True(t, approved.Eligible, approved.Reason)
+			require.Equal(t, int64(1), approved.Measurements.Slides)
+			require.NotEqual(t, record.PolicyFingerprint, approved.PolicyFingerprint)
+		})
+	}
+}
+
+func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	entries := validXLSXEntries(
+		zipEntry{"xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		zipEntry{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><c/><c/><hyperlinks><hyperlink ref="A1" display="https://example.invalid/" r:id="rId1"/></hyperlinks></worksheet>`},
+	)
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "table.xlsx", mime)
+	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+	entries[2].body = strings.Replace(entries[2].body, "/hyperlink", "/image", 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.MaxCells = 1
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	data = zipBytes(t, append(entries, zipEntry{"xl/other.xml", `<img src="https://example.invalid/"/>`}))
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
 func TestInspectRejectsEncryptedZIPEntry(t *testing.T) {
 	t.Parallel()
 	data := zipBytes(t, validPPTXEntries(zipEntry{name: "slides/one.xml", body: "safe"}))

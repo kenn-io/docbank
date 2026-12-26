@@ -9325,6 +9325,8 @@ export interface SplitPersonRequest {
 export interface StartProcessingRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
+  /** Process this version with external Office relationships that the converter may follow. Requires separate provider consent. */
+  allow_office_external_references?: boolean;
   consent: boolean;
   /** @maxLength 1024 */
   pdf_password?: string;

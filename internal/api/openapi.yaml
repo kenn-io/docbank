@@ -21935,6 +21935,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_office_external_references:
+          description: Process this version with external Office relationships that the converter may follow. Requires separate provider consent.
+          type: boolean
         consent:
           type: boolean
         pdf_password:

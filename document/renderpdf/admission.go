@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"go.kenn.io/docbank/document/internal/formatdetect"
 )
 
 const (
@@ -116,7 +118,7 @@ func Scan(data []byte, expectedKind string, limits Limits) (Admission, error) {
 				if len(attr.Value) > maxXMLTokenBytes {
 					return Admission{}, errors.New("normalized ODF attribute exceeds limit")
 				}
-				if err := inspectAttribute(attr); err != nil {
+				if err := inspectAttribute(value, attr); err != nil {
 					return Admission{}, err
 				}
 			}
@@ -241,7 +243,20 @@ func hasLibreOfficeStandardLibrary(attributes []xml.Attr) bool {
 	return seenName
 }
 
-func inspectAttribute(attribute xml.Attr) error {
+func passiveOfficeAnchor(element xml.StartElement) bool {
+	if element.Name.Local != "a" || (element.Name.Space != "urn:oasis:names:tc:opendocument:xmlns:text:1.0" &&
+		element.Name.Space != "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0") {
+		return false
+	}
+	for _, attr := range element.Attr {
+		if attr.Name.Space == "http://www.w3.org/1999/xlink" && attr.Name.Local == "actuate" && attr.Value != "onRequest" {
+			return false
+		}
+	}
+	return true
+}
+
+func inspectAttribute(element xml.StartElement, attribute xml.Attr) error {
 	if attribute.Name.Space == "xmlns" || attribute.Name.Local == "xmlns" {
 		return nil
 	}
@@ -265,7 +280,8 @@ func inspectAttribute(attribute xml.Attr) error {
 		}
 	}
 	if attribute.Name.Space == "http://www.w3.org/1999/xlink" && local == "href" {
-		if allowedInternalLink(attribute.Value) {
+		if allowedInternalLink(attribute.Value) ||
+			(passiveOfficeAnchor(element) && formatdetect.OfficeHyperlinkTarget(attribute.Value)) {
 			return nil
 		}
 		return errors.New("normalized ODF contains an external or relative link")
