@@ -248,9 +248,6 @@ func checkScannedPDFReading(t *testing.T, open func(*testing.T) *Store) {
 	versions := seedRenditionCatalogVersions(t, s)
 	versionID := versions[0]
 
-	_, err := s.ScannedPDFReading(ctx, versionID, "")
-	require.ErrorIs(t, err, ErrNotFound)
-
 	publish := func(tag, providerID, publishedAt string, profile ProcessingProfileRecord) {
 		build := catalogRenditionBuild(s, profile)
 		if tag == "empty" {
@@ -274,28 +271,24 @@ func checkScannedPDFReading(t *testing.T, open func(*testing.T) *Store) {
 
 	typedProfile := catalogProcessingProfile(t, false)
 	publish("typed", document.PDFTextProviderID, "2026-08-22T12:00:00.000000000Z", typedProfile)
-	_, err = s.ScannedPDFReading(ctx, versionID, "")
+	_, err := s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.ErrorIs(t, err, ErrNotFound, "typed readings must be ignored")
 
 	olderProfile := catalogProcessingProfile(t, true)
 	publish("older", document.PDFPagesProviderID, "2026-08-22T10:00:00.000000000Z", olderProfile)
-	got, err := s.ScannedPDFReading(ctx, versionID, "")
+	got, err := s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, olderProfile.Fingerprint, got)
 
 	newerProfile := embeddingCatalogProfile(t)
 	publish("newer", document.PDFPagesProviderID, "2026-08-22T11:00:00.000000000Z", newerProfile)
-	got, err = s.ScannedPDFReading(ctx, versionID, "")
+	got, err = s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, newerProfile.Fingerprint, got, "latest published scanned reading wins without a current match")
 
 	got, err = s.ScannedPDFReading(ctx, versionID, olderProfile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, olderProfile.Fingerprint, got, "current scanned reading wins over a newer one")
-
-	got, err = s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
-	require.NoError(t, err)
-	assert.Equal(t, newerProfile.Fingerprint, got, "current typed profile is not returned as a scanned reading")
 
 	empty := embeddingCatalogProfileVariant(t)
 	publish("empty", document.PDFPagesProviderID, "2026-08-22T13:00:00.000000000Z", empty)

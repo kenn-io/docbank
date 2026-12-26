@@ -340,7 +340,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 		return receipt, nil
 	}
 	if view.Artifact.Size > renditionTextMaxBytes {
-		return renditionTextReceipt{}, renditionTextTooLarge()
+		return renditionTextReceipt{}, NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
+			"The verified text rendition exceeds the browser text limit.")
 	}
 	receipt.State = "ready"
 	receipt.Artifact = &renditionTextArtifact{ID: view.Artifact.ID, SHA256: view.Artifact.BlobHash,
@@ -349,14 +350,8 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	if scanned != "" {
 		binding.ProfileFingerprint = scanned
 		second, err := d.Store.ResolveRenditionText(ctx, binding)
-		if errors.Is(err, store.ErrRenditionTextStale) {
-			return renditionTextReceipt{}, NewError(http.StatusConflict, "rendition_selection_stale", "The scanned reading changed; refresh the snapshot.")
-		}
 		if err != nil || second.Empty {
 			return renditionTextReceipt{}, NewError(http.StatusServiceUnavailable, "rendition_text_unavailable", "The scanned text is unavailable.")
-		}
-		if second.Artifact.Size > renditionTextMaxBytes-view.Artifact.Size {
-			return renditionTextReceipt{}, renditionTextTooLarge()
 		}
 		receipt.Scanned = &renditionTextScanned{ProfileFingerprint: scanned, AttachmentID: second.Rendition.Attachment.ID,
 			BuildID: second.Rendition.Build.ID, Artifact: &renditionTextArtifact{ID: second.Artifact.ID, SHA256: second.Artifact.BlobHash,
@@ -366,11 +361,6 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	}
 	receipt.PagesWithoutText = slices.DeleteFunc(receipt.PagesWithoutText, func(page int) bool { return slices.Contains(pages, page) })
 	return receipt, nil
-}
-
-func renditionTextTooLarge() error {
-	return NewError(http.StatusRequestEntityTooLarge, "rendition_text_too_large",
-		"The verified text rendition exceeds the browser text limit.")
 }
 
 func registerRenditionTextRoutes(api huma.API, d Deps) {

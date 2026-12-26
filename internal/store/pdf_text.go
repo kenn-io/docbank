@@ -94,9 +94,6 @@ func (s *Store) PDFTextCandidates(ctx context.Context, versions []string, profil
 // nonempty scanned PDF reading: current if saved, else the latest published, else ErrNotFound.
 func (s *Store) ScannedPDFReading(ctx context.Context, versionID, current string) (_ string, retErr error) {
 	defer func() { retErr = preserveCanceledDBError(ctx, retErr) }()
-	if validateUUIDv4(versionID) != nil || current != "" && validateCatalogSHA256(current, "processing profile fingerprint") != nil {
-		return "", ErrNotFound
-	}
 	d := metadataJSONDialect{s.postgresSchema != ""}
 	var profile string
 	err := s.db.QueryRowContext(ctx, `SELECT h.profile_fingerprint FROM rendition_heads h

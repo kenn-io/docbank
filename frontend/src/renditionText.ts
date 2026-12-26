@@ -258,8 +258,7 @@ export async function resolveRenditionText(
   }
   const profile = { name, configuration, fingerprint };
   if (state !== "ready") {
-    if (raw.artifact !== undefined || raw.scanned !== undefined)
-      malformed("non-ready state contains an artifact");
+    if (raw.artifact !== undefined) malformed("non-ready state contains an artifact");
     return { state, profile, generationID, attachmentID, buildID, pagesWithoutText, pageCoverage };
   }
   if (configuration !== "configured" || !sha.test(fingerprint))
@@ -271,17 +270,13 @@ export async function resolveRenditionText(
     const scan = object(raw.scanned, "scanned");
     const fields = ["profile_fingerprint", "attachment_id", "build_id", "artifact"];
     exactKeys(scan, fields, [], "scanned");
-    const fingerprint = identity(scan.profile_fingerprint, "scanned.profile_fingerprint");
-    if (!substituted || pinned || !fingerprint) malformed("invalid scanned selection");
     scanned = {
-      profile: { fingerprint },
+      profile: { fingerprint: identity(scan.profile_fingerprint, "scanned.profile_fingerprint") },
       generationID: "",
       attachmentID: identity(scan.attachment_id, "scanned.attachment_id"),
       buildID: identity(scan.build_id, "scanned.build_id"),
       artifact: parseArtifact(scan, true),
     };
-    if (artifact.size + scanned.artifact.size > maxTextBytes)
-      malformed("combined text exceeds limit");
   }
   const details = { generationID, attachmentID, buildID, pagesWithoutText, pageCoverage };
   return { state, profile: { name, configuration, fingerprint }, ...details, artifact, scanned };
@@ -309,7 +304,7 @@ function parseArtifact(raw: Record<string, unknown>, mixed: boolean) {
   const result = { id, sha256: artifactHash, size, mediaType };
   if (!mixed) return result;
   const pages = receivedArtifact.pages;
-  if (!Array.isArray(pages) || !pages.length) malformed("missing PDF pages");
+  if (!Array.isArray(pages)) malformed("missing PDF pages");
   return { ...result, pages: pages.map((page) => safeInteger(page, "page", 1)) };
 }
 
