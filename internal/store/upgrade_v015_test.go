@@ -485,6 +485,19 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 					require.NoError(t, err)
 				}
 				require.NoError(t, db.Close())
+				for _, source := range releasedStorageSchemas {
+					if source.version != version || source.inPlaceStatements() == nil {
+						continue
+					}
+					// Check the copy before Open can recreate missing indexes or triggers.
+					require.NoError(t, prepareReleasedSchemaUpgrade(t.Context(), path, driver.driver))
+					upgraded, err := driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+					require.NoError(t, err)
+					fresh := schemaContractDB(t, driver.driver, schemaSQL)
+					assert.Equal(t, schemaCatalogDigest(t, fresh), schemaCatalogDigest(t, upgraded))
+					assert.Equal(t, schemaIndexDigests(t, fresh), schemaIndexDigests(t, upgraded))
+					require.NoError(t, upgraded.Close())
+				}
 				s, err := Open(t.Context(), path, driver.driver)
 				require.NoError(t, err)
 				defer func() { require.NoError(t, s.Close()) }()
@@ -1157,60 +1170,15 @@ func TestUpgradeNightlyV54KeepsVectorIndex(t *testing.T) {
 			var version int
 			require.NoError(t, backup.QueryRowContext(ctx, `SELECT schema_version FROM vault_metadata`).Scan(&version))
 			require.Equal(t, 54, version)
-			old := &Store{db: backup, writeDB: backup, driver: driver.driver}
-			for _, s := range []*Store{old, upgraded} {
-				view, err := s.OpenVectorIndexView(ctx, published)
-				require.NoError(t, err)
-				neighbors, err := view.Search(ctx, vectorIndexQuery(1, 0), 1)
-				require.NoError(t, err)
-				assert.Equal(t, docs.rows, neighborRows(neighbors))
-			}
-		})
-	}
-}
+			var indexedRows int
+			require.NoError(t, backup.QueryRowContext(ctx, `SELECT COUNT(*) FROM vector_store_chunks`).Scan(&indexedRows))
+			require.Equal(t, 1, indexedRows)
 
-func TestUpgradeDatabaseCopyMatchesFreshSchema(t *testing.T) {
-	t.Parallel()
-	for _, source := range releasedStorageSchemas {
-		if source.inPlaceStatements() == nil {
-			continue
-		}
-		for _, driver := range v090UpgradeDrivers() {
-			t.Run(fmt.Sprintf("v%d/%s", source.version, driver.name), func(t *testing.T) {
-				ctx := t.Context()
-				path := filepath.Join(t.TempDir(), "docbank.db")
-				db, _ := newReleasedFixtureStore(t, path, driver.driver, releasedSchemaFixtures[source.version], source.version)
-				require.NoError(t, db.Close())
-				require.NoError(t, prepareReleasedSchemaUpgrade(ctx, path, driver.driver))
-				upgraded, err := driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
-				require.NoError(t, err)
-				defer func() { require.NoError(t, upgraded.Close()) }()
-				fresh, err := Open(ctx, filepath.Join(t.TempDir(), "fresh.db"), driver.driver)
-				require.NoError(t, err)
-				defer func() { require.NoError(t, fresh.Close()) }()
-				assert.Equal(t, schemaCatalogDigest(t, fresh.db), schemaCatalogDigest(t, upgraded))
-				assert.Equal(t, schemaIndexDigests(t, fresh.db), schemaIndexDigests(t, upgraded))
-			})
-		}
-	}
-}
-
-func TestUpgradeDatabaseCopyReplacesPartialStage(t *testing.T) {
-	t.Parallel()
-	for _, driver := range v090UpgradeDrivers() {
-		t.Run(driver.name, func(t *testing.T) {
-			dir := t.TempDir()
-			path := filepath.Join(dir, "docbank.db")
-			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
-			require.NoError(t, db.Close())
-			require.NoError(t, os.WriteFile(upgradeStagePath(path, 54), []byte("partial copy"), 0o600))
-
-			upgraded, err := Open(t.Context(), path, driver.driver)
+			view, err := upgraded.OpenVectorIndexView(ctx, published)
 			require.NoError(t, err)
-			require.NoError(t, upgraded.Close())
-			files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
+			neighbors, err := view.Search(ctx, vectorIndexQuery(1, 0), 1)
 			require.NoError(t, err)
-			require.ElementsMatch(t, []string{path, path + ".schema-v54.bak"}, files)
+			assert.Equal(t, docs.rows, neighborRows(neighbors))
 		})
 	}
 }
@@ -1220,7 +1188,8 @@ func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			ctx := t.Context()
-			path := filepath.Join(t.TempDir(), "docbank.db")
+			dir := t.TempDir()
+			path := filepath.Join(dir, "docbank.db")
 			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
 			kind, err := classifyDatabaseSchema(ctx, driver.driver, db, "")
 			require.NoError(t, err)
@@ -1236,10 +1205,14 @@ func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
 			var trigger string
 			require.NoError(t, db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE name='photo_timeline_refresh'").Scan(&trigger))
 			require.NoError(t, db.Close())
+
+			require.NoError(t, os.WriteFile(upgradeStagePath(path, source.version), []byte("partial copy"), 0o600))
 			upgraded, err := Open(ctx, path, driver.driver)
 			require.NoError(t, err)
 			require.NoError(t, upgraded.Close())
-			require.FileExists(t, path+source.backupSuffix)
+			files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{path, path + source.backupSuffix}, files)
 		})
 	}
 }
