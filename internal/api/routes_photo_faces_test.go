@@ -81,6 +81,12 @@ func TestPhotoFaceRoutes(t *testing.T) {
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NoError(t, json.Unmarshal([]byte(body), &previews))
 	require.Equal(t, []store.PersonFacePreview{{AssetID: asset.ID, ContentVersionID: node.CurrentVersionID, Box: &box}}, previews.Items)
+
+	replaced, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, "image/jpeg")
+	require.NoError(t, err)
+	response, body = get(t, ts, "/api/v1/photos/versions/"+replaced.CurrentVersionID+"/faces", headers)
+	next := decodeReply[api.PhotoFacePage](t, http.StatusOK, response, body)
+	require.Equal(t, []api.PhotoFacePerson{{PersonID: person.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: person.CreatedAt}}, next.EarlierPeople)
 }
 
 func TestPhotoFaceDecisionRoutes(t *testing.T) {

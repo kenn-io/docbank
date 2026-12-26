@@ -128,10 +128,10 @@ linters:
             ceilings:
               - go.kenn.io/docbank/cmd/docbank=52000
               - go.kenn.io/docbank/internal/api=47000
-              - go.kenn.io/docbank/internal/api_test=37000
+              - go.kenn.io/docbank/internal/api_test=36500
               - go.kenn.io/docbank/internal/mcp=32000
-              - go.kenn.io/docbank/internal/processing=83000
-              - go.kenn.io/docbank/internal/store=237000
+              - go.kenn.io/docbank/internal/processing=82000
+              - go.kenn.io/docbank/internal/store=228000
           disable: [errtext, nohttpmux, rowserrcheck, sqlcheck, sqlclosecheck, testifyhelper]
           benchtest:
             enabled: true
@@ -305,4 +305,4 @@ linters:
 
       # Only these packages run their tests in parallel so far.
       - linters: [paralleltest]
-        path-except: (internal/(store|api|processing)/|^docbank/)
+        path-except: (internal/(store|api|processing|maintenance|reporting|geo)/|^docbank/)

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func TestAuditedTagCreationRoundTripsBeforeAssignment(t *testing.T) {
@@ -99,24 +100,24 @@ func TestAuditedTagCreationReplayRejectsReusedIdentity(t *testing.T) {
 	s, existing, _ := newAuditedTagStore(t)
 	mustTag(t, s, "new")
 	replay, records, authority, _ := loadAuditReplayFixture(t, s)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
 	allocation := allocations[2]
-	digest, err := auditDigestField(allocation.record, "attached_metadata_change_digest")
+	digest, err := audithistory.AuditDigestField(allocation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
 	delta := deltas[digest]
-	existingDefinition, err := tagDefinitionAuditRecord(existing)
+	existingDefinition, err := audithistory.TagDefinitionAuditRecord(existing)
 	require.NoError(t, err)
 	change, err := makeAttachedMetadataPresenceChange(existingDefinition, true)
 	require.NoError(t, err)
-	delta.record = mustReplaceAuditRecordField(
-		t, delta.record, "changes", audit.List(audit.Nested(change)),
+	delta.Record = mustReplaceAuditRecordField(
+		t, delta.Record, "changes", audit.List(audit.Nested(change)),
 	)
 	deltas[digest] = delta
 
-	_, err = replay.validateTagDefinitionDelta(
-		mustAuditOperationID(t, allocation.record),
+	_, err = replay.ValidateTagDefinitionDelta(
+		mustAuditOperationID(t, allocation.Record),
 		digest, deltas, map[string]bool{},
 	)
 	require.ErrorContains(t, err, "reuses definition identity")

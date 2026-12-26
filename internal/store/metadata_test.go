@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
 	"go.kenn.io/kit/packstore"
@@ -335,20 +336,20 @@ func TestImportMetadataRejectsInvalidProvenanceAuthorityAndRollsBack(t *testing.
 
 	dangling := strings.Repeat("d", 64)
 	crossNode := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: 11, IngestID: prior.IngestID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: 11, IngestID: prior.IngestID,
 		OriginalPath: "/source/cross-node.txt", Supersedes: &prior.Identity,
 	}
 	var err error
 	crossNode.Identity, err = provenanceIdentity(crossNode)
 	require.NoError(t, err)
 	firstSuccessor := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
 		OriginalPath: "/source/corrected-one.txt", Supersedes: &prior.Identity,
 	}
 	firstSuccessor.Identity, err = provenanceIdentity(firstSuccessor)
 	require.NoError(t, err)
 	secondSuccessor := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: prior.NodeID, IngestID: prior.IngestID,
 		OriginalPath: "/source/corrected-two.txt", Supersedes: &prior.Identity,
 	}
 	secondSuccessor.Identity, err = provenanceIdentity(secondSuccessor)
@@ -414,7 +415,7 @@ func TestImportMetadataRejectsWatchSourceRetargetedToDirectoryAndRollsBack(t *te
 			record.NodeID = source.RootID()
 			lines[index], err = json.Marshal(record)
 			require.NoError(t, err)
-		case metadataProvenanceType:
+		case vaultrecord.MetadataProvenanceType:
 			var record metadataProvenance
 			require.NoError(t, json.Unmarshal(line, &record))
 			record.NodeID = source.RootID()
@@ -443,7 +444,7 @@ func TestImportMetadataRejectsWatchSourcesSharingNodeAndRollsBack(t *testing.T) 
 	err = requireWatchSourceFiles("cursor", map[watchSourceKey]int64{
 		{watchName: "sessions", sourceRef: "daily/session.jsonl"}: node.ID,
 		{watchName: "other", sourceRef: "other.jsonl"}:            node.ID,
-	}, map[int64]string{node.ID: nodeKindFile})
+	}, map[int64]string{node.ID: vaultrecord.NodeKindFile})
 	require.ErrorContains(t, err, "reference the same node")
 
 	var malformed bytes.Buffer
@@ -1112,7 +1113,7 @@ func seedMetadataRoundTrip(t *testing.T, s *Store) {
 	ctx := context.Background()
 	originalMTime := "2025-12-31T23:00:00.12Z"
 	provenanceID, err := provenanceIdentity(metadataProvenance{
-		Type: metadataProvenanceType, NodeID: 10, IngestID: metadataIngestID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: 10, IngestID: metadataIngestID,
 		OriginalPath: "/source/report.txt", OriginalMTime: &originalMTime,
 	})
 	require.NoError(t, err)
@@ -1196,7 +1197,7 @@ func firstProvenanceRecord(t *testing.T, input []byte) metadataProvenance {
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &kind))
-		if kind.Type != metadataProvenanceType {
+		if kind.Type != vaultrecord.MetadataProvenanceType {
 			continue
 		}
 		var record metadataProvenance
@@ -1211,7 +1212,7 @@ func mutateFirstProvenanceRecord(
 	t *testing.T, input []byte, recomputeIdentity bool, mutate func(*metadataProvenance),
 ) []byte {
 	t.Helper()
-	return editMetadataRecord(t, input, metadataProvenanceType, func(record *metadataProvenance) {
+	return editMetadataRecord(t, input, vaultrecord.MetadataProvenanceType, func(record *metadataProvenance) {
 		mutate(record)
 		if recomputeIdentity {
 			var err error

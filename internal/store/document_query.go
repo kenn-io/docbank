@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 	"strconv"
 	"strings"
@@ -308,7 +309,7 @@ func normalizeDocumentCatalogQuery(query DocumentCatalogQuery) (DocumentCatalogQ
 		return DocumentCatalogQuery{}, fmt.Errorf("%w: path prefix exceeds depth bound", ErrInvalidDocumentQuery)
 	}
 	for index, segment := range segments {
-		normalized, err := NormalizeName(segment)
+		normalized, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return DocumentCatalogQuery{}, fmt.Errorf("%w: invalid path prefix: %w", ErrInvalidDocumentQuery, err)
 		}

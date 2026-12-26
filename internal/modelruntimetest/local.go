@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
@@ -182,4 +183,32 @@ func RuntimeProfiles(t *testing.T, cfg config.Config) map[string]processing.Prof
 	profiles, err := modelruntime.ExecutableProcessingProfiles(cfg, bundle)
 	require.NoError(t, err)
 	return profiles
+}
+
+// ServeLocalTextVectors answers an embeddings request with synthetic vectors.
+func ServeLocalTextVectors(t *testing.T, w http.ResponseWriter, r *http.Request) {
+	t.Helper()
+	var req struct {
+		Model string   `json:"model"`
+		Input []string `json:"input"`
+	}
+	if assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
+		WriteLocalTextVectors(t, w, req.Model, len(req.Input))
+	}
+}
+
+// WriteLocalTextVectors writes count synthetic vectors with the size that model uses.
+func WriteLocalTextVectors(t *testing.T, w http.ResponseWriter, model string, count int) {
+	t.Helper()
+	vector := make([]float32, 768)
+	if model == embedlocal.Granite30MModel {
+		vector = vector[:384]
+	}
+	vector[0] = 1
+	data := make([]map[string]any, count)
+	for i := range data {
+		data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": model, "data": data}))
 }

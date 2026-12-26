@@ -130,20 +130,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				var body struct {
-					Input []string `json:"input"`
-				}
-				if !assert.NoError(t, json.UnmarshalRead(r.Body, &body)) {
-					return
-				}
-				data := make([]map[string]any, len(body.Input))
-				for i := range data {
-					vector := make([]float32, 384)
-					vector[0] = 1
-					data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-				}
-				w.Header().Set("Content-Type", "application/json")
-				assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": embedlocal.Granite30MModel, "data": data}))
+				modelruntimetest.ServeLocalTextVectors(t, w, r)
 			}))
 			defer server.Close()
 			defer releaseRequest()

@@ -36,6 +36,8 @@ func TestSavedLocalTextRevocationSkipsMigration(t *testing.T) {
 		requests.Add(1)
 		if r.URL.Path == "/v1/embeddings" {
 			embeddings.Add(1)
+			modelruntimetest.ServeLocalTextVectors(t, w, r)
+			return
 		}
 		modelruntimetest.LocalTextDiscoveryHandler(embedlocal.Granite30MModel).ServeHTTP(w, r)
 	}))

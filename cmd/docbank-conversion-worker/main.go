@@ -43,6 +43,9 @@ func run(ctx context.Context, args []string, environment func(string) string, ou
 	flags.IntVar(&options.MaxJobs, "max-jobs", 128, "retained job limit, at most 128")
 	flags.Int64Var(&options.MaxSpoolBytes, "max-spool-bytes", 40<<30, "reserved gateway storage, at most 40 GiB")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return fmt.Errorf("configure conversion worker: %w", err)
 	}
 	if flags.NArg() != 0 {

@@ -178,18 +178,7 @@ func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
 				return
 			}
 		}
-		dimensions := 768
-		if req.Model == embedlocal.Granite30MModel {
-			dimensions = 384
-		}
-		data := make([]map[string]any, len(req.Input))
-		for i := range data {
-			vector := make([]float32, dimensions)
-			vector[0] = 1
-			data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": req.Model, "data": data}))
+		modelruntimetest.WriteLocalTextVectors(t, w, req.Model, len(req.Input))
 	}))
 	defer server.Close()
 	defer releaseRequest()

@@ -35,6 +35,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/mailbox"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
@@ -875,7 +876,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if cfg.Storage.PackInterval.Std() > 0 {
 		packRun := api.ScheduledPackRunner(operationGate, s, blobs, cfg.Storage.PackMaxBytes, logger)
 		if err := jobSupervisor.StartWorker("storage:pack", func(ctx context.Context) error {
-			return processing.RunPackSchedule(
+			return maintenance.RunPackSchedule(
 				ctx, cfg.Storage.PackInterval.Std(), packRun, logger)
 		}); err != nil {
 			return nil, fmt.Errorf("starting automatic packing: %w", err)

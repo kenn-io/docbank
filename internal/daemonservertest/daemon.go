@@ -61,12 +61,15 @@ func MCPEnvironment(t *testing.T) string {
 	return root
 }
 
-func AssertMCPCleanedUp(t *testing.T, root string, addresses ...string) {
+func AssertMCPCleanedUp(t *testing.T, root string, listeners ...net.Listener) {
 	t.Helper()
-	for _, address := range addresses {
-		listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", address)
-		require.NoError(t, err, "released listener %s", address)
-		require.NoError(t, listener.Close())
+	for _, listener := range listeners {
+		// Rebinding the old port races other sockets that can reuse it after
+		// shutdown. Check the original descriptor instead; an open listener
+		// accepts a deadline, while a closed one returns net.ErrClosed.
+		tcp, ok := listener.(*net.TCPListener)
+		require.True(t, ok, "daemon listener must be TCP")
+		require.ErrorIs(t, tcp.SetDeadline(time.Now()), net.ErrClosed, "closed listener %s", tcp.Addr())
 	}
 	records, err := daemonconn.RuntimeStore(root).List()
 	require.NoError(t, err)

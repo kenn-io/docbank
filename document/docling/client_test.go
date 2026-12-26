@@ -1779,6 +1779,8 @@ func TestDoclingUnlocksPDF(t *testing.T) {
 				return
 			}
 			writeJSON(t, w, doclingTask("task-1", "success"))
+		case "/v1/status/poll/task-1":
+			writeJSON(t, w, doclingTask("task-1", "success"))
 		case "/v1/result/task-1":
 			writeRecordedJSON(t, w, recordedPagesResponse)
 		default:
@@ -1788,7 +1790,13 @@ func TestDoclingUnlocksPDF(t *testing.T) {
 	}))
 	defer server.Close()
 	client := newClient(t, server.URL, fixture.descriptor, mediatest.Secrets{"docling-api": "synthetic-secret"}, server.Client())
-	result := mustRender(t, client, sealed, fixture.authorization)
+	var handle document.RenditionResumeHandle
+	result, err := document.RenderRenditionWithResume(t.Context(), client, sealed, fixture.authorization, nil, func(h document.RenditionResumeHandle) error { handle = h; return nil })
+	require.NoError(t, err)
+	resumed, err := client.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+	require.NoError(t, err)
+	require.Equal(t, result.Receipt.UploadSHA256, resumed.Receipt.UploadSHA256)
+	require.Equal(t, result.Receipt.Usage.InputBytes, resumed.Receipt.Usage.InputBytes)
 	require.NotEqual(t, source, sent)
 	digest := sha256.Sum256(sent)
 	require.Equal(t, fixture.metadata.SHA256, result.Receipt.SourceSHA256)
@@ -1798,3 +1806,47 @@ func TestDoclingUnlocksPDF(t *testing.T) {
 
 // testSecrets is the shared fake under the name asr_test.go uses.
 type testSecrets = mediatest.Secrets
+
+func TestClientResumesSavedTask(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fixture := newFixture(t, "pdf", "application/pdf", "report.pdf", []byte("synthetic PDF"))
+		var uploads, polls atomic.Int32
+		origin, httpClient := inMemoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/convert/file/async":
+				uploads.Add(1)
+				writeJSON(t, w, doclingTask("task-1", "pending"))
+			case "/v1/status/poll/task-1":
+				polls.Add(1)
+				writeJSON(t, w, doclingTask("task-1", "success"))
+			case "/v1/result/task-1":
+				time.Sleep(15 * time.Second) // a large result takes a while to download
+				writeRecordedJSON(t, w, recordedPagesResponse)
+			default:
+				t.Errorf("unexpected request %s", r.URL.Path)
+			}
+		}))
+		fresh := func() *Client {
+			return newClient(t, origin, fixture.descriptor, mediatest.Secrets{"docling-api": "synthetic-secret"}, httpClient)
+		}
+		var handle document.RenditionResumeHandle
+		stopped := errors.New("interrupted")
+		_, err := fresh().RenderResumable(t.Context(), fixture.upload(), fixture.authorization, nil, func(h document.RenditionResumeHandle) error { handle = h; return stopped })
+		require.ErrorIs(t, err, stopped)
+		require.Zero(t, polls.Load())
+		time.Sleep(time.Hour) // overdue, but finished: one check still collects it
+		resumed := fresh()
+		resumed.pollInterval = 15 * time.Minute
+		resumed.totalTimeout = 10 * time.Second // the download outlasts it
+		result, err := resumed.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+		require.NoError(t, err)
+		require.Len(t, result.Evidence.Units, 2)
+		var failure *document.RenditionProviderError
+		changed := fixture.authorization
+		changed.MaxTotalResultBytes++
+		_, err = fresh().RenderResumable(t.Context(), nil, changed, &handle, nil)
+		require.ErrorAs(t, err, &failure)
+		require.Equal(t, document.RenditionErrorPolicyRejected, failure.Code())
+		require.EqualValues(t, 1, uploads.Load())
+	})
+}

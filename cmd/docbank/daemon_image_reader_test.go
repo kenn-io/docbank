@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/json/v2"
 	"image/color"
 	"os"
 	"path/filepath"
@@ -116,10 +117,11 @@ func TestImageReaderDoesNotReplaceConfiguredReader(t *testing.T) {
 
 func TestPDFReaderIndexesExistingScans(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		own, encrypted bool
+		name                       string
+		own, encrypted, unreadable bool
 	}{
-		{"managed", false, false}, {"own reader", true, false}, {"encrypted", false, true},
+		{"managed", false, false, false}, {"own reader", true, false, false}, {"encrypted", false, true, false},
+		{"unreadable page", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !packagetest.RunIsolated(t) {
@@ -145,6 +147,9 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, index, 5000, 1600)
 				require.NoError(t, err)
 				provider.PageReplies[sha256.Sum256(pixels)] = `{"text":"` + word + `"}`
+				if tc.unreadable && index == 0 {
+					provider.PageReplies[sha256.Sum256(pixels)] = "not JSON"
+				}
 			}
 			provider.Mu.Unlock()
 			if tc.encrypted {
@@ -189,6 +194,31 @@ func TestPDFReaderIndexesExistingScans(t *testing.T) {
 			provider.Mu.Unlock()
 			out := mustCLI(t, "search", "SCANNEEDLE")
 			require.Contains(t, out, "scan.pdf")
+			if tc.unreadable {
+				pixels, err := pdfproduction.RenderPDFPage(t.Context(), data, 0, 5000, 1600)
+				require.NoError(t, err)
+				provider.Mu.Lock()
+				provider.PageReplies[sha256.Sum256(pixels)] = `{"text":"REPAIRED"}`
+				provider.Mu.Unlock()
+				daemonservertest.Wake(t)
+				daemonservertest.Settle(t)
+				require.EqualValues(t, 2, provider.Photos.Load(), "background work doesn't resend")
+
+				args := []string{"processing", "build", "/scans/scan.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+				build := func() {
+					var processingPlan api.ProcessingPlan
+					require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+					mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+					daemonservertest.Wake(t)
+					daemonservertest.Settle(t)
+				}
+				build()
+				require.EqualValues(t, 4, provider.Photos.Load(), "building again reads both pages")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+				build()
+				require.EqualValues(t, 4, provider.Photos.Load(), "a whole scan isn't read again")
+				require.Contains(t, mustCLI(t, "search", "REPAIRED"), "scan.pdf")
+			}
 		})
 	}
 }
@@ -377,4 +407,11 @@ func TestPDFReaderExhaustedRetriesStayTerminal(t *testing.T) {
 	daemonservertest.Wake(t)
 	daemonservertest.Settle(t)
 	require.EqualValues(t, 9, provider.Photos.Load())
+
+	args := []string{"processing", "build", "/scans/candidate.pdf", "--profile", config.ImageReaderProfile + "-pdf-pages"}
+	var processingPlan api.ProcessingPlan
+	require.NoError(t, json.Unmarshal([]byte(mustCLI(t, "processing", "plan", args[2], args[3], args[4], "--json")), &processingPlan))
+	mustCLI(t, append(args, "--plan-fingerprint", processingPlan.Fingerprint, "--consent")...)
+	require.EqualValues(t, 11, provider.Photos.Load(), "building again reads both pages")
+	require.Contains(t, mustCLI(t, "search", "RETRYNEEDLE"), "candidate.pdf")
 }

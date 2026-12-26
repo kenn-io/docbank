@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -52,7 +53,7 @@ func TestProcessingBackfillsRegisterOnceAndPublishPhotoState(t *testing.T) {
 	prepared, err := catalog.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
 	require.Len(t, prepared.Targets, 1)
-	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{store.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: store.PhotoAuthoredPatch{Rating: new(4)}})
+	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{store.PhotoAuthoredEditTarget{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 	require.NoError(t, err)
 	logger := slog.New(slog.DiscardHandler)
 	supervisor := jobs.New(t.Context(), logger)

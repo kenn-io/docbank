@@ -20,6 +20,7 @@ var daemonRunCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		err := runServe(cmd.Context())
 		if err != nil && os.Getenv(daemonconn.EnvBackgroundDaemon) == "1" {
+			daemonconn.LogRunFailure(err)
 			_ = daemonconn.WriteDaemonStartProblem(cmd.ErrOrStderr(), err)
 		}
 		return err

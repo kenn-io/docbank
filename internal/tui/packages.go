@@ -303,8 +303,8 @@ func (m Model) renderPackages(height int) string {
 				page = strconv.Itoa(item.PageNumber)
 			}
 			setWidth := m.packageLabelSetWidth()
-			line := fmt.Sprintf("  %-40s %-*s %-11s %s", quoted(item.Label),
-				min(setWidth, 38), ansi.Truncate(quoted(item.LabelSet), setWidth, "…"), item.Provenance, page)
+			line := fmt.Sprintf("  %s %s %-11s %s", padUncut(quoted(item.Label), 40),
+				padUncut(ansi.Truncate(quoted(item.LabelSet), setWidth, "…"), min(setWidth, 38)), item.Provenance, page)
 			lines = append(lines, m.packageRow(line, index, m.packageLabelCursor))
 		}
 		if len(m.packageLabelMatches) == 0 && visible > 0 {
@@ -318,7 +318,7 @@ func (m Model) renderPackages(height int) string {
 			if len(member.SelectedSourcePages) > 0 {
 				pages = len(member.SelectedSourcePages)
 			}
-			line := fmt.Sprintf("  %-3d %-45s %-11s %d", member.Ordinal, quoted(member.DisplayName), member.DocumentKind, pages)
+			line := fmt.Sprintf("  %-3d %s %-11s %d", member.Ordinal, padUncut(quoted(member.DisplayName), 45), member.DocumentKind, pages)
 			lines = append(lines, m.packageRow(line, index, m.packageMembersCursor))
 		}
 	} else {

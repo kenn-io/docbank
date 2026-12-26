@@ -2,9 +2,11 @@ package main
 
 import (
 	"encoding/json/v2"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 // mustCLI runs a command that must succeed and returns its output.
@@ -26,4 +28,16 @@ func decodeJSON[T any](tb testing.TB, data string) T {
 	var value T
 	require.NoError(tb, json.Unmarshal([]byte(data), &value))
 	return value
+}
+
+// displayColumn returns the screen cell where value starts in out.
+func displayColumn(t *testing.T, out, value string) int {
+	t.Helper()
+	for line := range strings.SplitSeq(out, "\n") {
+		if before, _, found := strings.Cut(line, value); found {
+			return termtext.DisplayWidth(before)
+		}
+	}
+	require.Fail(t, "missing column value", value)
+	return 0
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seedNULMailbox(t *testing.T, s *Store) *Store {
@@ -63,7 +64,7 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 	require.NoError(t, err)
 	steps := work.Steps()
 	for i := range steps {
-		steps[i].Packet = PhotoXMPPacket{Keywords: []string{}}
+		steps[i].Packet = vaultrecord.PhotoXMPPacket{Keywords: []string{}}
 	}
 	plan, mask := PlanPhotoXMP(work, steps, "")
 	require.Zero(t, mask)
@@ -186,7 +187,7 @@ func checkRetainedStringNativeWritesPostgres(t *testing.T) {
 		targets, err := s.MissingProcessingTargetsAfter(t.Context(), fingerprint, "", 1, 100)
 		require.NoError(t, err)
 		require.NotEmpty(t, targets)
-		claim, err := s.ClaimRenditionJob(t.Context(), id, "worker\x00owner", time.Now().Add(time.Second), time.Minute)
+		claim, err := s.ClaimRenditionJob(t.Context(), id, "worker\x00owner", time.Now().Add(time.Second), time.Minute, nil)
 		require.NoError(t, err)
 		require.Equal(t, "worker\x00owner", claim.Owner)
 		require.NoError(t, s.ValidateMetadata(t.Context()))

@@ -20,6 +20,13 @@ func mimeBaseSQL(postgres bool, column string) string {
  ELSE split_part(encode(` + column + `,'escape'),';',1) END))`
 }
 
+// isPDFType is mimeBaseSQL's PDF match for a media type held in Go. It reads
+// only the base type, so a broken parameter doesn't hide a PDF.
+func isPDFType(mimeType string) bool {
+	base, _, _ := strings.Cut(mimeType, ";")
+	return strings.EqualFold(strings.Trim(base, " "), "application/pdf")
+}
+
 // PDFTextTargetsAfter lists live PDFs without the profile's text, optionally
 // including versions whose job is still waiting to publish.
 func (s *Store) PDFTextTargetsAfter(ctx context.Context, profile, after string, maxBytes int64, limit int, includeWaiting bool) ([]DocumentSummary, error) {

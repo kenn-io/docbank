@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,10 +40,18 @@ const (
 	daemonStartProblemVaultLocked       = "vault_locked"
 	daemonStartProblemConfigInvalid     = "config_invalid"
 	daemonStartProblemDevelopmentSchema = "development_schema"
+	daemonStartProblemPortInUse         = "port_in_use"
+	daemonStartProblemDatabaseDamaged   = "database_damaged"
 )
 
 // ErrDaemonConfigInvalid marks a configuration rejected during daemon startup.
 var ErrDaemonConfigInvalid = errors.New("daemon config invalid")
+
+// ErrDaemonPortInUse marks a daemon start that found a port it needs taken.
+var ErrDaemonPortInUse = errors.New("daemon port already in use")
+
+// ErrDaemonDatabaseDamaged marks a daemon start that found a damaged database.
+var ErrDaemonDatabaseDamaged = errors.New("daemon database is damaged")
 
 // ErrTransientDaemonAcquisition marks a daemon that disappeared after
 // discovery but before its ownership-proven client was ready. A caller may
@@ -80,6 +89,10 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		code = daemonStartProblemConfigInvalid
 	case errors.Is(err, store.ErrUnsupportedDevelopmentSchema):
 		code = daemonStartProblemDevelopmentSchema
+	case isAddressInUse(err):
+		code = daemonStartProblemPortInUse
+	case isDatabaseDamaged(err):
+		code = daemonStartProblemDatabaseDamaged
 	default:
 		return nil
 	}
@@ -87,6 +100,25 @@ func WriteDaemonStartProblem(w io.Writer, err error) error {
 		return fmt.Errorf("writing daemon startup problem: %w", err)
 	}
 	return nil
+}
+
+// isDatabaseDamaged matches SQLite's own messages for SQLITE_NOTADB and
+// SQLITE_CORRUPT, which both drivers report unchanged. Only the innermost
+// errors count, because a wrapper can quote a file name.
+func isDatabaseDamaged(err error) bool {
+	if many, ok := errors.AsType[interface {
+		error
+		Unwrap() []error
+	}](err); ok {
+		return slices.ContainsFunc(many.Unwrap(), isDatabaseDamaged)
+	}
+	for inner := errors.Unwrap(err); inner != nil; inner = errors.Unwrap(err) {
+		err = inner
+	}
+	message := err.Error()
+	return strings.Contains(message, "file is not a database") ||
+		strings.Contains(message, "database disk image is malformed") ||
+		strings.Contains(message, "malformed database schema")
 }
 
 func probeOptions() kitdaemon.ProbeOptions {
@@ -700,8 +732,16 @@ func parseDaemonStartOutput(output string) (string, error) {
 			cause = ErrDaemonConfigInvalid
 		case daemonStartProblemPrefix + daemonStartProblemDevelopmentSchema:
 			cause = store.ErrUnsupportedDevelopmentSchema
+		case daemonStartProblemPrefix + daemonStartProblemPortInUse:
+			cause = ErrDaemonPortInUse
+		case daemonStartProblemPrefix + daemonStartProblemDatabaseDamaged:
+			cause = ErrDaemonDatabaseDamaged
 		default:
-			kept = append(kept, line)
+			// The daemon's hint is about its own command; the caller adds
+			// the one for the command the user ran.
+			if !strings.HasPrefix(line, "hint: ") {
+				kept = append(kept, line)
+			}
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n")), cause

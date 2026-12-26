@@ -79,7 +79,7 @@ func TestDaemonDoclingASRMedia(t *testing.T) {
 				Processing:  &api.MediaProcessingBody{Profile: "asr"},
 			})
 			require.NoError(t, err)
-			require.Equal(t, "queued", queued.OperationState)
+			require.Contains(t, []string{"queued", "running"}, queued.OperationState)
 			// The worker picks up the queued work now instead of at its interval.
 			daemonservertest.Wake(t)
 			select {
@@ -175,7 +175,7 @@ func TestDaemonDoclingASRFailures(t *testing.T) {
 
 	t.Run("malformed provider schema fails the attempt", func(t *testing.T) {
 		provider := daemonservertest.NewDoclingServer(t)
-		provider.ResultSchemaVersion = "1.11.0"
+		provider.ResultSchemaVersion = "2.0.0"
 		_, daemon, _ := daemonservertest.StartDoclingASR(t, provider, "synthetic-provider-secret", false)
 		receipt, selector, plan := daemonASRSourceAndPlan(t, daemon, "malformed.wav", mediatest.WAV())
 		_, err := daemon.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{
@@ -250,30 +250,16 @@ func TestDaemonDoclingASRRestoredWork(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("restored-work provider request did not start")
 	}
-	beforeRestart := provider.Requests.Load()
 	stop()
 	daemonservertest.WaitForStop(t, root)
-	close(provider.ResultGate)
+	closeProviderResultGate(provider)
 
 	_, restarted, _ := daemonservertest.StartDoclingASR(t, provider, "synthetic-provider-secret", false, root)
 	status, err := restarted.MediaStatus(t.Context(), receipt.SourceID)
 	require.NoError(t, err)
-	assert.NotEqual(t, "succeeded", status.OperationState)
-	assert.Equal(t, beforeRestart, provider.Requests.Load(), "an interrupted provider submission is not replayed on restart")
-
-	newPlan, err := restarted.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
-	require.NoError(t, err)
-	_, err = restarted.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{
-		Selector: selector, PlanFingerprint: newPlan.Fingerprint,
-	}})
-	require.NoError(t, err)
-	retried, err := restarted.RetryMedia(t.Context(), receipt.SourceID, api.MediaRetryBody{
-		OperationID: "00000000-0000-4000-8000-000000000663", Processing: &api.MediaProcessingBody{Profile: "asr"},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, "queued", retried.OperationState)
-	closeProviderResultGate(provider)
-	assert.Equal(t, beforeRestart, provider.Requests.Load(), "a restart must not replay a held claim")
+	current := daemonservertest.SettledProcessingStatus(t, restarted, status.JobID)
+	require.Equal(t, "completed", current.State, "a saved task is checked at startup")
+	assert.Equal(t, int64(1), provider.Submissions.Load(), "a restart must not replay the upload")
 }
 
 func TestDaemonDoclingASRQueuedWorkAfterProfileChange(t *testing.T) {
@@ -404,7 +390,7 @@ func TestDaemonDoclingASRMetadataRestoreRequiresFreshConsent(t *testing.T) {
 			Processing:  &api.MediaProcessingBody{Profile: "asr"},
 		})
 		require.NoError(t, err)
-		require.Equal(t, "queued", queued.OperationState)
+		require.Contains(t, []string{"queued", "running"}, queued.OperationState)
 		testCase.receipt = queued
 		if index == 0 {
 			// The worker picks up the queued work now instead of at its interval.
@@ -466,7 +452,7 @@ func TestDaemonDoclingASRMetadataRestoreRequiresFreshConsent(t *testing.T) {
 			Processing:  &api.MediaProcessingBody{Profile: "asr"},
 		})
 		require.NoError(t, err)
-		require.Equal(t, "queued", retried.OperationState)
+		require.Contains(t, []string{"queued", "running"}, retried.OperationState)
 	}
 	for index := range cases {
 		testCase := &cases[index]

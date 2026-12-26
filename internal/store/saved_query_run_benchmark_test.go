@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // BenchmarkSavedQueryRunReceipt excludes fixture creation. Receipt writes include
@@ -59,7 +60,7 @@ func BenchmarkSavedQueryRunReceipt(b *testing.B) {
 					}
 					return nil
 				}))
-				require.NoError(b, validateSavedQueryRunMetadataState(ctx, s.db, currentMetadataLayout()))
+				require.NoError(b, validateSavedQueryRunMetadataState(ctx, s.db, vaultrecord.CurrentMetadataLayout()))
 				b.Run("receipt", func(b *testing.B) {
 					projection := SnapshotProjection{QueryFingerprint: definition.Fingerprint, MemberHash: hash}
 					page := SnapshotPage{

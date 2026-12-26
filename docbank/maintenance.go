@@ -4,15 +4,15 @@ import (
 	"context"
 	"time"
 
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 )
 
 const (
-	DefaultMaintenanceMaxObjects = processing.DefaultMaintenanceMaxObjects
-	MaxMaintenanceObjects        = processing.MaxMaintenanceObjectsPerOperation
+	DefaultMaintenanceMaxObjects = maintenance.DefaultMaintenanceMaxObjects
+	MaxMaintenanceObjects        = maintenance.MaxMaintenanceObjectsPerOperation
 )
 
-var ErrInvalidMaintenanceCursor = processing.ErrInvalidMaintenanceCursor
+var ErrInvalidMaintenanceCursor = maintenance.ErrInvalidMaintenanceCursor
 
 // WorkBudget bounds one embedded maintenance pass. MaxObjects zero uses
 // DefaultMaintenanceMaxObjects and values above MaxMaintenanceObjects are
@@ -103,11 +103,11 @@ func (v *Vault) GarbageCollect(ctx context.Context, opts GCOptions) (GCReport, e
 		return GCReport{}, err
 	}
 	defer v.mutation.Unlock()
-	var report processing.GCReport
+	var report maintenance.GCReport
 	err := v.blobs.WithMutation(ctx, func() error {
 		var err error
-		report, err = processing.GarbageCollect(ctx, v.metadata, v.blobs,
-			processing.GCOptions{Budget: internalBudget(opts.Budget), DryRun: opts.DryRun})
+		report, err = maintenance.GarbageCollect(ctx, v.metadata, v.blobs,
+			maintenance.GCOptions{Budget: internalBudget(opts.Budget), DryRun: opts.DryRun})
 		return err
 	})
 	return fromMaintenanceGC(report), err
@@ -128,8 +128,8 @@ func (v *Vault) Verify(ctx context.Context, opts VerifyOptions) (VerifyReport, e
 		return VerifyReport{}, err
 	}
 	defer v.mutation.Unlock()
-	report, err := processing.Verify(ctx, v.metadata, v.blobs,
-		processing.VerifyOptions{Budget: internalBudget(opts.Budget)})
+	report, err := maintenance.Verify(ctx, v.metadata, v.blobs,
+		maintenance.VerifyOptions{Budget: internalBudget(opts.Budget)})
 	return fromMaintenanceVerify(report), err
 }
 
@@ -148,20 +148,20 @@ func (v *Vault) Repack(ctx context.Context, opts RepackOptions) (RepackReport, e
 		return RepackReport{}, err
 	}
 	defer v.mutation.Unlock()
-	report, err := processing.Repack(ctx, v.metadata, v.blobs,
-		processing.RepackOptions{
+	report, err := maintenance.Repack(ctx, v.metadata, v.blobs,
+		maintenance.RepackOptions{
 			Budget: internalBudget(opts.Budget), MinAge: opts.MinAge, MinDeadBytes: opts.MinDeadBytes,
 		})
 	return fromMaintenanceRepack(report), err
 }
 
-func internalBudget(budget WorkBudget) processing.MaintenanceBudget {
-	return processing.MaintenanceBudget{
+func internalBudget(budget WorkBudget) maintenance.MaintenanceBudget {
+	return maintenance.MaintenanceBudget{
 		MaxObjects: budget.MaxObjects, MaxBytes: budget.MaxBytes, Cursor: budget.Cursor,
 	}
 }
 
-func fromMaintenanceGC(report processing.GCReport) GCReport {
+func fromMaintenanceGC(report maintenance.GCReport) GCReport {
 	return GCReport{
 		NextCursor: report.NextCursor, More: report.More,
 		CandidateBlobs: report.CandidateBlobs, UntrackedFiles: report.UntrackedFiles,
@@ -172,7 +172,7 @@ func fromMaintenanceGC(report processing.GCReport) GCReport {
 	}
 }
 
-func fromMaintenanceVerify(report processing.VerifyReport) VerifyReport {
+func fromMaintenanceVerify(report maintenance.VerifyReport) VerifyReport {
 	out := VerifyReport{
 		NextCursor: report.NextCursor, More: report.More, OK: report.OK, MetadataProblems: report.MetadataProblems}
 	for _, problem := range report.Problems {
@@ -181,7 +181,7 @@ func fromMaintenanceVerify(report processing.VerifyReport) VerifyReport {
 	return out
 }
 
-func fromMaintenanceRepack(report processing.RepackReport) RepackReport {
+func fromMaintenanceRepack(report maintenance.RepackReport) RepackReport {
 	return RepackReport{
 		NextCursor: report.NextCursor, More: report.More,
 		MappingsPruned: report.MappingsPruned, PacksSelected: report.PacksSelected,

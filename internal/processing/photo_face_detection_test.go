@@ -78,7 +78,7 @@ func checkPhotoFaceDetectionFlow(t *testing.T, makeFixture photoDescriptionFixtu
 				f.runWorker(t, service)
 				saved := mustRenditionJob(t, f.catalog, job.ID)
 				require.Equal(t, store.RenditionJobCompleted, saved.State)
-				faces, assertions, _, err := f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+				faces, assertions, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
 				require.Empty(t, assertions)
 				require.Len(t, faces, tc.faceCount)
@@ -138,7 +138,7 @@ func checkPhotoFaceDetectionPublicationFailureKeepsWorkerRunning(t *testing.T, m
 			saved := mustRenditionJob(t, f.catalog, job.ID)
 			require.Equal(t, store.RenditionJobFailed, saved.State)
 			if mode != "capacity" {
-				faces, _, _, err := f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+				faces, _, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
 				require.Empty(t, faces, "rejected canonical publication creates no face")
 			}

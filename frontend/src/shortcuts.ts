@@ -1,3 +1,5 @@
+import { isComposingKey } from "@kenn-io/kit-ui";
+
 const NATIVE_KEYBOARD_ROLES = [
   "button",
   "link",
@@ -33,7 +35,7 @@ export function isAppShortcutSuppressed(
   root: ParentNode = document,
   allowedTargetSelector?: string,
 ): boolean {
-  if (event.defaultPrevented || event.isComposing || unavailable) return true;
+  if (event.defaultPrevented || isComposingKey(event) || unavailable) return true;
   if (root.querySelector(OPEN_DIALOGS)) return true;
   const target = event.target;
   return (
@@ -48,7 +50,7 @@ export function isPhotoShortcutSuppressed(
   event: KeyboardEvent,
   root: ParentNode = document,
 ): boolean {
-  if (event.defaultPrevented || event.repeat || event.isComposing) return true;
+  if (event.defaultPrevented || event.repeat || isComposingKey(event)) return true;
   if (
     [...root.querySelectorAll(OPEN_DIALOGS)].some(
       (dialog) => !dialog.classList.contains("photo-loupe"),
@@ -103,7 +105,7 @@ export function cullKey(event: KeyboardEvent): string | number | undefined {
     event.metaKey ||
     event.altKey ||
     event.repeat ||
-    event.isComposing
+    isComposingKey(event)
   )
     return;
   const target = event.target;

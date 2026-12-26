@@ -6,6 +6,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"reflect"
 	"slices"
 	"strings"
@@ -195,7 +196,7 @@ func (t *metadataTable[T]) scan(ctx context.Context, q metadataQuerier, check bo
 			}
 		}
 	}
-	return rowsError(words, rows)
+	return vaultrecord.RowsError(words, rows.Err())
 }
 
 func (t *metadataTable[T]) importRecord(ctx context.Context, tx *sql.Tx, raw jsontext.Value, postgres bool) error {
@@ -304,7 +305,7 @@ func pristineMetadataTableSum(codecs map[string]metadataRecordCodec, postgres bo
 	if postgres {
 		tables = slices.DeleteFunc(tables, func(table string) bool {
 			// pgvector's tables exist only where the extension is installed.
-			return slices.Contains([]string{"content_fts", "vector_index_build_jobs", "vector_index_reader_leases",
+			return slices.Contains([]string{"content_index", "vector_index_build_jobs", "vector_index_reader_leases",
 				"vector_index_unavailable_coverage", "vector_index_unsupported_spaces",
 				"vector_store_generations", "vector_store_chunks", "vector_store_stamps"}, table)
 		})
@@ -322,7 +323,7 @@ var metadataCodecs = indexMetadataCodecs(
 	personMetadataTables, processingMetadataTables, embeddingMetadataTables, auditMetadataTables,
 	[]metadataRecordCodec{
 		emailDocumentPublicationMetadata, exportAuthorityMetadata,
-		currentRenditionRootMetadata, derivativePurgeSuppressionMetadata, photoFaceMetadata, photoSuggestionMetadata,
+		currentRenditionRootMetadata, derivativePurgeSuppressionMetadata, photoFaceMetadata, photoSuggestionMetadata, photoSidecarDateMetadata,
 	},
 )
 

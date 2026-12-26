@@ -103,6 +103,35 @@ it("marks existing people and creates a new person in the whole photo", async ()
   );
   faces.dispose();
 });
+it("asks which namesake before adding an earlier version's mark", async () => {
+  const namesakes = ["a", "b"].map((id) =>
+    personSummary(`person-${id}`, { display_name: "Alex", display_name_folded: "alex" }),
+  );
+  vi.spyOn(api, "listPhotoFaces").mockResolvedValue(
+    photoFacePage({ faces: [], assertions: [], people: [], earlier_people: namesakes }),
+  );
+  // The browser session may not read a person by ID, and name search returns only
+  // one page, so the chooser can rely on neither.
+  vi.spyOn(api, "listPeople").mockResolvedValue({ items: [] });
+  vi.spyOn(api, "getPerson").mockRejectedValue(new APIError("Forbidden", 403, "forbidden"));
+  const write = vi.spyOn(api, "createPhotoFace").mockResolvedValue({});
+  const faces = new PhotoFaces("session", vi.fn());
+  await faces.load("version-a");
+  render(PhotoPeople, { faces, session: "session" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Alex" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Choose Alex" }));
+  expect(write).not.toHaveBeenCalled();
+  await fireEvent.click(dialog.getByRole("radio", { name: /person-b/ }));
+  await fireEvent.click(dialog.getByRole("button", { name: "Mark person in photo" }));
+  await waitFor(() =>
+    expect(write).toHaveBeenCalledExactlyOnceWith(
+      "version-a",
+      { person_id: "person-b" },
+      expect.anything(),
+    ),
+  );
+  faces.dispose();
+});
 it("names the face selected by its numbered picker title", async () => {
   const second = photoFace({
     face_id: "face-second",
@@ -726,7 +755,9 @@ it.each(["face", "mark"])("confirms %s removal with the captured revision", asyn
   await fireEvent.click(screen.getByRole("button", { name: label }));
   const dialog = screen.getByRole("dialog");
   expect(dialog.textContent).toContain(
-    target === "face" ? "You can't undo this here." : "Remove Ada from this photo?",
+    target === "face"
+      ? "You can't undo this here."
+      : "Clear the whole-photo mark for Ada on this file?",
   );
   faces.faces = faces.faces.map((row) => ({ ...row, revision: 90 }));
   faces.assertions = faces.assertions.map((row) => ({ ...row, revision: 90 }));
@@ -1040,5 +1071,33 @@ it("restarts the picker after a load-more cursor expires", async () => {
   expect(search.mock.calls[1]![0]).toHaveProperty("cursor", "stale");
   expect(search.mock.calls[2]![0]).not.toHaveProperty("cursor");
   expect(screen.queryByRole("option", { name: "Ada" })).toBeNull();
+  faces.dispose();
+});
+
+it("adds a whole-photo mark for a person marked on an earlier version", async () => {
+  const ada = { person_id: "person-a", display_name: "Ada", state: "curated" };
+  const read = vi
+    .spyOn(api, "listPhotoFaces")
+    .mockResolvedValue(
+      photoFacePage({ faces: [], assertions: [], people: [], earlier_people: [ada] }),
+    );
+  const write = vi.spyOn(api, "createPhotoFace").mockImplementation(async () => {
+    const assertion = photoPersonAssertion({ photo_mark: true });
+    read.mockResolvedValue(photoFacePage({ faces: [], assertions: [assertion] }));
+    return { assertion };
+  });
+  const faces = new PhotoFaces("session", vi.fn());
+  await faces.load("version-a");
+  render(PhotoPeople, { faces, session: "session" });
+  screen.getByRole("heading", { name: "Marked on another file or version" });
+  await fireEvent.click(screen.getByRole("button", { name: "Add whole-photo mark for Ada" }));
+  await screen.findByRole("button", { name: "Clear whole-photo mark" });
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    "version-a",
+    { person_id: "person-a" },
+    expect.objectContaining({ session: "session" }),
+  );
+  expect(screen.getAllByText("Ada")).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "Marked on another file or version" })).toBeNull();
   faces.dispose();
 });

@@ -43,8 +43,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 168_289
-	allWriteToolCatalogBudget = 266_480
+	defaultToolCatalogBudget  = 177_083
+	allWriteToolCatalogBudget = 275_274
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
@@ -156,7 +156,7 @@ func TestDefaultToolCatalogIsFixedBoundedAndReadOnly(t *testing.T) {
 		"get_report_summary", "get_report_dates",
 		"get_export_status",
 		"get_vault_info", "list_changes", "list_documents", "answer_question", "search_documents", "find_conflicts", "get_document",
-		"list_document_versions", "find_documents_by_hash", "resolve_rendition", "read_rendition_text", "get_processing_plan",
+		"list_collections", "list_collection_members", "list_document_provenance", "list_document_versions", "find_documents_by_hash", "resolve_rendition", "read_rendition_text", "get_processing_plan",
 		"get_processing_status", "get_processing_coverage", "get_package_import",
 		"get_package_preflight", "list_package_preflight_diagnostics",
 		"list_package_custodians", "find_people", "get_document_dates", "get_document_people", "get_person",
@@ -797,6 +797,25 @@ func TestRenditionReferenceSchemas(t *testing.T) {
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "sha256": hash, "size": 0, "node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "after_node_id": 1})
 	assertSchemaRejects(t, resolve, map[string]any{"profile": "pdf", "node_id": 1, "content_version_id": version, "limit": 1})
+}
+
+func TestImportReadSchemas(t *testing.T) {
+	tools := catalogMap(toolCatalog(ServerOptions{}))
+	for _, tc := range []struct {
+		name    string
+		valid   map[string]any
+		missing map[string]any
+	}{
+		{"list_collections", map[string]any{}, map[string]any{"limit": 251}},
+		{"list_collection_members", map[string]any{"collection_id": testVersionID}, map[string]any{"collection_id": "bad"}},
+		{"list_document_provenance", map[string]any{"node_id": 7}, map[string]any{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSchemaAccepts(t, tools[tc.name].InputSchema, tc.valid)
+			assertSchemaRejects(t, tools[tc.name].InputSchema, tc.missing)
+			assertSchemaRejects(t, tools[tc.name].InputSchema, map[string]any{"limit": -1})
+		})
+	}
 }
 
 func TestEveryRegisteredToolIsNamedInTheGuide(t *testing.T) {

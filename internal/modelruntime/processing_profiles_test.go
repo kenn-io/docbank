@@ -152,7 +152,7 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 		cfg = loaded
 		providers, _, err := modelruntime.ConfigureRenditionProviders(cfg)
 		require.NoError(t, err)
-		provider, ok := providers["asr"].(*modelruntime.ConfiguredRenditionProvider)
+		provider, ok := providers["asr"].(*modelruntime.ConfiguredResumableRenditionProvider)
 		require.True(t, ok)
 		resolved, err := cfg.ProcessingProfile("asr")
 		require.NoError(t, err)

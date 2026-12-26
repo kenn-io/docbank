@@ -16,67 +16,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
-
-func TestPhotoAuthoredConfirmationFields(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		name  string
-		bit   PhotoAuthoredFields
-		patch PhotoAuthoredPatch
-	}{
-		{"rating", PhotoConfirmedRating, PhotoAuthoredPatch{Rating: new(5)}},
-		{"flag", PhotoConfirmedFlag, PhotoAuthoredPatch{Flag: new("pick")}},
-		{"label", PhotoConfirmedLabel, PhotoAuthoredPatch{Label: new("red")}},
-		{"caption", PhotoConfirmedCaption, PhotoAuthoredPatch{Caption: new("River")}},
-		{"creator", PhotoConfirmedCreator, PhotoAuthoredPatch{Creator: new("Example photographer")}},
-		{"copyright", PhotoConfirmedCopyright, PhotoAuthoredPatch{Copyright: new("Example rights")}},
-		{"rotation", PhotoConfirmedRotation, PhotoAuthoredPatch{Rotation: new(90)}},
-		{"zero rating", PhotoConfirmedRating, PhotoAuthoredPatch{Rating: new(0)}},
-		{"empty flag", PhotoConfirmedFlag, PhotoAuthoredPatch{Flag: new("")}},
-		{"empty label", PhotoConfirmedLabel, PhotoAuthoredPatch{Label: new("")}},
-		{"empty caption", PhotoConfirmedCaption, PhotoAuthoredPatch{Caption: new("")}},
-		{"empty creator", PhotoConfirmedCreator, PhotoAuthoredPatch{Creator: new("")}},
-		{"empty copyright", PhotoConfirmedCopyright, PhotoAuthoredPatch{Copyright: new("")}},
-		{"zero rotation", PhotoConfirmedRotation, PhotoAuthoredPatch{Rotation: new(0)}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			value := test.patch.apply(PhotoAuthored{})
-			require.Equal(t, test.bit, value.Confirmed)
-			require.NoError(t, ValidatePhotoAuthored(value))
-			value.Confirmed = 0
-			if value != (PhotoAuthored{}) {
-				require.ErrorIs(t, ValidatePhotoAuthored(value), ErrInvalidPhotoAsset)
-			}
-		})
-	}
-	require.ErrorIs(t, ValidatePhotoAuthored(PhotoAuthored{Confirmed: 128}), ErrInvalidPhotoAsset)
-}
-
-func TestPhotoAuthoredAuditRejectsUnsupportedConfirmationBits(t *testing.T) {
-	t.Parallel()
-	snapshot := PhotoAuthoredSnapshot{FileID: "40000000-0000-4000-8000-000000000001", NodeID: 1, Revision: 1}
-	for _, confirmed := range []uint64{128, 256} {
-		record, err := photoAuthoredAuditRecord(snapshot)
-		require.NoError(t, err)
-		for i := range record.Fields {
-			if record.Fields[i].Name == "confirmed_fields" {
-				record.Fields[i].Value = audit.Unsigned(confirmed)
-			}
-		}
-		_, err = photoAuthoredFromAudit(record)
-		require.ErrorIs(t, err, ErrInvalidPhotoAsset)
-	}
-}
 
 func TestPhotoAuthoredReceiptShapeValidation(t *testing.T) {
 	t.Parallel()
 	const id = "40000000-0000-4000-8000-000000000001"
-	before := PhotoAuthoredSnapshot{FileID: id, NodeID: 1<<53 + 1, Revision: 1}
+	before := vaultrecord.PhotoAuthoredSnapshot{FileID: id, NodeID: 1<<53 + 1, Revision: 1}
 	after := before
 	after.Revision++
-	r := PhotoAuthoredReceipt{ReceiptID: id, Before: []PhotoAuthoredSnapshot{before}, After: []PhotoAuthoredSnapshot{after}}
+	r := PhotoAuthoredReceipt{ReceiptID: id, Before: []vaultrecord.PhotoAuthoredSnapshot{before}, After: []vaultrecord.PhotoAuthoredSnapshot{after}}
 	beforeJSON, err := json.Marshal(r.Before, json.Deterministic(true))
 	require.NoError(t, err)
 	afterJSON, err := json.Marshal(r.afterState(), json.Deterministic(true))
@@ -109,9 +60,9 @@ func TestPhotoAuthoredReceiptShapeValidation(t *testing.T) {
 			}
 		}
 	}
-	file := PhotoAuthoredSnapshot{FileID: id, NodeID: 1, Revision: 2}
+	file := vaultrecord.PhotoAuthoredSnapshot{FileID: id, NodeID: 1, Revision: 2}
 	for _, mode := range []string{"unchanged", "fence only", "delta only", "other node", "sidecar", "keyword"} {
-		receipt := PhotoAuthoredReceipt{ReceiptID: id, Before: []PhotoAuthoredSnapshot{file}, After: []PhotoAuthoredSnapshot{file}}
+		receipt := PhotoAuthoredReceipt{ReceiptID: id, Before: []vaultrecord.PhotoAuthoredSnapshot{file}, After: []vaultrecord.PhotoAuthoredSnapshot{file}}
 		if mode != "unchanged" && mode != "delta only" {
 			receipt.KeywordNodes = []PhotoKeywordNode{{NodeID: 1, AfterRevision: 3}}
 		}
@@ -123,7 +74,7 @@ func TestPhotoAuthoredReceiptShapeValidation(t *testing.T) {
 			receipt.Keywords[0].NodeID = 2
 		}
 		if mode == "sidecar" {
-			receipt.Sidecar = &PhotoSidecarProvenance{NodeID: 2, VersionID: id, FileID: "40000000-0000-4000-8000-000000000002"}
+			receipt.Sidecar = &vaultrecord.PhotoSidecarProvenance{NodeID: 2, VersionID: id, FileID: "40000000-0000-4000-8000-000000000002"}
 		}
 		cases = append(cases, testCase{name: mode, receipt: receipt, valid: mode == "keyword" || mode == "sidecar"})
 	}
@@ -173,7 +124,7 @@ func TestPhotoAuthoredReceiptShapeValidation(t *testing.T) {
 			if test.valid {
 				require.NoError(t, err)
 			} else {
-				require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+				require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 			}
 		})
 	}
@@ -189,22 +140,22 @@ func TestPhotoAuthoredCompleteManyFileReceipt(t *testing.T) {
 			node := mustFile(t, s, s.RootID(), fmt.Sprintf("photo-%d.jpg", i), fakeHash("b2"), 4, "image/jpeg")
 			asset := mustAssetOf(t, s, node.ID)
 			f := asset.Files[0]
-			targets = append(targets, PhotoAuthoredTarget{FileID: f.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(4)}})
+			targets = append(targets, PhotoAuthoredTarget{FileID: f.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 		}
 		receipt := mustEditAuthored(t, s, targets)
 		require.Len(t, receipt.After, 80)
 		stored, err := loadPhotoAuthoredReceipt(ctx, s.db, receipt.ReceiptID)
 		require.NoError(t, err)
 		assert.Equal(t, receipt, stored)
-		text := strings.Repeat("x", MaxPhotoAuthoredTextBytes)
+		text := strings.Repeat("x", vaultrecord.MaxPhotoAuthoredTextBytes)
 		for i := range targets {
 			targets[i].Revision = 2
-			targets[i].Patch = PhotoAuthoredPatch{Caption: &text}
+			targets[i].Patch = vaultrecord.PhotoAuthoredPatch{Caption: &text}
 		}
 		large := mustEditAuthored(t, s, targets)
 		for i := range targets {
 			targets[i].Revision = 3
-			targets[i].Patch = PhotoAuthoredPatch{Rating: new(3)}
+			targets[i].Patch = vaultrecord.PhotoAuthoredPatch{Rating: new(3)}
 		}
 		_, err = editPhotoAuthored(ctx, s, targets)
 		require.ErrorIs(t, err, ErrPhotoEditReceiptLimit)
@@ -233,7 +184,7 @@ func TestPhotoAuthoredCompleteManyFileReceipt(t *testing.T) {
 		var changes []PhotoKeywordDelta
 		for i := range 500 {
 			nodeID := int64(i + 1)
-			file := PhotoAuthoredSnapshot{FileID: fmt.Sprintf("40000000-0000-4000-8000-%012d", i), NodeID: nodeID, Revision: 1}
+			file := vaultrecord.PhotoAuthoredSnapshot{FileID: fmt.Sprintf("40000000-0000-4000-8000-%012d", i), NodeID: nodeID, Revision: 1}
 			receipt.Before = append(receipt.Before, file)
 			receipt.After = append(receipt.After, file)
 			nodes[nodeID] = Node{ID: nodeID, Revision: 1}
@@ -312,10 +263,10 @@ func TestPhotoAuthoredLegacyAuditDefaults(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(ctx, plan)
 	require.NoError(t, err)
-	human := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(0)}}})
+	human := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(0)}}})
 	require.NotEmpty(t, human.ReceiptID)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 2, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 2, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
@@ -326,11 +277,11 @@ func TestPhotoAuthoredEnrollmentRetainsOutsideScopeCaption(t *testing.T) {
 	scope := mustDir(t, s, s.RootID(), "Audited")
 	node := browsePhotoNode(t, s, "outside.jpg", fakeHash("a1"), "image/jpeg")
 	asset := mustAssetOf(t, s, node.ID)
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Caption: new("Outside-scope caption")}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Outside-scope caption")}}})
 	seedInitialAuditAuthority(t, s, scope.ID)
-	records, err := loadInitialAuditRecords(ctx, s.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 	require.NoError(t, err)
-	genesis, err := auditRecordListField(records["attached_metadata_genesis"][0].record, "records")
+	genesis, err := audithistory.AuditRecordListField(records["attached_metadata_genesis"][0].Record, "records")
 	require.NoError(t, err)
 	var photos []audit.Record
 	for _, record := range genesis {
@@ -339,11 +290,11 @@ func TestPhotoAuthoredEnrollmentRetainsOutsideScopeCaption(t *testing.T) {
 		}
 	}
 	require.Len(t, photos, 1)
-	retained, err := photoAuthoredFromAudit(photos[0])
+	retained, err := audithistory.PhotoAuthoredFromAudit(photos[0])
 	require.NoError(t, err)
 	assert.Equal(t, node.ID, retained.NodeID)
 	assert.Equal(t, "Outside-scope caption", retained.Values.Caption)
-	baseline, err := auditRecordListField(records["enrollment_baseline"][0].record, "attachments")
+	baseline, err := audithistory.AuditRecordListField(records["enrollment_baseline"][0].Record, "attachments")
 	require.NoError(t, err)
 	for _, record := range baseline {
 		assert.NotEqual(t, "photo_authored", record.Kind)
@@ -358,7 +309,7 @@ func TestPhotoAuthoredAuditRoundTripAndRollback(t *testing.T) {
 	seedInitialAuditAuthority(t, s, s.RootID())
 	targets := []PhotoAuthoredTarget{}
 	for _, f := range asset.Files {
-		targets = append(targets, PhotoAuthoredTarget{FileID: f.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(5)}})
+		targets = append(targets, PhotoAuthoredTarget{FileID: f.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 	}
 	mustEditAuthored(t, s, targets)
 	require.NoError(t, s.ValidateMetadata(ctx))
@@ -366,17 +317,17 @@ func TestPhotoAuthoredAuditRoundTripAndRollback(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, history.Items[0].Attachment)
 	require.NotNil(t, history.Items[0].Attachment.After.Photo)
-	cleared := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: targets[0].FileID, Revision: 2, Patch: PhotoAuthoredPatch{Caption: new("")}}})
+	cleared := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: targets[0].FileID, Revision: 2, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("")}}})
 	require.Len(t, cleared.After, 1)
-	assert.Equal(t, PhotoConfirmedRating, cleared.Before[0].Values.Confirmed)
-	assert.Equal(t, PhotoConfirmedRating|PhotoConfirmedCaption, cleared.After[0].Values.Confirmed)
+	assert.Equal(t, vaultrecord.PhotoConfirmedRating, cleared.Before[0].Values.Confirmed)
+	assert.Equal(t, vaultrecord.PhotoConfirmedRating|vaultrecord.PhotoConfirmedCaption, cleared.After[0].Values.Confirmed)
 	currentAsset := mustAsset(t, s, asset.ID)
 	assert.True(t, currentAsset.Agreement["caption"])
 	restored := restoredFromExport(t, s)
 	current := mustPhotoFile(t, restored, targets[0].FileID)
 	assert.Equal(t, cleared.After[0].Values, current.Authored())
 	undo := mustUndoAuthored(t, restored, cleared.ReceiptID)
-	assert.Equal(t, PhotoConfirmedRating, undo.After[0].Values.Confirmed)
+	assert.Equal(t, vaultrecord.PhotoConfirmedRating, undo.After[0].Values.Confirmed)
 	redo := mustUndoAuthored(t, restored, undo.ReceiptID)
 	assert.Equal(t, cleared.After[0].Values, redo.After[0].Values)
 	require.NoError(t, restored.ValidateMetadata(ctx))
@@ -415,11 +366,11 @@ func TestPhotoAuthoredRestoreRejectsDifferentReceiptNode(t *testing.T) {
 				sidecar, createErr := s.CreateFile(ctx, s.RootID(), "capture.xmp", fakeHash("c3"), 4, "application/rdf+xml")
 				require.NoError(t, createErr)
 				asset = mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &f.ID)
-				receipt = importXMP(t, s, f.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+				receipt = importXMP(t, s, f.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 				missingFile = receipt.Sidecar.FileID
 				_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, missingFile, PhotoDetachOptions{})
 			} else {
-				receipt, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(4)}}})
+				receipt, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}}})
 			}
 			require.NoError(t, err)
 			if mode == "missing detached" {
@@ -460,7 +411,7 @@ func TestPhotoAuthoredRegroupingPreservesAuthority(t *testing.T) {
 		s := newTestStore(t)
 		asset := authoredPair(t, s)
 		f := fileByRole(asset.Files, PhotoRoleRAW)
-		receipt := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(5), Caption: new("River"), Creator: new("Example photographer")}}})
+		receipt := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5), Caption: new("River"), Creator: new("Example photographer")}}})
 		for range 2 {
 			asset = mustDetach(t, s, asset.ID, asset.Revision, f.ID, PhotoDetachOptions{})
 			_, err := s.PhotoAssetForNode(ctx, f.NodeID)
@@ -487,7 +438,7 @@ func TestPhotoAuthoredRegroupingPreservesAuthority(t *testing.T) {
 	})
 	t.Run("sidecar", func(t *testing.T) {
 		s, asset, raw, sidecar := authoredSidecar(t, newTestStore(t))
-		receipt := importXMP(t, s, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+		receipt := importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 		asset = mustDetach(t, s, asset.ID, asset.Revision, receipt.Sidecar.FileID, PhotoDetachOptions{})
 		mustReplace(t, s, sidecar.ID, sidecar.Revision, fakeHash("d4"), 4, "image/jpeg")
 		mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleImage, nil)
@@ -507,12 +458,12 @@ func TestPhotoAuthoredPurgeRemovesReceipts(t *testing.T) {
 			raw := fileByRole(asset.Files, PhotoRoleRAW)
 			jpg := fileByRole(asset.Files, PhotoRoleImage)
 			seed, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{
-				{FileID: raw.ID, Revision: 1, Patch: PhotoAuthoredPatch{Caption: new("Deleted caption"), Creator: new("Deleted creator"), Copyright: new("Deleted copyright")}},
+				{FileID: raw.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Deleted caption"), Creator: new("Deleted creator"), Copyright: new("Deleted copyright")}},
 			})
 			require.NoError(t, err)
 			receipt, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{
-				{FileID: raw.ID, Revision: 2, Patch: PhotoAuthoredPatch{Rating: new(4)}},
-				{FileID: jpg.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(4)}},
+				{FileID: raw.ID, Revision: 2, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}},
+				{FileID: jpg.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}},
 			})
 			require.NoError(t, err)
 			require.Len(t, receipt.After, 2)
@@ -520,7 +471,7 @@ func TestPhotoAuthoredPurgeRemovesReceipts(t *testing.T) {
 			redo := mustUndoAuthored(t, s, undo.ReceiptID)
 			other := mustFile(t, s, s.RootID(), "unrelated.jpg", fakeHash("d4"), 4, "image/jpeg")
 			otherAsset := mustAssetOf(t, s, other.ID)
-			unrelated := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: otherAsset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Caption: new("Retained caption")}}})
+			unrelated := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: otherAsset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Retained caption")}}})
 			if mode == "attached" {
 				_, err = s.TrashPhotoAsset(ctx, asset.ID, asset.Revision)
 			} else {
@@ -570,8 +521,8 @@ func TestPhotoAuthoredExpressionBrowse(t *testing.T) {
 	asset := authoredPair(t, s)
 	raw := fileByRole(asset.Files, PhotoRoleRAW)
 	jpg := fileByRole(asset.Files, PhotoRoleImage)
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: jpg.ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(1), Label: new("red")}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: jpg.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(1), Label: new("red")}}})
 	for _, stage := range []string{"raw", "raw with sidecar", "image preference with sidecar"} {
 		if stage == "raw with sidecar" {
 			sidecar := browsePhotoNode(t, s, "capture.xmp", fakeHash("c3"), "application/rdf+xml")
@@ -682,7 +633,7 @@ func TestPhotoAuthoredHiddenEditsRequireUnlock(t *testing.T) {
 		asset, err = s.SetPhotoAssetHidden(unlocked, asset.ID, asset.Revision, true)
 		require.NoError(t, err)
 		targets := preparedPhotoTargets(unlocked, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}, Hidden: true})
-		request := PhotoAuthoredBatch{Targets: targets[:1], Patch: PhotoAuthoredPatch{Caption: new("Private caption")}}
+		request := PhotoAuthoredBatch{Targets: targets[:1], Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Private caption")}}
 		_, err = s.EditPhotoAuthoredBatch(ctx, request)
 		require.ErrorIs(t, err, ErrHiddenLocked)
 		current := mustPhotoFile(t, s, request.Targets[0].FileID)
@@ -719,7 +670,7 @@ func TestPhotoAuthoredRestoreRejectsDecidedRevisionOne(t *testing.T) {
 				if bytes.Contains(line, []byte(`"type":"photo_file"`)) {
 					var record metadataPhotoFile
 					require.NoError(t, json.Unmarshal(line, &record))
-					record.Revision, record.Rating, record.Confirmed = c.revision, c.rating, PhotoConfirmedRating
+					record.Revision, record.Rating, record.Confirmed = c.revision, c.rating, vaultrecord.PhotoConfirmedRating
 					var err error
 					lines[i], err = json.Marshal(record, json.Deterministic(true))
 					require.NoError(t, err)
@@ -736,20 +687,11 @@ func TestPhotoAuthoredRestoreRejectsDecidedRevisionOne(t *testing.T) {
 	}
 }
 
-func TestPhotoAuthoredMultibyteTextBoundary(t *testing.T) {
-	t.Parallel()
-	text := strings.Repeat("界", MaxPhotoAuthoredTextBytes/3)
-	require.NoError(t, ValidatePhotoAuthored(PhotoAuthored{Confirmed: PhotoConfirmedCaption, Caption: text + "x"}))
-	err := ValidatePhotoAuthored(PhotoAuthored{Confirmed: PhotoConfirmedCaption, Caption: text + "xx"})
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
-	require.ErrorContains(t, err, fmt.Sprintf("caption exceeds %d UTF-8 bytes", MaxPhotoAuthoredTextBytes))
-}
-
 func editPhotoAuthored(ctx context.Context, s *Store, targets []PhotoAuthoredTarget) (PhotoAuthoredReceipt, error) {
 	request := PhotoAuthoredBatch{Patch: targets[0].Patch}
 	for _, target := range targets {
 		if !reflect.DeepEqual(target.Patch, request.Patch) {
-			return PhotoAuthoredReceipt{}, ErrInvalidPhotoAsset
+			return PhotoAuthoredReceipt{}, vaultrecord.ErrInvalidPhotoAsset
 		}
 		file, err := photoFileByIDQuery(ctx, s.db, target.FileID)
 		if err != nil {
@@ -770,14 +712,14 @@ func editPhotoAuthored(ctx context.Context, s *Store, targets []PhotoAuthoredTar
 
 func TestPhotoAuthoredRejectsXMLCharacters(t *testing.T) {
 	t.Parallel()
-	require.ErrorIs(t, ValidatePhotoAuthoredValues(PhotoAuthored{Caption: string([]byte{0xff})}), ErrInvalidPhotoAsset)
+	require.ErrorIs(t, vaultrecord.ValidatePhotoAuthoredValues(vaultrecord.PhotoAuthored{Caption: string([]byte{0xff})}), vaultrecord.ErrInvalidPhotoAsset)
 	s := newTestStore(t)
 	f := authoredPair(t, s).Files[0]
 	for _, field := range []string{"caption", "creator", "copyright"} {
-		patch := PhotoAuthoredPatch{}
-		for _, descriptor := range photoAuthoredFields {
-			if descriptor.name == field {
-				descriptor.setPatch(&patch, &PhotoAuthored{Caption: "caption\x01", Creator: "creator\ufffe", Copyright: "copyright\uffff"})
+		patch := vaultrecord.PhotoAuthoredPatch{}
+		for _, descriptor := range vaultrecord.PhotoAuthoredFieldList {
+			if descriptor.Name == field {
+				descriptor.SetPatch(&patch, &vaultrecord.PhotoAuthored{Caption: "caption\x01", Creator: "creator\ufffe", Copyright: "copyright\uffff"})
 			}
 		}
 		_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: f.Revision, Patch: patch}})
@@ -786,9 +728,9 @@ func TestPhotoAuthoredRejectsXMLCharacters(t *testing.T) {
 	current := mustPhotoFile(t, s, f.ID)
 	assert.Empty(t, current.Caption)
 	// Simulate a value accepted by an older build, before XMP authoring checks.
-	mustExec(t, s.db, `UPDATE photo_files SET caption=?,confirmed_fields=?,revision=2 WHERE file_id=?`, "legacy\x01", PhotoConfirmedCaption, f.ID)
+	mustExec(t, s.db, `UPDATE photo_files SET caption=?,confirmed_fields=?,revision=2 WHERE file_id=?`, "legacy\x01", vaultrecord.PhotoConfirmedCaption, f.ID)
 	mustExec(t, s.db, `UPDATE nodes SET revision=revision+1,modified_at=? WHERE id=?`, nowRFC3339(), f.NodeID)
-	edit := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 2, Patch: PhotoAuthoredPatch{Rating: new(4)}}})
+	edit := mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: f.ID, Revision: 2, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}}})
 	current = mustPhotoFile(t, s, f.ID)
 	assert.Equal(t, "legacy\x01", current.Caption)
 	mustUndoAuthored(t, s, edit.ReceiptID)

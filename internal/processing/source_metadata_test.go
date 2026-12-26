@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,19 +127,42 @@ func TestExtractSourceMetadataReadsVisualContainerFacts(t *testing.T) {
 
 func TestExtractSourceMetadataReadsMP4CreationTime(t *testing.T) {
 	t.Parallel()
-	payload := mediatest.MP4(640, 368, 3500)
-	mvhd := bytes.Index(payload, []byte("mvhd"))
-	require.GreaterOrEqual(t, mvhd, 4)
-	want := time.Date(2024, 6, 15, 14, 30, 22, 0, time.UTC)
-	const mp4EpochToUnix = int64(2_082_844_800)
-	binary.BigEndian.PutUint32(payload[mvhd+8:mvhd+12], uint32(want.Unix()+mp4EpochToUnix))
+	for _, testCase := range []struct {
+		name    string
+		payload []byte
+	}{
+		{name: "video", payload: mediatest.MP4(640, 368, 3500)},
+		{name: "audio only", payload: mediatest.AACM4A()},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			payload := withQualifiedCreationTime(t, testCase.payload)
 
-	metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), payload)
+			require.NoError(t, err)
+			assertQualifiedCreationTime(t, metadata)
+			assert.Empty(t, metadata.Warnings)
+		})
+	}
+}
+
+// Compacting a fragmented MP4 appends an 8-byte marker, which can push the
+// compacted metadata past the media reader's input limit.
+func TestExtractLargeSourceMetadataRejectsCompactedM4AOverReaderLimit(t *testing.T) {
+	t.Parallel()
+	fixture := qualifiedM4AMetadataFixture(t)
+	ftyp := fixture[:binary.BigEndian.Uint32(fixture)]
+	moov := fixture[bytes.Index(fixture, []byte("moov"))-4:]
+	padding := mediatest.Box("free", make([]byte, int(maxSourceMetadataWindowBytes)-len(ftyp)-len(moov)-8))
+	payload := slices.Concat(ftyp, mediatest.Box("moov", slices.Concat(moov[8:], padding)), mediatest.Box("moof", nil))
+
+	metadata, err := extractLargeSourceMetadata(
+		t.Context(), bytes.NewReader(payload), int64(len(payload)), sourceMetadataTestSpool(t))
 	require.NoError(t, err)
-	created, found := sourceMetadataTimestamp(metadata, "created")
-	require.True(t, found)
-	assert.Equal(t, want.Format(time.RFC3339), created.Normalized)
-	assert.Equal(t, document.SourceMetadataTimezoneUTC, created.Timezone)
+	_, found := sourceMetadataTimestamp(metadata, "created")
+	assert.False(t, found)
+	require.Len(t, metadata.Warnings, 1)
+	assert.Equal(t, "unparseable_metadata", metadata.Warnings[0].Code)
 }
 
 func TestExtractSourceMetadataReadsTIFFPhotoFacts(t *testing.T) {

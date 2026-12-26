@@ -117,6 +117,8 @@ type PhotoFacePerson struct {
 	PersonID    string `json:"person_id" format:"uuid"`
 	DisplayName string `json:"display_name"`
 	State       string `json:"state"`
+	// CreatedAt tells apart offered people who share a name.
+	CreatedAt string `json:"created_at,omitzero"`
 }
 
 type PersonFacePreview struct {
@@ -222,9 +224,13 @@ func (s *Store) PersonFacePreviews(ctx context.Context, personID, gridRecipe str
 	return page, err
 }
 
-// PhotoFacePersonNames reads faces, assertions, and their people in one snapshot.
-func (s *Store) PhotoFacePersonNames(ctx context.Context, versionID string) ([]PhotoFace, []PersonDocumentAssertion, []PhotoFacePerson, error) {
+// PhotoFacePeople reads faces, assertions, and their people in one snapshot. It
+// also returns people marked on any other version, current or earlier, of the
+// photo's image or RAW files with no mark decision since, on that file or on the
+// requested version.
+func (s *Store) PhotoFacePeople(ctx context.Context, versionID string) ([]PhotoFace, []PersonDocumentAssertion, []PhotoFacePerson, []PhotoFacePerson, error) {
 	people := make([]PhotoFacePerson, 0)
+	var earlier []PhotoFacePerson
 	var faces []PhotoFace
 	assertions := make([]PersonDocumentAssertion, 0)
 	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
@@ -261,9 +267,39 @@ func (s *Store) PhotoFacePersonNames(ctx context.Context, versionID string) ([]P
 				people = append(people, person)
 			}
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		earlier, err = s.earlierPhotoPeopleTx(ctx, tx, versionID)
+		return err
 	})
-	return faces, assertions, people, err
+	return faces, assertions, people, earlier, err
+}
+
+func (s *Store) earlierPhotoPeopleTx(ctx context.Context, tx *sql.Tx, versionID string) ([]PhotoFacePerson, error) {
+	join := s.peopleJoin()
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.person_id,p.display_name,p.state,p.created_at,p.display_name_folded FROM content_versions shown
+ `+join+` nodes viewed ON viewed.id=shown.node_id AND viewed.current_version_id=shown.version_id `+join+` photo_files member ON member.node_id=viewed.id `+join+` photo_files held ON held.asset_id=member.asset_id AND held.role IN ('image','raw')
+ `+join+` nodes n ON n.id=held.node_id AND n.trashed_at IS NULL `+join+` content_versions earlier ON earlier.node_id=n.id AND earlier.version_id<>shown.version_id
+ `+join+` person_document_assertions a ON a.content_version_id=earlier.version_id AND a.role='depicted' AND a.action='assert' `+join+` persons p ON p.person_id=a.person_id AND p.state<>$1
+ WHERE shown.version_id=$2 AND NOT EXISTS(SELECT 1 FROM content_versions later
+  `+join+` person_document_assertions decided ON decided.content_version_id=later.version_id AND decided.person_id=a.person_id AND decided.role='depicted'
+  WHERE later.version_id=shown.version_id OR later.node_id=earlier.node_id AND later.node_revision>earlier.node_revision)
+ ORDER BY p.display_name_folded,p.person_id LIMIT $3`, personStateRetired, versionID, document.MaxPhotoRecordsPerVersion)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var people []PhotoFacePerson
+	for rows.Next() {
+		var person PhotoFacePerson
+		var folded string
+		if err := rows.Scan(&person.PersonID, &person.DisplayName, &person.State, &person.CreatedAt, &folded); err != nil {
+			return nil, err
+		}
+		people = append(people, person)
+	}
+	return people, rows.Err()
 }
 
 func insertPhotoFaceTx(ctx context.Context, tx *sql.Tx, face PhotoFace) error {
