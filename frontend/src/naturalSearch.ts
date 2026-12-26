@@ -7,7 +7,6 @@ export interface NaturalSearchRequestMode {
   binding_id?: string;
 }
 
-export const pdfTextProfile = "docbank-pdf-text";
 export const meaningSkipsPDFsNote = "PDFs aren't covered by search by meaning yet.";
 export const meaningIndexDown = "No active meaning search index";
 

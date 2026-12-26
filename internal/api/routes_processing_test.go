@@ -1439,11 +1439,15 @@ func configureProcessingTestServiceWithProviders(t *testing.T, rendition documen
 		}); ok {
 			classifiers["semantic"] = classifier.Classify
 		}
+		var disclosure processing.RuntimeDisclosure
+		if rendition.Descriptor().TrustBoundary == document.RenditionTrustOperatorNetwork {
+			disclosure.Endpoint = "http://127.0.0.1:5001"
+		}
 		service, err := processing.NewService(t.Context(), processing.ServiceConfig{
 			Catalog: deps.Store, Blobs: deps.Blobs, Gate: gate,
 			SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
 			Profiles: map[string]processing.ProfileConfig{name: {
-				Profile: profile, RenditionProvider: renditionProvider,
+				Profile: profile, RenditionProvider: renditionProvider, RenditionDisclosure: disclosure,
 				EmbeddingProviders: map[string]document.EmbeddingProvider{"semantic": embedding}, EmbeddingClassifiers: classifiers,
 				Tokenizers: tokenizers,
 			}},

@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/cliflag"
 )
 
 func parsePhotoFaceBox(value string) (*document.FaceBox, error) {
@@ -52,6 +53,9 @@ func photoFacesCommand() *cobra.Command {
 	}})
 	var boxText, personID, faceID string
 	create := &cobra.Command{Use: "create <content-version-id>", Example: "  docbank photos faces create 11111111-1111-4111-8111-111111111111 --box 0.1,0.2,0.3,0.4", Short: "Mark a face box or a person in the whole photo", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if err := cliflag.RejectBlank(cmd, "box"); err != nil {
+			return usageError(err)
+		}
 		box, err := parsePhotoFaceBox(boxText)
 		if err != nil {
 			return err
@@ -108,6 +112,9 @@ func addPhotoFaceDecisionCommands(faces *cobra.Command) {
 		var request api.PhotoFaceDecisionRequest
 		request.Action = action
 		command := &cobra.Command{Use: strings.ReplaceAll(action, "_", "-") + " <content-version-id>", Short: map[string]string{"name": "Name a face", "retract": "Retract a face name", "reject": "Reject a face and person match", "dismiss": "Dismiss a face", "key": "Set or clear a person's key face", "withdraw_rejection": "Withdraw a face rejection"}[action], Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			if err := cliflag.RejectBlank(cmd, "face"); err != nil {
+				return usageError(err)
+			}
 			if action == "key" && request.FaceID != "" && request.Revision < 1 {
 				return errors.New("--revision is required when --face is set")
 			}

@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const qualifiedMetadataFingerprint = "f5017b3c02af6d82e0f55963cd8b698a0f9a916ee22c1c6df21786c9975de602"
+const qualifiedMetadataFingerprint = "9aac51e5de1f4a512d30bffa576552205362d4d9197cd756354ff79c1cf7f5db"
 
 func TestFormatCoverageCanonicalRoundTripAndRejections(t *testing.T) {
 	record := validFormatCoverageRecord()

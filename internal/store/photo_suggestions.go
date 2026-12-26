@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -43,7 +44,7 @@ type PhotoSuggestion struct {
 
 // photoRotationConfirmedSQL reports whether the owner confirmed the rotation
 // of the photo that suggestion row s describes.
-var photoRotationConfirmedSQL = `EXISTS(SELECT 1 FROM content_versions v JOIN photo_files f ON f.node_id=v.node_id WHERE v.version_id=s.content_version_id AND (f.confirmed_fields & ` + fmt.Sprint(PhotoConfirmedRotation) + `)<>0)`
+var photoRotationConfirmedSQL = `EXISTS(SELECT 1 FROM content_versions v JOIN photo_files f ON f.node_id=v.node_id WHERE v.version_id=s.content_version_id AND (f.confirmed_fields & ` + fmt.Sprint(vaultrecord.PhotoConfirmedRotation) + `)<>0)`
 
 // photoSuggestionSettledSQL keeps automatic work settled once a row exists.
 // Explicit work refreshes unresolved rotation or dismissed text. Restored pending
@@ -203,7 +204,7 @@ func publishPhotoSuggestionTx(ctx context.Context, tx *sql.Tx, version, producer
 func normalizePhotoDescription(description document.PhotoDescription) (document.PhotoDescription, error) {
 	normalized := make([]string, 0, len(description.Tags))
 	for _, name := range description.Tags {
-		name, err := NormalizeTagName(name)
+		name, err := vaultrecord.NormalizeTagName(name)
 		if err != nil {
 			return description, err
 		}
@@ -340,7 +341,7 @@ func (s *Store) acceptPhotoSuggestionTx(ctx context.Context, tx *sql.Tx, row *ph
 		edit.Patch.Caption = &row.Value.Caption
 	}
 	targets, loaded, err := s.photoAuthoredBatchTargetsTx(ctx, tx, edit, photoAuthoredTargetChecks{requireNodeRevision: true, hiddenUnlocked: row.hidden})
-	if errors.Is(err, ErrStaleRevision) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidPhotoAsset) {
+	if errors.Is(err, ErrStaleRevision) || errors.Is(err, ErrNotFound) || errors.Is(err, vaultrecord.ErrInvalidPhotoAsset) {
 		return nil, ErrPhotoSuggestionConflict
 	}
 	if err != nil {
@@ -356,7 +357,7 @@ func (s *Store) acceptPhotoSuggestionTx(ctx context.Context, tx *sql.Tx, row *ph
 		}
 	}
 	receipt, err := s.applyPhotoAuthoredBatchTx(ctx, tx, edit, targets, loaded)
-	if errors.Is(err, ErrStaleRevision) || errors.Is(err, ErrInvalidPhotoAsset) {
+	if errors.Is(err, ErrStaleRevision) || errors.Is(err, vaultrecord.ErrInvalidPhotoAsset) {
 		return nil, ErrPhotoSuggestionConflict
 	}
 	if err != nil {
@@ -389,7 +390,7 @@ func (s *Store) suggestedTagTx(ctx context.Context, tx *sql.Tx, name string) (st
 	if id, err = newUUIDv4(); err != nil {
 		return "", fmt.Errorf("allocating tag ID: %w", err)
 	}
-	return id, s.createTagTx(ctx, tx, Tag{ID: id, Name: name, Revision: 1})
+	return id, s.createTagTx(ctx, tx, vaultrecord.Tag{ID: id, Name: name, Revision: 1})
 }
 
 // photoSuggestionsQuery lists the pending description of an asset's displayed photo.

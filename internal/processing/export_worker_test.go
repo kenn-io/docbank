@@ -66,15 +66,21 @@ func workerFixtureWithStore(t *testing.T, gate processing.RenditionMutationGate,
 	require.NoError(t, err)
 	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "synthetic.txt", hash, size, "text/plain")
 	require.NoError(t, err)
-	source, err := catalog.CreateExportSource(t.Context(), "master", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: hash, Size: size}}}, nil)
-	require.NoError(t, err)
-	plan, err := catalog.CreateExportPlan(t.Context(), "master", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
-	require.NoError(t, err)
-	job, err := catalog.QueueExportJob(t.Context(), "master", bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
-	require.NoError(t, err)
+	job := queueExportJob(t, catalog, "master", node)
 	worker, err := processing.NewExportWorker(catalog, blobs, root, gate)
 	require.NoError(t, err)
 	return worker, job
+}
+
+func queueExportJob(t *testing.T, catalog *store.Store, owner string, node store.Node) bundle.Job {
+	t.Helper()
+	source, err := catalog.CreateExportSource(t.Context(), owner, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}}}, nil)
+	require.NoError(t, err)
+	plan, err := catalog.CreateExportPlan(t.Context(), owner, bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+	require.NoError(t, err)
+	job, err := catalog.QueueExportJob(t.Context(), owner, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	require.NoError(t, err)
+	return job
 }
 
 func TestWorkerStartupRemovesOnlyAbandonedPhotoStages(t *testing.T) {

@@ -55,7 +55,7 @@ const (
 	mediaDetectionID          = "docbank-media-detection:jpeg+png+webp+gif+iso-bmff:v1"
 	originalRetentionID       = "docbank-original-retention:verified-blob+ingest-authority:v1"
 	// Independently pin the parser implementation, excluding its Go toolchain.
-	sourceMetadataExtractorID = "f5017b3c02af6d82e0f55963cd8b698a0f9a916ee22c1c6df21786c9975de602"
+	sourceMetadataExtractorID = "9aac51e5de1f4a512d30bffa576552205362d4d9197cd756354ff79c1cf7f5db"
 )
 
 var baseQualifications = []FormatQualification{
@@ -74,9 +74,11 @@ var baseQualifications = []FormatQualification{
 	{CatalogID: "json", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "jsonl", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "latex", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
+	{CatalogID: "m4a", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp3", Capability: FormatCapabilityMetadata, Evidence: "TestExtractID3TextEncodingsAndFrameBoundary", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityDetect, Evidence: "TestDetectBytesRecognizesSupportedContainers", ImplementationID: mediaDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "mp4", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataReadsMP4CreationTime", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
+	{CatalogID: "odp", Capability: FormatCapabilityDetect, Evidence: "TestInspectOpenDocumentPresentation", ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "pdf", Capability: FormatCapabilityDetect, Evidence: documentDetectionEvidence, ImplementationID: documentDetectionID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "pdf", Capability: FormatCapabilityMetadata, Evidence: "TestExtractSourceMetadataUsesAuthoritativePDFInfo", ImplementationID: sourceMetadataExtractorID, InputKind: FormatInputOriginalFile},
 	{CatalogID: "pdf", Capability: FormatCapabilityText, Evidence: "TestPDFTextCorpus", DescriptorFingerprint: "915bf5d1a85f1c2ae395f23827312fbcd54c533fbe09d95cfad58e2f456697c3", InputKind: FormatInputOriginalFile},
@@ -95,7 +97,7 @@ var baseQualifications = []FormatQualification{
 var retainedCatalogIDs = []string{
 	"7z", "calendar", "csv", "doc", "docx", "dwf", "dwg", "dxf", "eml", "epub", "flac", "gif", "go",
 	"gzip", "html", "javascript", "jpeg", "json", "jsonl", "jsonl-alias", "latex", "m4a", "markdown", "mov",
-	"mp3", "mp4", "msg", "numbers", "ods", "odt", "ogg", "pdf", "png", "ppt", "pptx", "python", "rar",
+	"mp3", "mp4", "msg", "numbers", "odp", "ods", "odt", "ogg", "pdf", "png", "ppt", "pptx", "python", "rar",
 	"rst", "rtf", "svg", "tar", "tiff", "txt", "wav", "webm", "webp", "xhtml", "xls", "xlsx", "xml",
 	"yaml", "zip",
 }

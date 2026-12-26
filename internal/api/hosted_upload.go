@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -442,7 +443,7 @@ func validateHostedWebUploadBegin(begin webUploadMessage) (hostedWebUploadReques
 		return hostedWebUploadRequest{}, NewError(http.StatusUnprocessableEntity, "validation",
 			"expected_hash must be canonical lowercase SHA-256")
 	}
-	name, err := store.NormalizeName(begin.Name)
+	name, err := vaultrecord.NormalizeName(begin.Name)
 	if err != nil {
 		return hostedWebUploadRequest{}, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}

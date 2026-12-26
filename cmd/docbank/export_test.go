@@ -115,7 +115,7 @@ func TestExportCLIHistoricalVersionsAndExplicitRelease(t *testing.T) {
 	current := bundle.Member{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}
 	_, err = runCLI(t, "add", writeSourceFile(t, "unselected.txt", "not selected\n"), "--dest", "/")
 	require.NoError(t, err)
-	request := exportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), Members: []bundle.Member{old, current}}
+	request := daemonconn.ExportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), Members: []bundle.Member{old, current}}
 	encoded, err := json.Marshal(request)
 	require.NoError(t, err)
 	input := writeSourceFile(t, "selection.json", string(encoded))
@@ -246,7 +246,7 @@ func TestPhotoExportCLIHiddenAuthentication(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { exportPreviewCmd.SetIn(nil) })
 	for _, exact := range []bool{false, true} {
-		r := exportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), PhotoRender: &bundle.PhotoRenderProfile{Format: "png"}}
+		r := daemonconn.ExportPreviewRequest{SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(), PhotoRender: &bundle.PhotoRenderProfile{Format: "png"}}
 		if exact {
 			r.Members = []bundle.Member{{NodeID: node.ID, VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: node.Size}}
 		} else {

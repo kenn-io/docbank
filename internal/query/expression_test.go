@@ -136,6 +136,57 @@ func TestParseExpressionAdvancedPhraseNearAndEscapes(t *testing.T) {
 	assert.Equal(t, 0, expr.Distance)
 }
 
+func TestParseExpressionAdvancedReadsOtherQuoteMarksAsPhrases(t *testing.T) {
+	for _, text := range []string{`“alpha beta”`, `„alpha beta“`, `«alpha beta»`} {
+		expr, err := ParseExpression(text, "advanced")
+		require.NoError(t, err, text)
+		assert.Equal(t, ExpressionPhrase, expr.Kind, text)
+		assert.Equal(t, "alpha beta", expr.Value, text)
+		assert.Equal(t, len(text), expr.End, text)
+	}
+	for _, text := range []string{`»`, `«alpha`, `«“alpha”`} {
+		expr, err := ParseExpression(text, "advanced")
+		require.NoError(t, err, text)
+		assert.NotEqual(t, "alpha", expr.Value, text)
+	}
+}
+
+func TestParseExpressionAdvancedMatchesQuoteMarksByKind(t *testing.T) {
+	tests := []struct {
+		text  string
+		kind  ExpressionKind
+		value string
+	}{
+		{text: `"a “b” c"`, kind: ExpressionPhrase, value: "a “b” c"},
+		{text: `“a "b" c”`, kind: ExpressionPhrase, value: `a "b" c`},
+		{text: `«The “Big” Plan»`, kind: ExpressionPhrase, value: "The “Big” Plan"},
+		{text: `«12" pipe»`, kind: ExpressionPhrase, value: `12" pipe`},
+		{text: `12”pipe`, kind: ExpressionTerm, value: "12”pipe"},
+		{text: `12“pipe`, kind: ExpressionTerm, value: "12“pipe"},
+		{text: `«a \" b»`, kind: ExpressionPhrase, value: `a " b`},
+		{text: `«a \» b»`, kind: ExpressionPhrase, value: "a » b"},
+		{text: `«a\»`, kind: ExpressionTerm, value: "«a»"},
+		{text: `x«a\»`, kind: ExpressionTerm, value: "x«a»"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.text, func(t *testing.T) {
+			expr, err := ParseExpression(testCase.text, "advanced")
+			require.NoError(t, err)
+			assert.Equal(t, testCase.kind, expr.Kind)
+			assert.Equal(t, testCase.value, expr.Value)
+			assert.Equal(t, len(testCase.text), expr.End)
+		})
+	}
+}
+
+func TestParseExpressionAdvancedKeepsACurlyQuoteInAPath(t *testing.T) {
+	expr, err := ParseExpression(`path:/6“pipe.pdf`, "advanced")
+	require.NoError(t, err)
+	assert.Equal(t, "path", expr.Field)
+	require.Len(t, expr.Children, 1)
+	assert.Equal(t, "/6“pipe.pdf", expr.Children[0].Value)
+}
+
 func TestParseExpressionAdvancedDecodesOnlyEscapedSyntax(t *testing.T) {
 	tests := []struct {
 		text   string

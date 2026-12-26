@@ -136,10 +136,8 @@ func TestExportRevocationInterruptsActiveWorkBehindMaintenance(t *testing.T) {
 		require.NoError(t, <-maintenanceDone)
 		require.Equal(t, http.StatusNoContent, <-revoked)
 		require.NoError(t, <-finished)
-		stored, err := s.ExportJob(t.Context(), owner, job.ID)
-		require.NoError(t, err)
-		require.Equal(t, "canceled", stored.State)
-		require.Nil(t, stored.Receipt)
+		_, err = s.ExportJob(t.Context(), owner, job.ID)
+		require.ErrorIs(t, err, store.ErrNotFound)
 	})
 }
 
@@ -363,12 +361,21 @@ func TestExportBrowserOwnersReleaseAndRevocationFenceJobs(t *testing.T) {
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/jobs", headers, bundle.JobRequest{
 		OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint,
 	})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	completed := decodeReply[bundle.Job](t, http.StatusOK, response, body)
+	processed, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+	require.True(t, processed)
+	archive := filepath.Join(filepath.Dir(s.DBPath), processing.ExportArchiveDirectory, completed.ID+".zip")
+	require.FileExists(t, archive)
+	cli := runExportArchive(t, ts, s, worker, n.ID, nil, http.StatusOK)
+	doJSON[bundle.Job](t, ts, http.MethodPost, "/api/v1/exports/jobs", headers, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint}, http.StatusOK)
 	claim, err := s.ClaimExportJob(t.Context())
 	require.NoError(t, err)
 	response, body = do(t, ts, http.MethodDelete, "/api/daemon/web-session", headers, nil)
 	require.Equal(t, http.StatusNoContent, response.StatusCode, body)
 	require.ErrorIs(t, s.CheckExportClaim(t.Context(), claim), bundle.ErrFenced)
+	require.NoFileExists(t, archive)
+	require.FileExists(t, cli)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/exports/jobs/arbitrary/path", map[string]string{"X-Api-Key": "", api.WebSessionHeader: second}, struct{}{})
 	require.Equal(t, http.StatusForbidden, response.StatusCode, body)
 }
@@ -546,4 +553,62 @@ func TestDocumentDateHTTPErrorMapping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExportBrowserSlotRecovery(t *testing.T) {
+	t.Parallel()
+	var worker *processing.ExportWorker
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		d.Gate = api.NewOperationGate()
+		var err error
+		worker, err = processing.NewExportWorker(d.Store, d.Blobs, d.VaultRoot, d.Gate)
+		require.NoError(t, err)
+		d.Exports = worker
+	})
+	n := createFileWithContent(t, ts, s, "/synthetic.txt", "synthetic")
+	browser := func() map[string]string {
+		return map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	}
+	queue := func(headers map[string]string, status int) string {
+		t.Helper()
+		return runExportArchive(t, ts, s, worker, n.ID, headers, status)
+	}
+	first := browser()
+	archives := []string{queue(first, http.StatusOK)}
+	for range 6 {
+		archives = append(archives, queue(browser(), http.StatusOK))
+	}
+	archives = append(archives, queue(first, http.StatusOK))
+	queue(first, http.StatusConflict)
+	for _, path := range archives {
+		require.FileExists(t, path)
+	}
+	for _, headers := range []map[string]string{nil, browser()} {
+		next := queue(headers, http.StatusOK)
+		require.NoFileExists(t, archives[0])
+		archives = append(archives[1:], next)
+		for _, path := range archives {
+			require.FileExists(t, path)
+		}
+	}
+	remaining, err := s.FinishedBrowserExportJobs(t.Context(), "")
+	require.NoError(t, err)
+	require.Len(t, remaining, 7)
+}
+
+func runExportArchive(t *testing.T, ts *httptest.Server, s *testStore, worker *processing.ExportWorker, nodeID int64, headers map[string]string, status int) string {
+	t.Helper()
+	source := doJSON[bundle.Source](t, ts, http.MethodPost, "/api/v1/exports/sources", headers, bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{nodeID}}, http.StatusOK)
+	plan := doJSON[bundle.Plan](t, ts, http.MethodPost, "/api/v1/exports/plans", headers, bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}}, http.StatusOK)
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/exports/jobs", headers, bundle.JobRequest{OperationID: uuid.New().String(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+	if status == http.StatusConflict {
+		require.Equal(t, status, resp.StatusCode, body)
+		require.Contains(t, body, "export_capacity")
+		return ""
+	}
+	job := decodeReply[bundle.Job](t, status, resp, body)
+	processed, err := worker.RunOne(t.Context())
+	require.NoError(t, err)
+	require.True(t, processed)
+	return filepath.Join(filepath.Dir(s.DBPath), processing.ExportArchiveDirectory, job.ID+".zip")
 }

@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json/v2"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // photoReceiptQueryJSON contains only the fields used by SQL. Raw before/after
@@ -32,16 +33,16 @@ func photoReceiptQueryJSON(operation, after string) (string, error) {
 		VersionID string `json:"version_id,omitzero"`
 	}
 	var source struct {
-		FileID          string              `json:"file_id"`
-		NodeID          int64               `json:"node_id"`
-		Token           string              `json:"token"`
-		Conflicts       PhotoAuthoredFields `json:"conflicts"`
-		CheckoutID      string              `json:"checkout_id"`
-		OperationID     string              `json:"operation_id"`
-		UndoOf          string              `json:"undo_of"`
-		Sidecar         *sidecar            `json:"sidecar"`
-		Representatives []representative    `json:"representatives,omitzero"`
-		After           []node              `json:"after"`
+		FileID          string                          `json:"file_id"`
+		NodeID          int64                           `json:"node_id"`
+		Token           string                          `json:"token"`
+		Conflicts       vaultrecord.PhotoAuthoredFields `json:"conflicts"`
+		CheckoutID      string                          `json:"checkout_id"`
+		OperationID     string                          `json:"operation_id"`
+		UndoOf          string                          `json:"undo_of"`
+		Sidecar         *sidecar                        `json:"sidecar"`
+		Representatives []representative                `json:"representatives,omitzero"`
+		After           []node                          `json:"after"`
 		Sync            *struct {
 			Sidecar sidecar `json:"sidecar"`
 			Settled struct {
@@ -65,17 +66,17 @@ func photoReceiptQueryJSON(operation, after string) (string, error) {
 		VersionID string `json:"version_id,omitzero"`
 	}
 	query := struct {
-		FileID          string              `json:"file_id,omitzero"`
-		NodeID          int64               `json:"node_id,omitzero"`
-		Token           []byte              `json:"token"`
-		Conflicts       PhotoAuthoredFields `json:"conflicts,omitzero"`
-		CheckoutID      string              `json:"checkout_id,omitzero"`
-		OperationID     string              `json:"operation_id,omitzero"`
-		UndoOf          string              `json:"undo_of,omitzero"`
-		Sidecar         *sidecar            `json:"sidecar,omitzero"`
-		Representatives []representative    `json:"representatives,omitzero"`
-		After           []node              `json:"after,omitzero"`
-		Sync            any                 `json:"sync,omitzero"`
+		FileID          string                          `json:"file_id,omitzero"`
+		NodeID          int64                           `json:"node_id,omitzero"`
+		Token           []byte                          `json:"token"`
+		Conflicts       vaultrecord.PhotoAuthoredFields `json:"conflicts,omitzero"`
+		CheckoutID      string                          `json:"checkout_id,omitzero"`
+		OperationID     string                          `json:"operation_id,omitzero"`
+		UndoOf          string                          `json:"undo_of,omitzero"`
+		Sidecar         *sidecar                        `json:"sidecar,omitzero"`
+		Representatives []representative                `json:"representatives,omitzero"`
+		After           []node                          `json:"after,omitzero"`
+		Sync            any                             `json:"sync,omitzero"`
 	}{FileID: source.FileID, NodeID: source.NodeID, Token: []byte(source.Token), Conflicts: source.Conflicts, CheckoutID: source.CheckoutID, OperationID: source.OperationID, UndoOf: source.UndoOf, Sidecar: source.Sidecar, After: source.After, Representatives: source.Representatives}
 	if source.Sync != nil {
 		entries := make([]outsideQuery, len(source.Sync.Outside))

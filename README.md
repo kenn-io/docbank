@@ -91,7 +91,7 @@ curl -fsSL https://docbank.ai/install.sh | sh
 Windows PowerShell:
 
 ```powershell
-irm https://docbank.ai/install.ps1 | iex
+irm https://www.docbank.ai/install.ps1 | iex
 ```
 
 Python ([PyPI](https://pypi.org/project/docbank/)), on Linux, macOS, or Windows:

@@ -6,6 +6,8 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func makeAuditedTopologyRecordDelta(
@@ -19,7 +21,7 @@ func makeAuditedTopologyRecordDelta(
 	}
 	changes := make([]audit.Record, 0, len(prior))
 	for nodeID, pre := range prior {
-		auditNodeID, err := positiveAuditNodeID(nodeID)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(nodeID)
 		if err != nil {
 			return audit.Record{}, err
 		}
@@ -30,12 +32,12 @@ func makeAuditedTopologyRecordDelta(
 			)
 		}
 		changes = append(changes, audit.Record{Kind: "topology_change", Fields: []audit.Field{
-			{Name: metadataNodeIDField, Value: audit.Unsigned(auditNodeID)},
+			{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(auditNodeID)},
 			{Name: "pre", Value: audit.Nested(pre)},
 			{Name: "post", Value: audit.Nested(post)},
 		}})
 	}
-	if err := sortAuditTopologyRecords(changes); err != nil {
+	if err := audithistory.SortAuditTopologyRecords(changes); err != nil {
 		return audit.Record{}, err
 	}
 	return makeAuditedTopologyDelta(operationID, changes), nil
@@ -55,16 +57,16 @@ func persistAuditedTopologyMutation(
 	effects []audit.Record,
 	priorNodes, resultingNodes, priorEventNodes, resultingEventNodes map[int64]Node,
 ) error {
-	topologyDigest, err := hashAuditRecord(topology)
+	topologyDigest, err := audithistory.HashAuditRecord(topology)
 	if err != nil {
 		return err
 	}
 	effectList := audit.Record{Kind: "path_effect_list", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: auditTopologyDeltaField, Value: topologyDigest.value},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditTopologyDeltaField, Value: topologyDigest.Value},
 		{Name: "effects", Value: audit.List(auditNestedValues(effects)...)},
 	}}
-	effectDigest, err := hashAuditRecord(effectList)
+	effectDigest, err := audithistory.HashAuditRecord(effectList)
 	if err != nil {
 		return err
 	}
@@ -85,7 +87,7 @@ func persistAuditedTopologyMutation(
 	if err != nil {
 		return err
 	}
-	mutationDigest, err := hashAuditRecord(mutation)
+	mutationDigest, err := audithistory.HashAuditRecord(mutation)
 	if err != nil {
 		return err
 	}
@@ -102,29 +104,29 @@ func persistAuditedTopologyMutation(
 		return err
 	}
 	entry, err := makeAuditScopeChainEntry(
-		values, scope.scopeID, entryCount, scope.chainHead, mutationDigest.value,
+		values, scope.scopeID, entryCount, scope.chainHead, mutationDigest.Value,
 	)
 	if err != nil {
 		return err
 	}
-	scopeHead, err := hashAuditRecord(entry)
+	scopeHead, err := audithistory.HashAuditRecord(entry)
 	if err != nil {
 		return err
 	}
 	if err := insertAuditRecord(ctx, tx, entry); err != nil {
 		return err
 	}
-	if err := updateAuditScopeHead(ctx, tx, scope.scopeID, entryCount, scopeHead.text); err != nil {
+	if err := updateAuditScopeHead(ctx, tx, scope.scopeID, entryCount, scopeHead.Text); err != nil {
 		return err
 	}
 	allocation, err := makeAuditedTopologyAllocationEntry(
 		values, authority.sequence+1, nodeSequence,
-		authority.allocationHead, mutationDigest.value, topologyDigest.value,
+		authority.allocationHead, mutationDigest.Value, topologyDigest.Value,
 	)
 	if err != nil {
 		return err
 	}
-	allocationHead, err := hashAuditRecord(allocation)
+	allocationHead, err := audithistory.HashAuditRecord(allocation)
 	if err != nil {
 		return err
 	}
@@ -137,5 +139,5 @@ func persistAuditedTopologyMutation(
 	if err != nil {
 		return err
 	}
-	return updateAuditAuthorityHead(ctx, tx, authority.sequence+1, allocationCount, allocationHead.text)
+	return updateAuditAuthorityHead(ctx, tx, authority.sequence+1, allocationCount, allocationHead.Text)
 }

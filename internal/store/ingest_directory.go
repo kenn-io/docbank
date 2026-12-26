@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // IngestDirectoryPlan is an authority-free directory coordinate anchored at
@@ -106,7 +107,7 @@ func (s *Store) ExtendIngestDirectory(
 func normalizeIngestDirectorySegments(path string, segments []string) ([]string, error) {
 	normalized := make([]string, len(segments))
 	for i, segment := range segments {
-		name, err := NormalizeName(segment)
+		name, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return nil, fmt.Errorf("path %q: %w", path, err)
 		}
@@ -120,7 +121,7 @@ func validateIngestDirectoryPlan(plan IngestDirectoryPlan) error {
 		return errors.New("ingest directory plan has no anchor")
 	}
 	for _, segment := range plan.segments {
-		if _, err := NormalizeName(segment); err != nil {
+		if _, err := vaultrecord.NormalizeName(segment); err != nil {
 			return fmt.Errorf("invalid ingest directory plan: %w", err)
 		}
 	}

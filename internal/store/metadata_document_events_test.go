@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
@@ -49,9 +50,9 @@ func TestBackupExcludesTheProjectionButShipsBindings(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
 		switch header.Type {
-		case metadataProvenanceType:
+		case vaultrecord.MetadataProvenanceType:
 			provenanceIndex = index
-		case metadataProvenanceVersionBindingType:
+		case vaultrecord.MetadataProvenanceVersionBindingType:
 			bindingIndex = index
 			bindingCount++
 		}

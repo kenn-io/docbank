@@ -711,6 +711,12 @@ it("renders added order and cancels rename without a write", async () => {
   await fireEvent.input(screen.getByRole("textbox", { name: "Album name" }), {
     target: { value: "Canceled" },
   });
+  // An input method's Escape, as Safari sends it, drops the word and keeps the rename open.
+  await fireEvent.keyDown(screen.getByRole("textbox", { name: "Album name" }), {
+    key: "Escape",
+    keyCode: 229,
+  });
+  expect(screen.getByRole("textbox", { name: "Album name" })).toBeTruthy();
   await fireEvent.keyDown(screen.getByRole("textbox", { name: "Album name" }), { key: "Escape" });
   expect(update).not.toHaveBeenCalled();
 });

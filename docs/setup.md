@@ -52,7 +52,7 @@ release instead of the latest one, set `DOCBANK_VERSION=vX.Y.Z`.
 On Windows, run the PowerShell installer:
 
 ```powershell
-irm https://docbank.ai/install.ps1 | iex
+irm https://www.docbank.ai/install.ps1 | iex
 ```
 
 It installs to `%LOCALAPPDATA%\Programs\docbank\bin` and adds that directory to

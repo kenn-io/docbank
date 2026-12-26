@@ -14,19 +14,20 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const maxPhotoExportKeywordBytes = 1 << 20
 
 type PhotoExportInput struct {
-	Name          string        `json:"name"`
-	Member        bundle.Member `json:"member"`
-	FileID        string        `json:"file_id"`
-	AssetRevision int64         `json:"asset_revision"`
-	NodeRevision  int64         `json:"node_revision"`
-	MediaType     string        `json:"media_type"`
-	Authored      PhotoAuthored `json:"authored"`
-	Keywords      []string      `json:"keywords"`
+	Name          string                    `json:"name"`
+	Member        bundle.Member             `json:"member"`
+	FileID        string                    `json:"file_id"`
+	AssetRevision int64                     `json:"asset_revision"`
+	NodeRevision  int64                     `json:"node_revision"`
+	MediaType     string                    `json:"media_type"`
+	Authored      vaultrecord.PhotoAuthored `json:"authored"`
+	Keywords      []string                  `json:"keywords"`
 	parent        sql.NullInt64
 }
 

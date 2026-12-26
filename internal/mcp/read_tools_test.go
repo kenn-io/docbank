@@ -473,17 +473,26 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 		code    string
 		message string
 	}{
-		{"opaque", errors.New("private /synthetic/path key=secret raw-provider-response"), "daemon_unavailable", ""},
+		{"opaque", errors.New("private /synthetic/path key=secret raw-provider-response"), "daemon_unavailable",
+			"The local Docbank daemon is unavailable. Run docbank daemon status, then retry."},
+		{"damaged database", fmt.Errorf("open /synthetic/path: %w", daemonconn.ErrDaemonDatabaseDamaged), "daemon_unavailable",
+			"Docbank can't start because its database is damaged. Run docbank daemon status to find the log."},
+		{"development schema", fmt.Errorf("open /synthetic/path: %w", store.ErrUnsupportedDevelopmentSchema), "daemon_unavailable",
+			"Docbank can't open this vault because an unreleased development build created it. Move the contents of the vault folder aside, keeping the moved files including config.toml, then start Docbank again; the new vault will be empty with default settings. Run docbank daemon status to find the log."},
+		{"port in use", fmt.Errorf("serve /synthetic/path: %w", daemonconn.ErrDaemonPortInUse), "daemon_unavailable",
+			"Docbank can't start because a port it needs is already in use. Run docbank daemon status to find the log."},
 		{"version order", fmt.Errorf("acquire: %w", versionErr), "daemon_version_order", versionErr.Error()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
-			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-				return nil, tc.err
-			}, func(*daemonconn.Connection) error { return nil })
+			newLease := func() *daemonLease {
+				return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
+					return nil, tc.err
+				}, func(*daemonconn.Connection) error { return nil })
+			}
 			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{
 				Logger: slog.New(slog.NewTextHandler(&logs, nil)),
-			}, lease)
+			}, newLease())
 			wire := exchangeRaw(t, server, requestFor("tools/call", map[string]any{
 				"name": "list_documents", "arguments": map[string]any{},
 			}))
@@ -491,18 +500,21 @@ func TestDaemonAcquisitionErrorsReachMCPClients(t *testing.T) {
 			assert.Equal(t, true, result["isError"])
 			structured := objectField(t, result, "structuredContent")
 			assert.Equal(t, tc.code, structured["code"])
-			if tc.message != "" {
-				assert.Equal(t, tc.message, structured["message"])
-				resourceErr := decodeWireError(t, exchangeRaw(t, server, requestFor("resources/read", map[string]any{
-					"uri": canonicalTestRenditionURI(),
-				})))
-				assert.Equal(t, tc.message, resourceErr.Message)
-				assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
-			}
+			assert.Equal(t, tc.message, structured["message"])
+			resourceWire := exchangeRaw(t, server, requestFor("resources/read", map[string]any{
+				"uri": canonicalTestRenditionURI(),
+			}))
+			assert.Equal(t, tc.message, decodeWireError(t, resourceWire).Message)
+			assert.NotContains(t, string(resourceWire), "/synthetic/path")
+			assert.Contains(t, logs.String(), "operation=resources/read error_code="+tc.code)
 			assert.Contains(t, logs.String(), "operation=list_documents")
 			assert.Contains(t, logs.String(), "error_code="+tc.code)
+			assert.NotContains(t, string(wire), "/synthetic/path")
+			if tc.name == "damaged database" {
+				startup := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, newLease())
+				require.EqualError(t, startup.prepareHTTP(t.Context(), testMCPBearer), tc.message)
+			}
 			if tc.name == "opaque" {
-				assert.NotContains(t, string(wire), "/synthetic/path")
 				assert.NotContains(t, string(wire), "raw-provider-response")
 				assert.NotContains(t, logs.String(), "/synthetic/path")
 				assert.NotContains(t, logs.String(), "secret")
@@ -1228,4 +1240,120 @@ func TestResolveRenditionReferenceFeedsTextTool(t *testing.T) {
 	output := structuredMap(t, result.StructuredContent)
 	require.Equal(t, "é界🙂", output["text"])
 	require.EqualValues(t, 4, output["next_offset"])
+}
+
+func TestImportReadTools(t *testing.T) {
+	collection := api.Collection{ID: testVersionID, SourceKind: "file", SourceDescription: "synthetic", StartedAt: "2026-01-01T00:00:00Z", LabelRevision: 1, LabelUpdatedAt: "2026-01-01T00:00:00Z"}
+	node := api.Node{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01"}
+	fact := api.ProvenanceFact{Identity: strings.Repeat("a", 64), NodeID: 7, IngestID: testVersionID, SourceKind: "file", SourceDescription: "synthetic", OriginalPath: "/source/synthetic.txt", Active: true}
+	for _, tc := range []struct {
+		name, path string
+		args       map[string]any
+		response   any
+	}{
+		{"list_collections", "/api/v1/collections", map[string]any{}, api.CollectionPage{Items: []api.Collection{collection}, Total: 1, Limit: 100}},
+		{"list_collection_members", "/api/v1/collections/" + testVersionID + "/members", map[string]any{"collection_id": testVersionID, "limit": 1, "offset": 2}, api.CollectionMemberPage{Collection: collection, Items: []api.Node{{ID: 7, Name: "synthetic.txt", Kind: "file", Revision: 1, CreatedAt: "2026-01-01", ModifiedAt: "2026-01-01", Path: "/synthetic.txt", Size: 42, MimeType: "text/plain", BlobHash: strings.Repeat("a", 64), CurrentVersionID: testVersionID}}, Total: 3, Limit: 1, Offset: 2}},
+		{"list_document_provenance", "/api/v1/nodes/7/provenance", map[string]any{"node_id": 7}, api.ProvenancePage{Node: node, Items: []api.ProvenanceFact{fact}, Total: 1, Limit: 100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, tc.path, r.URL.Path)
+				if tc.name == "list_collection_members" {
+					assert.Equal(t, "1", r.URL.Query().Get("limit"))
+					assert.Equal(t, "2", r.URL.Query().Get("offset"))
+				} else {
+					assert.Equal(t, "100", r.URL.Query().Get("limit"))
+					assert.Equal(t, "0", r.URL.Query().Get("offset"))
+				}
+				writeDaemonJSON(t, w, tc.response)
+			}))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			result, err := invokeReadTool(t.Context(), lease, tc.name, tc.args)
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsError)
+			output, ok := result.StructuredContent.(map[string]any)
+			require.True(t, ok)
+			assert.Equal(t, "untrusted", output["content_trust"])
+			assert.Equal(t, "private", output["cacheScope"])
+			items, ok := output["items"].([]any)
+			require.True(t, ok)
+			require.Len(t, items, 1)
+			item, ok := items[0].(map[string]any)
+			require.True(t, ok)
+			if tc.name == "list_collection_members" {
+				assert.EqualValues(t, 7, item["node_id"])
+				assert.Equal(t, testVersionID, item["current_version_id"])
+				assert.EqualValues(t, 42, item["size"])
+				assert.Equal(t, "text/plain", item["mime_type"])
+				assert.Equal(t, strings.Repeat("a", 64), item["blob_hash"])
+			}
+			if tc.name == "list_document_provenance" {
+				assert.NotContains(t, output["node"], "path")
+				assert.Equal(t, "/source/synthetic.txt", item["original_path"])
+			}
+		})
+	}
+}
+
+func TestImportReadEmptyAndMissingPages(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, body string
+		args             map[string]any
+		status           int
+		wantError        bool
+	}{
+		{"empty", "list_collections", `{"items":[],"total":0,"limit":100,"offset":0}`, map[string]any{}, 200, false},
+		{"missing collection", "list_collection_members", `{"code":"not_found","message":"not found"}`, map[string]any{"collection_id": testVersionID}, 404, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			result, err := invokeReadTool(t.Context(), lease, tc.tool, tc.args)
+			if tc.wantError {
+				assert.True(t, err != nil || (result != nil && result.IsError))
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			assert.False(t, result.IsError)
+		})
+	}
+}
+
+func TestImportReadActionableErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool    string
+		args          map[string]any
+		respond       func(http.ResponseWriter)
+		code, message string
+	}{
+		{"directory", "list_document_provenance", map[string]any{"node_id": 7}, func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"status":422,"code":"not_file","detail":"private details"}`)
+		}, "not_file", "folder"},
+		{"large page", "list_collections", map[string]any{}, func(w http.ResponseWriter) {
+			writeDaemonJSON(t, w, api.CollectionPage{Items: []api.Collection{{ID: testVersionID, SourceKind: "file", SourceDescription: strings.Repeat("x", maxToolResponseBytes), LabelRevision: 1}}, Total: 1, Limit: 100})
+		}, "result_too_large", "limit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tc.respond(w) }))
+			t.Cleanup(daemon.Close)
+			lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) { return daemonconn.New(daemon.URL, ""), nil }, func(*daemonconn.Connection) error { return nil })
+			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
+			encoded := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": tc.tool, "arguments": tc.args}))
+			result := decodeResult(t, encoded)
+			assert.Equal(t, true, result["isError"])
+			assert.Contains(t, string(encoded), `"code":"`+tc.code+`"`)
+			assert.Contains(t, string(encoded), tc.message)
+			assert.NotContains(t, string(encoded), "private details")
+		})
+	}
 }

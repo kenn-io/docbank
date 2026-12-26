@@ -444,6 +444,7 @@ func TestEmbedReturnsClassifiedProviderFailures(t *testing.T) {
 		{name: "forbidden", status: http.StatusForbidden, want: ErrUnauthorized},
 		{name: "capacity", status: http.StatusRequestEntityTooLarge, want: ErrCapacityResponse},
 		{name: "permanent", status: http.StatusBadRequest, want: ErrPermanentResponse},
+		{name: "not found", status: http.StatusNotFound, want: ErrTransientResponse},
 		{name: "transient", status: http.StatusServiceUnavailable, want: ErrTransientResponse},
 		{name: "request timeout", status: http.StatusRequestTimeout, want: ErrTransientResponse, retry: "1", wantDelay: time.Second},
 		{name: "retry after", status: http.StatusTooManyRequests, want: ErrTransientResponse, retry: "2", wantDelay: 2 * time.Second},

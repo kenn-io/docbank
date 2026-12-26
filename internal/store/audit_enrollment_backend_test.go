@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
@@ -76,7 +78,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		_, _, err = source.Move(ctx, node.ID, parent, node.Name, node.Revision)
 		require.NoError(t, err)
 	}
-	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	// These originals distinguish eligibility from extraction and live status.
 	for i, name := range []string{"pending.jpg", "unextracted.jpg", "trashed.jpg", "untouched.jpg", "movie.mp4", "tagged.jpg"} {
 		mime := "image/jpeg"
@@ -88,7 +90,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		photo, err := source.PhotoAssetForNode(ctx, node.ID)
 		require.NoError(t, err)
 		if name != "untouched.jpg" && name != "tagged.jpg" {
-			_, err = editPhotoAuthored(ctx, source, []PhotoAuthoredTarget{{FileID: photo.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(3)}}})
+			_, err = editPhotoAuthored(ctx, source, []PhotoAuthoredTarget{{FileID: photo.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 			require.NoError(t, err)
 		}
 		if name == "tagged.jpg" {
@@ -115,7 +117,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 		before, err := destination.AuditStatus(ctx, nil)
 		require.NoError(t, err)
-		beforeRecords, err := loadInitialAuditRecords(ctx, destination.db)
+		beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
 		require.NoError(t, err)
 		beforeInputs := readInputs(destination)
 		require.Equal(t, readInputs(source), beforeInputs)
@@ -132,7 +134,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 		require.NoError(t, source.ValidateMetadata(ctx))
 		want, err := source.AuditStatus(ctx, nil)
 		require.NoError(t, err)
-		wantRecords, err := loadInitialAuditRecords(ctx, source.db)
+		wantRecords, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
 		require.NoError(t, err)
 		for _, invalid := range []bool{true, false} {
 			if invalid {
@@ -155,7 +157,7 @@ func checkAuditEnrollmentPhotosPostgres(t *testing.T) {
 			got, err := destination.AuditStatus(ctx, nil)
 			require.NoError(t, err)
 			require.Equal(t, expected, got)
-			records, err := loadInitialAuditRecords(ctx, destination.db)
+			records, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
 			require.NoError(t, err)
 			require.Len(t, records, len(expectedRecords))
 			for kind, group := range expectedRecords {

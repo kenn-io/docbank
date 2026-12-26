@@ -28,7 +28,7 @@ import (
 
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/mailbox"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/kit/safefileio"
 	_ "golang.org/x/image/webp" // Register WebP decoding for browser previews.
 )
@@ -239,7 +239,7 @@ func registerWebDownload(
 	downloads *webDownloadRegistry,
 	hostedStaging *hostedDownloadStaging,
 	sessions *webSessionRegistry,
-	reports *store.ReportCache,
+	reports *reporting.ReportCache,
 	zipEntries *zipDirectories,
 ) {
 	mux.HandleFunc("POST "+webDownloadPreparePath, func(w http.ResponseWriter, r *http.Request) {
@@ -325,7 +325,7 @@ func registerWebDownload(
 
 		stream, streamSize, err := d.Blobs.OpenStreamContext(r.Context(), contentHash)
 		if err != nil {
-			writeError(w, NewError(http.StatusInternalServerError, "internal",
+			writeError(w, blobOpenError(err, "internal",
 				"opening document content failed; run docbank verify"))
 			return
 		}

@@ -26,6 +26,7 @@ import (
 	processing "go.kenn.io/docbank/internal/processing"
 	query "go.kenn.io/docbank/internal/query"
 	store "go.kenn.io/docbank/internal/store"
+	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
 )
 
@@ -4938,6 +4939,51 @@ func (c *Client) RegisterMailboxArchive(ctx context.Context, options *RegisterMa
 	}
 	if resp.Streaming {
 		return nil, c.acceptStream(resp, 201)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ListUnfinishedMailboxContainers List owned uploads that can still be finished
+func (c *Client) ListUnfinishedMailboxContainers(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListUnfinishedMailboxContainersResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mailbox/containers",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListUnfinishedMailboxContainersResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListUnfinishedMailboxContainersResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListUnfinishedMailboxContainersResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListUnfinishedMailboxContainersErrorResponse](resp, "ListUnfinishedMailboxContainersErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mailbox/containers")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
 	}
 	return responseParser(ctx, resp)
 }
@@ -32351,6 +32397,10 @@ type RegisterMailboxArchiveResponse = store.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
 
+type ListUnfinishedMailboxContainersResponse []MailboxContainer
+
+type ListUnfinishedMailboxContainersErrorResponse = Error
+
 type BeginMailboxContainerResponse = store.MailboxContainer
 
 type BeginMailboxContainerErrorResponse = Error
@@ -34693,13 +34743,13 @@ type PhotoAlbumSummary = api.PhotoAlbumSummary
 
 type PhotoAsset = api.PhotoAsset
 
-type PhotoAuthored = store.PhotoAuthored
+type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
 type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
 
-type PhotoAuthoredPatch = store.PhotoAuthoredPatch
+type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
 type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
@@ -34707,7 +34757,7 @@ type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
 type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
 
-type PhotoAuthoredSnapshot = store.PhotoAuthoredSnapshot
+type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
@@ -34831,7 +34881,7 @@ type PhotoRepresentativeChange = store.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
-type PhotoSidecarProvenance = store.PhotoSidecarProvenance
+type PhotoSidecarProvenance = vaultrecord.PhotoSidecarProvenance
 
 type PhotoStack = api.PhotoStack
 
@@ -35122,10 +35172,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -35153,6 +35204,7 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
 }
@@ -35170,6 +35222,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {

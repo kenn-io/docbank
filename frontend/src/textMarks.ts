@@ -1,3 +1,4 @@
+import { findMatches } from "@kenn-io/kit-ui";
 import type { HighlightTerm } from "./query.js";
 
 export type TextMarkSource = "find" | "highlight" | "query";
@@ -48,14 +49,14 @@ export function markText(text: string, options: MarkOptions): TextMarkResult {
   const candidates: Candidate[] = [];
   for (const term of terms) {
     if ([...term.text].length < 1 || [...term.text].length > 256) continue;
-    const expression = new RegExp(escapeRegExp(term.text), "giu");
+    // Saved highlight lists are literal text; typed words follow the matching rule.
+    const ranges = term.source === "highlight" ? literalRanges : findMatches;
     let count = 0;
-    for (const match of text.matchAll(expression)) {
-      if (match.index === undefined) continue;
+    for (const [start, end] of ranges(text, term.text)) {
       candidates.push({
-        start: match.index,
-        end: match.index + match[0].length,
-        text: match[0],
+        start,
+        end,
+        text: text.slice(start, end),
         source: term.source,
         color: term.color,
         priority: term.priority,
@@ -93,6 +94,7 @@ export function markText(text: string, options: MarkOptions): TextMarkResult {
   return { segments, matches, truncated };
 }
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function* literalRanges(text: string, term: string): Generator<[number, number]> {
+  const expression = new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "giu");
+  for (const match of text.matchAll(expression)) yield [match.index, match.index + match[0].length];
 }

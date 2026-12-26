@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedRestoreRecordsSubtreeAndRoundTrips(t *testing.T) {
@@ -168,43 +170,43 @@ func TestAuditedRestoreReplayRejectsOmittedDescendant(t *testing.T) {
 	require.NoError(t, err)
 
 	replay, records, authority, scope := loadAuditReplayFixture(t, s)
-	mutations, err := auditRecordsBySequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsBySequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
 	entries, err := auditScopeRecordsByCount(records["scope_chain_entry"], scope)
 	require.NoError(t, err)
-	topologyRecords := auditRecordsByDigest(records[auditTopologyDeltaField])
-	pathEffectRecords := auditRecordsByDigest(records["path_effect_list"])
-	eventRecords, err := auditEventRecordsByID(records[auditEventField])
+	topologyRecords := audithistory.AuditRecordsByDigest(records[audithistory.AuditTopologyDeltaField])
+	pathEffectRecords := audithistory.AuditRecordsByDigest(records["path_effect_list"])
+	eventRecords, err := audithistory.AuditEventRecordsByID(records[audithistory.AuditEventField])
 	require.NoError(t, err)
 	usedTopology := map[string]bool{}
 	usedPathEffects := map[string]bool{}
 	usedEvents := map[string]bool{}
-	require.NoError(t, replay.applyNodeTrash(
+	require.NoError(t, replay.ApplyNodeTrash(
 		s.VaultID(), mutations[2], allocations[2], entries[2],
 		topologyRecords, pathEffectRecords, eventRecords,
 		usedTopology, usedPathEffects, usedEvents,
 	))
 
 	mutation := mutations[3]
-	digest, err := auditDigestField(mutation.record, auditTopologyDeltaField)
+	digest, err := audithistory.AuditDigestField(mutation.Record, audithistory.AuditTopologyDeltaField)
 	require.NoError(t, err)
 	delta := topologyRecords[digest]
-	changes, err := auditRecordListField(delta.record, "changes")
+	changes, err := audithistory.AuditRecordListField(delta.Record, "changes")
 	require.NoError(t, err)
 	filtered := changes[:0]
 	for _, change := range changes {
-		if mustAuditUnsignedField(t, change, metadataNodeIDField) != uint64(child.ID) {
+		if mustAuditUnsignedField(t, change, vaultrecord.MetadataNodeIDField) != uint64(child.ID) {
 			filtered = append(filtered, change)
 		}
 	}
-	delta.record = mustReplaceAuditRecordField(
-		t, delta.record, "changes", audit.List(auditNestedValues(filtered)...),
+	delta.Record = mustReplaceAuditRecordField(
+		t, delta.Record, "changes", audit.List(auditNestedValues(filtered)...),
 	)
 	topologyRecords[digest] = delta
-	_, _, err = replay.validateNodeRestoreTopology(
-		mutation.record, mustAuditOperationID(t, mutation.record),
+	_, _, err = replay.ValidateNodeRestoreTopology(
+		mutation.Record, mustAuditOperationID(t, mutation.Record),
 		topologyRecords, usedTopology,
 	)
 	require.ErrorContains(t, err, "complete trash subtree")
@@ -216,20 +218,20 @@ func TestAuditedRestoreReplayRejectsTrashSubtreeCycle(t *testing.T) {
 	work := mustNodeAt(t, s, "/Projects/Work")
 	child := mustNodeAt(t, s, "/Projects/Work/child.txt")
 	mustTrash(t, s, work.ID, work.Revision)
-	topology, err := currentAuditTopology(t.Context(), s.db)
+	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.db)
 	require.NoError(t, err)
 	index := make(map[uint64]int, len(topology))
 	for i, node := range topology {
-		nodeID := mustAuditUnsignedField(t, node, metadataNodeIDField)
+		nodeID := mustAuditUnsignedField(t, node, vaultrecord.MetadataNodeIDField)
 		index[nodeID] = i
 	}
 	rootID, childID := uint64(work.ID), uint64(child.ID)
 	topology[index[rootID]] = mustReplaceAuditRecordField(
-		t, topology[index[rootID]], auditParentIDField, audit.Unsigned(childID),
+		t, topology[index[rootID]], audithistory.AuditParentIDField, audit.Unsigned(childID),
 	)
-	replay := auditedHistoryReplay{topology: topology, topologyIndex: index}
+	replay := audithistory.AuditedHistoryReplay{Topology: topology, TopologyIndex: index}
 
-	_, err = replay.trashedTopologySubtree(rootID)
+	_, err = replay.TrashedTopologySubtree(rootID)
 	require.ErrorContains(t, err, "contains a cycle")
 }
 
@@ -237,14 +239,14 @@ func auditPathEffectsForSequence(
 	t *testing.T, s *Store, sequence int64,
 ) []audit.Record {
 	t.Helper()
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsBySequence(records["canonical_mutation"], sequence)
+	mutations, err := audithistory.AuditRecordsBySequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)
-	digest, err := auditDigestField(mutations[sequence].record, "path_effect_digest")
+	digest, err := audithistory.AuditDigestField(mutations[sequence].Record, "path_effect_digest")
 	require.NoError(t, err)
-	lists := auditRecordsByDigest(records["path_effect_list"])
-	effects, err := auditRecordListField(lists[digest].record, "effects")
+	lists := audithistory.AuditRecordsByDigest(records["path_effect_list"])
+	effects, err := audithistory.AuditRecordListField(lists[digest].Record, "effects")
 	require.NoError(t, err)
 	return effects
 }

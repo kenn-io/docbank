@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	_ "embed"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -259,6 +260,59 @@ func TestDoclingASRQualificationPinsSyntheticSpeech(t *testing.T) {
 	}
 }
 
+// A saved task is collected without the upload, so the handle carries the
+// duration that bounds the transcript, for video and for hours of audio.
+func TestDoclingASRResumesSavedTask(t *testing.T) {
+	// Two hours of 8-bit mono audio at 100 samples a second.
+	long := binary.LittleEndian.AppendUint32([]byte("RIFF"), 36+720_000)
+	long = append(long, "WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00d\x00\x00\x00d\x00\x00\x00\x01\x00\x08\x00data"...)
+	long = append(binary.LittleEndian.AppendUint32(long, 720_000), bytes.Repeat([]byte{128}, 720_000)...)
+	for _, testCase := range []struct {
+		name, mediaType, filename string
+		short, source             []byte
+		end                       float64
+	}{
+		{name: "two hours of audio", mediaType: "audio/wav", filename: "long.wav", short: asrSpokenWAV, source: long, end: 7000},
+		{name: "video", mediaType: "video/mp4", filename: "synthetic.mp4", short: mediatest.H264AACMP4(), source: mediatest.H264AACMP4(), end: 2.42},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			// Passing a descriptor lifts the fixture's ten-second audio limit.
+			descriptor := newASRFixture(t, testCase.mediaType, testCase.filename, testCase.short).descriptor
+			fixture := newASRFixture(t, testCase.mediaType, testCase.filename, testCase.source, descriptor)
+			var uploads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case convertPath:
+					uploads.Add(1)
+					_, err := io.Copy(io.Discard, request.Body)
+					assert.NoError(t, err)
+					writeJSON(t, response, doclingTask("task-1", "pending"))
+				case pollPath + "task-1":
+					writeJSON(t, response, doclingTask("task-1", "success"))
+				case resultPath + "task-1":
+					writeJSON(t, response, asrResultResponse(t, testCase.filename, fixture.metadata.SHA256, "1.10.0", testCase.end))
+				default:
+					http.NotFound(response, request)
+				}
+			}))
+			t.Cleanup(server.Close)
+			client := newASRClient(t, server.URL, fixture.descriptor)
+
+			var handle document.RenditionResumeHandle
+			stopped := errors.New("interrupted")
+			_, err := client.RenderResumable(t.Context(), fixture.upload(), fixture.authorization, nil,
+				func(saved document.RenditionResumeHandle) error { handle = saved; return stopped })
+			require.ErrorIs(t, err, stopped)
+			result, err := client.RenderResumable(t.Context(), nil, fixture.authorization, &handle, nil)
+
+			require.NoError(t, err)
+			require.Len(t, result.Evidence.Units, 1)
+			assert.Equal(t, int64(testCase.end*1000), result.Evidence.Units[0].Locator.End)
+			assert.EqualValues(t, 1, uploads.Load())
+		})
+	}
+}
+
 func TestDoclingASRClientRequestsAudioAndBuildsTranscriptArtifact(t *testing.T) {
 	for _, testCase := range []struct {
 		name, mediaType, filename, taskID    string
@@ -352,26 +406,54 @@ func TestDoclingASRProfileRejectsUnqualifiedFormats(t *testing.T) {
 	}
 }
 
-func TestDoclingASRClientRejectsUnpinnedResponseSchema(t *testing.T) {
-	fixture := newASRFixture(t, "audio/mpeg", "asr-spoken.mp3", asrSpokenMP3)
-	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case convertPath:
-			writeJSON(t, response, doclingTask("asr-mp3", "success"))
-		case resultPath + "asr-mp3":
-			writeJSON(t, response, asrResultResponse(t, fixture.metadata.Filename, fixture.metadata.SHA256, "1.11.0", 3.08))
-		default:
-			http.NotFound(response, request)
-		}
-	}))
-	t.Cleanup(server.Close)
+func TestDoclingASRClientResponseSchemaVersions(t *testing.T) {
+	for _, testCase := range []struct {
+		name, version string
+		untimed       bool
+		wantErr       []string
+	}{
+		{name: "1.11.0", version: "1.11.0"},
+		{name: "1.12.0", version: "1.12.0"},
+		{name: "1.13.0", version: "1.13.0"},
+		{name: "1.13.0 untimed cue", version: "1.13.0", untimed: true, wantErr: []string{"timing_unavailable"}},
+		{name: "unknown", version: "1.14.0", wantErr: []string{`"1.14.0"`, "1.10.0, 1.11.0, 1.12.0, 1.13.0"}},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fixture := newASRFixture(t, "audio/mpeg", "asr-spoken.mp3", asrSpokenMP3)
+			server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case convertPath:
+					writeJSON(t, response, doclingTask("asr-mp3", "success"))
+				case resultPath + "asr-mp3":
+					result := asrResultResponse(t, fixture.metadata.Filename, fixture.metadata.SHA256, testCase.version, 3.08)
+					if testCase.untimed {
+						asrJSONContent(t, result)["texts"] = []any{map[string]any{"text": "untimed", "source": []any{
+							map[string]any{"kind": "track", "start_time": nil, "end_time": nil}}}}
+					}
+					writeJSON(t, response, result)
+				default:
+					http.NotFound(response, request)
+				}
+			}))
+			t.Cleanup(server.Close)
 
-	client := newASRClient(t, server.URL, fixture.descriptor)
-	_, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
-	require.Error(t, err)
-	providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
-	require.True(t, ok)
-	assert.Equal(t, document.RenditionErrorMalformedEvidence, providerErr.Code())
+			client := newASRClient(t, server.URL, fixture.descriptor)
+			result, err := document.RenderRendition(t.Context(), client, fixture.upload(), fixture.authorization)
+			if testCase.wantErr != nil {
+				providerErr, ok := errors.AsType[*document.RenditionProviderError](err)
+				require.True(t, ok, "got %v", err)
+				assert.Equal(t, document.RenditionErrorMalformedEvidence, providerErr.Code())
+				for _, want := range testCase.wantErr {
+					require.ErrorContains(t, providerErr.Unwrap(), want)
+				}
+				return
+			}
+			require.NoError(t, err)
+			artifact, err := mediatranscript.Unmarshal(result.Artifacts[0].Payload)
+			require.NoError(t, err)
+			assert.Empty(t, artifact.ProviderVersion, "a newer schema is not the qualified 1.32.0 release")
+		})
+	}
 }
 
 func TestDoclingASRRejectsUnqualifiedAudioBeforeSubmission(t *testing.T) {

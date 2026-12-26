@@ -836,6 +836,8 @@ components:
           type: string
         provider_metadata_checksum:
           type: string
+        rereads:
+          type: string
         sha256:
           type: string
       required:
@@ -8064,6 +8066,10 @@ components:
           type: integer
         run:
           type: boolean
+        unattached_texts:
+          description: Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes
+          format: int64
+          type: integer
         untracked_files:
           format: int64
           type: integer
@@ -8076,6 +8082,7 @@ components:
         - reclaimed_files
         - removed_blobs
         - removed
+        - unattached_texts
         - run
       type: object
       x-go-type: api.GCReport
@@ -14583,10 +14590,10 @@ components:
         - copyright
         - rotation
       type: object
-      x-go-type: store.PhotoAuthored
+      x-go-type: vaultrecord.PhotoAuthored
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredEditRequest:
       additionalProperties: false
       properties:
@@ -14715,10 +14722,10 @@ components:
             - integer
             - "null"
       type: object
-      x-go-type: store.PhotoAuthoredPatch
+      x-go-type: vaultrecord.PhotoAuthoredPatch
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredPreparation:
       additionalProperties: false
       properties:
@@ -14850,10 +14857,10 @@ components:
         - revision
         - values
       type: object
-      x-go-type: store.PhotoAuthoredSnapshot
+      x-go-type: vaultrecord.PhotoAuthoredSnapshot
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoBestShotProposal:
       additionalProperties: false
       properties:
@@ -15833,6 +15840,11 @@ components:
             $ref: "#/components/schemas/PhotoPersonAssertion"
           maxItems: 1000
           type: array
+        earlier_people:
+          items:
+            $ref: "#/components/schemas/PhotoFacePerson"
+          maxItems: 1000
+          type: array
         faces:
           items:
             $ref: "#/components/schemas/PhotoFace"
@@ -15855,6 +15867,8 @@ components:
     PhotoFacePerson:
       additionalProperties: false
       properties:
+        created_at:
+          type: string
         display_name:
           type: string
         person_id:
@@ -16815,10 +16829,10 @@ components:
         - version_id
         - file_id
       type: object
-      x-go-type: store.PhotoSidecarProvenance
+      x-go-type: vaultrecord.PhotoSidecarProvenance
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoStack:
       additionalProperties: false
       properties:
@@ -19782,6 +19796,11 @@ components:
           type: string
         media_type:
           type: string
+        pages:
+          items:
+            format: int64
+            type: integer
+          type: array
         sha256:
           type: string
         size:
@@ -19873,6 +19892,8 @@ components:
           type: array
         profile:
           $ref: "#/components/schemas/RenditionTextProfile"
+        scanned:
+          $ref: "#/components/schemas/RenditionTextScanned"
         source:
           $ref: "#/components/schemas/RenditionTextSource"
         state:
@@ -19935,6 +19956,23 @@ components:
         - version_id
         - blob_hash
         - size
+      type: object
+    RenditionTextScanned:
+      additionalProperties: false
+      properties:
+        artifact:
+          $ref: "#/components/schemas/RenditionTextArtifact"
+        attachment_id:
+          type: string
+        build_id:
+          type: string
+        profile_fingerprint:
+          type: string
+      required:
+        - profile_fingerprint
+        - attachment_id
+        - build_id
+        - artifact
       type: object
     RenditionTextSource:
       additionalProperties: false
@@ -21333,6 +21371,16 @@ components:
           format: int64
           minimum: 0
           type: integer
+        text_too_large:
+          description: Text files whose text is over the 16 MiB index limit
+          format: int64
+          minimum: 0
+          type: integer
+        text_unreadable:
+          description: Text files whose content could not be read as text
+          format: int64
+          minimum: 0
+          type: integer
       required:
         - no_text
         - families
@@ -21341,6 +21389,8 @@ components:
         - pages_without_text
         - pdf_page_coverage_unavailable
         - pdf_page_coverage_partial
+        - text_too_large
+        - text_unreadable
       type: object
       x-go-type: api.SearchTextCoverage
       x-go-type-import:
@@ -21926,6 +21976,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_office_external_references:
+          description: Process this version with external Office relationships that the converter may follow. Requires separate provider consent.
+          type: boolean
         consent:
           type: boolean
         pdf_password:
@@ -27887,6 +27940,24 @@ paths:
           description: Mailbox request failed
       summary: Register an application-independent EML archive
   /api/v1/mailbox/containers:
+    get:
+      operationId: listUnfinishedMailboxContainers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/MailboxContainer"
+                type: array
+          description: List owned uploads that can still be finished
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Mailbox request failed
+      summary: List owned uploads that can still be finished
     post:
       operationId: beginMailboxContainer
       requestBody:

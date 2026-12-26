@@ -181,7 +181,7 @@ func TestPruneContentVersionKeepsCheckpointedProviderClaimWhileReselectingWaiter
 	).Scan(&selectedWaiter))
 	assert.Equal(t, secondWaiter.ID, selectedWaiter)
 	_, err = s.ClaimRenditionJob(
-		ctx, job.ID, "worker:concurrent-resume", now.Add(3*time.Second), time.Minute)
+		ctx, job.ID, "worker:concurrent-resume", now.Add(3*time.Second), time.Minute, nil)
 	require.ErrorIs(t, err, ErrRenditionJobLeaseHeld)
 	require.NoError(t,
 		s.CheckpointRenditionProvider(ctx, claim, "late-provider-handle", now.Add(4*time.Second)))
@@ -279,7 +279,7 @@ func TestPruneContentVersionRequeuesSharedStagedJobAndRetainsRoot(t *testing.T) 
 		ErrRenditionJobFenced)
 
 	reclaimed, err := s.ClaimRenditionJob(
-		ctx, job.ID, "worker:remaining-staged-prune", now.Add(4*time.Second), time.Minute)
+		ctx, job.ID, "worker:remaining-staged-prune", now.Add(4*time.Second), time.Minute, nil)
 	require.NoError(t, err)
 	work, err := s.RenditionJobWorkByClaim(ctx, reclaimed, now.Add(4*time.Second))
 	require.NoError(t, err)
@@ -342,7 +342,7 @@ func TestPruneContentVersionRequeuesSafeFailedSharedJob(t *testing.T) {
 			assert.Empty(t, current.FailureCode)
 			exportMetadata(t, s)
 			reclaimed, err := s.ClaimRenditionJob(
-				ctx, job.ID, "worker:remaining-failed-staged", now.Add(4*time.Second), time.Minute)
+				ctx, job.ID, "worker:remaining-failed-staged", now.Add(4*time.Second), time.Minute, nil)
 			require.NoError(t, err)
 			reclaimedWork, err := s.RenditionJobWorkByClaim(
 				ctx, reclaimed, now.Add(4*time.Second))

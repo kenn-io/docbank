@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type actionCall struct {
@@ -1049,10 +1050,10 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 	backend := newFakeBackend()
 	page := backend.history[""]
 	const fileID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	before := store.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
+	before := vaultrecord.PhotoAuthoredSnapshot{FileID: fileID, NodeID: page.Node.ID, Revision: 1}
 	after := before
 	after.Revision = 2
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Rating: 5, Flag: "pick", Label: "red", Caption: "River\n\x1b[31m", Creator: "Example photographer", Copyright: "Example rights", Rotation: 90}
 	page.Items = []api.AuditEvent{{Kind: "photo_authored", Attachment: &api.AuditAttachmentChange{
 		Kind: "photo_authored", Identity: api.AuditAttachmentIdentity{FileID: fileID, NodeID: page.Node.ID},
 		Before: &api.AuditAttachmentState{Photo: &before}, After: &api.AuditAttachmentState{Photo: &after},
@@ -1069,8 +1070,8 @@ func TestHistoryDetailShowsPhotoDecisions(t *testing.T) {
 		assert.Contains(t, detail, want)
 	}
 	assert.Contains(t, detail, "Confirmed fields: rating, flag, label, caption, creator, copyright, rotation")
-	before.Values = store.PhotoAuthored{}
-	after.Values = store.PhotoAuthored{Confirmed: store.PhotoConfirmedCaption}
+	before.Values = vaultrecord.PhotoAuthored{}
+	after.Values = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedCaption}
 	detail = model.render()
 	states := strings.Split(detail, "After attachment: present")
 	require.Len(t, states, 2)
@@ -1714,7 +1715,7 @@ func TestProcessingLatestRenditionWins(t *testing.T) {
 
 func TestProcessingViewEscapesDocumentTerminalControls(t *testing.T) {
 	const controls = "\x1b[31m\x1b]52;c;c3ludGhldGlj\x07\r\b\u009b"
-	name, err := store.NormalizeName("résumé" + controls + ".txt")
+	name, err := vaultrecord.NormalizeName("résumé" + controls + ".txt")
 	require.NoError(t, err)
 	backend := newFakeBackend()
 	model := newTestModel(t, backend)

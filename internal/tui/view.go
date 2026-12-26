@@ -2051,6 +2051,11 @@ func pad(value string, width int) string {
 	return value + strings.Repeat(" ", max(width-lipgloss.Width(value), 0))
 }
 
+// padUncut pads value to width screen cells and leaves a longer value whole.
+func padUncut(value string, width int) string {
+	return pad(value, max(width, lipgloss.Width(value)))
+}
+
 func padLeft(value string, width int) string {
 	value = fit(value, width)
 	return strings.Repeat(" ", max(width-lipgloss.Width(value), 0)) + value

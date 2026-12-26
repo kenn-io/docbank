@@ -379,3 +379,12 @@ func TestCardsApproveRebind(t *testing.T) {
 		})
 	}
 }
+
+func TestCardsTableLinesUpWideReasons(t *testing.T) {
+	var out strings.Builder
+	require.NoError(t, writeCardsTable(&out, []answercard.ReportItem{
+		{State: "invalid", Reason: "不明な項目があります", Path: "/answer-cards/a.md"},
+		{State: "invalid", Reason: "bad", Path: "/answer-cards/b.md"},
+	}))
+	require.Equal(t, displayColumn(t, out.String(), "/answer-cards/a.md"), displayColumn(t, out.String(), "/answer-cards/b.md"))
+}
