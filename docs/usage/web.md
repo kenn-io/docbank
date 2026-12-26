@@ -1286,11 +1286,10 @@ you. Other changes take effect immediately.
   the restart instead of opening a new window.
 
 Only a browser on Docbank's own computer can change the backup folder, change
-the photo map provider, manage watched folders, or restart Docbank to apply map
-or folder changes. Such a browser can create a backup repository at any path the
-Docbank process can write. A browser signed in from another computer sees an
-error for those actions instead. It can restart Docbank when turning on Search
-by meaning is the only change waiting. If another window changes the schedule,
+the photo map provider, or manage watched folders. It can create a backup
+repository at any path the Docbank process can write. Any signed-in browser
+can restart Docbank to apply pending changes to the map, watched folders, or
+Search by meaning. If another window changes the schedule,
 photo settings, or watched folders first, the section reloads and shows
 **Changed in another window.**
 
@@ -1532,7 +1531,7 @@ credential for these operations:
 | Verify permanent audit history | Does not run general metadata/content verification or backup verification. |
 | Read background jobs and physical storage status | Can pause or resume supported lanes, set visual preview concurrency, and cancel individual storage operations. |
 | List backup snapshots and create a manual backup | Lists snapshots from the configured repository and starts manual snapshots through **Settings → Backups** (**Back up now**). |
-| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, changing watched folders, or restarting Docbank to apply map or folder changes requires a loopback browser on Docbank's own computer. Any signed-in session can restart Docbank when search by meaning is the only pending change. |
+| Read and update Settings (`GET\|PUT /api/v1/settings`, `/settings/watches`, `/settings/restart`, `/backup/schedule`, `/photos/settings`) | Changes date-search time zone, backup schedule, and photo defaults from any signed-in session; changing the backup folder, changing the photo map provider, or changing watched folders requires a loopback browser on Docbank's own computer. Any signed-in session can restart Docbank to apply pending changes. |
 | Submit empty-search receipts (`POST /api/v1/miss-log`) | Records submitted empty searches (capped at 64 KiB) when `[miss_log]` is enabled. Listing, labeling, deleting, and purging receipts stay master-key only. |
 | Browse, search, preview, verify, download, and upload in hosted vaults | Requires a local `docbank web` session on loopback; API-key browser sign-in sessions are refused with `hosted_browser_disabled`. |
 | List trash | Returns a bounded list of restorable roots. |

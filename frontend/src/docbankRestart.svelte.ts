@@ -8,8 +8,6 @@ export class DocbankRestart {
   started = $state(false);
   timedOut = $state(false);
   openedWindow = $state(true);
-  // Set when the server only restarts for the computer running Docbank.
-  hint = $state("");
   error = $state("");
   // Counts replies saying no restart was pending, so each view reloads what it showed.
   notRequired = $state(0);
@@ -32,7 +30,6 @@ export class DocbankRestart {
     this.timedOut = false;
     this.restarting = true;
     this.error = "";
-    this.hint = "";
     try {
       const reply = await generated.restartForSettings(
         { open_window: !this.embedded },
@@ -46,9 +43,7 @@ export class DocbankRestart {
       else if (cause instanceof APIError && cause.code === "restart_not_required") {
         // The server has nothing to restart, so each view reloads.
         this.notRequired++;
-      } else if (cause instanceof APIError && cause.code === "loopback_only")
-        this.hint = errorText(cause);
-      else this.error = errorText(cause);
+      } else this.error = errorText(cause);
     } finally {
       this.restarting = false;
     }

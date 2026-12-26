@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/daemonservertest"
 
 	"go.kenn.io/docbank/internal/store"
 )
@@ -21,8 +22,8 @@ func TestDocumentInspectionWorkflow(t *testing.T) {
 	f := newDocumentInspectionFixture(t)
 	f.assertNoProcessingJobs(t)
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
-	waitForDaemon(t, f.root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, f.root)
 	node := f.nodes["notes.txt"]
 	for name, state := range map[string]string{"notes.txt": "complete", "missing.txt": "unavailable"} {
 		output := mustCLI(t, "processing", "coverage", f.nodes[name].CurrentVersionID,
@@ -80,8 +81,8 @@ func TestDocumentInspectionWorkflow(t *testing.T) {
 func TestDocumentInspectionLimitsAndStaleSelection(t *testing.T) {
 	f := newDocumentInspectionFixture(t)
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
-	waitForDaemon(t, f.root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, f.root)
 	longName := strings.Repeat("界", 256)
 	long := f.nodes[longName]
 	args := []string{"rendition", "window", formatNodeSelector(long.ID),
@@ -126,8 +127,8 @@ func TestDocumentInspectionLimitsAndStaleSelection(t *testing.T) {
 func TestDocumentInspectionRenditionReplacement(t *testing.T) {
 	f := newDocumentInspectionFixture(t)
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
-	waitForDaemon(t, f.root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, f.root)
 	node := f.nodes["notes.txt"]
 	args := []string{"rendition", "window", formatNodeSelector(node.ID),
 		"--version", node.CurrentVersionID, "--profile", "archive", "--json"}
@@ -145,8 +146,8 @@ func TestDocumentInspectionRenditionReplacement(t *testing.T) {
 	_, err = catalog.EnableInitialAudit(t.Context(), preview)
 	require.NoError(t, err)
 	require.NoError(t, catalog.Close())
-	stop = startServe(t)
-	waitForDaemon(t, f.root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, f.root)
 	output, err := runCLI(t, append(args, "--attachment", f.attachments["notes.txt"].ID,
 		"--offset", "1")...)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
@@ -158,7 +159,7 @@ func TestDocumentInspectionRenditionReplacement(t *testing.T) {
 	coverage := cliJSON[processingCoverageOutput](t, "processing", "coverage", node.CurrentVersionID,
 		"--profile", "archive", "--json")
 	require.Equal(t, window.VaultID, coverage.Coverage.VaultUID)
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	status, err := connection.API().AuditStatus(t.Context(), &apiclient.AuditStatusRequestOptions{})
 	require.NoError(t, err)
 	require.True(t, status.Enabled)

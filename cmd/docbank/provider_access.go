@@ -17,6 +17,7 @@ import (
 
 	"go.kenn.io/docbank/docbank/provider"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonserver"
 )
 
 var (
@@ -66,7 +67,7 @@ approval ends, and never the credential.`,
 		if err != nil {
 			return usageError(err)
 		}
-		file, err := loadProviders()
+		file, err := daemonserver.LoadProviders()
 		if err != nil {
 			return err
 		}

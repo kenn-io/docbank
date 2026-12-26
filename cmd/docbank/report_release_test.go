@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
 
 func TestReportCLIRelease(t *testing.T) {
@@ -18,7 +19,7 @@ func TestReportCLIRelease(t *testing.T) {
 	mustCLI(t, "search-export", "download", summary.ID, "--output", packet)
 	before, err := os.ReadFile(packet)
 	require.NoError(t, err)
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	for range 7 {
 		_, err := connection.CreateTermReport(t.Context(), request)
 		require.NoError(t, err)

@@ -91,11 +91,10 @@ func TestBrowserRestart(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, config string
-		status       int
 	}{
-		{"remote text", "", http.StatusAccepted},
-		{"remote map", customTiles + "attribution = \"Example\"\n", http.StatusForbidden},
-		{"remote watch", "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n", http.StatusForbidden},
+		{"remote text", ""},
+		{"remote map", customTiles + "attribution = \"Example\"\n"},
+		{"remote watch", "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var got []bool
@@ -113,13 +112,9 @@ func TestBrowserRestart(t *testing.T) {
 			request.RemoteAddr = "192.0.2.47:12345"
 			response := httptest.NewRecorder()
 			live.Server.Handler().ServeHTTP(response, request)
-			require.Equal(t, tc.status, response.Code, response.Body.String())
-			if tc.status == http.StatusAccepted {
-				require.Equal(t, []bool{false}, got)
-				require.Contains(t, response.Body.String(), `"open_window":false`)
-			} else {
-				require.Empty(t, got)
-			}
+			require.Equal(t, http.StatusAccepted, response.Code, response.Body.String())
+			require.Equal(t, []bool{false}, got)
+			require.Contains(t, response.Body.String(), `"open_window":false`)
 		})
 	}
 }

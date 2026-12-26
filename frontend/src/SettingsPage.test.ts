@@ -270,25 +270,6 @@ it.each([
     () => Response.json({ open_window: false }, { status: 202 }),
   ],
   [
-    "remote",
-    async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
-      await fireEvent.click(restart);
-      expect((await screen.findByRole("status")).textContent).toBe(
-        "Restart Docbank on the computer running it to apply folder or map changes.",
-      );
-      expect(screen.queryByRole("button", { name: "Restart Docbank" })).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
-    },
-    () =>
-      Response.json(
-        {
-          code: "loopback_only",
-          detail: "Restart Docbank on the computer running it to apply folder or map changes.",
-        },
-        { status: 403 },
-      ),
-  ],
-  [
     "launch failure",
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
       await fireEvent.click(restart);

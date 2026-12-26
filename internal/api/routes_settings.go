@@ -88,11 +88,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		}
 		// Search by meaning status is only needed when the file shows no change,
 		// so its failure cannot block a restart for one.
-		if watchSettingsResult(saved, d.Cfg).RestartRequired || mapRestartRequired(saved.Web.MapTiles, d.Cfg.Web.MapTiles) {
-			if !local {
-				return nil, requireLoopbackPeer(ctx, "Restart Docbank on the computer running it to apply folder or map changes.")
-			}
-		} else {
+		if !watchSettingsResult(saved, d.Cfg).RestartRequired && !mapRestartRequired(saved.Web.MapTiles, d.Cfg.Web.MapTiles) {
 			var status LocalTextStatus
 			if d.LocalTextStatus != nil {
 				if status, err = d.LocalTextStatus(ctx); err != nil {

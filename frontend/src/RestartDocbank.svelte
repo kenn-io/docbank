@@ -12,9 +12,7 @@
   }: { restart: DocbankRestart; size?: "sm"; automatic?: boolean; lead?: string } = $props();
 </script>
 
-{#if restart.hint}
-  <p role="status">{restart.hint}</p>
-{:else if !(automatic && restart.underway)}
+{#if !(automatic && restart.underway)}
   <Button
     {size}
     tone="info"
