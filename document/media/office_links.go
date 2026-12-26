@@ -147,15 +147,15 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	return true
 }
 
-// Calc can save external formulas without a cached sheet. A quoted workbook
-// name ends in '# before the sheet reference. Ignore cached sheet names.
+// Calc can save external formulas without a cached sheet. Check the formula
+// itself and ignore the source URL in a cached sheet's name.
 func (container *zipContainer) inspectODFLinks(part string, scope xmlScope, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 		switch {
 		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "expression"}):
-			container.odfReview = container.odfReview || strings.Contains(attr.Value, "'#") || isExternalXMLURI(attr.Value, scope.url, scope.home)
+			container.odfReview = container.odfReview || referencesWorkbook(attr.Value) || isExternalXMLURI(attr.Value, scope.url, scope.home)
 			return true
-		case attr.Name == (xml.Name{Space: odfTableNamespace, Local: "formula"}) && strings.Contains(attr.Value, "'#"):
+		case attr.Name == (xml.Name{Space: odfTableNamespace, Local: "formula"}) && referencesWorkbook(attr.Value):
 			container.odfReview = true
 		case attr.Name == (xml.Name{Space: "http://www.w3.org/1999/xlink", Local: "href"}):
 			passive, reviewable := formatdetect.ODFLink(element, attr.Value)
@@ -165,4 +165,22 @@ func (container *zipContainer) inspectODFLinks(part string, scope xmlScope, elem
 		}
 		return element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"})
 	})
+}
+
+// Calc puts # after a single-quoted workbook name. Double quotes delimit
+// text, and doubled delimiters close and reopen the same quoted span.
+func referencesWorkbook(formula string) bool {
+	var quote rune
+	for i, c := range formula {
+		switch {
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote == c:
+			if c == '\'' && strings.HasPrefix(formula[i+1:], "#") {
+				return true
+			}
+			quote = 0
+		}
+	}
+	return false
 }

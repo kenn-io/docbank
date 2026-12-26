@@ -360,32 +360,42 @@ func TestInspectOpenDocumentPresentation(t *testing.T) {
 
 func TestInspectLinkedSheet(t *testing.T) {
 	t.Parallel()
-	const mime = "application/vnd.oasis.opendocument.spreadsheet"
 	const sheet = `<table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table>`
+	const cell = `<table:table table:name="Costs"><table:table-row><table:table-cell table:formula="of:=['file:///rates.ods'#$Sheet1.A1]"/></table:table-row></table:table>`
 	const expression = `<table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions>`
 	for _, tc := range []struct {
 		name, source string
 		reason       media.CapabilityReason
 	}{
 		{"linked sheet", sheet, media.CapabilityReasonOfficeExternalReference},
-		{"cell formula", `<table:table table:name="Costs"><table:table-row><table:table-cell table:formula="of:=['file:///rates.ods'#$Sheet1.A1]"/></table:table-row></table:table>`, media.CapabilityReasonOfficeExternalReference},
+		{"cell formula", cell, media.CapabilityReasonOfficeExternalReference},
+		{"literal", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "&quot;Ticket '#5&quot;", 1), media.CapabilityReasonEligible},
+		{"named literal", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2", "&quot;Ticket &quot;&quot;'#5&quot;&quot;&quot;", 1), media.CapabilityReasonEligible},
+		{"quoted sheet", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "['Sales''#5'.A1]", 1), media.CapabilityReasonEligible},
+		{"quoted workbook", strings.Replace(cell, "file:///rates.ods", "rates&quot;Q1.ods", 1), media.CapabilityReasonOfficeExternalReference},
 		{"named expression", expression, media.CapabilityReasonOfficeExternalReference},
 		{"prefixed named expression", strings.Replace(expression, `table:expression="`, `table:expression="of:=`, 1), media.CapabilityReasonOfficeExternalReference},
 		{"cached named expression", sheet + expression, media.CapabilityReasonOfficeExternalReference},
 		{"local expression", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]", "[.B1]", 1), media.CapabilityReasonEligible},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data := zipBytes(t, []zipEntry{
-				{"mimetype", mime},
-				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
-				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table>` + tc.source + `</office:spreadsheet></office:body></office:document-content>`},
-			})
-			policy := inspectionPolicy(data, "budget.ods", mime)
+			data, policy := linkedSheetFixture(t, tc.source)
 			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
 			policy.AllowOfficeExternalReferences = true
 			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
 		})
 	}
+}
+
+func linkedSheetFixture(t *testing.T, source string) ([]byte, media.InspectionPolicy) {
+	t.Helper()
+	const mime = "application/vnd.oasis.opendocument.spreadsheet"
+	data := zipBytes(t, []zipEntry{
+		{"mimetype", mime},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table>` + source + `</office:spreadsheet></office:body></office:document-content>`},
+	})
+	return data, inspectionPolicy(data, "budget.ods", mime)
 }
 
 func TestInspectOpenDocumentTemplates(t *testing.T) {
