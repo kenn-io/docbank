@@ -784,6 +784,7 @@ func TestProvenClientDelayedChallengeWrite(t *testing.T) {
 		defer func() { require.NoError(t, c.Close()) }()
 		_, err = c.API().Health(t.Context())
 		require.NoError(t, err)
+		require.NoError(t, c.Close())
 		_, err = c.API().Health(t.Context())
 		require.ErrorContains(t, err, "proven daemon connection is closed; refusing to redial")
 	})
