@@ -391,14 +391,14 @@ func TestInspectLinkedSheet(t *testing.T) {
 func TestInspectOpenDocumentTemplates(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
-	for _, target := range []string{
-		"../letter.ott",
-		"https://example.invalid/letter.ott",
-		`\\server\templates\letter.ott`,
-		"file:////server/templates/letter.ott",
-		"file://server/templates/letter.ott",
-		"smb://server/templates/letter.ott",
-		"bad%path",
+	for target, reason := range map[string]media.CapabilityReason{
+		"../letter.ott":                        media.CapabilityReasonEligible,
+		"https://example.invalid/letter.ott":   media.CapabilityReasonOfficeExternalReference,
+		`\\server\templates\letter.ott`:        media.CapabilityReasonEligible,
+		"file:////server/templates/letter.ott": media.CapabilityReasonEligible,
+		"file://server/templates/letter.ott":   media.CapabilityReasonOfficeExternalReference,
+		"smb://server/templates/letter.ott":    media.CapabilityReasonOfficeExternalReference,
+		"bad%path":                             media.CapabilityReasonEligible,
 	} {
 		t.Run(target, func(t *testing.T) {
 			data := zipBytes(t, []zipEntry{
@@ -408,7 +408,7 @@ func TestInspectOpenDocumentTemplates(t *testing.T) {
 				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
 			})
 			policy := inspectionPolicy(data, "report.odt", mime)
-			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+			require.Equal(t, reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
 		})
 	}
 }

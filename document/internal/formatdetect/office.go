@@ -23,10 +23,12 @@ func OfficeHyperlinkTarget(target string) bool {
 }
 
 // ODFLink classifies an xlink:href on an OpenDocument anchor or linked resource.
-// Template references and web or email anchors that require a click are passive.
+// Templates without a host and web or email anchors that require a click are passive.
 func ODFLink(element xml.StartElement, target string) (passive, reviewable bool) {
 	if element.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:meta:1.0", Local: "template"}) {
-		return true, false
+		u, err := url.Parse(strings.TrimSpace(target))
+		remote := err == nil && u.Host != ""
+		return !remote, remote
 	}
 	const drawing = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 	const text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
@@ -46,8 +48,5 @@ func ODFLink(element xml.StartElement, target string) (passive, reviewable bool)
 		return true, false
 	}
 	u, err := url.Parse(strings.TrimSpace(target))
-	if err != nil {
-		return false, false
-	}
-	return false, slices.Contains([]string{"", "file", "http", "https", "ftp", "mailto"}, u.Scheme)
+	return false, err == nil && slices.Contains([]string{"", "file", "http", "https", "ftp", "mailto"}, u.Scheme)
 }
