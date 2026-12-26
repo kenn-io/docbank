@@ -20,14 +20,18 @@ the other profiles use a trusted flat ODF warm-up for their family.
 LibreOffice imports the original inside a Linux private-root sandbox and writes
 a bounded FODT, FODP, or FODS file. The converter scans those exact bytes with
 `encoding/xml`. Web and email links on text and shapes pass when they
-require a click. Other supported hyperlinks and linked images return
-`ErrOfficeExternalReference` after the full scan. A caller can use
+require a click. Local template paths, including shares written as `\\server\` or `file:////server/`, and hostless `file:` URLs such as `file:///templates/letter.ott` need no approval.
+Other template addresses need approval, including ones that fail to parse.
+Other supported hyperlinks and linked images, sheets, and sections
+return `ErrOfficeExternalReference` after the full scan.
+A caller can use
 `Policy.WithOfficeExternalReferences` to approve those references for one
 source SHA-256. The digest and approval change the policy fingerprint in
 the receipt. Both stages retain their original sandbox restrictions.
 
 The scan rejects XML Base, scripts, event handlers, DDE, database sources,
-linked sections, external formulas, charts, and active objects such as OLE,
+formulas that use `WEBSERVICE` or contain a `file:`, `http:`, `https:`, or `ftp:` address,
+charts, and active objects such as OLE,
 plugins, applets, and nested documents. Internal fragment links and embedded
 raster images remain valid. The scanner accepts empty Basic library metadata,
 presentation layout placeholders, and local spreadsheet filter and sort ranges.
