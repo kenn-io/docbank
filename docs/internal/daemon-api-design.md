@@ -59,6 +59,13 @@ Auth-exempt health, ping, docs, and OpenAPI routes establish discovery and
 contract access only. Every data route and the hidden shutdown route requires
 the effective key; shutdown additionally requires its token.
 
+The CLI proves ownership of each socket before sending the API key. If the
+HTTP pool discards a socket, its replacement repeats the credential-free proof
+against the original runtime record. This matters even after a successful
+response: Go's HTTP transport can discard the connection when its write
+goroutine has not reported completion. A replacement cannot adopt another
+daemon's record or receive credentials without proving the original ownership.
+
 ### Browser key login
 
 A configured `server.api_key` enables key login. The server exchanges it for

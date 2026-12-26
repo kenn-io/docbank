@@ -166,7 +166,8 @@ func Find(ctx context.Context, root string) (kitdaemon.RuntimeRecord, kitdaemon.
 // NewProvenClientFor authenticates with the key the daemon itself published in
 // its runtime record (configured or ephemeral) rather than re-reading
 // config.toml. Before the key can cross the socket, the endpoint must prove it
-// owns that private record, and every later request stays on the proven socket.
+// owns that private record. Replacement sockets must prove the same ownership
+// before they can carry any authenticated request.
 func NewProvenClientFor(ctx context.Context, rec kitdaemon.RuntimeRecord) (*Connection, error) {
 	return newProvenClientForDial(ctx, rec, (&net.Dialer{}).DialContext)
 }
@@ -176,6 +177,34 @@ func newProvenClientForDial(
 	rec kitdaemon.RuntimeRecord,
 	dial func(context.Context, string, string) (net.Conn, error),
 ) (*Connection, error) {
+	conn, err := openProvenSocket(ctx, rec, dial)
+	if err != nil {
+		return nil, err
+	}
+	dialer := &provenConnDialer{conn: conn, record: rec, dial: dial}
+	hc := &http.Client{
+		Transport: &provenTransport{
+			Transport: &http.Transport{
+				Proxy:               nil,
+				DialContext:         dialer.DialContext,
+				MaxConnsPerHost:     1,
+				MaxIdleConnsPerHost: 1,
+			},
+			dialer: dialer,
+		},
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+			return errors.New("daemon requests must not redirect")
+		},
+	}
+	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
+	c.hc = hc
+	c.pinned = &pinnedDaemon{record: rec}
+	return c, nil
+}
+
+func openProvenSocket(ctx context.Context, rec kitdaemon.RuntimeRecord,
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
 	probeCtx, cancel := context.WithTimeoutCause(ctx, probeOptions().Timeout, errOwnershipProofTimeout)
 	defer cancel()
 	conn, err := dial(probeCtx, kitdaemon.NetworkTCP, rec.Address)
@@ -206,21 +235,8 @@ func newProvenClientForDial(
 	if !owned {
 		return nil, errors.New("daemon endpoint failed ownership proof")
 	}
-	dialer := &singleConnDialer{conn: conn}
-	hc.Transport = &provenTransport{
-		Transport: &http.Transport{
-			Proxy:               nil,
-			DialContext:         dialer.DialContext,
-			MaxConnsPerHost:     1,
-			MaxIdleConnsPerHost: 1,
-		},
-		dialer: dialer,
-	}
-	c := New("http://"+rec.Address, rec.Metadata[metaAPIKey])
-	c.hc = hc
-	c.pinned = &pinnedDaemon{record: rec}
 	ready = true
-	return c, nil
+	return conn, nil
 }
 
 // pinnedDaemon is the runtime record whose ownership a connection proved.
@@ -296,16 +312,20 @@ func proofIOFailure(err error) bool {
 	return isNetErr
 }
 
-// singleConnDialer gives the HTTP transport exactly the socket that completed
-// ownership proof. If that connection closes, requests fail rather than
-// reconnecting to a process that captured the loopback port.
-type singleConnDialer struct {
-	mu   sync.Mutex
-	conn net.Conn
+// provenConnDialer authenticates every socket against the original record.
+// net/http can discard a healthy socket when a response arrives before its
+// write goroutine finishes; a replacement must prove ownership before use.
+type provenConnDialer struct {
+	mu     sync.Mutex
+	conn   net.Conn
+	closed bool
+	record kitdaemon.RuntimeRecord
+	dial   func(context.Context, string, string) (net.Conn, error)
 }
 
-func (d *singleConnDialer) close() {
+func (d *provenConnDialer) close() {
 	d.mu.Lock()
+	d.closed = true
 	conn := d.conn
 	d.conn = nil
 	d.mu.Unlock()
@@ -317,7 +337,7 @@ func (d *singleConnDialer) close() {
 type provenTransport struct {
 	*http.Transport
 
-	dialer *singleConnDialer
+	dialer *provenConnDialer
 }
 
 func (t *provenTransport) CloseIdleConnections() {
@@ -325,16 +345,31 @@ func (t *provenTransport) CloseIdleConnections() {
 	t.Transport.CloseIdleConnections()
 }
 
-func (d *singleConnDialer) DialContext(
-	_ context.Context, _, _ string,
+func (d *provenConnDialer) DialContext(
+	ctx context.Context, _, _ string,
 ) (net.Conn, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.conn == nil {
+	if d.closed {
+		d.mu.Unlock()
 		return nil, errors.New("proven daemon connection is closed; refusing to redial")
 	}
 	conn := d.conn
 	d.conn = nil
+	d.mu.Unlock()
+	if conn != nil {
+		return conn, nil
+	}
+	conn, err := openProvenSocket(ctx, d.record, d.dial)
+	if err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	closed := d.closed
+	d.mu.Unlock()
+	if closed {
+		_ = conn.Close()
+		return nil, net.ErrClosed
+	}
 	return conn, nil
 }
 
