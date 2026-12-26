@@ -1006,6 +1006,8 @@ type SearchTextCoverage struct {
 	PagesWithoutText           int      `json:"pages_without_text" minimum:"0"`
 	PDFPageCoverageUnavailable int      `json:"pdf_page_coverage_unavailable" minimum:"0"`
 	PDFPageCoveragePartial     bool     `json:"pdf_page_coverage_partial"`
+	TextTooLarge               int      `json:"text_too_large" minimum:"0" doc:"Text files whose text is over the 16 MiB index limit"`
+	TextUnreadable             int      `json:"text_unreadable" minimum:"0" doc:"Text files whose content could not be read as text"`
 }
 
 // SearchReport is one bounded search result page.

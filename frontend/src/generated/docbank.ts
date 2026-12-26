@@ -9188,6 +9188,16 @@ export interface SearchTextCoverage {
   pdfs_without_text: number;
   /** @minimum 0 */
   pending: number;
+  /**
+     * Text files whose text is over the 16 MiB index limit
+     * @minimum 0
+     */
+  text_too_large: number;
+  /**
+     * Text files whose content could not be read as text
+     * @minimum 0
+     */
+  text_unreadable: number;
 }
 
 export interface SetBackupScheduleRequest {

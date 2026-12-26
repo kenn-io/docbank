@@ -86,8 +86,8 @@ See [Importing documents](usage/importing.md).
 ## Search cannot find document text
 
 An empty CLI search prints hints on stderr explaining why: files still being
-indexed, files with no searchable text, or PDF pages that need OCR
-(`needs_ocr`). Read those hints first, then check the background jobs:
+indexed, files with no searchable text, text files over the size limit or not
+readable as text, or PDF pages that need OCR (`needs_ocr`). Read those hints first, then check the background jobs:
 
 ```bash
 docbank search "lease renewal"
