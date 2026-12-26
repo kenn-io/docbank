@@ -321,11 +321,11 @@ export async function readVerifiedRenditionText(
   ready: ReadyRenditionText,
   signal: AbortSignal,
 ): Promise<string> {
-  const read = (reading: Reading) =>
-    readSections(session, source, authorizationRevision, reading, signal);
+  const read = (r: Reading) => readSections(session, source, authorizationRevision, r, signal);
   const typed = await read(ready);
   if (!ready.scanned) return typed[0].text;
-  const sections = typed.concat(await read(ready.scanned));
+  const pages = new Set(ready.scanned.artifact.pages);
+  const sections = typed.filter((s) => !pages.has(s.page)).concat(await read(ready.scanned));
   sections.sort((a, b) => a.page - b.page);
   return sections.map((s) => s.text).join(separator) + "\n";
 }
