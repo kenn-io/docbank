@@ -17,7 +17,8 @@ var gcCmd = &cobra.Command{
 	GroupID: groupOperations,
 	Use:     "gc",
 	Short:   "Reclaim unreachable blobs (dry-run unless --run)",
-	Long: `Remove authority for blobs with no remaining references. With --run, loose files
+	Long: `Remove authority for blobs with no remaining references, and text extracted from
+documents that were permanently deleted. With --run, loose files
 are reclaimed immediately; packed payload becomes logically dead and requires a
 separate storage repack to reclaim physical pack space.`,
 	Args: cobra.NoArgs,
@@ -34,6 +35,13 @@ separate storage repack to reclaim physical pack space.`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 			"%d candidate blob(s), %d untracked file(s), %d loose byte(s) reclaimable\n",
 			rep.CandidateBlobs, rep.UntrackedFiles, rep.ReclaimableBytes)
+		if rep.UnattachedTexts > 0 {
+			state := "keep deleted documents on disk"
+			if gcRun {
+				state = "of deleted documents removed"
+			}
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d extracted text(s) %s\n", rep.UnattachedTexts, state)
+		}
 		if rep.PendingPackedBlobs > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 				"%d packed blob(s), %d stored byte(s) pending repack\n",
@@ -43,7 +51,7 @@ separate storage repack to reclaim physical pack space.`,
 			}
 		}
 		if !gcRun {
-			if rep.CandidateBlobs+rep.UntrackedFiles > 0 {
+			if rep.CandidateBlobs+rep.UntrackedFiles+rep.UnattachedTexts > 0 {
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to delete")
 			}
 			return nil

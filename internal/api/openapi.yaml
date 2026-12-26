@@ -8066,6 +8066,10 @@ components:
           type: integer
         run:
           type: boolean
+        unattached_texts:
+          description: Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes
+          format: int64
+          type: integer
         untracked_files:
           format: int64
           type: integer
@@ -8078,6 +8082,7 @@ components:
         - reclaimed_files
         - removed_blobs
         - removed
+        - unattached_texts
         - run
       type: object
       x-go-type: api.GCReport
