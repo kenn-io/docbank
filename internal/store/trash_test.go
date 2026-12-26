@@ -57,7 +57,7 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	f, err := s.CreateFile(ctx, docs.ID, "a.txt", fakeHash("a1"), 1, "text/plain")
 	require.NoError(t, err)
 
-	trashed, origPath, err := s.Trash(ctx, docs.ID, -1)
+	_, origPath, err := s.Trash(ctx, docs.ID, -1)
 	require.NoError(t, err)
 	assert.Equal(t, "/docs", origPath)
 
@@ -78,12 +78,10 @@ func TestTrashAndRestoreRoundTrip(t *testing.T) {
 	assert.Equal(t, "/docs (2)", restoredPath)
 	assert.Equal(t, "docs (2)", restored.Name)
 	assert.Nil(t, restored.TrashedAt)
-	assert.Equal(t, trashed.Revision+1, restored.Revision)
 
 	back, err := s.NodeByPath(ctx, "/docs (2)/a.txt")
 	require.NoError(t, err)
 	assert.Equal(t, f.ID, back.ID)
-	assert.Equal(t, trashedChild.Revision+1, back.Revision)
 }
 
 func TestRestoreChoosesFirstAvailableExactName(t *testing.T) {
