@@ -1007,7 +1007,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 		scope.url = parsed
 	}
 	// Resolve embedded images against both inherited and element-local XML Base.
-	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml") {
+	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml" || part == "meta.xml") {
 		element.Attr = container.inspectODFLinks(part, scope.home, element)
 	}
 	for _, attribute := range element.Attr {
@@ -1032,7 +1032,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 					return xmlScope{}, true, nil
 				}
 			}
-		case nonLocatorXMLAttribute(attribute):
+		case nonLocatorXMLAttribute(attribute), container != nil && container.links != nil && officeMetadata(part, element.Name, attribute.Name):
 		default:
 			if isExternalXMLURI(value, scope.url, scope.home) {
 				return xmlScope{}, true, nil

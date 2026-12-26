@@ -21,12 +21,16 @@ func OfficeHyperlinkTarget(target string) bool {
 	return false
 }
 
-// ODFLink classifies an xlink:href on an OpenDocument anchor or linked image.
+// ODFLink classifies an xlink:href on an OpenDocument anchor or linked resource.
 // Only web and email anchors that require a click are passive.
 func ODFLink(element xml.StartElement, target string) (passive, reviewable bool) {
 	const drawing = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
-	anchor := element.Name.Local == "a" && (element.Name.Space == "urn:oasis:names:tc:opendocument:xmlns:text:1.0" || element.Name.Space == drawing)
-	if !anchor && element.Name != (xml.Name{Space: drawing, Local: "image"}) {
+	const text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+	const table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+	anchor := element.Name.Local == "a" && (element.Name.Space == text || element.Name.Space == drawing)
+	if !anchor && element.Name != (xml.Name{Space: drawing, Local: "image"}) &&
+		element.Name != (xml.Name{Space: table, Local: "table-source"}) &&
+		element.Name != (xml.Name{Space: text, Local: "section-source"}) {
 		return false, false
 	}
 	if anchor && OfficeHyperlinkTarget(target) {
