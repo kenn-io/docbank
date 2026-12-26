@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -30,7 +31,7 @@ const (
 // schemas. Each version older than the current schema needs a cutover adapter.
 // Add the current version in the change that bumps past it. A release needs no
 // entry of its own: until the bump, the schema contract freezes the layout.
-var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52}
+var releasedStorageSchemaVersions = []int{1, 2, 3, 28, 29, 41, 48, 50, 51, 52, 53, 54}
 
 // Metadata JSONL does not carry unfinished storage work. Cutovers copy these
 // tables verbatim so queued imports, placements, evacuations, and pending
@@ -178,6 +179,28 @@ var releasedStorageSchemas = []releasedStorageSchema{
 		restoreSourceState:         restoreV48SourceState,
 		keepsProcessingIncarnation: true,
 	},
+	{
+		version: 53, release: "nightly schema v53", backupSuffix: ".schema-v53.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v53", schemaV53Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 53)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
+	{
+		version: 54, release: "nightly schema v54", backupSuffix: ".schema-v54.bak",
+		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
+			return validateReleasedLayout(ctx, db, "nightly schema v54", schemaV54Layout)
+		},
+		exportMetadata: func(ctx context.Context, source *sql.Tx, dst io.Writer) error {
+			return exportReleasedMetadataSnapshot(ctx, source, dst, 54)
+		},
+		restoreSourceState:         restoreV48SourceState,
+		keepsProcessingIncarnation: true,
+	},
 }
 
 var (
@@ -194,7 +217,7 @@ var currentSchemaTables = [...]string{
 	"email_document_publications", "email_document_relations",
 	"photo_hidden_credentials", "photo_hidden_failures", "photo_hidden_lockout",
 	"photo_suggestions", "photo_quality_signals", "photo_assets", "photo_files", "photo_library_settings", "photo_sets", "photo_set_members", "photo_change_receipts",
-	"photo_technical_metadata", "photo_technical_metadata_state", "photo_timeline", "photo_source_claims",
+	"photo_technical_metadata", "photo_technical_metadata_state", "photo_timeline", "photo_source_claims", "photo_sidecar_dates",
 	"photo_xmp_inputs", "photo_xmp_unsettled", "photo_xmp_unsettled_pending",
 	"photo_checkouts", "photo_checkout_entries",
 	"email_generations", "email_part_artifacts", "email_attachments", "email_heads", "email_body_results",
@@ -417,7 +440,7 @@ func validateReleasedStorageSchemas() error {
 	versions := make(map[int]bool, len(releasedStorageSchemas))
 	suffixes := make(map[string]bool, len(releasedStorageSchemas))
 	for _, source := range releasedStorageSchemas {
-		if source.version < 1 || source.version >= currentStorageSchemaVersion {
+		if source.version < 1 || source.version >= vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf("invalid released storage schema version %d", source.version)
 		}
 		if versions[source.version] {
@@ -434,7 +457,7 @@ func validateReleasedStorageSchemas() error {
 		suffixes[source.backupSuffix] = true
 	}
 	for _, version := range releasedStorageSchemaVersions {
-		if version < currentStorageSchemaVersion && !versions[version] {
+		if version < vaultrecord.CurrentStorageSchemaVersion && !versions[version] {
 			return fmt.Errorf("released storage schema version %d adapter is missing", version)
 		}
 		delete(versions, version)
@@ -500,13 +523,13 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 	if err != nil {
 		return databaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
 	}
-	if version > currentStorageSchemaVersion {
+	if version > vaultrecord.CurrentStorageSchemaVersion {
 		return databaseSchema{}, fmt.Errorf(
 			"opening database: schema version %d is newer than binary schema %d; use a newer docbank binary",
-			version, currentStorageSchemaVersion,
+			version, vaultrecord.CurrentStorageSchemaVersion,
 		)
 	}
-	if version == currentStorageSchemaVersion {
+	if version == vaultrecord.CurrentStorageSchemaVersion {
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
 			return databaseSchema{}, err
 		}
@@ -541,7 +564,7 @@ func validateCurrentSchemaColumns(
 		!slices.Equal(vaultMetadata, wantTables["vault_metadata"]) {
 		return fmt.Errorf(
 			"opening database: schema version %d has an unexpected layout (blobs=%s blob_packs=%s vault_metadata=%s)",
-			currentStorageSchemaVersion,
+			vaultrecord.CurrentStorageSchemaVersion,
 			strings.Join(blobs, ","), strings.Join(packs, ","), strings.Join(vaultMetadata, ","),
 		)
 	}
@@ -553,7 +576,7 @@ func validateCurrentSchemaColumns(
 		if !slices.Equal(got, wantTables[table]) {
 			return fmt.Errorf(
 				"opening database: schema version %d has an unexpected %s layout (%s)",
-				currentStorageSchemaVersion, table, strings.Join(got, ","),
+				vaultrecord.CurrentStorageSchemaVersion, table, strings.Join(got, ","),
 			)
 		}
 	}
@@ -657,11 +680,11 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 
 func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
 	v2BlobColumns := []string{
-		metadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
-		"pack_eligible", metadataSizeField,
+		vaultrecord.MetadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
+		"pack_eligible", vaultrecord.MetadataSizeField,
 	}
 	v2PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "stored_bytes",
 	}
@@ -673,7 +696,7 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		return err
 	}
 	wantIndex := []string{
-		columnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
+		vaultrecord.ColumnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
 	}
 	if !slices.Equal(index, wantIndex) {
 		return errors.New("not a released schema-v2 database")
@@ -682,9 +705,9 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v3BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
+	v3BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
 	v3PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "store_id", "stored_bytes",
 	}
@@ -720,8 +743,8 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV090Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v090BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
-	v090PackColumns := []string{metadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
+	v090BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
+	v090PackColumns := []string{vaultrecord.MetadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
 	if !slices.Equal(blobs, v090BlobColumns) || !slices.Equal(packs, v090PackColumns) {
 		return errors.New("not the released v0.9.0 schema")
 	}
@@ -2813,3 +2836,14 @@ const schemaV52Layout = `{
   "watch_source_absences": ["absent_since", "source_ref", "watch_name"],
   "watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]
 }`
+
+// schemaV53Layout freezes the nightly schema that added pending watch imports.
+var schemaV53Layout = strings.Replace(schemaV52Layout,
+	`"watch_sources": ["blob_hash", "node_id", "size", "source_ref", "watch_name"]`,
+	`"watch_sources": ["blob_hash", "node_id", "pending_version_id", "size", "source_ref", "watch_name"]`, 1)
+
+// schemaV54Layout freezes the nightly schema that folded full-text search.
+var schemaV54Layout = strings.Replace(schemaV53Layout,
+	`"content_versions": [`,
+	`"content_index": ["blob_hash", "extractor", "row_id", "text"],
+  "content_versions": [`, 1)

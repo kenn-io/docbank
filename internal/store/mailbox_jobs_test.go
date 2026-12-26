@@ -100,6 +100,15 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), next.SegmentStart)
 	require.Equal(t, job.CollectionID, next.CollectionID)
+
+	lastClaim, err := s.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.FinishMailboxJob(ctx, lastClaim.ID, lastClaim.Claim, "partial", "rejected messages", true))
+	_, resumeErr := s.ResumeMailboxJob(ctx, "one", request, false)
+	for _, err := range []error{resumeErr, s.CancelMailboxJob(ctx, "one", job.ID)} {
+		require.ErrorIs(t, err, ErrMailboxConflict)
+		require.ErrorContains(t, err, "already finished")
+	}
 }
 
 func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {

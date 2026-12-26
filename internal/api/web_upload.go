@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -27,6 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -507,7 +509,7 @@ func validateWebUploadBegin(begin webUploadMessage) (webUploadRequest, *Error) {
 		return webUploadRequest{requestID: begin.RequestID, containerID: begin.ContainerID,
 			expectedHash: begin.ExpectedHash, expectedSize: begin.ExpectedSize}, nil
 	}
-	name, err := store.NormalizeName(begin.Name)
+	name, err := vaultrecord.NormalizeName(begin.Name)
 	if err != nil {
 		return webUploadRequest{}, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}
@@ -745,11 +747,14 @@ func webUploadProof(secret [sha256.Size]byte, token, nonce string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// planWebPhotos groups the photo files and reports which selected .json files
+// may date each picture, keyed by the picture's index. It lists those files as
+// unsupported until the caller adds them to their groups.
 func planWebPhotos(
 	requestID string, files []webPhotoFile,
-) ([][]int, []int, map[int]string, *Error) {
-	invalid := func() ([][]int, []int, map[int]string, *Error) {
-		return nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
+) ([][]int, []int, map[int]string, map[int][]int, *Error) {
+	invalid := func() ([][]int, []int, map[int]string, map[int][]int, *Error) {
+		return nil, nil, nil, nil, NewError(http.StatusUnprocessableEntity, "validation",
 			"invalid photo import declaration")
 	}
 	if requestID == "" || len(requestID) > 128 || len(files) == 0 || len(files) > webPhotoMaxFiles {
@@ -759,6 +764,8 @@ func planWebPhotos(
 	candidates := make([]ingest.PhotoImportCandidate, 0, len(files))
 	unsupported := []int{}
 	skipReasons := make(map[int]string)
+	var photos, jsons []string
+	jsonIndexes := make(map[string]int)
 	for index, file := range files {
 		name := file.RelativePath
 		reason := ""
@@ -769,7 +776,7 @@ func planWebPhotos(
 			reason = "Invalid name"
 		}
 		for part := range strings.SplitSeq(name, "/") {
-			if _, err := store.NormalizeName(part); err != nil {
+			if _, err := vaultrecord.NormalizeName(part); err != nil {
 				reason = "Invalid name"
 			}
 		}
@@ -785,12 +792,19 @@ func planWebPhotos(
 		if source.Kind == store.PhotoSourceUnsupported {
 			unsupported = append(unsupported, index)
 			skipReasons[index] = "Unsupported type"
+			if strings.EqualFold(path.Ext(name), ".json") && file.Size <= ingest.TakeoutDateLimit {
+				jsonIndexes[name] = index
+				jsons = append(jsons, name)
+			}
 			continue
 		}
 		if file.ExpectedHash != "" && !isCanonicalHash(file.ExpectedHash) {
 			return invalid()
 		}
 		indexes[name] = index
+		if source.Kind != store.PhotoSourceSidecar {
+			photos = append(photos, name)
+		}
 		candidates = append(candidates, ingest.PhotoImportCandidate{Path: name, Kind: source.Kind})
 	}
 	groups := [][]int{}
@@ -801,10 +815,27 @@ func planWebPhotos(
 		}
 		groups = append(groups, members)
 	}
-	return groups, unsupported, skipReasons, nil
+	dates := make(map[int][]int)
+	for photo, files := range ingest.TakeoutDateFiles(photos, jsons) {
+		dates[indexes[photo]] = lookupIndexes(jsonIndexes, files)
+	}
+	return groups, unsupported, skipReasons, dates, nil
+}
+
+func lookupIndexes(indexes map[string]int, names []string) []int {
+	found := make([]int, len(names))
+	for i, name := range names {
+		found[i] = indexes[name]
+	}
+	return found
 }
 
 type webPhotoImport struct {
+	// dates maps a picture's file index to its Takeout .json files' indexes,
+	// the best first, and dateFiles holds all those .json indexes.
+	dates       map[int][]int
+	dateFiles   map[int]bool
+	done        map[int]bool
 	id          string
 	files       []webPhotoFile
 	paths       []string
@@ -952,8 +983,9 @@ func handleWebPhotoPlan(
 	var groups [][]int
 	var unsupported []int
 	var skipReasons map[int]string
+	var dates map[int][]int
 	if problem == nil {
-		groups, unsupported, skipReasons, problem = planWebPhotos(begin.RequestID, begin.Files)
+		groups, unsupported, skipReasons, dates, problem = planWebPhotos(begin.RequestID, begin.Files)
 	}
 	var needed []int
 	if problem == nil {
@@ -1001,9 +1033,27 @@ func handleWebPhotoPlan(
 		}
 	}
 	photoImport := &webPhotoImport{
+		done:  make(map[int]bool),
 		paths: paths,
 		id:    rand.Text(), files: begin.Files, groups: groups, destination: destination,
+		dates: dates,
 	}
+	for _, group := range present {
+		photoImport.done[group] = true
+	}
+	// Date files join their groups only now, so hashing, recovery, and path
+	// checks above see photos and XMP files alone.
+	photoImport.dateFiles = make(map[int]bool, len(dates))
+	for i, group := range groups {
+		for _, index := range group {
+			for _, file := range dates[index] {
+				groups[i] = append(groups[i], file)
+				delete(skipReasons, file)
+				photoImport.dateFiles[file] = true
+			}
+		}
+	}
+	unsupported = slices.DeleteFunc(unsupported, func(index int) bool { return photoImport.dateFiles[index] })
 	err := wsjson.Write(ctx, conn, webUploadMessage{
 		Type: "photo_import_plan", RequestID: begin.RequestID, ImportID: photoImport.id, SourceID: &sourceID,
 		Groups: groups, Present: present, Unsupported: unsupported, SkipReasons: skipReasons,
@@ -1060,7 +1110,11 @@ func handleWebPhotoGroup(
 					retErr = errors.Join(retErr, member.Discard(ctx))
 				}
 			}()
+			// Date files are read, never stored: taken holds each one's date
+			// by its file index.
+			taken := make(map[int]string)
 			for i, member := range files {
+				index := photoImport.groups[begin.Group][i]
 				err := wsjson.Write(ctx, conn, webUploadMessage{
 					Type: "ready", RequestID: begin.RequestID,
 				})
@@ -1071,6 +1125,12 @@ func handleWebPhotoGroup(
 					ctx: ctx, conn: conn, requestID: begin.RequestID,
 					inactivity: webUploadInactivity,
 				}
+				if photoImport.dateFiles[index] {
+					if taken[index], err = ingest.ReadTakeoutUpload(reader, member.Size, begin.Hashes[i]); err != nil {
+						return err
+					}
+					continue
+				}
 				mediaType := store.ClassifyPhotoSource(member.RelativePath).MediaType
 				body := &io.LimitedReader{R: reader, N: member.Size + 1}
 				upload, err := ing.PrepareUpload(ctx, d.Store.RootID(),
@@ -1080,11 +1140,19 @@ func handleWebPhotoGroup(
 				}
 				prepared = append(prepared, upload)
 			}
-			paths := make([]string, len(files))
-			mtimes := make([]string, len(files))
+			var paths, mtimes, captureTimes []string
 			for i, member := range files {
-				paths[i] = photoImport.paths[photoImport.groups[begin.Group][i]]
-				mtimes[i] = originalMtime(member.ModifiedTime)
+				index := photoImport.groups[begin.Group][i]
+				if photoImport.dateFiles[index] {
+					continue
+				}
+				paths = append(paths, photoImport.paths[index])
+				mtimes = append(mtimes, originalMtime(member.ModifiedTime))
+				date := ""
+				for _, file := range photoImport.dates[index] {
+					date = cmp.Or(date, taken[file])
+				}
+				captureTimes = append(captureTimes, date)
 			}
 			var err error
 			if photoImport.run.ID() == "" {
@@ -1093,10 +1161,14 @@ func handleWebPhotoGroup(
 				if err != nil {
 					return err
 				}
+				if err := d.markPhotoImport(photoImport.run.ID()); err != nil {
+					d.Logger.Warn("mark unfinished photo import", "error", err)
+				}
 			}
 			result, err = ing.CommitPhotoGroup(ctx, ingest.PhotoGroupCommit{
 				Run:         photoImport.run,
 				Destination: &photoImport.destination, Paths: paths, Mtimes: mtimes,
+				CaptureTimes: captureTimes,
 			}, prepared)
 			prepared = nil
 			return err
@@ -1111,6 +1183,10 @@ func handleWebPhotoGroup(
 			return false
 		}
 		return reader == nil || reader.ended
+	}
+	photoImport.done[begin.Group] = true
+	if len(photoImport.done) == len(photoImport.groups) {
+		d.clearPhotoImport(photoImport.run.ID())
 	}
 	status := "skipped"
 	if result.Ambiguity != nil {

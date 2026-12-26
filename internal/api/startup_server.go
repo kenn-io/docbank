@@ -39,8 +39,10 @@ const upgradingPage = `<!doctype html>
     div { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; }
     svg { box-sizing: border-box; width: 26px; height: 26px; padding: 5.5px; border-radius: 6px;
       background: #1d4ed8; color: #fafaf8; }
-    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; }
+    h1 { margin: 24px 0 8px; font-size: 18px; font-weight: 600; line-height: 1.45; text-wrap: balance; }
     p { margin: 0; color: #42454c; }
+    code { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      font-size: 0.92em; }
     @media (hover: none) and (pointer: coarse) {
       body { font-size: 16px; }
       div { font-size: 17px; }
@@ -55,7 +57,7 @@ const upgradingPage = `<!doctype html>
   </style>
 </head>
 <body>
-  <main>
+  <main aria-live="polite">
     <div>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -63,11 +65,31 @@ const upgradingPage = `<!doctype html>
       </svg>
       Docbank
     </div>
-    <h1>Upgrading your vault</h1>
-    <p>Docbank opens here when it's done.</p>
+    <section>
+      <h1>Upgrading your vault</h1>
+      <p>Docbank opens here when it's done.</p>
+    </section>
+    <section hidden>
+      <h1>Upgrade may have been interrupted</h1>
+      <p>If the upgrade failed, the daemon logs may say why. If Docbank isn't running, run <code>docbank web</code> on the computer it runs on, or start its server or container. If Docbank comes back at this address, it opens&nbsp;here.</p>
+    </section>
   </main>
-  <!-- A Refresh header only jumps within the page when the address has a fragment. -->
-  <script>setTimeout(() => location.reload(), 2000);</script>
+  <script>
+    const sections = document.querySelectorAll("section");
+    async function check() {
+      const answer = await fetch(location.href, { cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(10000) }).catch(() => null);
+      // A Refresh header only jumps within the page when the address has a fragment.
+      if (answer?.ok || answer?.type === "opaqueredirect" || [401, 403].includes(answer?.status)) return location.reload();
+      // A reverse proxy's own 503 may carry Retry-After, so look for Docbank's header.
+      // A container that keeps restarting answers between failures, so the second message stays.
+      if (!answer?.headers.has("Docbank-Upgrading")) {
+        sections[0].hidden = true;
+        sections[1].hidden = false;
+      }
+      setTimeout(check, 2000);
+    }
+    setTimeout(check, 2000);
+  </script>
 </body>
 </html>
 `
@@ -95,7 +117,8 @@ type StartupDeps struct {
 // NewStartupServer builds an HTTP server that serves daemon readiness,
 // ownership challenge, shutdown, and job-status routes while returning 503
 // Service Unavailable for vault routes until background startup completes.
-// Web application addresses answer with a page that reloads itself until then.
+// Web application addresses answer with a page that opens the application then.
+// Once a check gets no upgrade answer, the page says what to do until Docbank is ready.
 func NewStartupServer(d StartupDeps) *Server {
 	if d.Cfg.Server.APIKey == "" {
 		panic("api: NewStartupServer requires a non-empty Cfg.Server.APIKey")
@@ -173,6 +196,7 @@ func NewStartupServer(d StartupDeps) *Server {
 			}
 			w.Header().Set("Retry-After", "2")
 			if page {
+				w.Header().Set("Docbank-Upgrading", "true")
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)

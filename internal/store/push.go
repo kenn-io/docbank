@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -62,7 +63,7 @@ func ValidatePushRef(ref string) error {
 		return errors.New("push source reference must be a canonical relative slash path of at most 4096 bytes")
 	}
 	for part := range strings.SplitSeq(ref, "/") {
-		if _, err := NormalizeName(part); err != nil {
+		if _, err := vaultrecord.NormalizeName(part); err != nil {
 			return err
 		}
 	}
@@ -286,13 +287,13 @@ func pushParentSegments(parentPath string) ([]string, error) {
 // pushRunTx joins the client's ingest run for one scan, creating it with the
 // first document. A run ID that names another source's run is refused.
 func pushRunTx(ctx context.Context, tx *sql.Tx, runID, name string) (IngestRun, error) {
-	record := metadataIngest{Type: metadataIngestType}
+	record := vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType}
 	err := tx.QueryRowContext(ctx, `SELECT id,started_at,source_kind,source_desc FROM ingests WHERE id=$1`,
 		runID).Scan(&record.ID, &record.StartedAt, &record.SourceKind, &record.SourceDesc)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		record = metadataIngest{
-			Type: metadataIngestType, ID: runID, StartedAt: nowRFC3339(),
+		record = vaultrecord.MetadataIngest{
+			Type: vaultrecord.MetadataIngestType, ID: runID, StartedAt: nowRFC3339(),
 			SourceKind: "push", SourceDesc: name,
 		}
 	case err != nil:
@@ -345,7 +346,7 @@ func (s *Store) recordPushObservationTx(
 		return Node{}, err
 	}
 	fact := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: source.Ref,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(), OriginalPath: source.Ref,
 	}
 	if source.ModifiedAt != "" {
 		fact.OriginalMTime = &source.ModifiedAt
@@ -500,7 +501,7 @@ func validatePushSourceRelations(ctx context.Context, tx metadataQuerier) (retEr
 			fact.nodeID != record.NodeID || fact.acceptedAt != record.AcceptedAt {
 			return fmt.Errorf("push source cursor %q/%q does not match its latest provenance", record.PushName, record.SourceRef)
 		}
-		if nodeKinds[record.NodeID] != nodeKindFile {
+		if nodeKinds[record.NodeID] != vaultrecord.NodeKindFile {
 			return fmt.Errorf("push source cursor %q/%q references non-file node %d", record.PushName, record.SourceRef, record.NodeID)
 		}
 		if fact.bindings == 1 && (fact.blobHash != record.BlobHash || fact.size != record.Size) {

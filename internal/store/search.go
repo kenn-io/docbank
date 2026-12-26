@@ -26,10 +26,12 @@ import (
 	"github.com/google/uuid"
 	"go.kenn.io/docbank/document"
 	querypkg "go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 	"go.kenn.io/kit/search/lexical"
 	"go.kenn.io/kit/search/sqlitefts"
 	"go.kenn.io/kit/search/sqlquery"
+	"go.kenn.io/kit/search/textmatch"
 )
 
 // MaxSearchSourceFenceIDs is the shared hard bound for exact search authority.
@@ -3100,7 +3102,7 @@ func ftsQuery(input string) string {
 	for t := range strings.FieldsSeq(input) {
 		// Fields are non-empty; the fixed literal analyzer has no other
 		// failure mode. Keep DocBank's prefix operator outside its quotes.
-		prepared, _ := lexical.Literal().PrepareLiteral(t)
+		prepared, _ := lexical.Literal().PrepareLiteral(textmatch.Fold(t))
 		terms = append(terms, prepared.Match+"*")
 	}
 	return strings.Join(terms, " ")
@@ -3113,7 +3115,7 @@ func SearchRequiredTerms(query string) []string {
 }
 
 func analyzeSearch(query string) (lexical.Natural, string, error) {
-	quotes := strings.NewReplacer("“", `"`, "”", `"`, "„", `"`).Replace(query)
+	quotes := lexical.StraightQuotes(query)
 	if strings.Count(quotes, `"`)%2 != 0 {
 		return lexical.Natural{}, quotes, errors.New("query requires literal analysis")
 	}
@@ -3123,18 +3125,15 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 		return lexical.Natural{}, quotes, fmt.Errorf("analyze search query: %w", err)
 	}
 	wordless := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
-	// A phrase of stop words alone does not make unquoted stop words optional.
+	// Keep question words when the phrases contain only common or question words.
 	if len(natural.Phrases) > 0 && len(natural.Words) == 0 {
-		onlyStopWords := true
-		for _, phrase := range natural.Phrases {
-			words := strings.FieldsFunc(strings.ToLower(phrase), wordless)
-			for _, word := range words {
-				if !lexical.IsStopWord(word) {
-					onlyStopWords = false
-				}
-			}
-		}
-		if onlyStopWords {
+		phrases := strings.ToLower(strings.Join(natural.Phrases, " "))
+		words := strings.FieldsFunc(phrases, func(r rune) bool {
+			return r != '\'' && r != '’' && wordless(r)
+		})
+		// A quoted term keeps Kit from restoring words it would otherwise drop.
+		probe, _ := analyzer.PrepareNatural(`"x" ` + strings.Join(words, " "))
+		if len(probe.Words) == 0 {
 			var unquoted []string
 			for i, part := range strings.Split(quotes, `"`) {
 				if i%2 == 0 {
@@ -3143,6 +3142,9 @@ func analyzeSearch(query string) (lexical.Natural, string, error) {
 			}
 			prepared, _ := analyzer.PrepareNatural(strings.Join(unquoted, " "))
 			natural.Words = prepared.Words
+			if slices.ContainsFunc(strings.FieldsFunc(phrases, wordless), func(word string) bool { return !lexical.IsStopWord(word) }) {
+				natural.Words = slices.DeleteFunc(natural.Words, func(term lexical.Term) bool { return lexical.IsStopWord(term.Text) })
+			}
 		}
 	}
 	return natural, quotes, nil
@@ -3160,7 +3162,7 @@ func prepareSearch(query string) (string, []string, bool) {
 	for _, word := range natural.Words {
 		var forms []string
 		for _, form := range word.Forms {
-			literal, _ := analyzer.PreparePhrase(form)
+			literal, _ := analyzer.PreparePhrase(textmatch.Fold(form))
 			match := literal.Match
 			if slices.ContainsFunc(typed, func(t string) bool { return strings.TrimFunc(t, wordless) == form }) {
 				match += "*"
@@ -3171,7 +3173,7 @@ func prepareSearch(query string) (string, []string, bool) {
 		terms = append(terms, word.Text)
 	}
 	for _, phrase := range natural.Phrases {
-		literal, _ := analyzer.PreparePhrase(phrase)
+		literal, _ := analyzer.PreparePhrase(textmatch.Fold(phrase))
 		groups = append(groups, literal.Match)
 		terms = append(terms, `"`+phrase+`"`)
 	}
@@ -3455,7 +3457,7 @@ func (s *Store) normalizeSearchOptionsWithQuerier(
 	if opts.UnderPath != "" {
 		directory, err = s.nodeByPath(ctx, queryer, opts.UnderPath)
 		if err != nil {
-			if errors.Is(err, ErrInvalidName) {
+			if errors.Is(err, vaultrecord.ErrInvalidName) {
 				return SearchOptions{}, fmt.Errorf("%w: %s", ErrInvalidSearchScope, err.Error())
 			}
 			return SearchOptions{}, err

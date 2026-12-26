@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const uploadMultipartOverhead = int64(1 << 20)
@@ -170,7 +171,7 @@ func receiveUpload(w http.ResponseWriter, r *http.Request, d Deps, g *gate, payl
 			"first multipart part must be a file field named \"file\""))
 		return false
 	}
-	partName, normalizeErr := store.NormalizeName(part.FileName())
+	partName, normalizeErr := vaultrecord.NormalizeName(part.FileName())
 	if normalizeErr != nil || partName != payload.name {
 		rejectUpload(w, NewError(http.StatusUnprocessableEntity, "validation",
 			fmt.Sprintf("multipart filename %q must equal requested name %q", part.FileName(), payload.name)))
@@ -287,7 +288,7 @@ func parseUploadIdentity(r *http.Request) (int64, string, string, int64, *Error)
 		return 0, "", "", 0, NewError(http.StatusUnprocessableEntity, "validation",
 			"parent_id must be a positive node ID")
 	}
-	name, err := store.NormalizeName(r.URL.Query().Get("name"))
+	name, err := vaultrecord.NormalizeName(r.URL.Query().Get("name"))
 	if err != nil {
 		return 0, "", "", 0, NewError(http.StatusUnprocessableEntity, "invalid_name", err.Error())
 	}

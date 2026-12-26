@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/internal/audithistory"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -692,7 +693,7 @@ func (s *Store) PurgeDerivatives(
 				continue
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 					SELECT rowid FROM extracted_text WHERE blob_hash=$1
 				)`, sourceHash); err != nil {
 					return fmt.Errorf("removing legacy lexical cache for %s: %w", sourceHash, err)
@@ -789,7 +790,7 @@ func (s *Store) PurgeDerivatives(
 
 func legacyVersionPurgeScopesTx(
 	ctx context.Context, tx *sql.Tx, versionSet map[string]struct{}, all bool, purgedAt string,
-) (_ []derivativePurgeSuppression, sources map[string]struct{}, retErr error) {
+) (_ []audithistory.DerivativePurgeSuppression, sources map[string]struct{}, retErr error) {
 	if !all && len(versionSet) == 0 {
 		return nil, map[string]struct{}{}, nil
 	}
@@ -808,7 +809,7 @@ func legacyVersionPurgeScopesTx(
 	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
 	sources = make(map[string]struct{})
 	seen := make(map[string]struct{})
-	var scopes []derivativePurgeSuppression
+	var scopes []audithistory.DerivativePurgeSuppression
 	var selectedVersions []string
 	for rows.Next() {
 		var versionID, blobHash string
@@ -828,13 +829,13 @@ func legacyVersionPurgeScopesTx(
 			buildID = legacyPlainTextBuildFingerprint(
 				blobHash, extractor.String, extractorVersion.Int64, status.String, []byte(text.String))
 		}
-		scope := derivativePurgeSuppression{
-			sourceSHA256: blobHash,
-			profileFingerprint: derivativeAttachmentSuppressionScope(
+		scope := audithistory.DerivativePurgeSuppression{
+			SourceSHA256: blobHash,
+			ProfileFingerprint: derivativeAttachmentSuppressionScope(
 				versionID, profile.Fingerprint),
-			buildID: buildID, purgedAt: purgedAt, active: true,
+			BuildID: buildID, PurgedAt: purgedAt, Active: true,
 		}
-		key := scope.sourceSHA256 + scope.profileFingerprint + scope.buildID
+		key := scope.SourceSHA256 + scope.ProfileFingerprint + scope.BuildID
 		if _, exists := seen[key]; !exists {
 			seen[key] = struct{}{}
 			scopes = append(scopes, scope)
@@ -2132,7 +2133,7 @@ func (s *Store) deleteBlobRows(
 				return fmt.Errorf("deleting extraction queue row of %s: %w", h, err)
 			}
 			if s.postgresSchema == "" {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM content_fts WHERE rowid IN (
+				if _, err := tx.ExecContext(ctx, `DELETE FROM content_index WHERE row_id IN (
 				SELECT rowid FROM extracted_text WHERE blob_hash = $1
 			)`, h); err != nil {
 					return fmt.Errorf("deleting content search rows of %s: %w", h, err)

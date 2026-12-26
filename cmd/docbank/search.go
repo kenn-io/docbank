@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 
@@ -17,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 const (
@@ -314,10 +316,12 @@ var searchCmd = &cobra.Command{
 
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
 	if rep.Fuzzy != nil && rep.Fuzzy.Status != store.FuzzyStatusComplete {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); "+
-			"use a more specific ASCII query or --under; "+
-			"increase --limit if ordinary hits filled the page\n",
-			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "))
+		advice := "use a more specific ASCII query or --under"
+		if rep.Limit < maxSearchLimit {
+			advice += "; increase --limit if ordinary hits filled the page"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); %s\n",
+			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "), advice)
 		if err != nil {
 			return fmt.Errorf("writing fuzzy coverage: %w", err)
 		}
@@ -363,9 +367,13 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		if rep.Limit == 1 {
 			noun = "result"
 		}
+		advice := "increase --limit to see more"
+		if rep.Limit >= maxSearchLimit {
+			advice = "narrow the query to see the rest"
+		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"more than %d %s; showing the first %d (increase --limit to see more)\n",
-			rep.Limit, noun, rep.Limit)
+			"more than %d %s; showing the first %d (%s)\n",
+			rep.Limit, noun, rep.Limit, advice)
 	}
 	return nil
 }
@@ -633,13 +641,19 @@ func writeDocumentSearchReport(cmd *cobra.Command, report api.DocumentSearchRepo
 		}
 	}
 	if len(report.Results) > 0 {
-		w := tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
-		_, _ = fmt.Fprintln(w, "RANK\tSCORE\tSELECTOR\tVERSION\tPATH\tEXCERPT")
+		rows := [][]string{{"RANK", "SCORE", "SELECTOR", "VERSION", "PATH", "EXCERPT"}}
 		for _, result := range report.Results {
-			_, _ = fmt.Fprintf(w, "%d\t%.6g\t%s\t%s\t%s\t%s\n", result.Rank, result.Score,
-				formatNodeSelector(result.NodeID), result.ContentVersionID, displayName(result.Path)+documentValidityReason(result), displayName(result.Excerpt))
+			// An excerpt keeps its own tabs and lines; no other value may add a column.
+			excerpt := strings.Split(strings.ReplaceAll(result.Excerpt, "\f", "\n"), "\n")
+			rows = append(rows, append([]string{
+				strconv.Itoa(result.Rank), fmt.Sprintf("%.6g", result.Score), formatNodeSelector(result.NodeID),
+				result.ContentVersionID, displayName(result.Path) + documentValidityReason(result),
+			}, strings.Split(excerpt[0], "\t")...))
+			for _, line := range excerpt[1:] {
+				rows = append(rows, strings.Split(line, "\t"))
+			}
 		}
-		if err := w.Flush(); err != nil {
+		if err := termtext.WriteTable(out, rows); err != nil {
 			return fmt.Errorf("writing document search results: %w", err)
 		}
 	}

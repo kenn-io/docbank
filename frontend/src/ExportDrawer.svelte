@@ -542,9 +542,7 @@
             >{/if}
         </div>
       {/if}
-      {#if view.status === "expired"}<p role="status">
-          This export expired. Choose Download ZIP to start again.
-        </p>{/if}
+      {#if !admitted && view.status === "expired"}<p role="status">This export expired.</p>{/if}
 
       {#if !admitted && !paused}
         <div class="tool-actions">

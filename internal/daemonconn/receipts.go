@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"io"
 	"math"
 	"mime"
@@ -230,9 +232,10 @@ func ProblemCode(err error) (string, bool) {
 
 // ProblemFacts is the safe, stable subset of a decoded daemon problem.
 // MappedError is the client's problem-code map entry: a package sentinel,
-// possibly wrapped with fixed client-side guidance. Detailed server text and
-// the original error are never returned.
+// possibly wrapped with fixed client-side guidance. Only BatesRefusal carries server
+// detail intended for display.
 type ProblemFacts struct {
+	BatesRefusal       string
 	Code               string
 	MappedError        error
 	ObservedScopeCount int
@@ -240,17 +243,20 @@ type ProblemFacts struct {
 	ApprovalURL string
 }
 
-// ExtractProblemFacts copies stable problem metadata without exposing the
-// daemon's detailed error text to longer-lived protocol boundaries.
+// ExtractProblemFacts copies stable problem metadata and displayable Bates refusals.
 func ExtractProblemFacts(err error) (ProblemFacts, bool) {
 	var problem *problemError
 	if !errors.As(err, &problem) || !validProblemCode(problem.code) {
 		return ProblemFacts{}, false
 	}
-	return ProblemFacts{
+	facts := ProblemFacts{
 		Code: problem.code, MappedError: codeToTypedErr[problem.code],
 		ObservedScopeCount: problem.observedScopeCount, ApprovalURL: problem.approvalURL,
-	}, true
+	}
+	if problem.code == "bates_source_unstampable" {
+		facts.BatesRefusal = problem.detail
+	}
+	return facts, true
 }
 
 // validHostedApprovalURL accepts a bounded https URL without userinfo or a
@@ -431,8 +437,8 @@ var codeToTypedErr = map[string]error{
 	"not_file":                        store.ErrNotFile,
 	"provenance_mismatch":             store.ErrProvenanceMismatch,
 	"invalid_provenance_time":         store.ErrInvalidProvenanceTime,
-	"invalid_name":                    store.ErrInvalidName,
-	"invalid_tag":                     store.ErrInvalidTag,
+	"invalid_name":                    vaultrecord.ErrInvalidName,
+	"invalid_tag":                     vaultrecord.ErrInvalidTag,
 	"invalid_saved_query":             store.ErrInvalidSavedQuery,
 	"invalid_batch_move":              store.ErrInvalidBatchMove,
 	"not_trashed":                     store.ErrNotTrashed,
@@ -443,7 +449,7 @@ var codeToTypedErr = map[string]error{
 	"invalid_supersession":            store.ErrInvalidSupersession,
 	"invalid_photo_face":              store.ErrInvalidPhotoFace,
 	"photo_face_limit":                store.ErrPhotoFaceLimit,
-	"invalid_photo_asset":             store.ErrInvalidPhotoAsset,
+	"invalid_photo_asset":             vaultrecord.ErrInvalidPhotoAsset,
 	"invalid_photo_album":             store.ErrInvalidPhotoAlbum,
 	"photo_node_not_eligible":         store.ErrPhotoNodeNotEligible,
 	"photo_node_owned":                store.ErrPhotoNodeOwned,
@@ -454,7 +460,7 @@ var codeToTypedErr = map[string]error{
 	"invalid_hidden_passcode":         store.ErrInvalidHiddenPasscode,
 	"audit_already_enabled":           store.ErrAuditAlreadyEnabled,
 	"audit_scope_overlap":             store.ErrAuditScopeOverlap,
-	"audit_scope_limit":               store.ErrAuditScopeLimit,
+	"audit_scope_limit":               vaultrecord.ErrAuditScopeLimit,
 	"audit_preview_stale":             store.ErrAuditPreviewStale,
 	"audit_not_enrolled":              store.ErrAuditNotEnrolled,
 	"audit_mutation_unsupported":      store.ErrAuditMutationUnsupported,
@@ -573,6 +579,9 @@ func apiProblemError(e api.Error) error {
 		cause = errors.Join(cause, e.Redaction)
 	}
 	problem := &problemError{code: e.Code, observedScopeCount: observedScopeCount, detail: detail, err: cause}
+	if e.Code == "bates_source_unstampable" && e.Status == http.StatusUnprocessableEntity && strings.HasPrefix(e.Detail, "Cannot Bates-stamp ") {
+		problem.detail = e.Detail
+	}
 	if e.BackupForget != nil || e.BackupPrune != nil {
 		return &BackupCleanupError{Forget: e.BackupForget, Prune: e.BackupPrune, err: problem}
 	}
@@ -1680,7 +1689,7 @@ func validateAuditAttachmentState(
 	case "photo_authored":
 		if state.Photo != nil && state.Photo.FileID == identity.FileID &&
 			state.Photo.NodeID == identity.NodeID && state.Photo.Revision > 0 &&
-			store.ValidatePhotoAuthored(state.Photo.Values) == nil && state.TagID == "" && state.TagName == "" &&
+			vaultrecord.ValidatePhotoAuthored(state.Photo.Values) == nil && state.TagID == "" && state.TagName == "" &&
 			state.NodeID == identity.NodeID && state.ProvenanceID == "" && state.IngestID == "" &&
 			state.OriginalPath == nil && state.OriginalMTime == nil && state.Supersedes == nil {
 			return nil
@@ -1916,7 +1925,7 @@ func ValidateAuditEvidence(evidence api.AuditEvidence) error {
 		evidence.OperationSequenceHighWater < 1 ||
 		evidence.AllocationEntryCount != evidence.OperationSequenceHighWater ||
 		!validSHA256Hex(evidence.AllocationHead) || len(evidence.Scopes) == 0 ||
-		len(evidence.Scopes) > store.MaxAuditEvidenceScopes {
+		len(evidence.Scopes) > audithistory.MaxAuditEvidenceScopes {
 		return errors.New("audit evidence lacks complete allocation authority")
 	}
 	previousScopeID := ""
@@ -2209,7 +2218,7 @@ func (c *Connection) Tag(ctx context.Context, id string) (api.Tag, error) {
 // TagByName resolves one exact normalized tag name.
 func (c *Connection) TagByName(ctx context.Context, name string) (api.Tag, error) {
 	var tag api.Tag
-	normalized, err := store.NormalizeTagName(name)
+	normalized, err := vaultrecord.NormalizeTagName(name)
 	if err != nil {
 		return tag, err
 	}
@@ -2487,7 +2496,7 @@ func validateTag(tag api.Tag) error {
 	if !validUUIDv4(tag.ID) || tag.Revision < 1 || tag.AssignmentCount < 0 {
 		return errors.New("tag response has invalid identity, revision, or assignment count")
 	}
-	normalized, err := store.NormalizeTagName(tag.Name)
+	normalized, err := vaultrecord.NormalizeTagName(tag.Name)
 	if err != nil || normalized != tag.Name {
 		return errors.New("tag response has invalid or non-canonical name")
 	}
@@ -2658,7 +2667,7 @@ func canonicalDirectoryPath(path string) (string, error) {
 		if segment == "" {
 			continue
 		}
-		normalized, err := store.NormalizeName(segment)
+		normalized, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return "", fmt.Errorf("directory path %q: %w", path, err)
 		}
@@ -2821,7 +2830,7 @@ func validateUploadReceipt(receipt api.UploadReceipt, expectedHash string, expec
 func validateUploadRequest(
 	name, mimeType, expectedHash string, expectedSize int64, content io.Reader,
 ) (string, error) {
-	if _, err := store.NormalizeName(name); err != nil {
+	if _, err := vaultrecord.NormalizeName(name); err != nil {
 		return "", fmt.Errorf("upload name: %w", err)
 	}
 	if !validSHA256Hex(expectedHash) {

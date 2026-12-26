@@ -350,6 +350,11 @@ to that job, reopen **Export** in the same browser session, or choose
 If authority expires, choose **Download ZIP** again. Reloading or ending the
 browser session does not keep the drawer's job handle.
 
+Docbank keeps a finished ZIP for up to 24 hours, but
+[deletes it sooner](export-bundles.md#free-a-finished-job-slot) when your session
+ends, Docbank restarts, or new exports need its slot. If a ZIP is gone, choose
+**New export** to build it again.
+
 ![A verified bundle ready to download from the reviewed frozen selection](https://docbank.ai/assets/generated/web-export-ready.png)
 
 ## Review and redact a PDF
@@ -379,6 +384,15 @@ Bates-numbered PDFs…** and select the package:
 The output contains the package's selected pages, and the stored page map keeps
 their original source-page numbers. A reserved number is never issued again,
 even if the export was abandoned.
+
+Reserving fails if a PDF in the package has annotations (such as clickable
+links, comments, or form fields), accessibility tags, or an existing watermark
+or stamp that Docbank detects. PDFs saved from Word or a browser often have
+links or tags. The error names the first PDF it finds and says why, and no
+numbers are used. In the package files, replace that PDF with a flattened,
+untagged, or unmarked copy, keep the same filename, and import the package
+again under a new package name. If other PDFs in the package have the same
+problem, replace them too before you import.
 
 ![A completed Bates export with its reserved labels and verified PDF](https://docbank.ai/assets/generated/web-bates-export.png)
 
@@ -658,6 +672,9 @@ drawer shows the destination path once in its heading.
 3. Select files or a folder from this device, then choose **Upload** in the drawer.
 4. Check each file's result in the upload drawer.
 
+Closing the drawer while an upload runs asks before stopping it. Files already
+uploaded stay in the vault.
+
 Docbank makes two bounded-memory passes over each selected file. The first pass
 computes the browser's declared SHA-256 while showing hashing progress, and the
 second streams the bytes with visible progress over a dedicated upload channel.
@@ -699,9 +716,22 @@ own computer.
 
 Each message occurrence becomes its own email document. Repeated messages stay
 as separate occurrences, and attachments become child documents. An interrupted
-import resumes after its last saved message. See
-[mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status and
-receipts.
+import resumes after its last saved message.
+
+If an upload stops before it finishes, for example because you reload the page,
+choose the same file again, then **Upload and preview**. Docbank skips the parts
+it already saved.
+
+You can have two unfinished uploads at a time. The drawer lists them under
+**Unfinished uploads** until they expire, 24 hours after they start. To make room
+sooner, choose **Discard** beside one.
+
+The list also includes uploads still running in another tab or terminal, and
+load-file uploads made with an API key, shown as ZIP. Discarding one, or cancelling it from a second
+tab, makes that import fail until you run it again.
+
+See [mailbox import](../cli-reference.md#docbank-email-mailbox) for CLI status
+and receipts.
 
 ![A completed Takeout import with three separate message occurrences](https://docbank.ai/assets/generated/web-mailbox-import.png)
 
@@ -751,10 +781,16 @@ entries as described in the
 
 ## Process a version and read its text
 
-A PDF's text layer appears in the **Text** tab without setup. For other
-formats, configure a [processing profile](../configuration.md) to extract and
-store text. With a configured embedding service, processing also prepares
-documents for search by meaning.
+A PDF's text layer appears in the **Text** tab without setup. With **Scanned
+PDFs** on, the tab shows the scanned reading alone if it covers every page
+with typed text. Otherwise, it shows pages in order and uses the scan
+only for pages without typed text. Even a typed stamp counts as text.
+If the extra scanned pages fail to load within five seconds, the tab shows
+only the typed pages with a notice that some pages are missing.
+For other formats,
+configure a [processing profile](../configuration.md) to extract and store text.
+With a configured embedding service, processing also prepares documents for
+search by meaning.
 
 1. Select a document and choose **Extract text** beside its name. This action
    appears when a configured profile includes text extraction. The processing
@@ -866,7 +902,10 @@ retained page images without loading the whole PDF or starting a browser PDF
 engine. A PDF with no retained page images, on a Docbank without the
 [optional local page runtime](../architecture/page-images.md), instead loads the
 verified original (up to 64 MiB) and shows it in the PDF reader in the
-inspector. Open the reader to load the verified original of any other PDF. PNGs
+inspector. Open the full reader to load the verified original of any other PDF.
+Use **Previous** and **Next** in the full reader to move through PDFs and Markdown
+files in list order, skipping other files and stopping at either end. In live
+folders, the reader moves only through files already loaded in the list. PNGs
 with retained page geometry also use the retained-page preview. Choose
 **Render page** when an image is missing; this needs the page runtime. Other
 PNGs use the verified original-image preview, including when that runtime is
@@ -892,7 +931,7 @@ no longer matches the accepted snapshot. **Find** and saved highlight sets
 share bounded, non-overlapping marks and previous/next match controls. All
 content stays inert.
 
-Previous and next document controls move through the accepted frozen snapshot,
+The inspector's **Previous** and **Next** move through the accepted frozen snapshot,
 including across its existing page cursors. They stop at the snapshot boundary
 and do not replace an expired snapshot with live results. **Duplicates** lists
 at most 16 live documents with the selected content hash. Opening one creates a
@@ -933,6 +972,9 @@ Select a ZIP in a local vault and open **Preview**. Docbank verifies the
 archive and lists names, sizes and dates one page at a time. Select a file to
 preview eligible text, images or PDFs. Choose **Back to archive** to return
 to the list. Browsing leaves the vault unchanged.
+
+A date stored in the ZIP without a time zone appears as written. A date with a
+time zone appears in your browser's time zone.
 
 Once the preview verifies, copy the archive version ID, entry path and entry
 SHA-256 together to cite the file. The hash covers that file alone. You can
@@ -1208,6 +1250,9 @@ effect immediately.
   zone.
 - **Photos.** **Display** chooses whether a photo with both files shows its
   RAW file or its processed image. **Automatic** uses the default, RAW first.
+  When Docbank can't preview the preferred file, such as a CR3 or HEIC, the
+  photo shows another RAW or image it can preview, if it has one that isn't in
+  the trash.
   A photo's own display choice still wins. **Hidden photos stay unlocked for** sets how long
   the next unlock of **Hidden** lasts. **Maps** turns on the photo map with
   **Geoapify** (worldwide coverage, free API key required), **USGS (US only)**
@@ -1283,16 +1328,20 @@ collection-filtered text search.
 
 Choose **Quality** to inspect document distributions, duplicate content counts,
 zero-byte files, media/extension mismatches, and text coverage. If you have
-multiple processing profiles, choose one before reading coverage. Without a
-configured profile, coverage is unavailable; that does not mean zero failures
-or complete processing, and a configured policy does not mean an extraction
-adapter is running.
+multiple processing profiles, choose one before reading coverage. Collection
+quality counts and search reports never pick a photo or scanned PDF reader for
+you. Without a configured profile, coverage is unavailable; that does not mean
+zero failures or complete processing, and a configured policy does not mean an
+extraction adapter is running.
 
 Coverage distinguishes complete, partial, failed, unprocessed, and activated
-output with no text. Retained searchable output takes precedence over a failed
-retry, and the existing worker rejects blank provider output as a failed
-attempt. Quality reads are bounded to 250,000 members, a 64 MiB census, and
-five seconds; exceeding a limit returns an error instead of a partial summary.
+output with no text. A text file that search can find by its own text counts as
+complete if the chosen profile has no result for it. If that profile failed on
+the file, or produced partial output or no text, coverage reports that result
+instead. Retained searchable output takes precedence over a failed retry, and
+the existing worker rejects blank provider output as a failed attempt. Quality
+reads are bounded to 250,000 members, a 64 MiB census, and five seconds;
+exceeding a limit returns an error instead of a partial summary.
 
 Select extensions, media types, or media families and choose **New query** to
 open a collection-scoped draft. Multiple selected values use OR. This does not
@@ -1436,7 +1485,7 @@ docbank web sessions revoke SESSION_ID
 Session IDs are non-secret digests. These CLI commands use the daemon's
 ownership-proven master connection, and browser credentials cannot manage other
 sessions. Expiry, revocation, and daemon shutdown cancel the session's uploads,
-exports, and prepared reads through the existing browser resource lifecycle.
+exports, and prepared reads, and delete its finished export ZIPs.
 
 ## Browser authentication
 

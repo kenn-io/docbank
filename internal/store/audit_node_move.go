@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type auditedMoveSnapshot struct {
@@ -75,7 +77,7 @@ func (s *Store) prepareAuditedMove(
 	if id == s.rootID {
 		return snapshot, "", false, ErrIsRoot
 	}
-	normalizedName, err := NormalizeName(newName)
+	normalizedName, err := vaultrecord.NormalizeName(newName)
 	if err != nil {
 		return snapshot, "", false, err
 	}
@@ -209,7 +211,7 @@ func auditScopeMemberSetTx(
 		if err := rows.Scan(&rawID); err != nil {
 			return nil, fmt.Errorf("scanning audit scope %s member: %w", scopeID, err)
 		}
-		nodeID, err := positiveAuditNodeID(rawID)
+		nodeID, err := audithistory.PositiveAuditNodeID(rawID)
 		if err != nil {
 			return nil, err
 		}
@@ -300,8 +302,8 @@ func makeAuditedMoveTopologyDelta(
 }
 
 func makeAuditedTopologyDelta(operationID audit.Value, changes []audit.Record) audit.Record {
-	return audit.Record{Kind: auditTopologyDeltaField, Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: operationID},
+	return audit.Record{Kind: audithistory.AuditTopologyDeltaField, Fields: []audit.Field{
+		{Name: audithistory.AuditOperationIDField, Value: operationID},
 		{Name: "changes", Value: audit.List(auditNestedValues(changes)...)},
 	}}
 }
@@ -313,13 +315,13 @@ func makeAuditedMovePathEffects(
 	if err != nil {
 		return nil, err
 	}
-	live, err := audit.Text(auditNodeStateLive)
+	live, err := audit.Text(audithistory.AuditNodeStateLive)
 	if err != nil {
 		return nil, err
 	}
 	effects := make([]audit.Record, 0, len(snapshot.subtreeIDs))
 	for _, nodeID := range snapshot.subtreeIDs {
-		auditNodeID, err := positiveAuditNodeID(nodeID)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -330,15 +332,15 @@ func makeAuditedMovePathEffects(
 			)
 		}
 		effects = append(effects, audit.Record{Kind: "path_effect", Fields: []audit.Field{
-			{Name: auditScopeIDField, Value: scopeID},
+			{Name: audithistory.AuditScopeIDField, Value: scopeID},
 			{Name: "member_node_id", Value: audit.Unsigned(auditNodeID)},
-			{Name: "old", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes([]byte(priorPath))},
-				{Name: auditStateField, Value: live},
+			{Name: "old", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes([]byte(priorPath))},
+				{Name: audithistory.AuditStateField, Value: live},
 			}})},
-			{Name: "new", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes([]byte(resultingPath))},
-				{Name: auditStateField, Value: live},
+			{Name: "new", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes([]byte(resultingPath))},
+				{Name: audithistory.AuditStateField, Value: live},
 			}})},
 		}})
 	}
@@ -360,7 +362,7 @@ func makeAuditedTopologyStateChanges(
 		}
 		changes = append(changes, change)
 	}
-	if err := sortAuditTopologyRecords(changes); err != nil {
+	if err := audithistory.SortAuditTopologyRecords(changes); err != nil {
 		return nil, err
 	}
 	return changes, nil
@@ -368,12 +370,12 @@ func makeAuditedTopologyStateChanges(
 
 func makeAuditedPathEvents(
 	values auditedMutationValues, scopeID string, prior, resulting map[int64]Node,
-	effects []audit.Record, topologyDigest auditRecordHash,
+	effects []audit.Record, topologyDigest audithistory.AuditRecordHash,
 ) ([]audit.Record, error) {
 	events := make([]audit.Record, len(effects))
 	ordinal := uint64(0)
 	for index, effect := range effects {
-		auditNodeID, err := auditUnsignedField(effect, "member_node_id")
+		auditNodeID, err := audithistory.AuditUnsignedField(effect, "member_node_id")
 		if err != nil {
 			return nil, err
 		}
@@ -399,9 +401,9 @@ func makeAuditedPathEvents(
 
 func makeAuditedPathEvent(
 	values auditedMutationValues, scopeID string, ordinal uint64,
-	prior, resulting Node, effect audit.Record, topologyDigest auditRecordHash,
+	prior, resulting Node, effect audit.Record, topologyDigest audithistory.AuditRecordHash,
 ) (audit.Record, error) {
-	nodeID, err := positiveAuditNodeID(prior.ID)
+	nodeID, err := audithistory.PositiveAuditNodeID(prior.ID)
 	if err != nil || resulting.ID != prior.ID {
 		return audit.Record{}, errors.New("audited move changes affected node identity")
 	}
@@ -413,18 +415,18 @@ func makeAuditedPathEvent(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	identity, err := hashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+	identity, err := audithistory.HashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
 	}})
 	if err != nil {
 		return audit.Record{}, err
 	}
-	pre, err := auditNestedField(effect, "old")
+	pre, err := audithistory.AuditNestedField(effect, "old")
 	if err != nil {
 		return audit.Record{}, err
 	}
-	post, err := auditNestedField(effect, "new")
+	post, err := audithistory.AuditNestedField(effect, "new")
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -436,64 +438,64 @@ func makeAuditedPathEvent(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	priorRevision, err := positiveAuditRevision(prior.Revision)
+	priorRevision, err := audithistory.PositiveAuditRevision(prior.Revision)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	resultingRevision, err := positiveAuditRevision(resulting.Revision)
+	resultingRevision, err := audithistory.PositiveAuditRevision(resulting.Revision)
 	if err != nil {
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "audit_event", Fields: []audit.Field{
-		{Name: "event_id", Value: identity.value},
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: metadataNodeIDField, Value: audit.Unsigned(nodeID)},
+		{Name: "event_id", Value: identity.Value},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(nodeID)},
 		{Name: "event_kind", Value: kind},
-		{Name: auditScopeIDField, Value: scopeValue},
+		{Name: audithistory.AuditScopeIDField, Value: scopeValue},
 		{Name: "target_node_id", Value: audit.Absent()},
 		{Name: "attachment_kind", Value: audit.Absent()},
 		{Name: "attachment_identity", Value: audit.Absent()},
 		{Name: "source_version_id", Value: audit.Absent()},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
 		{Name: "prior_node_revision", Value: audit.Unsigned(priorRevision)},
 		{Name: "resulting_node_revision", Value: audit.Unsigned(resultingRevision)},
 		{Name: "prior_current_version_id", Value: priorVersion},
 		{Name: "resulting_current_version_id", Value: resultingVersion},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: audit.Absent()},
 		{Name: "pre", Value: audit.Nested(pre)},
 		{Name: "post", Value: audit.Nested(post)},
-		{Name: auditTopologyDeltaField, Value: topologyDigest.value},
+		{Name: audithistory.AuditTopologyDeltaField, Value: topologyDigest.Value},
 		{Name: "baseline_digest", Value: audit.Absent()},
 	}}, nil
 }
 
 func makeAuditedTopologyMutation(
 	values auditedMutationValues, sequence int64, events, changes []audit.Record,
-	topologyDigest auditRecordHash, effectCount uint64, effectDigest auditRecordHash,
+	topologyDigest audithistory.AuditRecordHash, effectCount uint64, effectDigest audithistory.AuditRecordHash,
 ) (audit.Record, error) {
-	auditSequence, err := positiveAuditInteger("operation sequence", sequence)
+	auditSequence, err := audithistory.PositiveAuditInteger("operation sequence", sequence)
 	if err != nil {
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "canonical_mutation", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "operation_sequence", Value: audit.Unsigned(auditSequence)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "grouping_id", Value: audit.Absent()},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: audit.Absent()},
 		{Name: "events", Value: audit.List(auditNestedValues(events)...)},
 		{Name: "member_state_changes", Value: audit.List(auditNestedValues(changes)...)},
 		{Name: "baselines", Value: audit.List()},
-		{Name: auditTopologyDeltaField, Value: topologyDigest.value},
+		{Name: audithistory.AuditTopologyDeltaField, Value: topologyDigest.Value},
 		{Name: "path_effect_count", Value: audit.Unsigned(effectCount)},
-		{Name: "path_effect_digest", Value: effectDigest.value},
-		{Name: auditWitnessChangeCountField, Value: audit.Unsigned(0)},
+		{Name: "path_effect_digest", Value: effectDigest.Value},
+		{Name: audithistory.AuditWitnessChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "witness_change_digest", Value: audit.Absent()},
-		{Name: auditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "attached_metadata_change_digest", Value: audit.Absent()},
 	}}, nil
 }
@@ -508,9 +510,9 @@ func makeAuditedTopologyAllocationEntry(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	entry, err = replaceAuditRecordField(entry, "has_topology_change", audit.Bool(true))
+	entry, err = audithistory.ReplaceAuditRecordField(entry, "has_topology_change", audit.Bool(true))
 	if err != nil {
 		return audit.Record{}, err
 	}
-	return replaceAuditRecordField(entry, auditTopologyDeltaField, topologyDigest)
+	return audithistory.ReplaceAuditRecordField(entry, audithistory.AuditTopologyDeltaField, topologyDigest)
 }

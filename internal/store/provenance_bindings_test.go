@@ -8,6 +8,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
@@ -25,7 +27,7 @@ func TestProvenanceBindingsPinAnExactVersion(t *testing.T) {
 	bindings, err := s.ProvenanceVersionBindings(t.Context(), firstVersionID)
 	require.NoError(t, err)
 	require.Len(t, bindings, 1)
-	require.Equal(t, []ProvenanceVersionBinding{{
+	require.Equal(t, []vaultrecord.ProvenanceVersionBinding{{
 		ProvenanceIdentity: bindings[0].ProvenanceIdentity,
 		ContentVersionID:   firstVersionID,
 		ObservedAt:         run.record.StartedAt,
@@ -196,14 +198,14 @@ func TestProvenanceBindingsInGenesisRespectEnrollmentScope(t *testing.T) {
 	inNode, _ = mustReplace(t, s, inNode.ID, inNode.Revision, fakeHash("33"), 3, "text/plain")
 	seedInitialAuditAuthority(t, s, inScope.ID)
 
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	genesis, err := auditRecordListField(records["attached_metadata_genesis"][0].record, "records")
+	genesis, err := audithistory.AuditRecordListField(records["attached_metadata_genesis"][0].Record, "records")
 	require.NoError(t, err)
-	baseline, err := auditRecordListField(records["enrollment_baseline"][0].record, "attachments")
+	baseline, err := audithistory.AuditRecordListField(records["enrollment_baseline"][0].Record, "attachments")
 	require.NoError(t, err)
-	require.Equal(t, 2, auditRecordKindCount(genesis, metadataProvenanceVersionBindingType))
-	require.Equal(t, 1, auditRecordKindCount(baseline, metadataProvenanceVersionBindingType))
+	require.Equal(t, 2, auditRecordKindCount(genesis, vaultrecord.MetadataProvenanceVersionBindingType))
+	require.Equal(t, 1, auditRecordKindCount(baseline, vaultrecord.MetadataProvenanceVersionBindingType))
 	require.Equal(t, firstInVersion,
 		auditBindingVersionForProvenance(t, baseline,
 			bindingForIngest(t, s, firstInVersion, run.ID()).ProvenanceIdentity))
@@ -282,7 +284,7 @@ func TestCurrentMetadataActiveAuditRequiresProvenanceBindingTable(t *testing.T) 
 
 	var exported bytes.Buffer
 	err := exportMetadataSnapshotWithVaultIdentity(
-		t.Context(), s.db, &exported, currentMetadataLayout(),
+		t.Context(), s.db, &exported, vaultrecord.CurrentMetadataLayout(),
 	)
 	require.ErrorContains(t, err, "no such table")
 }
@@ -300,15 +302,15 @@ func auditRecordKindCount(records []audit.Record, kind string) int {
 func auditBindingVersionForProvenance(t *testing.T, records []audit.Record, identity string) string {
 	t.Helper()
 	for _, record := range records {
-		if record.Kind != metadataProvenanceVersionBindingType {
+		if record.Kind != vaultrecord.MetadataProvenanceVersionBindingType {
 			continue
 		}
-		candidate, err := auditDigestField(record, "provenance_identity")
+		candidate, err := audithistory.AuditDigestField(record, "provenance_identity")
 		require.NoError(t, err)
 		if candidate != identity {
 			continue
 		}
-		version, err := auditUUIDField(record, "content_version_id")
+		version, err := audithistory.AuditUUIDField(record, "content_version_id")
 		require.NoError(t, err)
 		return version
 	}
@@ -320,7 +322,7 @@ func firstMetadataBinding(t *testing.T, input []byte, versionID string) metadata
 	for line := range bytes.SplitSeq(bytes.TrimSpace(input), []byte{'\n'}) {
 		var record metadataProvenanceVersionBinding
 		if err := json.Unmarshal(line, &record); err == nil &&
-			record.Type == metadataProvenanceVersionBindingType && record.ContentVersionID == versionID {
+			record.Type == vaultrecord.MetadataProvenanceVersionBindingType && record.ContentVersionID == versionID {
 			return record
 		}
 	}
@@ -333,7 +335,7 @@ func mutateMetadataBinding(
 	mutate func(*metadataProvenanceVersionBinding),
 ) []byte {
 	t.Helper()
-	return editMetadataRecord(t, input, metadataProvenanceVersionBindingType, mutate,
+	return editMetadataRecord(t, input, vaultrecord.MetadataProvenanceVersionBindingType, mutate,
 		func(record metadataProvenanceVersionBinding) bool { return record.ContentVersionID == versionID })
 }
 
@@ -345,7 +347,7 @@ func omitMetadataBinding(t *testing.T, input []byte, versionID string) []byte {
 	for _, line := range lines {
 		var record metadataProvenanceVersionBinding
 		if err := json.Unmarshal(line, &record); err == nil &&
-			record.Type == metadataProvenanceVersionBindingType && record.ContentVersionID == versionID {
+			record.Type == vaultrecord.MetadataProvenanceVersionBindingType && record.ContentVersionID == versionID {
 			found = true
 			continue
 		}

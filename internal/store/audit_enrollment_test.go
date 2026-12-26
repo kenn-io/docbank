@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
@@ -24,7 +25,7 @@ func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 	assert.Equal(t, 3, result.memberCount,
 		"the project scope adopts its live descendants and retained origin trash")
 
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{1, 1, 1, 3, 8}, counts)
 
@@ -34,10 +35,10 @@ func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 	).Scan(&raw))
 	mutation, err := audit.UnmarshalJSONRecord([]byte(raw))
 	require.NoError(t, err)
-	origin, err := auditTextField(mutation, auditOriginField)
+	origin, err := audithistory.AuditTextField(mutation, audithistory.AuditOriginField)
 	require.NoError(t, err)
 	assert.Equal(t, "api", origin)
-	label, err := auditField(mutation, "agent_label")
+	label, err := audithistory.AuditField(mutation, "agent_label")
 	require.NoError(t, err)
 	labelText, ok := label.TextValue()
 	require.True(t, ok)
@@ -58,7 +59,7 @@ func TestInitializeAuditAuthorityRollsBackPartialWrite(t *testing.T) {
 
 	_, err := s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
 	require.ErrorContains(t, err, "forced enrollment failure")
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
@@ -72,7 +73,7 @@ func TestInitializeAuditAuthorityRejectsInvalidTargetsWithoutAuthority(t *testin
 		_, err := s.initializeAuditAuthority(t.Context(), targetNodeID, "cli", nil)
 		require.ErrorContains(t, err, "must be a live directory")
 	}
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
@@ -86,7 +87,7 @@ func TestInitializeAuditAuthorityRejectsInvalidMetadataAndRollsBack(t *testing.T
 
 	_, err := s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
 	require.ErrorContains(t, err, "node ID high-water mark 5 is below maximum node ID 12")
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }

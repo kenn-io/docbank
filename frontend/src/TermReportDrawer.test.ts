@@ -327,8 +327,17 @@ it("merges continued date evidence into one document card and retains its choice
     "value",
     "Checked the first source date",
   );
-  expect(screen.getByRole("radio", { name: /2026-03-17/ })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Load more dates" })).toBeNull();
+
+  await fireEvent.click(screen.getByRole("radio", { name: /2026-03-17/ }));
+  await fireEvent.click(screen.getByRole("button", { name: "Review dates" }));
+  await waitFor(() => expect(screen.queryByText("Document 2")).toBeNull());
+  await fireEvent.click(
+    screen.getByRole("button", { name: "Create report with these date choices" }),
+  );
+  expect(screen.getByRole("alert").textContent).toBe(
+    "Give a reason for document 2. Select Load more dates to show it.",
+  );
 });
 
 it.each([false, true])(
@@ -345,7 +354,7 @@ it.each([false, true])(
     const document = { node_id: 1, version_id: "v1", sha256: "a".repeat(64) };
     const candidate = {
       id: "date-1",
-      document,
+      document: { node_id: 2, version_id: "v2", sha256: "b".repeat(64) },
       role: "document_date",
       raw: rendition ? String.raw`01\/02\/2026` : "01/02/2026",
       source_class: "content",
@@ -407,7 +416,7 @@ it.each([false, true])(
     );
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
-      "Enter a reviewed date and source timezone for each interpreted date.",
+      "Enter a reviewed date and source timezone for document 1.",
     );
     expect(revisions).toHaveLength(0);
     expect(screen.getByRole("radio", { name: /2026-02-31/ }).hasAttribute("disabled")).toBe(true);
@@ -422,6 +431,7 @@ it.each([false, true])(
     );
     await waitFor(() => expect(revisions).toHaveLength(1));
     expect(revisions[0].choices[0]).toMatchObject({
+      document: candidate.document,
       action: "interpret",
       reviewed_date: "2026-01-02",
       reviewed_timezone: "UTC",
@@ -449,7 +459,10 @@ it.each([false, true])(
       screen.getByRole("button", { name: "Create report with these date choices" }),
     );
     await waitFor(() => expect(revisions).toHaveLength(2));
-    expect(revisions[1].choices[0]).toMatchObject({ action: "select" });
+    expect(revisions[1].choices[0]).toMatchObject({
+      action: "select",
+      document: candidate.document,
+    });
     expect(revisions[1].choices[0]).not.toHaveProperty("reviewed_role");
   },
 );

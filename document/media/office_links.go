@@ -1,0 +1,142 @@
+package media
+
+import (
+	"encoding/xml"
+	"path"
+	"slices"
+	"strings"
+
+	"go.kenn.io/docbank/document/internal/formatdetect"
+)
+
+const (
+	wordNamespace             = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+	strictWordNamespace       = "http://purl.oclc.org/ooxml/wordprocessingml/main"
+	packageRelationships      = "http://schemas.openxmlformats.org/package/2006/relationships"
+	officeRelationships       = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	strictOfficeRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships"
+)
+
+// Relationship IDs are local to the source part. Its markup and its .rels
+// can occur in either ZIP order, and one ID can have several consumers.
+type officeLinkID struct{ part, id string }
+type officeLink struct {
+	external, click, review bool
+}
+type officeLinks map[officeLinkID]officeLink
+
+func (links officeLinks) needsReview() bool {
+	for _, link := range links {
+		if link.external && (!link.click || link.review) {
+			return true
+		}
+	}
+	return false
+}
+
+func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml.Attr {
+	click, drawing := officeHyperlink(element)
+	for _, attr := range element.Attr {
+		if attr.Name.Space != officeRelationships && attr.Name.Space != strictOfficeRelationships {
+			continue
+		}
+		key := officeLinkID{part, attr.Value}
+		link := links[key]
+		if attr.Name.Local == "id" && click {
+			link.click = true
+		} else {
+			link.review = true
+		}
+		links[key] = link
+	}
+	if drawing {
+		// The tooltip is text and hlinkfile names an action. The relationship
+		// holds the file target and still requires review.
+		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
+			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
+				attr.Name.Local == "action" && attr.Value == "ppaction://hlinkfile")
+		})
+	}
+	if click {
+		// Excel and Word can repeat the URL as a label or tooltip.
+		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
+			return attr.Name.Space == "" && (attr.Name.Local == "display" || attr.Name.Local == "tooltip") ||
+				(element.Name.Space == wordNamespace || element.Name.Space == strictWordNamespace) && attr.Name.Space == element.Name.Space && attr.Name.Local == "tooltip"
+		})
+	}
+	return element.Attr
+}
+
+func officeHyperlink(element xml.StartElement) (click, drawing bool) {
+	switch element.Name.Space {
+	case wordNamespace, strictWordNamespace,
+		"http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
+		return element.Name.Local == "hyperlink", false
+	case "http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main":
+		if element.Name.Local != "hlinkClick" {
+			return false, element.Name.Local == "hlinkHover"
+		}
+		for _, attr := range element.Attr {
+			if attr.Name.Local == "action" && attr.Value != "" {
+				return false, true
+			}
+		}
+		return true, true
+	}
+	return false, false
+}
+
+// Only a complete package relationship can replace generic XML attribute
+// inspection. Extra attributes, bases and unrelated XML still use that scan.
+func (links officeLinks) externalRelationship(name string, element xml.StartElement) bool {
+	if element.Name != (xml.Name{Space: packageRelationships, Local: "Relationship"}) {
+		return false
+	}
+	var id, kind, target, mode string
+	for _, attr := range element.Attr {
+		if attr.Name.Space == "xmlns" || attr.Name.Local == "xmlns" {
+			continue
+		}
+		if attr.Name.Space != "" || attr.Value == "" {
+			return false
+		}
+		switch {
+		case attr.Name.Local == "Id" && id == "":
+			id = attr.Value
+		case attr.Name.Local == "Type" && kind == "":
+			kind = attr.Value
+		case attr.Name.Local == "Target" && target == "":
+			target = attr.Value
+		case attr.Name.Local == "TargetMode" && mode == "":
+			mode = attr.Value
+		default:
+			return false
+		}
+	}
+	if mode != "External" || id == "" || kind == "" || target == "" {
+		return false
+	}
+	part := path.Join(referenceOrigin(name), strings.TrimSuffix(path.Base(name), ".rels"))
+	key := officeLinkID{part, id}
+	link := links[key]
+	hyperlink := kind == officeRelationships+"/hyperlink" || kind == strictOfficeRelationships+"/hyperlink"
+	link.review = link.review || link.external || !hyperlink || !formatdetect.OfficeHyperlinkTarget(target)
+	link.external = true
+	links[key] = link
+	return true
+}
+
+// Keep unrelated attributes (including XML Base) in the generic URI scan.
+func (container *zipContainer) inspectODFLinks(part, home string, element xml.StartElement) []xml.Attr {
+	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
+		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
+			return false
+		}
+		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
+		if reviewable && !referenceInArchive(attr.Value, part, home, container.archiveNames) {
+			container.odfReview = true
+			return true
+		}
+		return passive
+	})
+}

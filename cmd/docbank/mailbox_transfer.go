@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -61,7 +60,7 @@ message. Output: JSON durable transfer receipt.`,
 			if !info.Mode().IsRegular() || info.Size() > 128<<20 {
 				return store.ErrMailboxLimit
 			}
-			hash, err := hashMailboxSource(cmd.Context(), source, info.Size())
+			hash, err := daemonconn.HashMailboxSource(cmd.Context(), source, info.Size())
 			if err != nil {
 				return err
 			}
@@ -79,7 +78,7 @@ message. Output: JSON durable transfer receipt.`,
 			if err != nil {
 				return err
 			}
-			return json.MarshalWrite(cmd.OutOrStdout(), receipt)
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
 		}}
 	command.Flags().StringVar(&archive, "archive", "", "registered source archive identity")
 	command.Flags().StringVar(&reference, "reference", "", "stable occurrence reference within the archive")

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/emailmime"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"reflect"
 	"slices"
 )
@@ -107,8 +108,13 @@ type MailboxJob struct {
 	Reason       string   `json:"reason"`
 }
 
+// Live reports whether the job is still queued or running.
+func (j MailboxJob) Live() bool {
+	return j.State == mailboxJobQueued || j.State == mailboxJobRunning
+}
+
 func (j MailboxJob) IngestRun() IngestRun {
-	return IngestRun{record: metadataIngest{Type: metadataIngestType, ID: j.CollectionID, StartedAt: j.StartedAt, SourceKind: "mailbox", SourceDesc: j.ContainerID}}
+	return IngestRun{record: vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType, ID: j.CollectionID, StartedAt: j.StartedAt, SourceKind: "mailbox", SourceDesc: j.ContainerID}}
 }
 
 type MailboxOccurrence struct {
@@ -336,6 +342,14 @@ func (s *Store) BeginMailboxJob(ctx context.Context, owner string, r MailboxJobR
 	return j, err
 }
 
+// mailboxStateError refuses an action that the job's state rules out. It is a
+// mailbox conflict, worded so that nobody looks for a settings mistake.
+type mailboxStateError string
+
+func (e mailboxStateError) Error() string { return string(e) }
+
+func (mailboxStateError) Unwrap() error { return ErrMailboxConflict }
+
 const mailboxClaimLimit = 2
 
 // PendingMailboxJobs reports imports awaiting an available claim slot.
@@ -397,7 +411,7 @@ func (s *Store) CancelMailboxJob(ctx context.Context, owner, id string) error {
 			return err
 		}
 		if j.State == "complete" || j.State == "partial" || j.State == mailboxJobFailed {
-			return ErrMailboxConflict
+			return mailboxStateError("mailbox job already finished with state " + j.State)
 		}
 		j.State = "canceled"
 		j.Claim = ""
@@ -420,7 +434,13 @@ func (s *Store) ResumeMailboxJob(ctx context.Context, owner string, r MailboxJob
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(j.MailboxJobRequest, r) || j.ScannedTail || r.Settings.ValidateExecution() != nil {
+		if !reflect.DeepEqual(j.MailboxJobRequest, r) {
+			return ErrMailboxConflict
+		}
+		if j.ScannedTail {
+			return mailboxStateError("mailbox job already finished with state " + j.State)
+		}
+		if r.Settings.ValidateExecution() != nil {
 			return ErrMailboxConflict
 		}
 		if err = validateMailboxLabelTagsTx(ctx, tx, r.Settings.LabelTags); err != nil {
@@ -430,7 +450,7 @@ func (s *Store) ResumeMailboxJob(ctx context.Context, owner string, r MailboxJob
 			return nil
 		}
 		if j.State == "partial" && !continuation {
-			return ErrMailboxConflict
+			return mailboxStateError("mailbox job is partial; continue it instead of resuming")
 		}
 		if err = mailboxJobQuota(ctx, tx, owner, s.postgresSchema != ""); err != nil {
 			return err

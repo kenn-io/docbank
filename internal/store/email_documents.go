@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 var ErrEmailDocumentConflict = errors.New("email attachment document authority is retained or conflicts")
@@ -95,7 +96,7 @@ func (s *Store) publishEmailDocumentsTx(
 				if err != nil {
 					return err
 				}
-				created, err := s.createFileWithReceiptTx(ctx, tx, dir.ID, name, p.Payload.SHA256, p.Payload.Size, emailDocumentMediaType(p.Media))
+				created, err := s.createFileWithReceiptTx(ctx, tx, dir.ID, name, p.Payload.SHA256, p.Payload.Size, emailDocumentMediaType(p.Media, name))
 				if errors.Is(err, ErrExists) {
 					return fmt.Errorf("%w: operation %s cannot create %q because the name already exists; "+
 						"use a new operation ID or explicitly reuse the existing child", ErrEmailDocumentConflict, request.OperationID, name)
@@ -189,7 +190,7 @@ func emailDocumentFilename(p document.EmailPartV1, operation string, order int) 
 			stem = stem[:len(stem)-1]
 		}
 	}
-	return NormalizeName(stem + suffix + ext)
+	return vaultrecord.NormalizeName(stem + suffix + ext)
 }
 
 type emailDocumentPublicationRecord struct {
@@ -305,9 +306,13 @@ func (s *Store) RemoveEmailDocumentPublication(ctx context.Context, operationID,
 // emailDocumentMediaType keeps a specific declared type. A missing or generic
 // application/octet-stream label, which many mail programs send for any file,
 // gives way to the detected type so the child opens as what it is.
-func emailDocumentMediaType(media document.EmailMediaV1) string {
+func emailDocumentMediaType(media document.EmailMediaV1, name string) string {
 	const generic = "application/octet-stream"
 	if media.Declared != nil && *media.Declared != generic {
+		// Windows mail clients also use the Excel type for CSV files.
+		if *media.Declared == "application/vnd.ms-excel" && strings.EqualFold(path.Ext(name), ".csv") {
+			return "text/csv"
+		}
 		return *media.Declared
 	}
 	if media.Detected != nil {

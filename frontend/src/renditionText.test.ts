@@ -100,6 +100,37 @@ it("resolves an exact snapshot rendition and submits every observed authority", 
   });
 });
 
+it("accepts PDF text for a saved result that recorded no rendition", async () => {
+  const pdf = { ...source, mimeType: "application/pdf; version=1.7" };
+  const reply = receipt({
+    source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    profile: { name: "docbank-pdf-text", configuration: "configured", fingerprint: "9".repeat(64) },
+  });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json(reply));
+  const unrecorded: RenditionObservation = {
+    configuration: "configured",
+    profileFingerprint: observation.profileFingerprint,
+    coverageState: "unprocessed",
+  };
+  const signal = new AbortController().signal;
+
+  await expect(
+    resolveRenditionText("session", pdf, 9, "", unrecorded, signal),
+  ).resolves.toMatchObject({ profile: { name: "docbank-pdf-text" } });
+  await expect(resolveRenditionText("session", pdf, 9, "", observation, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+  // Only an answer from a reader can stand in for the saved one.
+  reply.profile = {
+    name: "notes-pdf-pages",
+    configuration: "profile_required",
+    fingerprint: "9".repeat(64),
+  };
+  await expect(resolveRenditionText("session", pdf, 9, "", unrecorded, signal)).rejects.toThrow(
+    "profile does not match",
+  );
+});
+
 it("accepts the worker's bounded digest-form artifact identity", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
     Response.json(
@@ -167,7 +198,12 @@ it.each([
   ).rejects.toThrow(/Malformed rendition text receipt/);
 });
 
-function renditionArtifact(markdown: string, completeness = "complete", image = false) {
+function renditionArtifact(
+  markdown: string,
+  completeness = "complete",
+  image = false,
+  buildID = observation.buildID,
+) {
   const entries = image
     ? [
         ["    ALPHA", "Visible text (best-effort transcription)"],
@@ -195,7 +231,7 @@ function renditionArtifact(markdown: string, completeness = "complete", image = 
         media_type: image ? "image/png" : "text/plain",
       },
       rendition: {
-        build_id: "e".repeat(64),
+        build_id: buildID,
         rendition_request_fingerprint: "a".repeat(64),
         evidence_lexical_fingerprint: "b".repeat(64),
         normalized_evidence_contract: "normalized-evidence/v1",
@@ -224,7 +260,8 @@ async function readArtifact(
   const headers = renditionHeaders(ready, digest, bytes);
   if (providerID !== undefined) headers.set("X-Docbank-Rendition-Provider-ID", providerID);
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(bytes, { headers }));
-  return readVerifiedRenditionText("session", selected, 9, ready, new AbortController().signal);
+  const signal = new AbortController().signal;
+  return readVerifiedRenditionText("session", selected, 9, ready, signal, vi.fn());
 }
 
 it("returns verified inert rendition text", async () => {
@@ -279,7 +316,7 @@ it.each(["body digest", "generation header"])("rejects a wrong %s", async (probl
     headers.set("X-Docbank-Rendition-Generation", "9".repeat(64));
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(bytes, { headers }));
   await expect(
-    readVerifiedRenditionText("session", source, 9, ready, new AbortController().signal),
+    readVerifiedRenditionText("session", source, 9, ready, new AbortController().signal, vi.fn()),
   ).rejects.toThrow(/disagreed with the selected rendition/);
 });
 
@@ -308,7 +345,11 @@ async function resolveReady(size: number, digest: string, selected = source) {
   return resolved;
 }
 
-function renditionHeaders(ready: ReadyRenditionText, digest: string, bytes: Uint8Array): Headers {
+function renditionHeaders(
+  ready: NonNullable<ReadyRenditionText["scanned"]>,
+  digest: string,
+  bytes: Uint8Array,
+): Headers {
   return new Headers({
     "Content-Type": "text/markdown; charset=utf-8",
     "Content-Length": String(bytes.length),
@@ -322,3 +363,59 @@ function renditionHeaders(ready: ReadyRenditionText, digest: string, bytes: Uint
     "X-Docbank-Rendition-Artifact": ready.artifact.id,
   });
 }
+
+it("interleaves verified PDF sections and keeps only typed text on shared pages", async () => {
+  const pdf = { ...source, mimeType: "application/pdf" };
+  const signal = new AbortController().signal;
+  const typed = renditionArtifact("Start\n\n\\-\\-\\-\n\ncontinued\n\n---\n\nFooter\n");
+  const scanBuild = "3".repeat(64);
+  const scan = renditionArtifact("Signature\n\n---\n\nTerms\n", "complete", false, scanBuild);
+  const file = (bytes: Uint8Array, pages: number[]) => ({
+    ...artifact,
+    pages,
+    size: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+  });
+  const reply = receipt({
+    source: { ...(receipt().source as object), media_type: pdf.mimeType },
+    profile: { ...(receipt().profile as object), name: "docbank-pdf-text" },
+    generation_id: "",
+    artifact: file(typed, [1, 3]),
+    scanned: {
+      profile_fingerprint: "1".repeat(64),
+      attachment_id: "2".repeat(64),
+      build_id: scanBuild,
+      artifact: { ...file(scan, [2, 3]), id: `artifact_${"4".repeat(64)}` },
+    },
+  });
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(reply));
+  const ready = await resolveRenditionText("session", pdf, 9, "", undefined, signal);
+  if (ready.state !== "ready" || !ready.scanned) throw new Error("expected both readings");
+  const first = () =>
+    new Response(typed, { headers: renditionHeaders(ready, ready.artifact.sha256, typed) });
+  const headers = renditionHeaders(ready.scanned, ready.scanned.artifact.sha256, scan);
+  const lost = vi.fn();
+  const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal, lost);
+  fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
+  await expect(read()).resolves.toBe(
+    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n",
+  );
+
+  fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+
+  const timer = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(timer.signal);
+  fetch.mockResolvedValueOnce(first()).mockImplementationOnce(async (_, init) => {
+    timer.abort(new DOMException("Timed out", "TimeoutError"));
+    init?.signal?.throwIfAborted();
+    return new Response(scan, { headers });
+  });
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+  expect(signal.aborted).toBe(false);
+
+  ready.scanned.artifact.pages = [2];
+  fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+  expect(lost).toHaveBeenCalledTimes(3);
+});

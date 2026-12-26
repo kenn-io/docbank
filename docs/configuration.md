@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-14
+last_edited: 2026-12-24
 title: Configuration
 description: Vault location, data layout, config.toml, and environment variables.
 ---
@@ -410,7 +410,9 @@ To assign existing tags when a document first arrives, first run
 `tags = ["receipts", "2026"]`. Docbank commits the document and its tags
 together. If a configured tag is missing, Docbank holds new imports while edits
 to existing documents keep recording and preserve manual tag changes. Watch
-status shows the tag error separately from the runner's error. Create the
+status shows the tag error. Once a new file is held, `docbank jobs` and the
+System jobs list also show an error naming the tag, and the log records one
+warning. The job error clears when every configured tag exists. Create the
 missing tag to resume imports on the next scan. If you rename a configured tag,
 update the watch configuration to match.
 
@@ -463,13 +465,24 @@ complete scan resumes the deferred work and clears that signal, while any active
 notification failure remains visible.
 
 If a symlink replaces a known source file, the daemon skips it without following
-its target. If a directory replaces that file, the daemon uses normal confined
-traversal and exact-destination rules. The archived file and durable cursor
-remain, and an occupied old path never authorizes a rename join. If a symlink
+its target. If a directory replaces that file, importing a new file from it
+stops the watch while the archived document
+[holds the folder's name](usage/importing.md#when-a-name-is-taken). The archived
+file and durable cursor remain, and an occupied old path never authorizes a
+rename join. If a symlink
 hides previously observed descendants, a known path becomes another nonregular
 file, or a known path crosses a filesystem boundary, the daemon skips that path
 and restarts the settle window for files below it. Reconciliation is deferred
 the same way, and the path appears in the watch job error until it recovers.
+
+If Docbank isn't allowed to read a file, or the name of a file or folder isn't
+valid UTF-8 (as can happen with old ZIP archives), the watch keeps running and
+imports the other files. `docbank watch list` names what it couldn't read. A
+long list is cut off, and more names appear as you fix the ones shown. Give
+Docbank read access to the file, or rename the file or folder, and a later scan
+imports it without a restart. Until then, Docbank doesn't act on files renamed
+or deleted in the watched folder.
+
 Other permission or native observation failures stop the watch with a job error.
 
 Docbank identifies each watched source by `(name, relative source path)`. If you
@@ -520,8 +533,9 @@ DOCX, DOC, ODT, and RTF. Keys use search `media_family` values: `email`,
 `source_code`, `web`, `calendar`, `archive`, `cad`, `unknown`. Each value names
 a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
-Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
-JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
+Docling document adapter accepts PDF, DOCX, PPTX, XLSX, plain text, Markdown,
+PNG, and JPEG. The OpenDocument descriptor adds ODT and ODS. The Impress
+descriptor also includes ODP. Docbank's Docling ASR v1
 adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
 QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
@@ -592,15 +606,18 @@ destination, tags, capture mode (`settled` or `prompt`), settle window, minimum
 source age, scan interval, and exclusion policy. JSON output reports
 `capture_on_change` as a boolean. `docbank watch list` shows a waiting watcher
 as `idle` and an ingesting watcher as `running`. While a watcher waits to read
-its folder, it shows `checking`. If access is refused, the failure explains how
-to allow access and restart Docbank. If the folder is missing at startup, the
-failure says to check the path or reconnect the drive, then restart Docbank.
+its folder, it shows `checking`. If access to a folder is refused, the failure
+explains how to allow access and restart Docbank. If the folder is missing at
+startup, the failure says to check the path or reconnect the drive, then restart
+Docbank.
 `EXCLUDES` counts both literal
 and glob rules, including the default patterns unless `default_excludes = false`.
 When an agent needs the separate `exclude` and `exclude_patterns` lists, pass
 `--json`. `docbank jobs` and `GET /api/v1/jobs` remain the all-task view. A
 permanent source, destination, or read failure puts the named job in the failed
 state and records the reason; restart the daemon after correcting the problem.
+A file Docbank isn't allowed to read, or a name that isn't valid UTF-8, doesn't
+stop the job or need a restart.
 Per-file successes are written to the daemon log.
 
 Prompt notifications are best effort: coalesced events and slow ingestion can
@@ -899,7 +916,7 @@ see [Run a bounded conversion worker](usage/conversion-worker.md). Its
 `docbank-worker-document/v1` and `docbank-worker-asr/v1` profiles use a
 stable-key protocol that is separate from a native Docling endpoint.
 
-The daemon can send an original PDF, PPTX, XLSX, plain text, Markdown, PNG, or
+The daemon can send an original PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, or
 JPEG to your Docling Serve deployment and retain searchable Markdown. Add a
 rendition profile with `adapter_contract = "docbank-docling-document/v1"`,
 `descriptor_id = "docling.serve-v1"`, and
@@ -915,6 +932,10 @@ requests. The daemon reads its environment variable only when sending a request,
 and a missing secret fails that attempt without sending the document. The
 endpoint must be an absolute root origin, and the client refuses redirects and
 ambient proxies.
+
+For document conversion and audio or video transcription, `total_timeout` and
+`max_poll_attempts` limit one wait, not the whole conversion. Docbank
+[keeps checking an unfinished task](usage/document-processing.md#ocr).
 
 HTTP requires `trust_boundary = "operator_network"`. At that boundary, every
 `allowed_cidrs` prefix must fit entirely inside a loopback, private, or shared
@@ -933,29 +954,44 @@ channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
-found during local inspection; the daemon rejects any source above that limit
-before upload. The `provider_markdown` artifact role is required for bounded
+found during local inspection. DOCX and ODT text can reflow when rendered.
+For these files, the daemon limits expanded bytes with `max_document_bytes`
+and counts XML text characters against the processing profile's
+`max_document_chars`. This count includes headers and footers, even when
+they are stored separately from the body. It does not rely on a saved page count.
+The `provider_markdown` artifact role is required for bounded
 provider text, and `structured_evidence` is optional for retained PDF page
 JSON. Document conversion has no transcript limit; omit `max_transcript_chars`.
 Request, total, poll, and transport timeouts use the ASR bounds below.
 
-The document adapter and trust boundary fix the descriptor. In Go, you can
-obtain it with `docling.DocumentDescriptor(boundary)`. The document policy
+In Go, obtain the standard document descriptor with `docling.DocumentDescriptor(boundary)`. The document policy
 fingerprint is the SHA-256 of the UTF-8 contract string
 `docbank-docling-document/v1`. The descriptor declares Markdown and structured
 results, the structured evidence artifact role, and original-file capabilities
 for PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, and JPEG, and its
-fingerprint includes those capabilities and the trust boundary. DOCX remains
-ineligible because the current local inspector cannot bound it. HTML, TIFF,
+fingerprint includes those capabilities and the trust boundary. HTML, TIFF,
 legacy Office formats, audio, and video are outside this daemon document
 profile. Docling's own format support cannot override local inspection.
 
-Set `descriptor_fingerprint` to the value for your trust boundary:
+If your Docling deployment can convert LibreOffice Writer (ODT) and Calc
+(ODS) files, use `docling.OpenDocumentDescriptor(boundary)` to add both
+formats. If it also converts Impress (ODP), use `docling.ImpressDescriptor(boundary)`
+instead. Docbank counts slides in the presentation body of `content.xml`
+before upload. The same [per-run approval for linked resources](usage/document-processing.md)
+applies to all three formats.
 
-| Trust boundary | Descriptor fingerprint |
-| --- | --- |
-| `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
-| `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+Select the matching `descriptor_fingerprint` below and recalculate
+`disclosure_fingerprint` when you change descriptors. Existing profiles keep
+their current formats and fingerprints.
+
+| Formats | Trust boundary | Descriptor fingerprint |
+| --- | --- | --- |
+| Standard | `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
+| Standard | `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+| With ODT and ODS | `operator_network` | `7819019bc53eb3133389203a8dcfb38818f5ec19d85c0af22b5c69ea9961ea21` |
+| With ODT and ODS | `hosted_provider` | `d002dbec478b08025125959b206ac8703af302b9de8429f04dd12cf47ffe456a` |
+| With ODT, ODS, and ODP | `operator_network` | `c11189e11f072f47fc2b8175ba11aadcb48b91d9d66a1195c932606dbee57039` |
+| With ODT, ODS, and ODP | `hosted_provider` | `c3e75fd5dc040e119290914803fdfe824dcfde07c9349df5a89a86c4af1c8a42` |
 
 `disclosure_fingerprint` uses the same NUL-separated formula and Python command
 as ASR below, substituting the document adapter contract and descriptor. In Go,
@@ -1226,10 +1262,17 @@ about 4/3 of the PNG's size. Size `max_response_bytes` for approximately
 1080p/4K frame sizes depend on content and need deployment qualification. A
 response beyond the bound fails without retaining a partial transcript.
 Set `max_document_bytes` for the largest movie (default 64 MiB, at most 1 GiB);
-the client buffers uploads in memory. Set `total_timeout` and
-`max_poll_attempts × poll_interval` for the full transcription. Recognition
+the client buffers uploads in memory. A transcription that outlasts
+`total_timeout` or `max_poll_attempts` is
+[checked again](usage/document-processing.md#ocr) until it finishes. Recognition
 accuracy depends on the deployment. Qualify it with synthetic speech before
 authorizing real recordings.
+
+Docbank sends Docling one recording at a time.
+Two Docling servers in one vault also take turns.
+Docling can fail a recording when another arrives while it's transcribing, so if
+other programs send recordings to the same Docling, set
+`DOCLING_SERVE_ENG_LOC_NUM_WORKERS=1` on it.
 
 For Go configuration builders, use `docling.ASRM4APolicyFingerprint` for v2 and
 include `audio/mp4` in the descriptor alongside `audio/wav` and `audio/mpeg`,
@@ -1383,7 +1426,7 @@ transport policy, or environment binding, restart the daemon.
 | Runtime field | Meaning |
 | --- | --- |
 | `endpoint` | Absolute root Docling Serve origin. |
-| `request_timeout`, `total_timeout` | Per-request and complete operation limits, each positive and at most 24 hours. |
+| `request_timeout`, `total_timeout` | Limits for one request and for one wait, not the whole conversion or transcription, each positive and at most 24 hours. |
 | `poll_interval`, `max_poll_attempts` | Delay and count bounds for polling. The interval cannot exceed `total_timeout`, and attempts range from 1 to 10,000. |
 | `allowed_cidrs`, `proxy_mode` | Non-empty IP network allowlist and `proxy_mode = "disabled"`. At `operator_network`, only loopback, private, or shared prefixes are allowed. |
 | `spki_sha256` | Optional lowercase SHA-256 SPKI pins for the provider certificate; requires HTTPS. |
@@ -2016,7 +2059,7 @@ forwarding headers do not change that peer check.
 | `DOCBANK_MCP_HTTP_PUBLIC_ORIGIN` | Override `[mcp.http] public_origin`. |
 | `DOCBANK_CONFIG_HOME` | Absolute folder for `providers.toml`, the saved [hosted vault provider](usage/providers.md) connections. Defaults to a `docbank` folder in the user configuration directory. |
 | `DOCBANK_HOME` | Vault location; see [Vault location](#vault-location) above. |
-| `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
+| `DOCBANK_LOCK_DIR` | Absolute lock-registry directory for an isolated environment whose account home is unwritable. Defaults to the operating-system account home's `.local/state/docbank/target-locks`, independent of `HOME` and XDG settings. If the system has no account for the user ID, as in some containers, Docbank uses `HOME` instead. All processes sharing or restoring overlapping vault trees must use the same directory; stop them before changing this setting. Keep it outside vaults and restore targets. Never delete it while any participating process runs. |
 | `DOCBANK_LOG_LEVEL` | Log level (`debug`, `info`, `warn`, `error`) for `docbank daemon run` and `docbank mcp`, foreground or background. Invalid values are ignored and fall back to `info`. |
 
 Nonempty startup overrides take precedence over TOML, while empty variables

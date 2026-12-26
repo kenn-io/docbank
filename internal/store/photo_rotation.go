@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // photoRotationTargetTx uses the content version as the transient proposal ID.
@@ -17,7 +18,7 @@ func photoRotationTargetTx(ctx context.Context, tx *sql.Tx, version string) (pho
 	err := tx.QueryRowContext(ctx, `SELECT v.version_id,f.file_id,f.revision,n.revision,a.asset_id,a.revision,a.hidden_at IS NOT NULL,f.rotation,(f.confirmed_fields & $1)<>0
  FROM content_versions v JOIN nodes n ON n.id=v.node_id AND n.current_version_id=v.version_id AND n.trashed_at IS NULL
  JOIN photo_files f ON f.node_id=n.id JOIN photo_assets a ON a.asset_id=f.asset_id AND a.display_file_id=f.file_id
- WHERE v.version_id=$2`, PhotoConfirmedRotation, version).Scan(&row.ContentVersionID, &row.Target, &row.SourceRevision, &row.NodeRevision, &row.AssetID, &row.AssetRevision, &row.hidden, &angle, &confirmed)
+ WHERE v.version_id=$2`, vaultrecord.PhotoConfirmedRotation, version).Scan(&row.ContentVersionID, &row.Target, &row.SourceRevision, &row.NodeRevision, &row.AssetID, &row.AssetRevision, &row.hidden, &angle, &confirmed)
 	row.ID = row.ContentVersionID
 	row.Value.Tags = []string{}
 	return row, angle, confirmed, err

@@ -210,7 +210,7 @@
     {:else if photos}
       <SettingsField
         label="Display"
-        hint="Automatic shows the RAW file when there is one, else the processed image."
+        hint="Automatic shows the RAW file, unless it's in the trash or Docbank can preview only the processed image."
         error={errorAt === "display" ? error : ""}
       >
         <SegmentedControl

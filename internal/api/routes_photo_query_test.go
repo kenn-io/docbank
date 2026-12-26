@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 	"image"
 	"image/color"
@@ -174,7 +175,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := s.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1})
 	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
@@ -291,8 +292,15 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.Equal(t, "unavailable", states[unmeasurable.CurrentVersionID])
 	request.Query = api.QueryPayload(`{"filters":{"kinds":["video"]}}`)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.NotContains(t, body, `"quality"`)
+	videoPage := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
+	require.Len(t, videoPage.Items, 1)
+	require.Equal(t, "unsupported", videoPage.Items[0].Previews.Grid.State)
+	require.Equal(t, "unsupported", videoPage.Items[0].Previews.Fit.State)
+	require.Equal(t, "unsupported", videoPage.Items[0].Previews.Large.State)
+	mapVideoPage := doJSON[api.PhotoBrowsePage](t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: request.Query, Projection: "map"}, http.StatusOK)
+	require.Len(t, mapVideoPage.MapItems, 1)
+	require.Equal(t, "unsupported", mapVideoPage.MapItems[0].Previews.Grid.State)
 	for _, raw := range []string{`{"filters":{"iso_min":1.0}}`, `{"filters":{"iso_min":1e1}}`, `{"filters":{"gps_bounds":{"south":"0","west":"0","north":"91","east":"0"}}}`} {
 		response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(raw)})
 		require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)

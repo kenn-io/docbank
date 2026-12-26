@@ -56,7 +56,7 @@ const (
 // vault then re-extracts every original, so the bump must be deliberate. The
 // shared email decoder recipe contributes its own identity to the fingerprint.
 const sourceMetadataExtractorDescriptor = "docbank-source-metadata:pdfcpu-info+xmp+pages," +
-	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v25"
+	"ooxml-core+custom,emailmime,ical,visual-container+jpeg-tiff-raf-cr3-exif+mp4-created,media-id3+authored-xmp:v27"
 
 var (
 	// SourceMetadataImplementationID identifies the parsers qualified by fixtures,
@@ -996,7 +996,12 @@ func (c *metadataCollector) timestamp(key, namespace, source, raw string) {
 	if raw == "" || !c.timestampAllowed(key, namespace, source, raw) {
 		return
 	}
-	stamp, ok := parseSourceTimestamp(raw)
+	value := raw
+	if prefix, ok := strings.CutSuffix(raw, "Z00'00'"); ok && namespace == "pdf.info" {
+		value = prefix + "Z"
+	}
+	stamp, ok := parseSourceTimestamp(value)
+	stamp.Raw = raw
 	if !ok {
 		c.warn("unparseable_timestamp", namespace, source, "embedded timestamp was not coerced")
 		return
@@ -1579,6 +1584,7 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 		name    string
 		ordinal int
 	}
+	datesOmitted := false
 	var stack []calendarComponent
 	component := 0
 	for _, line := range lines {
@@ -1644,12 +1650,20 @@ func (c *metadataCollector) extractCalendar(data []byte) {
 				key += "end"
 			}
 			if hasNamedTimezone {
-				c.string(key+".raw", "calendar", name, value, false)
+				key += ".raw"
+				c.string(key, "calendar", name, value, false)
 				c.warn("unsupported_timezone", "calendar", name, "named calendar timezone prevented timestamp normalization")
 			} else {
 				c.timestamp(key, "calendar", name, value)
 			}
+			if !c.seen[key] && len(c.record.Fields) >= document.MaxSourceMetadataFields {
+				datesOmitted = true
+			}
 		}
+	}
+	if datesOmitted {
+		c.record.Warnings = c.record.Warnings[:min(len(c.record.Warnings), document.MaxSourceMetadataWarnings-1)]
+		c.warn("calendar_dates_omitted", "calendar", "VEVENT", "additional calendar dates exceeded the metadata field limit")
 	}
 }
 
@@ -1662,15 +1676,16 @@ func (c *metadataCollector) extractID3(data []byte) {
 		return
 	}
 	tagEnd := 10 + tagSize
+	frames := make(map[string]string)
 	for offset := 10; offset+10 <= tagEnd; {
 		id := string(data[offset : offset+4])
 		if strings.Trim(id, "\x00") == "" {
-			return
+			break
 		}
 		if strings.IndexFunc(id, func(value rune) bool {
 			return (value < 'A' || value > 'Z') && (value < '0' || value > '9')
 		}) >= 0 {
-			return
+			break
 		}
 		size := int(binary.BigEndian.Uint32(data[offset+4 : offset+8]))
 		if data[3] == 4 {
@@ -1679,7 +1694,7 @@ func (c *metadataCollector) extractID3(data []byte) {
 		unsupportedFlags := data[offset+9]
 		offset += 10
 		if size < 1 || size > tagEnd-offset {
-			return
+			break
 		}
 		payload := data[offset : offset+size]
 		offset += size
@@ -1689,8 +1704,43 @@ func (c *metadataCollector) extractID3(data []byte) {
 		value, ok := decodeID3Text(data[3], payload)
 		if ok {
 			c.addID3Frame(id, value)
+			frames[id] = value
 		}
 	}
+	if data[3] == 3 && frames["TYER"] != "" {
+		c.id3RecordingDate(frames["TYER"], frames["TDAT"], frames["TIME"])
+	}
+}
+
+func (c *metadataCollector) id3RecordingDate(year, date, clock string) {
+	const source = "TYER"
+	if !c.timestampAllowed("created", "media.id3", source, year) {
+		return
+	}
+	if _, err := time.Parse("2006", year); err != nil {
+		c.warn("unparseable_timestamp", "media.id3", source, "embedded timestamp was not coerced")
+		return
+	}
+	stamp := document.SourceMetadataTimestampV1{Raw: year, Normalized: year, Precision: document.SourceMetadataPrecisionYear, Timezone: document.SourceMetadataTimezoneOmitted}
+	if date != "" {
+		day, err := time.Parse("20060201", year+date)
+		if err != nil {
+			c.warn("unparseable_timestamp", "media.id3", "TDAT", "embedded timestamp was not coerced")
+		} else {
+			stamp.Raw, stamp.Normalized = stamp.Raw+" "+date, day.Format(time.DateOnly)
+			stamp.Precision = document.SourceMetadataPrecisionDate
+		}
+	}
+	if clock != "" && stamp.Precision == document.SourceMetadataPrecisionDate {
+		parsed, err := time.Parse("1504", clock)
+		if err != nil {
+			c.warn("unparseable_timestamp", "media.id3", "TIME", "embedded timestamp was not coerced")
+		} else {
+			stamp.Raw, stamp.Normalized = stamp.Raw+" "+clock, stamp.Normalized+parsed.Format("T15:04")
+			stamp.Precision = document.SourceMetadataPrecisionMinute
+		}
+	}
+	c.addTimestamp("created", "media.id3", source, stamp)
 }
 
 func decodeID3Text(version byte, payload []byte) (string, bool) {
@@ -1826,7 +1876,12 @@ func exifTIFFHeader(data []byte) (binary.ByteOrder, string, bool) {
 func (c *metadataCollector) extractVisual(data []byte) {
 	metadata, err := documentmedia.DetectBytes(data, "")
 	if err != nil {
-		c.warn("unparseable_metadata", "media.container", "header", "visual container metadata is malformed or unsupported")
+		// Detection needs a picture track, so audio-only MP4 is dated here.
+		if created := documentmedia.AudioCreationTime(data); created != nil {
+			c.mvhdCreated(*created)
+		} else {
+			c.warn("unparseable_metadata", "media.container", "header", "visual container metadata is malformed or unsupported")
+		}
 	} else {
 		c.string("media.container.format", "media.container", "Format", string(metadata.Format), false)
 		c.string("media.container.kind", "media.container", "Kind", string(metadata.Kind), false)
@@ -1840,12 +1895,16 @@ func (c *metadataCollector) extractVisual(data []byte) {
 			c.integer("media.container.duration_ms", "media.container", "DurationMS", metadata.DurationMS)
 		}
 		if metadata.CreatedAt != nil {
-			c.timestamp("created", "media.container", "mvhd.CreationTime", metadata.CreatedAt.Format(time.RFC3339))
+			c.mvhdCreated(*metadata.CreatedAt)
 		}
 	}
 	if bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
 		c.extractJPEGExif(data)
 	}
+}
+
+func (c *metadataCollector) mvhdCreated(created time.Time) {
+	c.timestamp("created", "media.container", "mvhd.CreationTime", created.Format(time.RFC3339))
 }
 
 func (c *metadataCollector) extractJPEGExif(data []byte) {

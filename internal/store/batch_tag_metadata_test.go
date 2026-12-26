@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func TestBatchTagReceiptV1WireFormat(t *testing.T) {
@@ -65,7 +66,7 @@ func TestBatchTagReceiptMetadataRejectsTamperingTransactionally(t *testing.T) {
 
 	duplicate := appendMetadataRecords(t, exported, record)
 	missingField := mutateBatchTagMetadataLine(t, exported, func(fields map[string]jsontext.Value) {
-		delete(fields, auditOperationIDField)
+		delete(fields, audithistory.AuditOperationIDField)
 	})
 	unknownField := mutateBatchTagMetadataLine(t, exported, func(fields map[string]jsontext.Value) {
 		fields["unexpected"] = jsontext.Value(`true`)

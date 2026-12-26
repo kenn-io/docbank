@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkTrashRestorePostgres(t *testing.T) {
@@ -60,8 +61,11 @@ func checkTrashRestorePostgres(t *testing.T) {
 			require.Equal(t, separate.ID, cursorPage[0].ID)
 			require.Equal(t, original, path)
 			require.Nil(t, restored.TrashedAt)
+			require.Equal(t, trashed.Revision+1, restored.Revision)
+			trashedChildRev := child.Revision
 			child = mustNodeAt(t, s, path+"/note.txt")
 			require.Equal(t, file.ID, child.ID)
+			require.Equal(t, trashedChildRev+1, child.Revision)
 			require.Equal(t, file.CurrentVersionID, child.CurrentVersionID)
 			retained := mustNode(t, s, separate.ID)
 			require.Equal(t, separate, retained, "independently trashed files stay in trash")
@@ -155,7 +159,7 @@ func checkPhotoTrashRestorePostgres(t *testing.T) {
 				mustMove(t, source, parent.ID, folder.ID, parent.Name, parent.Revision)
 			}
 			raw := fileByRole(asset.Files, PhotoRoleRAW)
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "retained keyword")
+			importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "retained keyword")
 			if audited {
 				plan, err := source.PreviewInitialAudit(ctx, source.RootID(), "cli", nil)
 				require.NoError(t, err)

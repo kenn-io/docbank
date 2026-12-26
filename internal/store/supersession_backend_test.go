@@ -8,6 +8,7 @@ import (
 
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkSupersessionMetadataGraphValidationPostgres(t *testing.T) {
@@ -61,7 +62,7 @@ func checkSupersessionRequeuesPhotoExportSQLite(t *testing.T) {
 	for _, operation := range []string{"supersession", "effective_window"} {
 		t.Run(operation, func(t *testing.T) {
 			s, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-			importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+			importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 			successor := mustFile(t, s, s.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.Empty(t, xmpTargets(t, s))
 			verifySupersessionPhotoExportRequeue(t, s, asset.ID, raw.NodeID, successor.ID, operation)
@@ -75,7 +76,7 @@ func checkSupersessionRequeuesPhotoExportPostgres(t *testing.T) {
 	for _, operation := range []string{"supersession", "effective_window"} {
 		t.Run(operation, func(t *testing.T) {
 			source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+			importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 			successor := mustFile(t, source, source.RootID(), "replacement.txt", fakeHash("50cc"), 1, "text/plain")
 			require.Empty(t, xmpTargets(t, source))
 			setup, owner, login := newTemplateDatabase(t)
