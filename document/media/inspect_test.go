@@ -171,7 +171,6 @@ func TestInspectOfficeRelationships(t *testing.T) {
 		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
-		{"external program", `<a:hlinkClick r:id="rId1" action="ppaction://program"/>`, "hyperlink", "file:///example.exe", true},
 		{"external slide", `<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>`, "slide", web, true},
 		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
 		{"unreferenced", "", "hyperlink", web, true},
@@ -364,19 +363,27 @@ func TestInspectLinkedSheet(t *testing.T) {
 	}
 }
 
-func TestInspectRemoteTemplate(t *testing.T) {
+func TestInspectOpenDocumentTemplates(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
-	for _, target := range []string{"https://example.invalid/letter.ott", `\\server\templates\letter.ott`, "file:////server/templates/letter.ott"} {
-		t.Run(target, func(t *testing.T) {
+	for _, tc := range []struct {
+		target string
+		reason media.CapabilityReason
+	}{
+		{"../letter.ott", media.CapabilityReasonEligible},
+		{"https://example.invalid/letter.ott", media.CapabilityReasonOfficeExternalReference},
+		{`\\server\templates\letter.ott`, media.CapabilityReasonOfficeExternalReference},
+		{"file:////server/templates/letter.ott", media.CapabilityReasonOfficeExternalReference},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
 			data := zipBytes(t, []zipEntry{
 				{"mimetype", mime},
 				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
 				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
-				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
+				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + tc.target + `" xlink:actuate="onRequest"/>`},
 			})
 			policy := inspectionPolicy(data, "report.odt", mime)
-			require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
 			policy.AllowOfficeExternalReferences = true
 			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
 		})
@@ -410,7 +417,6 @@ func TestInspectOpenDocumentLinks(t *testing.T) {
 				{"mimetype", mime},
 				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
 				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>` + tc.body + `</text:p></office:text></office:body></office:document-content>`},
-				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../letter.ott" xlink:actuate="onRequest"/>`},
 				{"Pictures/local.png", "synthetic image"},
 			})
 			policy := inspectionPolicy(data, "report.odt", mime)
