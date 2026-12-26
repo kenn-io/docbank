@@ -1506,7 +1506,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			if current.FailureCode == store.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode}
+			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode, Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
