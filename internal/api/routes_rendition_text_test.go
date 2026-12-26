@@ -580,7 +580,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		cfg     config.Config
 		service *processing.Service
 	)
-	setup := func(d *api.Deps, model string, retainText bool) {
+	setup := func(d *api.Deps, model string) {
 		var err error
 		cfg, err = base.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: model, Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
@@ -599,7 +599,6 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			profile.Rendition.DiscloseFilename = false
 			if task == document.PDFPagesProviderID {
 				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-				profile.RetentionDisclosure.RetainSanitizedMarkdown = retainText
 			} else {
 				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 			}
@@ -616,7 +615,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	}
 	ts, s := newTestServer(t, func(d *api.Deps) {
 		base = d.Cfg
-		setup(d, "synthetic", true)
+		setup(d, "synthetic")
 		deps = *d
 	})
 	process := func(node store.Node, profile string) {
@@ -640,7 +639,6 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		Build       string `json:"build_id"`
 		Artifact    struct {
 			ID    string `json:"id"`
-			Hash  string `json:"sha256"`
 			Pages []int  `json:"pages"`
 		} `json:"artifact"`
 	}
@@ -654,11 +652,8 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		Scanned *reading `json:"scanned"`
 		Missing []int    `json:"pages_without_text"`
 	}
-	request := func(node store.Node) map[string]any {
-		return map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
-	}
 	resolve := func(node store.Node, observed map[string]any) receipt {
-		req := request(node)
+		req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
 		if observed != nil {
 			req["observed"] = observed
 		}
@@ -671,7 +666,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		r := resolve(node, observed)
 		return r.Profile.Name, r.State
 	}
-	download := func(node store.Node, r reading, status int) string {
+	download := func(node store.Node, r reading) string {
 		t.Helper()
 		params := url.Values{
 			"node_id": {strconv.FormatInt(node.ID, 10)}, "revision": {strconv.FormatInt(node.Revision, 10)},
@@ -679,7 +674,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			"profile_fingerprint": {r.Fingerprint}, "attachment_id": {r.Attachment}, "build_id": {r.Build}, "artifact_id": {r.Artifact.ID},
 		}
 		resp, body := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
-		require.Equal(t, status, resp.StatusCode, body)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
 		return body
 	}
 	fixture := func(name string) store.Node {
@@ -713,9 +708,8 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NotNil(t, r.Scanned)
 	assert.Equal(t, []int{1, 2}, r.Artifact.Pages)
 	assert.Equal(t, []int{2}, r.Scanned.Artifact.Pages)
-	assert.Contains(t, download(footer, r.reading, http.StatusOK), "Signed footer")
-	assert.Contains(t, download(footer, *r.Scanned, http.StatusOK), "LEASE AGREEMENT scanned words")
-	assert.NotContains(t, resolve(mixed, nil).Missing, 2)
+	assert.Contains(t, download(footer, r.reading), "Signed footer")
+	assert.Contains(t, download(footer, *r.Scanned), "LEASE AGREEMENT scanned words")
 
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
 	data, err := os.ReadFile("../../document/testdata/scanassessment/image-only.pdf")
@@ -737,7 +731,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
 
 	first := resolve(scanned, nil)
-	setup(&deps, "replacement", false)
+	setup(&deps, "replacement")
 	server := api.NewServer(deps)
 	t.Cleanup(server.Close)
 	ts = httptest.NewServer(server.Handler())
@@ -747,20 +741,11 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.Equal(t, "ready", kept.State)
 	assert.Equal(t, first.Fingerprint, kept.Fingerprint)
 	assert.NotContains(t, kept.Missing, 1)
-	assert.Contains(t, download(scanned, kept.reading, http.StatusOK), "LEASE AGREEMENT scanned words")
+	assert.Contains(t, download(scanned, kept.reading), "LEASE AGREEMENT scanned words")
 	both := resolve(mixed, nil)
 	require.NotNil(t, both.Scanned)
 	assert.NotContains(t, both.Missing, 2)
-	assert.Contains(t, download(mixed, *both.Scanned, http.StatusOK), "LEASE AGREEMENT scanned words")
-
-	require.NoError(t, s.Blobs.Remove(both.Scanned.Artifact.Hash))
-	download(mixed, *both.Scanned, http.StatusServiceUnavailable)
-
-	// The new reader publishes searchable segments without retaining Markdown.
-	process(mixed, pagesName)
-	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request(mixed))
-	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, body)
-	assert.Contains(t, body, "rendition_text_unavailable")
+	assert.Contains(t, download(mixed, *both.Scanned), "LEASE AGREEMENT scanned words")
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {

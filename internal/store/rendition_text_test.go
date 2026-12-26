@@ -274,13 +274,13 @@ func checkScannedPDFReading(t *testing.T, open func(*testing.T) *Store) {
 	_, err := s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.ErrorIs(t, err, ErrNotFound, "typed readings must be ignored")
 
-	olderProfile := catalogProcessingProfile(t, true)
+	olderProfile := embeddingCatalogProfile(t)
 	publish("older", document.PDFPagesProviderID, "2026-08-22T10:00:00.000000000Z", olderProfile)
 	got, err := s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.NoError(t, err)
 	assert.Equal(t, olderProfile.Fingerprint, got)
 
-	newerProfile := embeddingCatalogProfile(t)
+	newerProfile := catalogProcessingProfile(t, true)
 	publish("newer", document.PDFPagesProviderID, "2026-08-22T11:00:00.000000000Z", newerProfile)
 	got, err = s.ScannedPDFReading(ctx, versionID, typedProfile.Fingerprint)
 	require.NoError(t, err)
