@@ -5,9 +5,11 @@ description: Build and run stock Docbank with environment settings, mounted secr
 
 # Run in a container
 
-The repository Dockerfile runs stock Docbank as UID/GID `1000:1000` on Debian
-with glibc and the compiled web application. CI builds and starts this image on
-Linux amd64, and the repository does not publish an image.
+The repository Dockerfile runs stock Docbank as UID/GID `1000:1000` with the
+compiled web application. Its base is
+[distroless](https://github.com/GoogleContainerTools/distroless) Debian, which
+has glibc and CA certificates but no shell or package manager. CI builds and
+starts this image on Linux amd64, and the repository does not publish an image.
 
 To run Docbank with a watched inbox and an optional HTTPS proxy, see
 [Run with Compose](#run-with-compose).
@@ -135,14 +137,21 @@ Docbank accepts under its [secret file rule](../configuration.md#secret-files).
 
 ### Update configuration and secrets
 
-On first start, the container copies `deploy/compose/config.toml` into the data
-volume at `/data/config.toml`. For later changes, edit `/data/config.toml`
-inside the container and restart Docbank. For example:
+The first `docker compose up --build` puts `deploy/compose/config.toml` into the
+new data volume at `/data/config.toml`. Later edits to the file in
+`deploy/compose` do not reach an existing volume. To change a running vault's
+configuration, copy the file out, edit it, copy it back, and restart Docbank:
 
 ```bash
-docker compose exec docbank sed -i 's@https://docbank.localhost@https://docs.example.com@' /data/config.toml
+docker compose cp docbank:/data/config.toml live-config.toml
+sed -i 's@https://docbank.localhost@https://docs.example.com@' live-config.toml
+docker compose cp -a live-config.toml docbank:/data/config.toml
 docker compose restart docbank
+rm live-config.toml
 ```
+
+Keep `-a` on the copy back. It gives the file to the container's user; without
+it, Docbank may not be able to read its configuration.
 
 After you edit `.env`, rerun the `docker compose up` command you used to start
 Docbank and add `--force-recreate`. A plain `docker compose restart` keeps the
@@ -261,6 +270,36 @@ start and foreground run follow the same ownership rules. Follow the documented
 [backup and restore workflow](backup.md), and save configuration separately.
 For startup settings and secret-file failure behavior, see
 [Configuration](../configuration.md#environment-variables).
+
+The image has no shell, so `docker exec docbank sh` fails. To look at the
+vault's files, mount its volumes in a container that has one:
+
+```bash
+docker run --rm -it --user 1000:1000 --volumes-from docbank debian:trixie-slim
+```
+
+## Add optional programs
+
+The image contains only Docbank. Features that run other programs, such as
+[verified page images](../architecture/page-images.md#configure-the-optional-runtime),
+need an image that has them. Copy the binary onto a Debian base of the same
+release and install the packages there:
+
+```dockerfile
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates poppler-utils \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1000 --create-home docbank \
+    && install -d -m 0700 -o 1000 -g 1000 /data /var/lib/docbank-locks
+COPY --from=docbank:local /usr/local/bin/docbank /usr/local/bin/docbank
+ENV DOCBANK_HOME=/data DOCBANK_LOCK_DIR=/var/lib/docbank-locks \
+    DOCBANK_BIND_ADDR=0.0.0.0 DOCBANK_API_PORT=8485
+USER 1000:1000
+EXPOSE 8485
+HEALTHCHECK --interval=10s --timeout=10s --start-period=10m --retries=3 CMD ["docbank", "daemon", "status", "--ready"]
+ENTRYPOINT ["docbank"]
+CMD ["daemon", "run"]
+```
 
 ## Run MCP in the same container
 
