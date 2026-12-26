@@ -234,6 +234,8 @@ func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool
 	return false, nil
 }
 
+const consentNotActive = "profile consent is not active"
+
 type targetCandidate struct {
 	name     string
 	service  *Service
@@ -258,7 +260,11 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 			return candidates, err
 		}
 		if !active {
-			candidates = append(candidates, targetCandidate{name: name, inactive: true})
+			candidate := targetCandidate{name: name, inactive: true}
+			if len(setup.Service.profiles[name].portable.Embeddings) > 0 {
+				candidate.retained = []LocalTextRetained{{Reason: consentNotActive}}
+			}
+			candidates = append(candidates, candidate)
 			continue
 		}
 		service, retained, err := setup.CandidateTarget(target, name)
@@ -273,11 +279,16 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 	return candidates, nil
 }
 
-func candidateRefusal(candidates []targetCandidate) error {
+// candidateRefusal explains why no profile can move. The built-in face profile is
+// in every vault and never moves, so it doesn't count as something to keep.
+func (setup *LocalTextSetup) candidateRefusal(candidates []targetCandidate) error {
 	var reasons []string
 	for _, candidate := range candidates {
 		if candidate.service != nil {
 			return nil
+		}
+		if setup.Service.profiles[candidate.name].hasFaces() {
+			continue
 		}
 		for _, note := range candidate.retained {
 			reasons = append(reasons, candidate.name+": "+note.Reason)
@@ -286,7 +297,7 @@ func candidateRefusal(candidates []targetCandidate) error {
 	if len(reasons) > 0 {
 		return &LocalTextRetainedError{Reasons: reasons}
 	}
-	return ErrProfileNotConfigured
+	return ErrNothingToMove
 }
 
 // reviewTarget prepares each affected recipe before approving or saving the choice.
@@ -307,7 +318,7 @@ func (setup *LocalTextSetup) reviewTarget(ctx context.Context, target LocalTextT
 	if err != nil {
 		return plan, services, err
 	}
-	if err := candidateRefusal(candidates); err != nil {
+	if err := setup.candidateRefusal(candidates); err != nil {
 		return plan, services, err
 	}
 	for _, candidate := range candidates {
@@ -366,7 +377,7 @@ func (setup *LocalTextSetup) ReportLanes(ctx context.Context, target LocalTextTa
 			refusal = err.Error()
 		} else if err != nil {
 			return LocalTextLaneReport{}, err
-		} else if err := candidateRefusal(list); err != nil {
+		} else if err := setup.candidateRefusal(list); err != nil {
 			refusal = err.Error()
 		}
 	} else {
@@ -444,7 +455,7 @@ func laneReason(moves, fallback bool, noteBindings []string, candidate targetCan
 	}
 	switch {
 	case candidate.inactive:
-		return "profile consent is not active"
+		return consentNotActive
 	case len(notes) > 0 && (!moves || fallback):
 		return strings.Join(notes, "; ")
 	case !moves:

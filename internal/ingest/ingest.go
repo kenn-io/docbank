@@ -95,6 +95,10 @@ type Report struct {
 	Skipped  int
 	Excluded int
 	Failed   []FileError
+
+	// fileFailures counts the Failed entries that are files a preflight scan
+	// counts, so progress and its total cover the same set.
+	fileFailures int
 }
 
 // ProgressEvent reports bytes read and file outcomes observed so far. A file
@@ -153,7 +157,7 @@ func (p *progressTracker) report(rep Report, final bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.event.FilesDone = int64(rep.Added + rep.Skipped + len(rep.Failed))
+	p.event.FilesDone = int64(rep.Added + rep.Skipped + rep.fileFailures)
 	p.event.Added = rep.Added
 	p.event.Skipped = rep.Skipped
 	p.event.Excluded = rep.Excluded
@@ -798,6 +802,7 @@ func (files *filesystemIngest) addTree(
 					return ctxErr
 				}
 				rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
+				rep.fileFailures++
 				progress.report(*rep, false)
 				if _, rootFailed := directoryErrors[walkRoot]; rootFailed {
 					return fs.SkipAll
@@ -938,6 +943,7 @@ func (files *filesystemIngest) recordOutcome(
 			files.admissionRejected = true
 		}
 		rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
+		rep.fileFailures++
 	} else {
 		files.applyResolution(resolution)
 		if files.run.Stored() {

@@ -673,6 +673,9 @@ func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 	out, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--keep-newest", "1")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "2 version(s) selected")
+	for _, version := range before.Items[1:] {
+		assert.Contains(t, out, "version: "+version.ID)
+	}
 	assert.Contains(t, out, "dry run")
 	assert.Contains(t, out, "pending gc")
 	out, err = runCLI(t, "versions", "list", "/inbox/document.bin", "--json")

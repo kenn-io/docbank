@@ -217,6 +217,8 @@ storage repack for dead packed space. The default is a dry run.`,
 	},
 }
 
+const prunePreviewIDLimit = 100
+
 func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
 		"%d version(s) selected, %d logical byte(s), %d unique affected blob(s)\n",
@@ -253,6 +255,13 @@ func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) 
 	}
 	if !report.Run {
 		if len(report.Candidates) > 0 {
+			shown := report.Candidates[:min(len(report.Candidates), prunePreviewIDLimit)]
+			for _, version := range shown {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "version: %s\n", version.ID)
+			}
+			if omitted := len(report.Candidates) - len(shown); omitted > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d more; use --json for every version ID\n", omitted)
+			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to prune")
 		}
 		return

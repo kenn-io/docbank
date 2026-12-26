@@ -68,7 +68,8 @@ with Voyage. The default semantic search uses the Kit binding. Semantic search
 can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
-If nothing can move, the command saves nothing and exits with an error.
+If nothing can move, the command saves nothing and exits with an error. On a
+new vault, run `docbank processing local --server local` first.
 
 If the server requires an API key, save the key in a
 [secret file](../configuration.md#secret-files) and pass its path, absolute or

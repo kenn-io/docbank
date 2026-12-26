@@ -249,6 +249,22 @@ func FromStoreError(err error) error {
 	return NewError(http.StatusInternalServerError, "internal", err.Error())
 }
 
+// blobOpenError answers a failed blob open with its storage problem, such as a
+// disconnected store. A failure the API cannot name keeps the route's own code
+// and detail. A missing or damaged file says what to do next.
+func blobOpenError(err error, code, detail string) *Error {
+	if mapped, ok := errors.AsType[*Error](FromStoreError(err)); ok && mapped.Code != "internal" {
+		switch mapped.Code {
+		case "content_missing":
+			mapped.Detail += " (if its drive is connected, run docbank vault verify)"
+		case "content_corrupt":
+			mapped.Detail += " (run docbank vault verify)"
+		}
+		return mapped
+	}
+	return NewError(http.StatusInternalServerError, code, detail)
+}
+
 // FromMaintenanceError preserves the commit boundary of a deferred physical
 // pack retirement. Repack catalog changes are already authoritative; a later
 // pack pass reconciles the now-orphaned source file after external locks clear.
