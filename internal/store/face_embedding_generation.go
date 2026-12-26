@@ -143,5 +143,5 @@ func faceEmbeddingMissingTx(ctx context.Context, tx *sql.Tx, version, profile st
 	if errors.Is(err, ErrNotFound) {
 		return true, nil
 	}
-	return err == nil && !suppression.active, err
+	return err == nil && !suppression.Active, err
 }

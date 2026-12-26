@@ -63,12 +63,31 @@ func directoryIdentity(info os.FileInfo, path string) (string, error) {
 }
 
 func targetLockRegistryBase() (string, error) {
-	account, err := user.LookupId(strconv.Itoa(os.Geteuid()))
+	base, err := userHome(strconv.Itoa(os.Geteuid()))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, ".local", "state", "docbank", "target-locks"), nil
+}
+
+// userHome returns the home directory of the account with this user ID. $HOME
+// does not override it, so every process of one user shares the same locks.
+// Containers often run as a user ID that has no account. Only then does $HOME
+// decide: after any other lookup error, two processes could use different locks.
+func userHome(uid string) (string, error) {
+	account, err := user.LookupId(uid)
+	if _, unknown := errors.AsType[user.UnknownUserIdError](err); unknown {
+		home := os.Getenv("HOME")
+		if !filepath.IsAbs(home) {
+			return "", fmt.Errorf("user ID %s has no account on this system; set HOME or DOCBANK_LOCK_DIR to an absolute path", uid)
+		}
+		return home, nil
+	}
 	if err != nil {
 		return "", fmt.Errorf("resolving effective user: %w", err)
 	}
 	if !filepath.IsAbs(account.HomeDir) {
 		return "", fmt.Errorf("effective user home is not absolute: %q", account.HomeDir)
 	}
-	return filepath.Join(account.HomeDir, ".local", "state", "docbank", "target-locks"), nil
+	return account.HomeDir, nil
 }

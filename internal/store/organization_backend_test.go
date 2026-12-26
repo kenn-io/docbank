@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkAuditedTagWritesPostgres(t *testing.T) {
@@ -130,7 +131,7 @@ func checkTagPhotoReceiptsPostgres(t *testing.T) {
 				n := mustFile(t, source, source.RootID(), "capture.cr2.xmp", fakeHash("e5"), 4, "application/rdf+xml")
 				unowned = n.ID
 			}
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating}, "Travel")
+			importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
 			tag, err := source.TagByName(t.Context(), "Travel")
 			require.NoError(t, err)
 			require.Empty(t, xmpTargets(t, source))

@@ -19,18 +19,18 @@ the other profiles use a trusted flat ODF warm-up for their family.
 
 LibreOffice imports the original inside a Linux private-root sandbox and writes
 a bounded FODT, FODP, or FODS file. The converter scans those exact bytes with
-`encoding/xml`. The scan rejects external and relative links, DDE and
-database sources, scripts, event handlers, linked sections, external formulas,
-and opaque active objects such as OLE, plugins, applets, and nested documents.
-It also rejects every `xml:base` attribute, so internal fragment links cannot
-inherit an external base URI. Internal fragment links and embedded raster image
-data remain accepted when no XML Base is present. The scanner admits two
-LibreOffice metadata forms: an empty Basic script container whose library list
-is empty or contains only the Standard embedded-library marker, and
-presentation layout object attributes whose values are handout, title, or
-subtitle. It still rejects script code,
-event handlers, external or relative links, DDE, external formulas, database
-ranges, charts, OLE, plugins, embedded documents, and other active objects.
+`encoding/xml`. Web and email links on text and shapes pass when they
+require a click. Other supported hyperlinks and linked images return
+`ErrOfficeExternalReference` after the full scan. A caller can use
+`Policy.WithOfficeExternalReferences` to approve those references for one
+source SHA-256. The digest and approval change the policy fingerprint in
+the receipt. Both stages retain their original sandbox restrictions.
+
+The scan rejects XML Base, scripts, event handlers, DDE, database sources,
+linked sections, external formulas, charts, and active objects such as OLE,
+plugins, applets, and nested documents. Internal fragment links and embedded
+raster images remain valid. The scanner accepts empty Basic library metadata,
+presentation layout placeholders, and local spreadsheet filter and sort ranges.
 
 Only admitted flat ODF reaches the second private-root LibreOffice process.
 That process writes the PDF. The converter verifies each stage attestation, binds

@@ -24,6 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/sqlite"
 )
 
@@ -230,12 +231,12 @@ func (e *xmpEnv) member(role string) store.PhotoFile {
 	return store.PhotoFile{}
 }
 
-func (e *xmpEnv) edit(patch store.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
+func (e *xmpEnv) edit(patch vaultrecord.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
 	e.t.Helper()
 	return e.editFile(store.PhotoRoleRAW, patch, keywords...)
 }
 
-func (e *xmpEnv) editFile(role string, patch store.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
+func (e *xmpEnv) editFile(role string, patch vaultrecord.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
 	e.t.Helper()
 	raw, asset := e.member(role), e.asset()
 	receipt, err := e.catalog.EditPhotoAuthoredBatch(e.t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: raw.ID, Revision: raw.Revision, NodeRevision: e.node(raw.NodeID).Revision}}, Patch: patch, Keywords: keywords})
@@ -260,7 +261,7 @@ func TestPhotoXMPSyncClearsUndoneRatingAndKeywords(t *testing.T) {
 		e := newXMPEnv(t)
 		tag, err := e.catalog.CreateTag(t.Context(), "Travel")
 		require.NoError(t, err)
-		receipt := e.edit(store.PhotoAuthoredPatch{Rating: new(4)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
+		receipt := e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
 		e.drain()
 		before, _, packet := e.packet()
 		assert.Equal(t, 4, packet.Rating)
@@ -314,7 +315,7 @@ func xmpRemovalFixture(t *testing.T, first bool) *xmpEnv {
 	e.state(store.PhotoXMPStatePending)
 	tag, err := e.catalog.CreateTag(t.Context(), "Harbor")
 	require.NoError(t, err)
-	e.edit(store.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
+	e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
 	if !first {
 		e.drain()
 	}
@@ -329,11 +330,11 @@ func TestPhotoXMPSidecarRemoval(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := xmpRemovalFixture(t, tc.first)
 				if tc.editBefore {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 				}
 				restore := e.removeSidecarForSync("trash")
 				if !tc.editBefore {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 				}
 				e.drain()
 				if tc.editBefore {
@@ -355,24 +356,24 @@ func TestPhotoXMPSidecarRemoval(t *testing.T) {
 // and comes back, named for the renamed original, on the next real change.
 func TestPhotoXMPSidecarCreationAndRecreation(t *testing.T) {
 	t.Parallel()
-	rating := store.PhotoConfirmedRating | store.PhotoXMPKeywordsBit
+	rating := vaultrecord.PhotoConfirmedRating | store.PhotoXMPKeywordsBit
 	for _, r := range []struct {
 		name, mode               string
-		initial, pending, change store.PhotoAuthoredPatch
+		initial, pending, change vaultrecord.PhotoAuthoredPatch
 		keywords                 bool
-		present                  store.PhotoAuthoredFields
+		present                  vaultrecord.PhotoAuthoredFields
 	}{
-		{name: "rating zero", initial: store.PhotoAuthoredPatch{Rating: new(0)}},
-		{name: "unflag", initial: store.PhotoAuthoredPatch{Flag: new("")}},
-		{name: "empty caption", initial: store.PhotoAuthoredPatch{Caption: new("")}},
-		{name: "empty label", initial: store.PhotoAuthoredPatch{Label: new("")}},
-		{name: "rating three then zero", initial: store.PhotoAuthoredPatch{Rating: new(3)}, pending: store.PhotoAuthoredPatch{Rating: new(0)}},
-		{name: "pick only", initial: store.PhotoAuthoredPatch{Flag: new("pick")}, present: store.PhotoConfirmedFlag},
-		{"recreate after trash", "trash", store.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoAuthoredPatch{}, store.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
-		{"detach, edit without rename", "detach without rename", store.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoAuthoredPatch{}, store.PhotoAuthoredPatch{Rating: new(5)}, false, store.PhotoConfirmedRating},
-		{"recreate after detach", "detach", store.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoAuthoredPatch{}, store.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
-		{"recreate after the original changes", "original", store.PhotoAuthoredPatch{Rating: new(3)}, store.PhotoAuthoredPatch{Rating: new(5)}, store.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
-		{"recreate after confirmed defaults", "trash", store.PhotoAuthoredPatch{Caption: new("Before")}, store.PhotoAuthoredPatch{Rating: new(0), Caption: new("")}, store.PhotoAuthoredPatch{Label: new("blue")}, false, store.PhotoConfirmedLabel},
+		{name: "rating zero", initial: vaultrecord.PhotoAuthoredPatch{Rating: new(0)}},
+		{name: "unflag", initial: vaultrecord.PhotoAuthoredPatch{Flag: new("")}},
+		{name: "empty caption", initial: vaultrecord.PhotoAuthoredPatch{Caption: new("")}},
+		{name: "empty label", initial: vaultrecord.PhotoAuthoredPatch{Label: new("")}},
+		{name: "rating three then zero", initial: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, pending: vaultrecord.PhotoAuthoredPatch{Rating: new(0)}},
+		{name: "pick only", initial: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}, present: vaultrecord.PhotoConfirmedFlag},
+		{"recreate after trash", "trash", vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, vaultrecord.PhotoAuthoredPatch{}, vaultrecord.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
+		{"detach, edit without rename", "detach without rename", vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, vaultrecord.PhotoAuthoredPatch{}, vaultrecord.PhotoAuthoredPatch{Rating: new(5)}, false, vaultrecord.PhotoConfirmedRating},
+		{"recreate after detach", "detach", vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, vaultrecord.PhotoAuthoredPatch{}, vaultrecord.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
+		{"recreate after the original changes", "original", vaultrecord.PhotoAuthoredPatch{Rating: new(3)}, vaultrecord.PhotoAuthoredPatch{Rating: new(5)}, vaultrecord.PhotoAuthoredPatch{Rating: new(0)}, true, rating},
+		{"recreate after confirmed defaults", "trash", vaultrecord.PhotoAuthoredPatch{Caption: new("Before")}, vaultrecord.PhotoAuthoredPatch{Rating: new(0), Caption: new("")}, vaultrecord.PhotoAuthoredPatch{Label: new("blue")}, false, vaultrecord.PhotoConfirmedLabel},
 	} {
 		t.Run(r.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -426,7 +427,7 @@ func TestPhotoXMPSidecarCreationAndRecreation(t *testing.T) {
 				}
 				// Reconfirming the same defaults and renaming do not recreate a sidecar.
 				if !r.keywords {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(0), Caption: new("")})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(0), Caption: new("")})
 				}
 				raw := e.node(e.raw().NodeID)
 				_, _, err := e.catalog.Move(t.Context(), raw.ID, *raw.ParentID, "renamed.ARW", raw.Revision)
@@ -453,28 +454,28 @@ func TestPhotoXMPSidecarCreationAndRecreation(t *testing.T) {
 
 func TestPhotoXMPRotationComposesWithOrientation(t *testing.T) {
 	t.Parallel()
-	input := store.PhotoExportInput{Authored: store.PhotoAuthored{Rotation: 90, Confirmed: store.PhotoConfirmedRotation}}
-	_, written, err := rewritePhotoXMPSidecar(t.Context(), nil, input, 6, store.PhotoConfirmedRotation)
+	input := store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Rotation: 90, Confirmed: vaultrecord.PhotoConfirmedRotation}}
+	_, written, err := rewritePhotoXMPSidecar(t.Context(), nil, input, 6, vaultrecord.PhotoConfirmedRotation)
 	require.NoError(t, err)
-	_, generated, err := rewritePhotoXMPSidecar(t.Context(), nil, input, 1, store.PhotoConfirmedRotation)
+	_, generated, err := rewritePhotoXMPSidecar(t.Context(), nil, input, 1, vaultrecord.PhotoConfirmedRotation)
 	require.NoError(t, err)
 	for _, test := range []struct {
 		name                          string
 		rotation, orientation, source int
-		base                          store.PhotoXMPPacket
+		base                          vaultrecord.PhotoXMPPacket
 		want                          *int
 		omitted                       bool
 	}{
 		{"orientation-only edit", 90, 8, 6, written.PhotoXMPPacket, new(180), false},
 		{"mirrored orientation", 90, 4, 6, written.PhotoXMPPacket, nil, false},
-		{"teststrip180", 180, 6, 1, store.PhotoXMPPacket{Rotation: new(90), Orientation: 6, PhotoAuthored: store.PhotoAuthored{Rotation: 90}}, new(180), false},
-		{"teststrip0", 0, 6, 1, store.PhotoXMPPacket{Rotation: new(90), Orientation: 6, PhotoAuthored: store.PhotoAuthored{Rotation: 90}}, new(0), false},
-		{"conflicting orientation", 90, 8, 6, store.PhotoXMPPacket{}, nil, false},
+		{"teststrip180", 180, 6, 1, vaultrecord.PhotoXMPPacket{Rotation: new(90), Orientation: 6, PhotoAuthored: vaultrecord.PhotoAuthored{Rotation: 90}}, new(180), false},
+		{"teststrip0", 0, 6, 1, vaultrecord.PhotoXMPPacket{Rotation: new(90), Orientation: 6, PhotoAuthored: vaultrecord.PhotoAuthored{Rotation: 90}}, new(0), false},
+		{"conflicting orientation", 90, 8, 6, vaultrecord.PhotoXMPPacket{}, nil, false},
 		{"ts:Rotation removed, orientation changed", 0, 3, 1, generated.PhotoXMPPacket, new(180), true},
 		{"ts:Rotation kept, orientation changed", 90, 3, 1, generated.PhotoXMPPacket, new(180), false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			packet := store.PhotoXMPPacket{Rotation: new(test.rotation), Orientation: test.orientation, PhotoAuthored: store.PhotoAuthored{Rotation: test.rotation, Confirmed: store.PhotoConfirmedRotation}}
+			packet := vaultrecord.PhotoXMPPacket{Rotation: new(test.rotation), Orientation: test.orientation, PhotoAuthored: vaultrecord.PhotoAuthored{Rotation: test.rotation, Confirmed: vaultrecord.PhotoConfirmedRotation}}
 			if test.omitted {
 				packet.Rotation, packet.Confirmed = nil, 0
 			}
@@ -494,7 +495,7 @@ func TestPhotoXMPOutsideImportReplacesGeneratedSidecar(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
 		e := newXMPEnv(t)
-		e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 		e.drain()
 		created, _, _ := e.packet()
 		before, err := e.catalog.NodeProvenance(t.Context(), created.ID, 10, 0)
@@ -610,9 +611,9 @@ func TestPhotoXMPSidecarWritesScalars(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			values := store.PhotoAuthored{Rating: 4, Flag: test.flag, Label: test.label, Rotation: 90, Confirmed: store.PhotoConfirmedRating | store.PhotoConfirmedFlag | store.PhotoConfirmedLabel | store.PhotoConfirmedRotation}
-			values.Caption, values.Confirmed = test.caption, values.Confirmed|store.PhotoConfirmedCaption
-			data, parsed, err := rewritePhotoXMPSidecar(t.Context(), test.packet, store.PhotoExportInput{Authored: values}, 6, store.PhotoConfirmedAll)
+			values := vaultrecord.PhotoAuthored{Rating: 4, Flag: test.flag, Label: test.label, Rotation: 90, Confirmed: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedFlag | vaultrecord.PhotoConfirmedLabel | vaultrecord.PhotoConfirmedRotation}
+			values.Caption, values.Confirmed = test.caption, values.Confirmed|vaultrecord.PhotoConfirmedCaption
+			data, parsed, err := rewritePhotoXMPSidecar(t.Context(), test.packet, store.PhotoExportInput{Authored: values}, 6, vaultrecord.PhotoConfirmedAll)
 			require.NoError(t, err)
 			assert.Equal(t, test.caption, parsed.Caption)
 			// Teststrip reads these properties from rdf:Description attributes.
@@ -660,7 +661,7 @@ func TestPhotoXMPOutsideEditConflictsAfterDisturbance(t *testing.T) {
 				initial := xmpSidecar(` xmp:Rating="3"`, "")
 				e := newXMPEnv(t, initial)
 				e.drain()
-				e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 				e.drain()
 				managed, _, _ := e.packet()
 				if disturbance == "prune" {
@@ -716,11 +717,11 @@ func TestPhotoXMPLightroomKeywordAliases(t *testing.T) {
 			before, err := readPhotoSidecar(t.Context(), []byte(packet.payload), photoSidecarEditing)
 			require.NoError(t, err)
 			input := store.PhotoExportInput{Authored: before.PhotoAuthored, Keywords: before.Keywords}
-			mask := store.PhotoConfirmedRating
+			mask := vaultrecord.PhotoConfirmedRating
 			input.Authored.Rating = 5
 			if tc.changed {
 				mask = store.PhotoXMPKeywordsBit
-				input.Keywords = store.PhotoXMPKeywords([]string{"New", tc.normalizedLeaf})
+				input.Keywords = vaultrecord.PhotoXMPKeywords([]string{"New", tc.normalizedLeaf})
 			}
 			data, parsed, err := rewritePhotoXMPSidecar(t.Context(), []byte(packet.payload), input, 1, mask)
 			require.NoError(t, err)
@@ -769,7 +770,7 @@ func TestPhotoXMPLightroomFlatKeywordsAreNotPaths(t *testing.T) {
 			}
 			tree, err := e.catalog.CreateTag(t.Context(), "Tree")
 			require.NoError(t, err)
-			e.edit(store.PhotoAuthoredPatch{}, append(edits, store.PhotoKeywordEdit{TagID: tree.ID, Assign: true})...)
+			e.edit(vaultrecord.PhotoAuthoredPatch{}, append(edits, store.PhotoKeywordEdit{TagID: tree.ID, Assign: true})...)
 			e.drain()
 			e.state(store.PhotoXMPStateSynced)
 			_, data, parsed := e.packet()
@@ -782,7 +783,7 @@ func TestPhotoXMPLightroomFlatKeywordsAreNotPaths(t *testing.T) {
 	})
 	t.Run("a remaining leaf does not keep a removed flat keyword", func(t *testing.T) {
 		source := packet("A|B")
-		input := store.PhotoExportInput{Authored: store.PhotoAuthored{Rating: 3}, Keywords: []string{"B"}}
+		input := store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Rating: 3}, Keywords: []string{"B"}}
 		data, _, err := rewritePhotoXMPSidecar(t.Context(), []byte(source.payload), input, 1, store.PhotoXMPKeywordsBit)
 		require.NoError(t, err)
 		assert.NotContains(t, string(data), "A|B")
@@ -794,13 +795,13 @@ func TestPhotoXMPUnrepresentableTextRefusal(t *testing.T) {
 	t.Run("caption control", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t)
-			e.legacyExec(`UPDATE photo_files SET caption=?,confirmed_fields=?,revision=2 WHERE file_id=?`, "legacy\x01", store.PhotoConfirmedCaption, e.raw().ID)
+			e.legacyExec(`UPDATE photo_files SET caption=?,confirmed_fields=?,revision=2 WHERE file_id=?`, "legacy\x01", vaultrecord.PhotoConfirmedCaption, e.raw().ID)
 			e.legacyExec(`UPDATE nodes SET revision=revision+1,modified_at=? WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), e.raw().NodeID)
 			e.drain()
 			e.state(store.PhotoXMPStateInvalid)
 			assert.Equal(t, "legacy\x01", e.raw().Caption)
 			assert.Empty(t, e.sidecars())
-			e.edit(store.PhotoAuthoredPatch{Caption: new("Corrected")})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Caption: new("Corrected")})
 			e.drain()
 			e.state(store.PhotoXMPStateSynced)
 			_, _, packet := e.packet()
@@ -812,10 +813,10 @@ func TestPhotoXMPUnrepresentableTextRefusal(t *testing.T) {
 			e := newXMPEnv(t)
 			tag, err := e.catalog.CreateTag(t.Context(), "keyword\ufffe")
 			require.NoError(t, err)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(4)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
 			e.drain()
 			e.state(store.PhotoXMPStateInvalid)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			assert.Equal(t, 5, e.raw().Rating)
 			assert.Equal(t, []string{"keyword\ufffe"}, e.keywords())
@@ -826,12 +827,12 @@ func TestPhotoXMPUnrepresentableTextRefusal(t *testing.T) {
 	t.Run("oversized keyword correction", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t)
-			tag, err := e.catalog.CreateTag(t.Context(), strings.Repeat("x", store.MaxPhotoAuthoredTextBytes+1))
+			tag, err := e.catalog.CreateTag(t.Context(), strings.Repeat("x", vaultrecord.MaxPhotoAuthoredTextBytes+1))
 			require.NoError(t, err)
 			raw := e.raw()
 			_, err = e.catalog.AssignTag(t.Context(), tag.ID, raw.NodeID, e.node(raw.NodeID).Revision)
 			require.NoError(t, err)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(3)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(3)})
 			e.drain()
 			e.state(store.PhotoXMPStateInvalid)
 			tag, err = e.catalog.TagByID(t.Context(), tag.ID)
@@ -870,7 +871,7 @@ func TestPhotoXMPConflictSurvivesRetryOutcomes(t *testing.T) {
 			t.Helper()
 			sc := e.sidecars()[0]
 			require.NoError(t, e.blobs.Remove(sc.BlobHash))
-			e.edit(store.PhotoAuthoredPatch{Caption: new("Retry")})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Caption: new("Retry")})
 			require.Error(t, SyncPhotoXMPBackground(t.Context(), &ingest.Ingester{Store: e.catalog, Blobs: e.blobs}, e.raw().ID))
 			pending := e.state(store.PhotoXMPStatePending)
 			assert.NotEmpty(t, pending.Reason)
@@ -927,7 +928,7 @@ func TestPhotoXMPConflictSurvivesRetryOutcomes(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newXMPEnv(t, xmpSidecar(` xmp:Rating="3"`, ""))
 				e.drain()
-				e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 				e.drain()
 				outside := xmpSidecar(` xmp:Rating="4"`, "")
 				e.observe(outside)
@@ -967,51 +968,51 @@ func TestPhotoXMPPreservesUnmodeledCollectionItems(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, property, body, retained string
-		value                          func(store.PhotoAuthored) string
+		value                          func(vaultrecord.PhotoAuthored) string
 		written                        func(*testing.T, string)
 		initial                        string
 	}{
-		{"caption", "description", `<rdf:Alt><!--translations--><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="x-default">Hello</rdf:li><rdf:li xml:lang="de">Guten Tag</rdf:li></rdf:Alt>`, "Bonjour", func(v store.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
+		{"caption", "description", `<rdf:Alt><!--translations--><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="x-default">Hello</rdf:li><rdf:li xml:lang="de">Guten Tag</rdf:li></rdf:Alt>`, "Bonjour", func(v vaultrecord.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Contains(t, written, "<!--translations-->")
 			assert.Less(t, strings.Index(written, "Bonjour"), strings.Index(written, "Guten Tag"))
 			assert.Less(t, strings.Index(written, "Changed"), strings.Index(written, "Guten Tag"))
 		}, ""},
-		{"copyright", "rights", `<rdf:Alt><rdf:li xml:lang="fr">Droits</rdf:li><rdf:li xml:lang="x-default">Rights</rdf:li></rdf:Alt>`, "Droits", func(v store.PhotoAuthored) string { return v.Copyright }, nil, ""},
-		{"case varied default", "description", `<rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="X-DeFaUlT">Hello</rdf:li></rdf:Alt>`, "Bonjour", func(v store.PhotoAuthored) string { return v.Caption }, nil, ""},
-		{"missing default", "description", `<rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li></rdf:Alt>`, "Bonjour", func(v store.PhotoAuthored) string { return v.Caption }, nil, ""},
-		{"creator", "creator", `<rdf:Seq><rdf:li>Creator A</rdf:li><rdf:li>Creator B</rdf:li><rdf:li>Creator C</rdf:li></rdf:Seq>`, "Creator B", func(v store.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
+		{"copyright", "rights", `<rdf:Alt><rdf:li xml:lang="fr">Droits</rdf:li><rdf:li xml:lang="x-default">Rights</rdf:li></rdf:Alt>`, "Droits", func(v vaultrecord.PhotoAuthored) string { return v.Copyright }, nil, ""},
+		{"case varied default", "description", `<rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="X-DeFaUlT">Hello</rdf:li></rdf:Alt>`, "Bonjour", func(v vaultrecord.PhotoAuthored) string { return v.Caption }, nil, ""},
+		{"missing default", "description", `<rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li></rdf:Alt>`, "Bonjour", func(v vaultrecord.PhotoAuthored) string { return v.Caption }, nil, ""},
+		{"creator", "creator", `<rdf:Seq><rdf:li>Creator A</rdf:li><rdf:li>Creator B</rdf:li><rdf:li>Creator C</rdf:li></rdf:Seq>`, "Creator B", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Contains(t, written, "<dc:creator><rdf:Seq>")
 			assert.Less(t, strings.Index(written, "Creator B"), strings.Index(written, "Creator C"))
 		}, ""},
 		// Teststrip reads only the first description, so a changed collection moves there from a
 		// later description, keeping its other alternatives and the description's own properties.
-		{"caption held in a later description", "description", later("", `<dc:description><rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:description>`), "Bonjour", func(v store.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
+		{"caption held in a later description", "description", later("", `<dc:description><rdf:Alt><rdf:li xml:lang="fr">Bonjour</rdf:li><rdf:li xml:lang="x-default">Old</rdf:li></rdf:Alt></dc:description>`), "Bonjour", func(v vaultrecord.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Contains(t, written, `crs:Tint="1"`)
 			assert.Less(t, strings.Index(written, "<dc:description"), strings.Index(written, "</rdf:Description>"))
 		}, ""},
-		{"copyright held in a later description", "rights", later("", `<dc:rights><rdf:Alt><rdf:li xml:lang="fr">Droits</rdf:li><rdf:li xml:lang="x-default">Old rights</rdf:li></rdf:Alt></dc:rights>`), "Droits", func(v store.PhotoAuthored) string { return v.Copyright }, func(t *testing.T, written string) {
+		{"copyright held in a later description", "rights", later("", `<dc:rights><rdf:Alt><rdf:li xml:lang="fr">Droits</rdf:li><rdf:li xml:lang="x-default">Old rights</rdf:li></rdf:Alt></dc:rights>`), "Droits", func(v vaultrecord.PhotoAuthored) string { return v.Copyright }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Less(t, strings.Index(written, "<dc:rights"), strings.Index(written, "</rdf:Description>"))
 		}, ""},
-		{"creator held in a later description", "creator", later("", `<dc:creator><rdf:Seq><rdf:li>Old author</rdf:li><rdf:li>Second author</rdf:li></rdf:Seq></dc:creator>`), "Second author", func(v store.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
+		{"creator held in a later description", "creator", later("", `<dc:creator><rdf:Seq><rdf:li>Old author</rdf:li><rdf:li>Second author</rdf:li></rdf:Seq></dc:creator>`), "Second author", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Less(t, strings.Index(written, "<dc:creator"), strings.Index(written, "</rdf:Description>"))
 		}, ""},
-		{"creator under a language the later description set", "creator", later(` xml:lang="fr"`, `<dc:creator><rdf:Seq><rdf:li>Old author</rdf:li><rdf:li>Second author</rdf:li></rdf:Seq></dc:creator>`), "Second author", func(v store.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
+		{"creator under a language the later description set", "creator", later(` xml:lang="fr"`, `<dc:creator><rdf:Seq><rdf:li>Old author</rdf:li><rdf:li>Second author</rdf:li></rdf:Seq></dc:creator>`), "Second author", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) {
 			t.Helper()
 			assert.Regexp(t, `<dc:creator xml:lang="fr">.*>Second author<`, written)
 		}, ""},
-		{"scalar creator", "creator", `Creator A`, "", func(v store.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) { t.Helper(); assert.Contains(t, written, "<dc:creator><rdf:Seq>") }, ""},
-		{"missing creator", "creator", ``, "", func(v store.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) { t.Helper(); assert.Contains(t, written, "<dc:creator><rdf:Seq>") }, ""},
-		{"creator beside a resource", "creator", `<rdf:Seq><rdf:li>First author</rdf:li><rdf:li rdf:resource="https://example.org/credit"/></rdf:Seq>`, "", func(v store.PhotoAuthored) string { return v.Creator }, nil, "First author"},
-		{"caption beside a resource", "description", `<rdf:Alt><rdf:li xml:lang="fr" rdf:resource="https://example.org/credit"/><rdf:li xml:lang="x-default">First author</rdf:li></rdf:Alt>`, "https://example.org/credit", func(v store.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
+		{"scalar creator", "creator", `Creator A`, "", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) { t.Helper(); assert.Contains(t, written, "<dc:creator><rdf:Seq>") }, ""},
+		{"missing creator", "creator", ``, "", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, func(t *testing.T, written string) { t.Helper(); assert.Contains(t, written, "<dc:creator><rdf:Seq>") }, ""},
+		{"creator beside a resource", "creator", `<rdf:Seq><rdf:li>First author</rdf:li><rdf:li rdf:resource="https://example.org/credit"/></rdf:Seq>`, "", func(v vaultrecord.PhotoAuthored) string { return v.Creator }, nil, "First author"},
+		{"caption beside a resource", "description", `<rdf:Alt><rdf:li xml:lang="fr" rdf:resource="https://example.org/credit"/><rdf:li xml:lang="x-default">First author</rdf:li></rdf:Alt>`, "https://example.org/credit", func(v vaultrecord.PhotoAuthored) string { return v.Caption }, func(t *testing.T, written string) {
 			t.Helper()
 			require.Equal(t, []string{"https://example.org/credit"}, photoXMPResourceTargets(t, written))
 		}, "First author"},
-		{"copyright beside a resource", "rights", `<rdf:Alt><rdf:li xml:lang="x-default">First author</rdf:li><rdf:li xml:lang="fr" rdf:resource="https://example.org/credit"/></rdf:Alt>`, "https://example.org/credit", func(v store.PhotoAuthored) string { return v.Copyright }, func(t *testing.T, written string) {
+		{"copyright beside a resource", "rights", `<rdf:Alt><rdf:li xml:lang="x-default">First author</rdf:li><rdf:li xml:lang="fr" rdf:resource="https://example.org/credit"/></rdf:Alt>`, "https://example.org/credit", func(v vaultrecord.PhotoAuthored) string { return v.Copyright }, func(t *testing.T, written string) {
 			t.Helper()
 			require.Equal(t, []string{"https://example.org/credit"}, photoXMPResourceTargets(t, written))
 		}, "First author"},
@@ -1022,7 +1023,7 @@ func TestPhotoXMPPreservesUnmodeledCollectionItems(t *testing.T) {
 				body = "<dc:" + tc.property + ">" + tc.body + "</dc:" + tc.property + ">"
 			}
 			original := []byte(xmpSidecar(` xmp:Rating="3"`, body).payload)
-			unchangedBytes, unchangedPacket, err := rewritePhotoXMPSidecar(t.Context(), original, store.PhotoExportInput{Authored: store.PhotoAuthored{Rating: 4, Confirmed: store.PhotoConfirmedRating}}, 1, store.PhotoConfirmedRating)
+			unchangedBytes, unchangedPacket, err := rewritePhotoXMPSidecar(t.Context(), original, store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating}}, 1, vaultrecord.PhotoConfirmedRating)
 			require.NoError(t, err)
 			if tc.initial != "" {
 				assert.Equal(t, tc.initial, tc.value(unchangedPacket.PhotoAuthored))
@@ -1031,8 +1032,8 @@ func TestPhotoXMPPreservesUnmodeledCollectionItems(t *testing.T) {
 			if tc.retained != "" {
 				assert.Contains(t, unchanged, tc.retained)
 			}
-			mask := map[string]store.PhotoAuthoredFields{"description": store.PhotoConfirmedCaption, "creator": store.PhotoConfirmedCreator, "rights": store.PhotoConfirmedCopyright}[tc.property]
-			values := store.PhotoAuthored{Confirmed: mask}
+			mask := map[string]vaultrecord.PhotoAuthoredFields{"description": vaultrecord.PhotoConfirmedCaption, "creator": vaultrecord.PhotoConfirmedCreator, "rights": vaultrecord.PhotoConfirmedCopyright}[tc.property]
+			values := vaultrecord.PhotoAuthored{Confirmed: mask}
 			switch tc.property {
 			case "description":
 				values.Caption = "Changed"
@@ -1074,7 +1075,7 @@ func TestPhotoXMPPreservesUnmodeledCollectionItems(t *testing.T) {
 				assert.Contains(t, string(clearedBytes), `xml:lang="x-default"></rdf:li>`)
 				assert.Contains(t, string(clearedBytes), tc.retained)
 			}
-			_, parsed, err = rewritePhotoXMPSidecar(t.Context(), clearedBytes, store.PhotoExportInput{Authored: store.PhotoAuthored{Rating: 5, Confirmed: store.PhotoConfirmedRating}}, 1, store.PhotoConfirmedRating)
+			_, parsed, err = rewritePhotoXMPSidecar(t.Context(), clearedBytes, store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Rating: 5, Confirmed: vaultrecord.PhotoConfirmedRating}}, 1, vaultrecord.PhotoConfirmedRating)
 			require.NoError(t, err)
 			assert.Empty(t, tc.value(parsed.PhotoAuthored), "later writes must preserve a cleared selected value")
 		})
@@ -1086,7 +1087,7 @@ func TestPhotoXMPPreservesUnmodeledCollectionItems(t *testing.T) {
 			` rdf:about="capture" xml:base="https://example.org/photos/"`,
 		} {
 			packet := xmpSidecar(` xmp:Rating="3"`, `</rdf:Description><rdf:Description`+attrs+` xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator><rdf:Seq><rdf:li>First author</rdf:li><rdf:li rdf:resource="credit"/></rdf:Seq></dc:creator>`)
-			_, _, err := rewritePhotoXMPSidecar(t.Context(), []byte(packet.payload), store.PhotoExportInput{Authored: store.PhotoAuthored{Creator: "Changed", Confirmed: store.PhotoConfirmedCreator}}, 1, store.PhotoConfirmedCreator)
+			_, _, err := rewritePhotoXMPSidecar(t.Context(), []byte(packet.payload), store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Creator: "Changed", Confirmed: vaultrecord.PhotoConfirmedCreator}}, 1, vaultrecord.PhotoConfirmedCreator)
 			require.ErrorContains(t, err, "xml:base", attrs)
 		}
 	})
@@ -1123,7 +1124,7 @@ func TestPhotoXMPAtomicRefusalThenValidClear(t *testing.T) {
 		facts, err := readPhotoSidecarValues(t.Context(), []byte(data))
 		require.NoError(t, err)
 		assert.Equal(t, 4, facts.Rating)
-		e.edit(store.PhotoAuthoredPatch{Creator: new("Local creator")})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Creator: new("Local creator")})
 		e.drain()
 		e.state(store.PhotoXMPStateInvalid)
 		e.observe(xmpSidecar("", `<dc:description rdf:parseType="Resource"><rdf:value></rdf:value></dc:description>`))
@@ -1173,7 +1174,7 @@ func TestPhotoXMPIgnoredPropertiesAcrossWritesAndClear(t *testing.T) {
 				}
 				e.drain()
 				for _, rating := range []int{4, 5} {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(rating)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(rating)})
 					e.drain()
 					_, data, _ := e.packet()
 					require.Contains(t, data, "Opaque text")
@@ -1191,15 +1192,15 @@ func TestPhotoXMPIgnoredPropertiesAcrossWritesAndClear(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, attrs, body string
-		patch             store.PhotoAuthoredPatch
+		patch             vaultrecord.PhotoAuthoredPatch
 	}{
-		{"rating", ` xmp:Rating="9"`, "", store.PhotoAuthoredPatch{Rating: new(0)}},
-		{"label", ` xmp:Label="Approved"`, "", store.PhotoAuthoredPatch{Label: new("")}},
-		{"flag", ` ts:Pick="maybe"`, "", store.PhotoAuthoredPatch{Flag: new("")}},
-		{"rotation", ` ts:Rotation="45"`, "", store.PhotoAuthoredPatch{Rotation: new(0)}},
-		{"caption", "", `<dc:description rdf:nodeID="caption"/>`, store.PhotoAuthoredPatch{Caption: new("")}},
-		{"creator", "", `<dc:creator rdf:resource="https://example.org/creator"/>`, store.PhotoAuthoredPatch{Creator: new("")}},
-		{"copyright", "", `<dc:rights rdf:resource="https://example.org/rights"/>`, store.PhotoAuthoredPatch{Copyright: new("")}},
+		{"rating", ` xmp:Rating="9"`, "", vaultrecord.PhotoAuthoredPatch{Rating: new(0)}},
+		{"label", ` xmp:Label="Approved"`, "", vaultrecord.PhotoAuthoredPatch{Label: new("")}},
+		{"flag", ` ts:Pick="maybe"`, "", vaultrecord.PhotoAuthoredPatch{Flag: new("")}},
+		{"rotation", ` ts:Rotation="45"`, "", vaultrecord.PhotoAuthoredPatch{Rotation: new(0)}},
+		{"caption", "", `<dc:description rdf:nodeID="caption"/>`, vaultrecord.PhotoAuthoredPatch{Caption: new("")}},
+		{"creator", "", `<dc:creator rdf:resource="https://example.org/creator"/>`, vaultrecord.PhotoAuthoredPatch{Creator: new("")}},
+		{"copyright", "", `<dc:rights rdf:resource="https://example.org/rights"/>`, vaultrecord.PhotoAuthoredPatch{Copyright: new("")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -1235,7 +1236,7 @@ func TestPhotoXMPLocalReplacementKeepsLastReadableAncestor(t *testing.T) {
 	})
 }
 
-func rewritePhotoXMPSidecar(ctx context.Context, packet []byte, input store.PhotoExportInput, source int, mask store.PhotoAuthoredFields) ([]byte, photoSidecarPacket, error) {
+func rewritePhotoXMPSidecar(ctx context.Context, packet []byte, input store.PhotoExportInput, source int, mask vaultrecord.PhotoAuthoredFields) ([]byte, photoSidecarPacket, error) {
 	var parsed photoSidecarPacket
 	if len(packet) > 0 {
 		var err error
@@ -1290,7 +1291,7 @@ func TestPhotoXMPFirstSidecarKeepsPreparedEditorUsable(t *testing.T) {
 				target.PhotoAuthoredTargetRevision = member.PhotoAuthoredTargetRevision
 			}
 		}
-		first, err := e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{target}, Patch: store.PhotoAuthoredPatch{Rating: new(4)}})
+		first, err := e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{target}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 		require.NoError(t, err)
 		require.Len(t, first.After, 1)
 		target.NodeRevision += first.After[0].Revision - target.Revision
@@ -1352,7 +1353,7 @@ func TestPhotoXMPCheckoutEditsPublishedAncestor(t *testing.T) {
 				require.NoError(t, err)
 				published, err := e.catalog.CreateTag(t.Context(), "Published")
 				require.NoError(t, err)
-				e.edit(store.PhotoAuthoredPatch{Rating: new(5)}, store.PhotoKeywordEdit{TagID: outside.ID, Assign: false}, store.PhotoKeywordEdit{TagID: published.ID, Assign: true})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)}, store.PhotoKeywordEdit{TagID: outside.ID, Assign: false}, store.PhotoKeywordEdit{TagID: published.ID, Assign: true})
 				e.drain()
 				generated, data, _ := e.packet()
 				changed := strings.Replace(data, `Rating="5"`, `Rating="`+strconv.Itoa(tc.rating)+`"`, 1)
@@ -1523,7 +1524,7 @@ func TestPhotoXMPEveryChangedCopyIsCompared(t *testing.T) {
 	firstChoiceMade := func(t *testing.T) (*xmpEnv, *ingest.Ingester, store.PhotoXMPState) {
 		t.Helper()
 		e := twoCopies(t)
-		e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 		e.drain()
 		e.importFiles(raw, xmpSidecar(` xmp:Rating="4"`, ""))
 		e.importFilesFrom("backup", raw, xmpSidecar(` xmp:Rating="2"`, ""))
@@ -1568,7 +1569,7 @@ func TestPhotoXMPEveryChangedCopyIsCompared(t *testing.T) {
 	t.Run("an input change between the choices asks the first copy again", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e, _, _ := firstChoiceMade(t)
-			e.edit(store.PhotoAuthoredPatch{Caption: new("Dock")})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Caption: new("Dock")})
 			e.drain()
 			require.Equal(t, []store.PhotoXMPRow{{Field: "Rating", Catalog: "5", Sidecar: "4"}}, e.state(store.PhotoXMPStateConflict).Rows)
 		})
@@ -1576,7 +1577,7 @@ func TestPhotoXMPEveryChangedCopyIsCompared(t *testing.T) {
 	t.Run("a choice checks the readability of its own copy", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := twoCopies(t)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			e.importFiles(raw, xmpSidecar(` xmp:Rating="4"`, ""))
 			e.importFilesFrom("backup", raw, xmpSidecar(` xmp:Rating="-1"`, ""))
@@ -1589,7 +1590,7 @@ func TestPhotoXMPEveryChangedCopyIsCompared(t *testing.T) {
 	t.Run("a choice applies only to its own copy", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := twoCopies(t)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			e.importFiles(raw, xmpSidecar(` xmp:Rating="4"`, ""))
 			e.importFilesFrom("backup", raw, xmpSidecar(` xmp:Rating="3"`, `<dc:description>Harbor</dc:description>`))
@@ -1714,7 +1715,7 @@ func TestPhotoXMPRotationFollowsSidecarEdits(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t, xmpSidecar("", ""))
 			e.drain()
-			e.edit(store.PhotoAuthoredPatch{Rotation: new(90)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rotation: new(90)})
 			e.drain()
 			sc, data, _ := e.packet()
 			cleared := strings.Replace(data, ` ts:Rotation="90"`, "", 1)
@@ -1750,7 +1751,7 @@ func TestPhotoXMPLegacyRejectSurvivesUnrelatedWrites(t *testing.T) {
 		require.Equal(t, "reject", e.raw().Flag)
 		tag, err := e.catalog.CreateTag(t.Context(), "Harbor")
 		require.NoError(t, err)
-		e.edit(store.PhotoAuthoredPatch{}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
+		e.edit(vaultrecord.PhotoAuthoredPatch{}, store.PhotoKeywordEdit{TagID: tag.ID, Assign: true})
 		e.drain()
 		sc, data, packet := e.packet()
 		require.NotEqual(t, before.CurrentVersionID, sc.CurrentVersionID)
@@ -1759,7 +1760,7 @@ func TestPhotoXMPLegacyRejectSurvivesUnrelatedWrites(t *testing.T) {
 			e.observe(photoGroupFile{sc.Name, store.PhotoRoleSidecar, "application/rdf+xml", data})
 			e.state(store.PhotoXMPStateSynced)
 		}
-		e.edit(store.PhotoAuthoredPatch{Flag: new("pick")})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Flag: new("pick")})
 		e.drain()
 		_, _, packet = e.packet()
 		require.False(t, packet.LegacyReject)
@@ -1801,7 +1802,7 @@ func TestPhotoXMPPublishedRotationThroughLocalEdits(t *testing.T) {
 			e := newXMPEnv(t, xmpSidecar("", ""))
 			e.orient(e.node(e.raw().NodeID).BlobHash, strings.Repeat("b", 64), 6)
 			e.drain()
-			e.edit(store.PhotoAuthoredPatch{Rotation: new(90)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rotation: new(90)})
 			e.drain()
 			_, data, packet := e.packet()
 			require.Equal(t, 3, packet.Orientation)
@@ -1822,7 +1823,7 @@ func TestPhotoXMPPublishedRotationThroughLocalEdits(t *testing.T) {
 	t.Run("a generated sidecar is rewritten when the source is re-extracted with a new fingerprint", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(4), Rotation: new(90)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4), Rotation: new(90)})
 			e.drain()
 			before, _, _ := e.packet()
 			e.orient(e.node(e.raw().NodeID).BlobHash, strings.Repeat("b", 64), 6)
@@ -1837,7 +1838,7 @@ func TestPhotoXMPPublishedRotationThroughLocalEdits(t *testing.T) {
 			e := newXMPEnv(t, xmpSidecar("", ""))
 			e.drain()
 			e.orient(e.node(e.raw().NodeID).BlobHash, strings.Repeat("b", 64), 6)
-			e.edit(store.PhotoAuthoredPatch{Rotation: new(90)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rotation: new(90)})
 			e.drain()
 			sc, data, _ := e.packet()
 			e.orient(e.node(e.raw().NodeID).BlobHash, strings.Repeat("c", 64), 1)
@@ -1856,7 +1857,7 @@ func TestPhotoXMPCopyRotationComparesWithItsOwnPacket(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newXMPEnv(t, xmpSidecar("", ""))
 		e.drain()
-		e.edit(store.PhotoAuthoredPatch{Rotation: new(90)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rotation: new(90)})
 		e.drain()
 		e.importFiles(xmpSidecar(` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" ts:Rotation="180" tiff:Orientation="3"`, ""))
 		n := e.sidecars()[0]
@@ -1884,7 +1885,7 @@ func TestPhotoXMPNewCopyRotationUsesCurrentSourceOrientation(t *testing.T) {
 		e := newXMPEnv(t, xmpSidecar("", ""))
 		hash := e.node(e.raw().NodeID).BlobHash
 		e.orient(hash, strings.Repeat("b", 64), 6)
-		e.edit(store.PhotoAuthoredPatch{Rotation: new(180)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rotation: new(180)})
 		e.drain()
 		e.orient(hash, strings.Repeat("c", 64), 1)
 		e.importFilesFrom("backup", raw, xmpSidecar(` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="6"`, ""))
@@ -1923,7 +1924,7 @@ func TestPhotoXMPSavedAttachmentSurvivesLaterClaims(t *testing.T) {
 				e.state(store.PhotoXMPStateSynced)
 				_, err = e.catalog.RetirePhotoCheckout(t.Context(), checkout)
 				require.NoError(t, err)
-				e.edit(store.PhotoAuthoredPatch{Caption: new("Later")})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Caption: new("Later")})
 				e.drain()
 				e.state(store.PhotoXMPStateSynced)
 				require.Equal(t, 4, e.raw().Rating)
@@ -1939,7 +1940,7 @@ func TestPhotoXMPConflictBelongsToItsSidecar(t *testing.T) {
 		t.Helper()
 		e := newXMPEnv(t, xmpSidecar(` xmp:Rating="3"`, ""))
 		e.drain()
-		e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 		e.replaceSidecar(xmpSidecar(` xmp:Rating="4"`, "").payload)
 		e.drain()
 		require.Equal(t, []store.PhotoXMPRow{{Field: "Rating", Catalog: "5", Sidecar: "4"}}, e.state(store.PhotoXMPStateConflict).Rows)
@@ -2024,7 +2025,7 @@ func TestPhotoXMPOverlappingRunsPreserveObservationOrder(t *testing.T) {
 		echo := initial
 		echo.payload = written
 		e.observe(echo)
-		e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 		e.drain()
 		e.observe(initial)
 		assert.Equal(t, []store.PhotoXMPRow{{Field: "Rating", Catalog: "4", Sidecar: "3"}}, e.state(store.PhotoXMPStateConflict).Rows)
@@ -2041,7 +2042,7 @@ func TestPhotoXMPReassignedSidecarPreservesHistory(t *testing.T) {
 				e := newXMPEnv(t, jpeg, packet)
 				e.drain()
 				outside := e.sidecars()[0]
-				e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 				e.drain()
 				e.state(store.PhotoXMPStateSynced)
 				current := e.node(outside.ID)
@@ -2053,7 +2054,7 @@ func TestPhotoXMPReassignedSidecarPreservesHistory(t *testing.T) {
 				_, err = e.catalog.DetachPhotoFile(t.Context(), asset.ID, asset.Revision, sidecar.ID, store.PhotoDetachOptions{})
 				require.NoError(t, err)
 				if editWhileDetached {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 					e.drain()
 				}
 				asset = e.asset()
@@ -2074,7 +2075,7 @@ func TestPhotoXMPReassignedSidecarPreservesHistory(t *testing.T) {
 				require.Equal(t, 4, e.member(store.PhotoRoleImage).Rating, "an unchanged source must not revert the reassigned original")
 				if !editWhileDetached {
 					asset, second = e.asset(), e.member(store.PhotoRoleImage)
-					_, err = e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: second.ID, Revision: second.Revision, NodeRevision: e.node(second.NodeID).Revision}}, Patch: store.PhotoAuthoredPatch{Caption: new("Second original")}})
+					_, err = e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: second.ID, Revision: second.Revision, NodeRevision: e.node(second.NodeID).Revision}}, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Second original")}})
 					require.NoError(t, err)
 					e.drain()
 					e.stateOf(second.ID, store.PhotoXMPStateSynced)
@@ -2176,7 +2177,7 @@ func TestPhotoXMPOutsideRatingRestoreKeepsPickReject(t *testing.T) {
 		{"restoring a rating clears the reject", outside(`Rating="-1"|Rating="4"`), "", 4},
 		{"restoring a rating after a catalog edit", func(t *testing.T, e *xmpEnv, _ string) {
 			t.Helper()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 			e.drain()
 			_, data, _ := e.packet()
 			require.Contains(t, data, `Rating="-1"`)
@@ -2184,7 +2185,7 @@ func TestPhotoXMPOutsideRatingRestoreKeepsPickReject(t *testing.T) {
 		}, "", 4},
 		{"restoring a rating after a catalog edit and unsupported rating", func(t *testing.T, e *xmpEnv, _ string) {
 			t.Helper()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 			e.drain()
 			_, data, _ := e.packet()
 			require.Contains(t, data, `Rating="-1"`)
@@ -2195,21 +2196,21 @@ func TestPhotoXMPOutsideRatingRestoreKeepsPickReject(t *testing.T) {
 		{"a Teststrip save keeps the reject", outside(`Rating="-1"|Rating="0" ts:Pick="reject"`), "reject", 0},
 		{"a caption edit keeps the rating", func(t *testing.T, e *xmpEnv, _ string) {
 			t.Helper()
-			e.edit(store.PhotoAuthoredPatch{Caption: new("Kept rating")})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Caption: new("Kept rating")})
 			e.drain()
 		}, "reject", 4},
 		{"a rating edited while rejected survives an echo", func(t *testing.T, e *xmpEnv, _ string) {
 			t.Helper()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 			e.drain()
 			_, data, _ := e.packet()
 			e.observe(photoGroupFile{"capture.xmp", store.PhotoRoleSidecar, "application/rdf+xml", data})
 		}, "reject", 2},
 		{"clearing the flag writes the kept rating", func(t *testing.T, e *xmpEnv, _ string) {
 			t.Helper()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 			e.drain()
-			e.edit(store.PhotoAuthoredPatch{Flag: new("")})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Flag: new("")})
 			e.drain()
 			_, data, _ := e.packet()
 			require.Contains(t, data, `Rating="2"`)
@@ -2219,7 +2220,7 @@ func TestPhotoXMPOutsideRatingRestoreKeepsPickReject(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newXMPEnv(t, xmpSidecar(` xmp:Rating="4"`, ""))
 				e.drain()
-				e.edit(store.PhotoAuthoredPatch{Flag: new("reject")})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Flag: new("reject")})
 				e.drain()
 				_, data, _ := e.packet()
 				require.Contains(t, data, `Rating="-1"`)
@@ -2243,7 +2244,7 @@ func TestPhotoXMPOutsideRatingRestoreAfterCatalogEdit(t *testing.T) {
 					e.drain()
 					e.observe(xmpSidecar(` xmp:Rating="-1"`, ""))
 					require.Equal(t, 4, e.raw().Rating)
-					e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 					e.drain()
 					if unsupported {
 						e.observe(xmpSidecar(` xmp:Rating="unknown"`, ""))
@@ -2279,7 +2280,7 @@ func TestPhotoXMPResolutionOverflowKeepsConflict(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t, xmpSidecar(` xmp:Rating="3"`, ""))
 			e.drain()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5), Caption: new(strings.Repeat("c", store.MaxPhotoAuthoredTextBytes))})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5), Caption: new(strings.Repeat("c", vaultrecord.MaxPhotoAuthoredTextBytes))})
 			e.drain()
 			outside := xmpSidecar(` xmp:Rating="4"`, `<keep:Padding xmlns:keep="https://example.org/photo/">`+strings.Repeat("p", maxPhotoSidecarBytes-2048)+`</keep:Padding>`)
 			require.Less(t, len(outside.payload), maxPhotoSidecarBytes)
@@ -2289,7 +2290,7 @@ func TestPhotoXMPResolutionOverflowKeepsConflict(t *testing.T) {
 			for _, choice := range []string{"catalog", "sidecar"} {
 				_, err := ResolvePhotoXMP(t.Context(), &ingest.Ingester{Store: e.catalog, Blobs: e.blobs}, e.raw().ID, conflict.ConflictID, choice)
 				require.ErrorContains(t, err, "Correct the sidecar or catalog metadata and retry")
-				require.ErrorIs(t, err, store.ErrInvalidPhotoAsset)
+				require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 				require.Equal(t, conflict.ConflictID, e.state(store.PhotoXMPStateConflict).ConflictID)
 			}
 			require.Equal(t, before.CurrentVersionID, e.sidecars()[0].CurrentVersionID)
@@ -2320,7 +2321,7 @@ func TestPhotoXMPResolutionOverflowKeepsConflict(t *testing.T) {
 				return total
 			}
 			require.Equal(t, tagCount, tags())
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			e.observe(xmpSidecar(` xmp:Rating="4"`, bag("b")))
 			conflict := e.state(store.PhotoXMPStateConflict)
@@ -2350,7 +2351,7 @@ func TestPhotoXMPHiddenBackgroundAndLockedChoice(t *testing.T) {
 		unlocked := store.WithPhotoHiddenToken(t.Context(), token)
 		prepared, err := e.catalog.PreparePhotoAuthored(unlocked, store.PhotoSetSelection{AssetIDs: []string{asset.ID}, Hidden: true})
 		require.NoError(t, err)
-		_, err = e.catalog.EditPhotoAuthoredBatch(unlocked, store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: store.PhotoAuthoredPatch{Rating: new(5)}})
+		_, err = e.catalog.EditPhotoAuthoredBatch(unlocked, store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{PhotoAuthoredTargetRevision: prepared.Targets[0].PhotoAuthoredTargetRevision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 		require.NoError(t, err)
 		e.drain()
 		e.importFiles(xmpSidecar(` xmp:Rating="4"`, ""))
@@ -2372,7 +2373,7 @@ func TestPhotoXMPRejectedConflictSurvivesTrashRestore(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := newXMPEnv(t, xmpSidecar(` xmp:Rating="3"`, ""))
 		e.drain()
-		e.edit(store.PhotoAuthoredPatch{Flag: new("reject"), Rating: new(5)})
+		e.edit(vaultrecord.PhotoAuthoredPatch{Flag: new("reject"), Rating: new(5)})
 		e.drain()
 		e.observe(xmpSidecar(` xmp:Rating="4" ts:Pick="reject"`, ""))
 		before := e.state(store.PhotoXMPStateConflict)
@@ -2423,7 +2424,7 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				e := newXMPEnv(t)
 				rename(e, name)
-				e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+				e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 				e.drain()
 				e.state(store.PhotoXMPStateSynced)
 				sidecar, _, _ := e.packet()
@@ -2435,12 +2436,12 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 	t.Run("two RAWs with one card name in one folder", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t)
-			e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 			first := e.assetID
 			e.assetID = e.importFilesFrom("second card", photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "another synthetic RAW"}).Asset.ID
 			require.NotEqual(t, first, e.assetID)
 			e.extract()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(2)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(2)})
 			e.drain()
 			want := []string{"capture.ARW", "capture.xmp"}
 			require.Equal(t, map[string][]string{first: want, e.assetID: want}, e.checkoutNames(first, e.assetID))
@@ -2451,9 +2452,9 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 			e := newXMPStore(t)
 			e.assetID = e.importFiles(photoGroupFile{"IMG_1.CR2", store.PhotoRoleRAW, "image/x-canon-cr2", "synthetic RAW"}, photoGroupFile{"img_1.jpg", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}).Asset.ID
 			e.extract()
-			e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 			jpeg, asset := e.member(store.PhotoRoleImage), e.asset()
-			_, err := e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: jpeg.ID, Revision: jpeg.Revision, NodeRevision: e.node(jpeg.NodeID).Revision}}, Patch: store.PhotoAuthoredPatch{Rating: new(2)}})
+			_, err := e.catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: jpeg.ID, Revision: jpeg.Revision, NodeRevision: e.node(jpeg.NodeID).Revision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(2)}})
 			require.NoError(t, err)
 			e.drain()
 			vault := []string{}
@@ -2472,12 +2473,12 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			e := newXMPEnv(t)
 			rename(e, "capture.RAW")
-			e.edit(store.PhotoAuthoredPatch{Rating: new(4)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(4)})
 			e.drain()
 			_, _, packet := e.packet()
 			require.Equal(t, "arw", packet.SidecarForExtension)
 			require.Equal(t, map[string][]string{e.assetID: {"capture.ARW", "capture.xmp"}}, e.checkoutNames(e.assetID))
-			e.edit(store.PhotoAuthoredPatch{Rating: new(5)})
+			e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 			e.drain()
 			e.state(store.PhotoXMPStateSynced)
 		})
@@ -2507,12 +2508,12 @@ func TestPhotoXMPCopiedValueStopsYielding(t *testing.T) {
 				raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
 				e.assetID = e.importFiles(jpg).Asset.ID
 				e.extract()
-				e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
+				e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 				e.importFiles(jpg, raw)
 				e.extract()
 				e.drain()
 				for _, rating := range tc.edits {
-					e.edit(store.PhotoAuthoredPatch{Rating: new(rating)})
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(rating)})
 					e.drain()
 				}
 				sidecar := func(folder, attrs string) {
@@ -2576,7 +2577,7 @@ func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
 				raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
 				e.assetID = e.importFiles(jpg).Asset.ID
 				e.extract()
-				e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5), Label: new("red"), Rotation: new(90)})
+				e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5), Label: new("red"), Rotation: new(90)})
 				// A name that carries the extension binds the XMP to the RAW.
 				sidecar := xmpSidecar(tc.attrs, "")
 				sidecar.name = xmpRaw + ".xmp"
@@ -2615,14 +2616,14 @@ func TestPhotoXMPFirstSidecarBeatsValueCopiedBeforeRejoin(t *testing.T) {
 		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
 		e.assetID = e.importFiles(jpg).Asset.ID
 		e.extract()
-		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 		e.importFiles(jpg, raw)
 		e.extract()
 
 		joined := e.raw()
 		_, err := e.catalog.DetachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.ID, store.PhotoDetachOptions{})
 		require.NoError(t, err)
-		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Label: new("red")})
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Label: new("red")})
 		_, err = e.catalog.AttachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.NodeID, store.PhotoRoleRAW, nil)
 		require.NoError(t, err)
 
@@ -2645,12 +2646,12 @@ func TestPhotoXMPFullReceiptStillSyncs(t *testing.T) {
 		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
 		e.assetID = e.importFiles(jpg).Asset.ID
 		e.extract()
-		e.editFile(store.PhotoRoleImage, store.PhotoAuthoredPatch{Rating: new(5)})
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
 		e.importFiles(jpg, raw)
 		e.extract()
 
 		// Three folders' XMPs with long text and many keywords, all read in one sync.
-		long := strings.Repeat(`"`, store.MaxPhotoAuthoredTextBytes)
+		long := strings.Repeat(`"`, vaultrecord.MaxPhotoAuthoredTextBytes)
 		var keywords strings.Builder
 		for i := range 240 {
 			keywords.WriteString("<rdf:li>" + strings.Repeat("k", 200) + strconv.Itoa(i) + "</rdf:li>")
@@ -2680,10 +2681,10 @@ func TestPhotoXMPFullReceiptStillSyncs(t *testing.T) {
 		e.state("conflict")
 
 		// Grow the conflicting caption until the history fits, but not beside the copy.
-		limit := 1<<20 - 4<<10 - (3*6*store.MaxPhotoAuthoredTextBytes + 1<<10) // the store's receipt limit
+		limit := 1<<20 - 4<<10 - (3*6*vaultrecord.MaxPhotoAuthoredTextBytes + 1<<10) // the store's receipt limit
 		grow := limit - len("null") + 19 - size()
 		require.Positive(t, grow)
-		require.Less(t, grow, store.MaxPhotoAuthoredTextBytes)
+		require.Less(t, grow, vaultrecord.MaxPhotoAuthoredTextBytes)
 		observe("c", strings.Repeat("x", 1+grow))
 		e.drain()
 		e.state("conflict")

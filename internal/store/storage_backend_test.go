@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/docbank/internal/pgtest"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkStorageTransactionsSQLite(t *testing.T) {
@@ -40,9 +41,9 @@ func checkStorageTransactions(t *testing.T, s *Store) {
 			defer cancel()
 			var id int64
 			err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-				kind, version := nodeKindDir, (*string)(nil)
+				kind, version := vaultrecord.NodeKindDir, (*string)(nil)
 				if outcome == "commit error" {
-					kind, version = nodeKindFile, new("11111111-1111-4111-8111-111111111111")
+					kind, version = vaultrecord.NodeKindFile, new("11111111-1111-4111-8111-111111111111")
 				}
 				var err error
 				id, err = s.insertNodeTx(ctx, tx, s.RootID(), outcome, kind, version, "2026-01-01T00:00:00.000000000Z")
@@ -226,11 +227,11 @@ func checkStorageWritersSeparateSchemasPostgres(t *testing.T) {
 	defer cancel()
 	// The second schema must commit while the first still owns its writer.
 	require.NoError(t, first.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if _, err := first.insertNodeTx(ctx, tx, first.RootID(), "first", nodeKindDir, nil, "2026-01-01T00:00:00.000000000Z"); err != nil {
+		if _, err := first.insertNodeTx(ctx, tx, first.RootID(), "first", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z"); err != nil {
 			return err
 		}
 		return second.withStorageTx(ctx, func(tx *sql.Tx) error {
-			_, err := second.insertNodeTx(ctx, tx, second.RootID(), "second", nodeKindDir, nil, "2026-01-01T00:00:00.000000000Z")
+			_, err := second.insertNodeTx(ctx, tx, second.RootID(), "second", vaultrecord.NodeKindDir, nil, "2026-01-01T00:00:00.000000000Z")
 			return err
 		})
 	}))

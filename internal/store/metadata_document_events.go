@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 )
 
@@ -17,12 +18,12 @@ type metadataProvenanceVersionBinding struct {
 }
 
 var provenanceVersionBindingMetadata = newMetadataTable(metadataTable[metadataProvenanceVersionBinding]{
-	record: metadataProvenanceVersionBinding{Type: metadataProvenanceVersionBindingType},
+	record: metadataProvenanceVersionBinding{Type: vaultrecord.MetadataProvenanceVersionBindingType},
 	table:  "provenance_version_bindings", suffix: "ORDER BY provenance_identity,content_version_id",
 	validate: validateProvenanceVersionBindingRecord, checkExport: true})
 
 func validateProvenanceVersionBindingRecord(record metadataProvenanceVersionBinding) error {
-	if record.Type != metadataProvenanceVersionBindingType {
+	if record.Type != vaultrecord.MetadataProvenanceVersionBindingType {
 		return errors.New("invalid provenance version binding record")
 	}
 	if _, err := packstore.ParseHash(record.ProvenanceIdentity); err != nil {
@@ -34,7 +35,7 @@ func validateProvenanceVersionBindingRecord(record metadataProvenanceVersionBind
 	if err := validateMetadataTime("provenance binding observed_at", record.ObservedAt); err != nil {
 		return err
 	}
-	if record.BasisRef != provenanceVersionBindingBasis {
+	if record.BasisRef != vaultrecord.ProvenanceVersionBindingBasis {
 		return fmt.Errorf("invalid provenance binding basis %q", record.BasisRef)
 	}
 	return nil

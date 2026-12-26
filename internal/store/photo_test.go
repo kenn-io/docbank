@@ -11,8 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
 	"go.kenn.io/docbank/internal/pgstoretest"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Image MIME types enroll as singleton images. Detach before assigning the RAW role.
@@ -181,7 +181,7 @@ func TestPhotoNodeModesAndPurgeRepair(t *testing.T) {
 	group = mustAsset(t, s, group.ID)
 	assert.Empty(t, group.Files)
 	assert.Nil(t, group.DisplayFileID)
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 }
 
 func TestPhotoMetadataRoundTripAndInvalidReferences(t *testing.T) {
@@ -266,9 +266,9 @@ func TestPhotoMetadataRejectsRoleMediaAndAssetKindMismatch(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			s := newTestStore(t)
 			mustFile(t, s, s.RootID(), "mismatch.jpg", fakeHash(test.name), 1, "image/jpeg")
-			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, false))
+			require.NoError(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 			mustExec(t, s.db, test.update)
-			require.ErrorIs(t, validatePhotoMetadataState(t.Context(), s.db, currentStorageSchemaVersion, false), ErrInvalidPhotoAsset)
+			require.ErrorIs(t, validatePhotoMetadataState(t.Context(), s.db, vaultrecord.CurrentStorageSchemaVersion, false), vaultrecord.ErrInvalidPhotoAsset)
 		})
 	}
 }
@@ -287,7 +287,7 @@ func TestPhotoMetadataAcceptsReceiptIndependentRevisionOneState(t *testing.T) {
 	asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &imageFile.ID)
 	mustExec(t, s.db, `DELETE FROM photo_change_receipts`)
 	mustExec(t, s.db, `UPDATE photo_assets SET revision=1 WHERE asset_id=?`, asset.ID)
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 }
 
 func TestPhotoMetadataRejectsOrphanReceipts(t *testing.T) {
@@ -370,7 +370,7 @@ func TestPhotoSidecarTargetsAndNoDisplayableMember(t *testing.T) {
 	asset = mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &rawFileID)
 	rawFile := fileByRole(asset.Files, PhotoRoleRAW)
 	_, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, rawFile.ID, PhotoDetachOptions{})
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	asset = mustDetach(t, s, asset.ID, asset.Revision, rawFile.ID, PhotoDetachOptions{ClearDependentSidecars: true})
 	assert.Equal(t, PhotoDisplayNone, asset.DisplaySource)
 	assert.Nil(t, asset.DisplayFileID)
@@ -436,7 +436,7 @@ func TestPhotoVersionTransitionsKeepIdentity(t *testing.T) {
 	asset := mustAssetOf(t, s, image.ID)
 	originalVersionID := image.CurrentVersionID
 	updated, replacementVersion := mustReplace(t, s, image.ID, image.Revision, fakeHash("b2"), 1, "application/pdf")
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 	assetAfter := mustAssetOf(t, s, image.ID)
 	assert.Equal(t, asset.ID, assetAfter.ID)
 	assert.Equal(t, asset.Revision, assetAfter.Revision)
@@ -464,7 +464,7 @@ func TestPhotoVersionPrunePreservesChangedMediaMembership(t *testing.T) {
 	updated, _ := mustReplace(t, s, image.ID, image.Revision, fakeHash("prune-media-b"), 1, "application/pdf")
 	mustPrune(t, s, image.ID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{image.CurrentVersionID}})
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 	retained := mustAssetOf(t, s, image.ID)
 	assert.Equal(t, asset.ID, retained.ID)
 	assert.Equal(t, PhotoRoleImage, retained.Files[0].Role)
@@ -483,7 +483,7 @@ func TestPhotoRenamePreservesAdmissionClassification(t *testing.T) {
 
 func TestPhotoPolicy(t *testing.T) {
 	t.Parallel()
-	require.ErrorIs(t, validatePhotoAssetPointers(PhotoAsset{ID: "x", Kind: PhotoKindPhoto, Revision: 1, DisplayFileID: new("missing")}, nil), ErrInvalidPhotoAsset)
+	require.ErrorIs(t, validatePhotoAssetPointers(PhotoAsset{ID: "x", Kind: PhotoKindPhoto, Revision: 1, DisplayFileID: new("missing")}, nil), vaultrecord.ErrInvalidPhotoAsset)
 	assert.False(t, photoRoleValid("primary"))
 	assert.True(t, photoPreferenceValid(new("image")))
 	assert.False(t, photoPreferenceValid(new("video")))
@@ -498,24 +498,24 @@ func TestPhotoExplicitRawAdmissionAndTargetBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, PhotoRoleRAW, asset.Files[0].Role)
 	_, err = s.PromotePhotoNode(ctx, raw.ID, &asset.Revision, "", PhotoKindVideo)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 
 	image := mustFile(t, s, s.RootID(), "target.jpeg", fakeHash("jpeg"), 1, "image/jpeg")
 	imageAsset := mustAssetOf(t, s, image.ID)
 	_, err = s.PromotePhotoNode(ctx, image.ID, &imageAsset.Revision, PhotoRoleRAW, "")
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	video := mustFile(t, s, s.RootID(), "target.mp4", fakeHash("video"), 1, "video/mp4")
 	videoAsset := mustAssetOf(t, s, video.ID)
 	_, err = s.PromotePhotoNode(ctx, video.ID, &videoAsset.Revision, PhotoRoleRAW, "")
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 
 	sidecar := mustFile(t, s, s.RootID(), "target.xmp", fakeHash("sidecar"), 1, "application/octet-stream")
 	imageAsset = mustAssetOf(t, s, image.ID)
 	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &imageAsset.Files[0].ID)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	videoAsset = mustAssetOf(t, s, video.ID)
 	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &videoAsset.Files[0].ID)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 }
 
 func TestPhotoCameraRawMIMEsAllowExplicitRaw(t *testing.T) {
@@ -807,6 +807,11 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			other := importDisplayPhoto(t, s, "other", ".jpg")
 			mustDetach(t, s, other.ID, other.Revision, other.Files[0].ID, PhotoDetachOptions{})
 			mustAttach(t, s, images.ID, images.Revision, other.Files[0].NodeID, PhotoRoleImage, nil)
+			arw := importDisplayPhoto(t, s, "arw", ".ARW", ".jpg")
+			mustTrash(t, s, fileByRole(arw.Files, PhotoRoleRAW).NodeID, UnconditionalRev)
+			arwAfterTrash := mustAsset(t, s, arw.ID)
+			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(arw.Files, PhotoRoleRAW).ID, arw.ID)
+			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, images.Files[0].ID, images.ID)
 			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(asset.Files, PhotoRoleRAW).ID, asset.ID)
@@ -817,6 +822,10 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			s = reopened
 			require.Equal(t, other.Files[0].ID, *mustAsset(t, s, images.ID).DisplayFileID)
 			require.Equal(t, live.DisplayFileID, mustAsset(t, s, partial.ID).DisplayFileID)
+			repairedARW := mustAsset(t, s, arw.ID)
+			require.Equal(t, arwAfterTrash.Revision, repairedARW.Revision)
+			require.Equal(t, fileByRole(arw.Files, PhotoRoleImage).ID, *repairedARW.DisplayFileID)
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, arw.ID))
 			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
 			require.NoError(t, err)
 			restored := mustAsset(t, s, partial.ID)
@@ -890,6 +899,7 @@ func closeAsOlderVault(t *testing.T, s *Store) {
 func TestPhotoPreviewDisplayTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
+	ctx := t.Context()
 	for _, ext := range []string{".ARW", ".CR3"} {
 		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
 		raw := fileByRole(asset.Files, PhotoRoleRAW)
@@ -899,11 +909,27 @@ func TestPhotoPreviewDisplayTrash(t *testing.T) {
 			live := mustAsset(t, s, asset.ID)
 			require.Equal(t, asset.Revision+1, live.Revision)
 			require.Equal(t, raw.ID, *live.DisplayFileID)
-			require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+			mustTrash(t, s, raw.NodeID, UnconditionalRev)
+			require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+			continue
 		}
-		mustTrash(t, s, raw.NodeID, UnconditionalRev)
-		require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
-		require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
+		trashedRaw := mustTrash(t, s, raw.NodeID, UnconditionalRev)
+		after := mustAsset(t, s, asset.ID)
+		require.Equal(t, asset.Revision+1, after.Revision)
+		require.Equal(t, jpeg.ID, *after.DisplayFileID)
+		require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+		page := browsePhotoPage(t, s, `{}`)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, asset.ID, page.Items[0].AssetID)
+		require.Equal(t, jpeg.ID, page.Items[0].DisplayFileID)
+		_, _, err := s.Restore(ctx, trashedRaw.ID, trashedRaw.Revision)
+		require.NoError(t, err)
+		restored := mustAsset(t, s, asset.ID)
+		require.Equal(t, after.Revision+1, restored.Revision)
+		require.Equal(t, raw.ID, *restored.DisplayFileID)
+		require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
 	}
 }
 

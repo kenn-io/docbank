@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 // Clear failures and capture suppression for every affected binding before
@@ -17,7 +18,7 @@ import (
 // fail the current-attachment check and must not suppress newer work.
 func (s *Store) prepareEmbeddingPurgeTx(
 	ctx context.Context, tx *sql.Tx, request PurgeRequest, asOf string,
-) (_ []derivativePurgeSuppression, retErr error) {
+) (_ []audithistory.DerivativePurgeSuppression, retErr error) {
 	if !request.All && len(request.ContentVersionIDs)+len(request.AttachmentIDs)+len(request.BuildIDs) == 0 {
 		return nil, nil
 	}
@@ -72,7 +73,7 @@ func (s *Store) prepareEmbeddingPurgeTx(
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("closing embedding purge scopes: %w", err)
 	}
-	var result []derivativePurgeSuppression
+	var result []audithistory.DerivativePurgeSuppression
 	var lastProfile string
 	var profile document.ProcessingProfileV1
 	for _, value := range scopes {
@@ -102,10 +103,10 @@ func (s *Store) prepareEmbeddingPurgeTx(
 				versionID, fingerprint, binding.Name, binding.InputKind); err != nil {
 				return nil, err
 			}
-			result = append(result, derivativePurgeSuppression{
-				sourceSHA256: source, profileFingerprint: derivativeBuildSuppressionProfile,
-				buildID:  embeddingPurgeScope(EmbeddingHeadKey{versionID, binding.Name, binding.InputKind}, fingerprint),
-				purgedAt: asOf, active: true,
+			result = append(result, audithistory.DerivativePurgeSuppression{
+				SourceSHA256: source, ProfileFingerprint: derivativeBuildSuppressionProfile,
+				BuildID:  embeddingPurgeScope(EmbeddingHeadKey{versionID, binding.Name, binding.InputKind}, fingerprint),
+				PurgedAt: asOf, Active: true,
 			})
 		}
 	}
@@ -167,7 +168,7 @@ func requireEmbeddingPurgeAuthorityTx(ctx context.Context, tx *sql.Tx, set Embed
 	if err != nil {
 		return fmt.Errorf("checking embedding purge suppression: %w", err)
 	}
-	if suppression.active || suppression.supersedingBuildID != set.ID {
+	if suppression.Active || suppression.SupersedingBuildID != set.ID {
 		return fmt.Errorf("embedding binding has a purge suppression without authorization for this set: %w", ErrEmbeddingAuthorityStale)
 	}
 	return nil
@@ -175,11 +176,11 @@ func requireEmbeddingPurgeAuthorityTx(ctx context.Context, tx *sql.Tx, set Embed
 
 func loadEmbeddingPurgeSuppressionTx(
 	ctx context.Context, tx *sql.Tx, key EmbeddingHeadKey, profileFingerprint string,
-) (derivativePurgeSuppression, error) {
+) (audithistory.DerivativePurgeSuppression, error) {
 	var source string
 	if err := tx.QueryRowContext(ctx, `SELECT blob_hash FROM content_versions WHERE version_id=$1`,
 		key.ContentVersionID).Scan(&source); err != nil {
-		return derivativePurgeSuppression{}, fmt.Errorf("reading embedding purge source: %w", err)
+		return audithistory.DerivativePurgeSuppression{}, fmt.Errorf("reading embedding purge source: %w", err)
 	}
 	return loadDerivativePurgeSuppressionTx(ctx, tx, source, derivativeBuildSuppressionProfile,
 		embeddingPurgeScope(key, profileFingerprint))

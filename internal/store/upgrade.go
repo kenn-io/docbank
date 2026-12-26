@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/pack"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -439,7 +440,7 @@ func validateReleasedStorageSchemas() error {
 	versions := make(map[int]bool, len(releasedStorageSchemas))
 	suffixes := make(map[string]bool, len(releasedStorageSchemas))
 	for _, source := range releasedStorageSchemas {
-		if source.version < 1 || source.version >= currentStorageSchemaVersion {
+		if source.version < 1 || source.version >= vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf("invalid released storage schema version %d", source.version)
 		}
 		if versions[source.version] {
@@ -456,7 +457,7 @@ func validateReleasedStorageSchemas() error {
 		suffixes[source.backupSuffix] = true
 	}
 	for _, version := range releasedStorageSchemaVersions {
-		if version < currentStorageSchemaVersion && !versions[version] {
+		if version < vaultrecord.CurrentStorageSchemaVersion && !versions[version] {
 			return fmt.Errorf("released storage schema version %d adapter is missing", version)
 		}
 		delete(versions, version)
@@ -522,13 +523,13 @@ func classifyVersionedDatabaseSchema(ctx context.Context, driver docsqlite.Drive
 	if err != nil {
 		return databaseSchema{}, fmt.Errorf("reading storage schema version: %w", err)
 	}
-	if version > currentStorageSchemaVersion {
+	if version > vaultrecord.CurrentStorageSchemaVersion {
 		return databaseSchema{}, fmt.Errorf(
 			"opening database: schema version %d is newer than binary schema %d; use a newer docbank binary",
-			version, currentStorageSchemaVersion,
+			version, vaultrecord.CurrentStorageSchemaVersion,
 		)
 	}
-	if version == currentStorageSchemaVersion {
+	if version == vaultrecord.CurrentStorageSchemaVersion {
 		if err := validateCurrentSchemaColumns(ctx, driver, db, blobs, packs, vaultMetadata, scratchDir); err != nil {
 			return databaseSchema{}, err
 		}
@@ -563,7 +564,7 @@ func validateCurrentSchemaColumns(
 		!slices.Equal(vaultMetadata, wantTables["vault_metadata"]) {
 		return fmt.Errorf(
 			"opening database: schema version %d has an unexpected layout (blobs=%s blob_packs=%s vault_metadata=%s)",
-			currentStorageSchemaVersion,
+			vaultrecord.CurrentStorageSchemaVersion,
 			strings.Join(blobs, ","), strings.Join(packs, ","), strings.Join(vaultMetadata, ","),
 		)
 	}
@@ -575,7 +576,7 @@ func validateCurrentSchemaColumns(
 		if !slices.Equal(got, wantTables[table]) {
 			return fmt.Errorf(
 				"opening database: schema version %d has an unexpected %s layout (%s)",
-				currentStorageSchemaVersion, table, strings.Join(got, ","),
+				vaultrecord.CurrentStorageSchemaVersion, table, strings.Join(got, ","),
 			)
 		}
 	}
@@ -679,11 +680,11 @@ func buildCurrentSchema(ctx context.Context, driver docsqlite.Driver, scratchDir
 
 func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
 	v2BlobColumns := []string{
-		metadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
-		"pack_eligible", metadataSizeField,
+		vaultrecord.MetadataCreatedAtField, "hash", "loose_encoding", "loose_stored_size",
+		"pack_eligible", vaultrecord.MetadataSizeField,
 	}
 	v2PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "stored_bytes",
 	}
@@ -695,7 +696,7 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 		return err
 	}
 	wantIndex := []string{
-		columnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
+		vaultrecord.ColumnBlobHash, "crc32c", "flags", "pack_id", "pack_offset", "raw_len", "stored_len",
 	}
 	if !slices.Equal(index, wantIndex) {
 		return errors.New("not a released schema-v2 database")
@@ -704,9 +705,9 @@ func validateV2Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v3BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
+	v3BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
 	v3PackColumns := []string{
-		metadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
+		vaultrecord.MetadataCreatedAtField, "entry_count", "live_entries", "live_raw_bytes",
 		"live_stored_bytes", "max_live_raw_len", "max_live_stored_len", "pack_id",
 		"scan_hash", "store_id", "stored_bytes",
 	}
@@ -742,8 +743,8 @@ func validateV3Schema(ctx context.Context, db *sql.DB, blobs, packs []string) er
 }
 
 func validateV090Schema(ctx context.Context, db *sql.DB, blobs, packs []string) error {
-	v090BlobColumns := []string{metadataCreatedAtField, "hash", metadataSizeField}
-	v090PackColumns := []string{metadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
+	v090BlobColumns := []string{vaultrecord.MetadataCreatedAtField, "hash", vaultrecord.MetadataSizeField}
+	v090PackColumns := []string{vaultrecord.MetadataCreatedAtField, "entry_count", "pack_id", "stored_bytes"}
 	if !slices.Equal(blobs, v090BlobColumns) || !slices.Equal(packs, v090PackColumns) {
 		return errors.New("not the released v0.9.0 schema")
 	}

@@ -41,6 +41,23 @@ func TestAdmissionMatchesFlatKindMimeType(t *testing.T) {
 	}
 }
 
+func TestAdmissionAllowsOnlyClickThroughOfficeLinks(t *testing.T) {
+	t.Parallel()
+	const start = `<text:a xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" `
+	for _, kind := range []string{FlatTextKind, FlatPresKind, FlatCalcKind} {
+		_, err := Scan(flatODF(kind, start+`xlink:href="https://example.invalid/">Example</text:a>`), kind, DefaultLimits())
+		require.NoError(t, err)
+		for _, attrs := range []string{
+			`xlink:href="https://example.invalid/" xlink:actuate="onLoad"`,
+			`xlink:href="file:///example.odt"`,
+			`xlink:href="../example.odt"`,
+		} {
+			_, err := Scan(flatODF(kind, start+attrs+"/>"), kind, DefaultLimits())
+			require.Error(t, err)
+		}
+	}
+}
+
 func TestAdmissionAllowsLibreOfficeMetadata(t *testing.T) {
 	textMetadata := `<office:scripts xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0" xmlns:ooo="http://openoffice.org/2004/office"><office:script script:language="ooo:Basic"><ooo:libraries><ooo:library-embedded ooo:name="Standard"/></ooo:libraries></office:script></office:scripts>`
 	_, err := Scan(flatODF(FlatTextKind, textMetadata), FlatTextKind, DefaultLimits())

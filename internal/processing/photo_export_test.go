@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func photoRenderInput(data []byte, mediaType string) store.PhotoExportInput {
@@ -160,7 +161,7 @@ func TestPhotoExportQualifiedRatingPreservesFlag(t *testing.T) {
 					packet := []byte(photoSidecarHeader + ` xmlns:exif="http://ns.adobe.com/exif/1.0/">` + tc.property + photoSidecarFooter)
 					data := syntheticPNGChunk(t, mediatest.PNG(3, 2, color.White), "iTXt", append([]byte(photoXMPPNGKeyword+"\x00\x00\x00\x00\x00"), packet...))
 					input := photoRenderInput(data, "image/png")
-					input.Authored = store.PhotoAuthored{Confirmed: store.PhotoConfirmedRating, Rating: 3}
+					input.Authored = vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedRating, Rating: 3}
 					out, _ := mustPhotoExport(t, data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true, RemoveGPS: removeGPS})
 					packets := mustPhotoSourcePackets(t, out)
 					actual, err := readPhotoSidecarValues(t.Context(), packets.xmp)
@@ -316,7 +317,7 @@ func TestPhotoExportOrientationAndAuthoredRotation(t *testing.T) {
 					data = syntheticPNGChunk(t, data, "eXIf", syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, uint16(tc.source))}, nil))
 				}
 				input := photoRenderInput(data, "image/png")
-				input.Authored = store.PhotoAuthored{Rotation: tc.rotation, Confirmed: store.PhotoConfirmedRotation}
+				input.Authored = vaultrecord.PhotoAuthored{Rotation: tc.rotation, Confirmed: vaultrecord.PhotoConfirmedRotation}
 				out, receipt, err := renderPhotoExport(t.Context(), data, input, bundle.PhotoRenderProfile{Format: "png", IncludeMetadata: metadata})
 				if metadata && tc.refuse {
 					require.ErrorIs(t, err, bundle.ErrUnavailable)
@@ -356,7 +357,7 @@ func TestPhotoExportOrientationAndAuthoredRotation(t *testing.T) {
 			t.Run(fmt.Sprintf("%d/%d", orientation, rotation), func(t *testing.T) {
 				input := photoRenderInput(source.Bytes(), "image/png")
 				input.Authored.Rotation = rotation
-				input.Authored.Confirmed = store.PhotoConfirmedRotation
+				input.Authored.Confirmed = vaultrecord.PhotoConfirmedRotation
 				out, receipt := mustPhotoExport(t, source.Bytes(), input, bundle.PhotoRenderProfile{Format: "png", Quality: 90})
 				decoded, err := png.Decode(bytes.NewReader(out))
 				require.NoError(t, err)
@@ -434,7 +435,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	external := gpsOffset + 18
 	writeSyntheticTIFFIFD(exif, gpsOffset, []syntheticTIFFEntry{tiffASCII(0x001b, "GPS-PAYLOAD")}, &external)
 	packet := []byte("\xef\xbb\xbf" + photoSidecarHeader + ` xmp:Rating="5" dc:description="Old caption" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="12,34N" xmlns:keep="https://example.org/photo/" keep:Lens="Synthetic lens" xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmlns:container="http://ns.google.com/photos/1.0/container/" xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" crs:HasCrop="stale-crop" crs:Exposure="1.25" hdrgm:Version="stale-gain-map"><xmp:Thumbnails><rdf:Alt><rdf:li>stale-thumbnail</rdf:li></rdf:Alt></xmp:Thumbnails><crs:CropAngle>stale-crop</crs:CropAngle><container:Directory>stale-container</container:Directory><exif:Orientation>6</exif:Orientation>` + photoSidecarFooter)
-	input := store.PhotoExportInput{Authored: store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Flag: "reject"}, Keywords: []string{"landscape", "reviewed"}}
+	input := store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Flag: "reject"}, Keywords: []string{"landscape", "reviewed"}}
 	receipt := bundle.PhotoRenderReceipt{Profile: bundle.PhotoRenderProfile{RemoveGPS: true}, Width: 2, Height: 3}
 	merged, err := mergePhotoXMP(t.Context(), packet, input, receipt, 6, nil)
 	require.NoError(t, err)
@@ -491,7 +492,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 		assert.Equal(t, !strip, strings.Contains(string(out), "GPS-PAYLOAD"))
 	}
 	pixels := mediatest.JPEG(3, 2, color.White)
-	render := func(exif, packet []byte, authored store.PhotoAuthored, keywords []string, format string, removeGPS bool) photoPackets {
+	render := func(exif, packet []byte, authored vaultrecord.PhotoAuthored, keywords []string, format string, removeGPS bool) photoPackets {
 		t.Helper()
 		data := pixels
 		if len(exif) > 0 {
@@ -513,7 +514,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 			packet = bytes.Replace(packet, []byte(`</x:xmpmeta>`), nil, 1)
 		}
 		for _, format := range []string{"jpeg", "png"} {
-			packets := render(syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil), packet, store.PhotoAuthored{Confirmed: store.PhotoConfirmedAll, Creator: "Current photo creator", Rating: 3, Flag: "pick"}, []string{"Catalog keyword"}, format, true)
+			packets := render(syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil), packet, vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedAll, Creator: "Current photo creator", Rating: 3, Flag: "pick"}, []string{"Catalog keyword"}, format, true)
 			for _, retained := range []string{`dc:creator="Prior attribute"`, ">Prior editor<", `tiff:Orientation="7"`, ">8<", ">12345<", `dc:subject="History subject attribute"`, ">History subject element<", `xmp:Rating="-1"`, ">-1<", `ts:Pick="reject"`, ">reject<"} {
 				require.Contains(t, string(packets.xmp), retained, format)
 			}
@@ -549,16 +550,16 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 		}
 		assert.Contains(t, string(merged), `ms:Rating="99"`)
 		assert.Contains(t, string(merged), "Nested Microsoft keyword")
-		rewritten, err := rewritePhotoEXIF(keywordEXIF, 3, 2, false, store.PhotoAuthored{}, len(keywords) > 0)
+		rewritten, err := rewritePhotoEXIF(keywordEXIF, 3, 2, false, vaultrecord.PhotoAuthored{}, len(keywords) > 0)
 		require.NoError(t, err)
 		r, ok := newExifReader(rewritten)
 		require.True(t, ok)
 		assert.Equal(t, len(keywords) == 0, len(r.entries(r.u32(4))[0x9c9e]) > 0)
 	}
 	for _, property := range []string{">", ` ts:Rotation="90">`, `><ts:Rotation>90</ts:Rotation>`} {
-		for _, confirmed := range []store.PhotoAuthoredFields{0, store.PhotoConfirmedRotation} {
+		for _, confirmed := range []vaultrecord.PhotoAuthoredFields{0, vaultrecord.PhotoConfirmedRotation} {
 			rotationPacket := []byte(photoSidecarHeader + property + photoSidecarFooter)
-			authored := store.PhotoAuthored{Confirmed: confirmed}
+			authored := vaultrecord.PhotoAuthored{Confirmed: confirmed}
 			if confirmed != 0 {
 				authored.Rotation = 90
 			}
@@ -583,16 +584,16 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 			for _, spelling := range spellings {
 				property := strings.ReplaceAll(property, "-1", spelling)
 				property = strings.ReplaceAll(property, "-<!--split-->1", "-<!--split-->"+spelling[1:])
-				for _, confirmed := range []store.PhotoAuthoredFields{0, store.PhotoConfirmedFlag, store.PhotoConfirmedRating, store.PhotoConfirmedFlag | store.PhotoConfirmedRating} {
-					if confirmed&store.PhotoConfirmedFlag == 0 && flag != "" {
+				for _, confirmed := range []vaultrecord.PhotoAuthoredFields{0, vaultrecord.PhotoConfirmedFlag, vaultrecord.PhotoConfirmedRating, vaultrecord.PhotoConfirmedFlag | vaultrecord.PhotoConfirmedRating} {
+					if confirmed&vaultrecord.PhotoConfirmedFlag == 0 && flag != "" {
 						continue
 					}
 					packet := []byte(photoSidecarHeader + property + photoSidecarFooter)
-					authored := store.PhotoAuthored{Confirmed: confirmed}
-					if confirmed&store.PhotoConfirmedFlag != 0 {
+					authored := vaultrecord.PhotoAuthored{Confirmed: confirmed}
+					if confirmed&vaultrecord.PhotoConfirmedFlag != 0 {
 						authored.Flag = flag
 					}
-					if confirmed&store.PhotoConfirmedRating != 0 {
+					if confirmed&vaultrecord.PhotoConfirmedRating != 0 {
 						authored.Rating = 3
 					}
 					merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: authored}, receipt, 1, nil)
@@ -605,10 +606,10 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					} else {
 						wantFlag = "reject"
 					}
-					if confirmed&store.PhotoConfirmedFlag != 0 {
+					if confirmed&vaultrecord.PhotoConfirmedFlag != 0 {
 						wantFlag = flag
 					}
-					if confirmed&store.PhotoConfirmedRating != 0 {
+					if confirmed&vaultrecord.PhotoConfirmedRating != 0 {
 						wantRating = 3
 					}
 					require.Equal(t, wantFlag, actual.Flag)
@@ -619,7 +620,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	}
 	for _, property := range []string{` ts:Pick="pick"><xmp:Rating>-01</xmp:Rating>`, `><ts:Pick>pick</ts:Pick><xmp:Rating>-01</xmp:Rating>`, `><xmp:Rating>-01</xmp:Rating><ts:Pick>pick</ts:Pick>`, ` ts:Pick="pick"><xmp:Rating>4</xmp:Rating>`} {
 		packet := []byte(photoSidecarHeader + property + photoSidecarFooter)
-		merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: store.PhotoAuthored{Confirmed: store.PhotoConfirmedRating, Rating: 3}}, receipt, 1, nil)
+		merged, err := mergePhotoXMP(t.Context(), packet, store.PhotoExportInput{Authored: vaultrecord.PhotoAuthored{Confirmed: vaultrecord.PhotoConfirmedRating, Rating: 3}}, receipt, 1, nil)
 		require.NoError(t, err)
 		actual, err := readPhotoSidecarValues(t.Context(), merged)
 		require.NoError(t, err)
@@ -643,36 +644,36 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 	aliasEXIF := syntheticTIFF(42, entries, nil)
 	for _, alias := range []struct {
 		name string
-		bit  store.PhotoAuthoredFields
+		bit  vaultrecord.PhotoAuthoredFields
 	}{
-		{"tiff:Artist", store.PhotoConfirmedCreator},
-		{"tiff:Copyright", store.PhotoConfirmedCopyright},
-		{"tiff:ImageDescription", store.PhotoConfirmedCaption},
-		{"dc:creator", store.PhotoConfirmedCreator},
-		{"dc:rights", store.PhotoConfirmedCopyright},
-		{"dc:description", store.PhotoConfirmedCaption},
-		{"ms:Rating", store.PhotoConfirmedRating},
-		{"msLegacy:Rating", store.PhotoConfirmedRating},
+		{"tiff:Artist", vaultrecord.PhotoConfirmedCreator},
+		{"tiff:Copyright", vaultrecord.PhotoConfirmedCopyright},
+		{"tiff:ImageDescription", vaultrecord.PhotoConfirmedCaption},
+		{"dc:creator", vaultrecord.PhotoConfirmedCreator},
+		{"dc:rights", vaultrecord.PhotoConfirmedCopyright},
+		{"dc:description", vaultrecord.PhotoConfirmedCaption},
+		{"ms:Rating", vaultrecord.PhotoConfirmedRating},
+		{"msLegacy:Rating", vaultrecord.PhotoConfirmedRating},
 	} {
 		for _, edit := range []string{"", "Confirmed replacement"} {
-			if alias.bit == store.PhotoConfirmedRating && edit != "" {
+			if alias.bit == vaultrecord.PhotoConfirmedRating && edit != "" {
 				continue
 			}
 			t.Run(alias.name+"/"+edit, func(t *testing.T) {
 				packet := []byte(photoSidecarHeader + ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:ms="http://ns.microsoft.com/photo/1.0" xmlns:msLegacy="http://ns.microsoft.com/photo/1.0/" xmlns:keep="https://example.org/photo/" keep:Lens="Synthetic lens" keep:Orientation="77" ` + alias.name + `="Old attribute"><` + alias.name + `>Old element</` + alias.name + `><keep:History ms:Rating="Nested rating">Unrelated history</keep:History><keep:ImageWidth>12345</keep:ImageWidth>` + photoSidecarFooter)
-				for _, confirmed := range []store.PhotoAuthoredFields{0, alias.bit} {
+				for _, confirmed := range []vaultrecord.PhotoAuthoredFields{0, alias.bit} {
 					if confirmed == 0 && edit != "" {
 						continue
 					}
-					values := store.PhotoAuthored{Confirmed: confirmed}
+					values := vaultrecord.PhotoAuthored{Confirmed: confirmed}
 					switch confirmed {
-					case store.PhotoConfirmedRating:
+					case vaultrecord.PhotoConfirmedRating:
 						values.Rating = 3
-					case store.PhotoConfirmedCreator:
+					case vaultrecord.PhotoConfirmedCreator:
 						values.Creator = edit
-					case store.PhotoConfirmedCopyright:
+					case vaultrecord.PhotoConfirmedCopyright:
 						values.Copyright = edit
-					case store.PhotoConfirmedCaption:
+					case vaultrecord.PhotoConfirmedCaption:
 						values.Caption = edit
 					default:
 						require.Zero(t, confirmed)
@@ -689,19 +690,19 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					if confirmed != 0 {
 						actual, err := readPhotoSidecarValues(t.Context(), merged)
 						require.NoError(t, err)
-						if alias.bit == store.PhotoConfirmedRating {
+						if alias.bit == vaultrecord.PhotoConfirmedRating {
 							assert.Equal(t, 3, actual.Rating)
 						} else {
-							assert.Equal(t, edit, map[store.PhotoAuthoredFields]string{store.PhotoConfirmedCreator: actual.Creator, store.PhotoConfirmedCopyright: actual.Copyright, store.PhotoConfirmedCaption: actual.Caption}[alias.bit])
+							assert.Equal(t, edit, map[vaultrecord.PhotoAuthoredFields]string{vaultrecord.PhotoConfirmedCreator: actual.Creator, vaultrecord.PhotoConfirmedCopyright: actual.Copyright, vaultrecord.PhotoConfirmedCaption: actual.Caption}[alias.bit])
 						}
 					}
 				}
 			})
 		}
 	}
-	for _, confirmed := range []store.PhotoAuthoredFields{0, store.PhotoConfirmedCaption | store.PhotoConfirmedCreator | store.PhotoConfirmedRating} {
+	for _, confirmed := range []vaultrecord.PhotoAuthoredFields{0, vaultrecord.PhotoConfirmedCaption | vaultrecord.PhotoConfirmedCreator | vaultrecord.PhotoConfirmedRating} {
 		for _, format := range []string{"jpeg", "png"} {
-			packets := render(aliasEXIF, nil, store.PhotoAuthored{Confirmed: confirmed}, nil, format, false)
+			packets := render(aliasEXIF, nil, vaultrecord.PhotoAuthored{Confirmed: confirmed}, nil, format, false)
 			r, ok := newExifReader(packets.exif)
 			require.True(t, ok)
 			root := r.entries(r.u32(4))
@@ -718,7 +719,7 @@ func TestPhotoExportMetadataPreservationAndAuthoredEdits(t *testing.T) {
 					require.NotContains(t, root, tag)
 				}
 			}
-			if confirmed&store.PhotoConfirmedRating != 0 {
+			if confirmed&vaultrecord.PhotoConfirmedRating != 0 {
 				actual, err := readPhotoSidecarValues(t.Context(), packets.xmp)
 				require.NoError(t, err)
 				require.Zero(t, actual.Rating)
@@ -930,7 +931,7 @@ func TestPhotoExportOversizedJPEGXMP(t *testing.T) {
 		data := syntheticPNGChunk(t, mediatest.PNG(3, 2, color.White), "iTXt", append([]byte(photoXMPPNGKeyword+"\x00\x00\x00\x00\x00"), packet...))
 		data = syntheticPNGChunk(t, data, "eXIf", syntheticTIFF(42, []syntheticTIFFEntry{tiffShort(0x0112, 6)}, nil))
 		input := photoRenderInput(data, "image/png")
-		input.Authored = store.PhotoAuthored{Rating: 4, Caption: strings.Repeat("c", store.MaxPhotoAuthoredTextBytes), Confirmed: store.PhotoConfirmedRating | store.PhotoConfirmedCaption}
+		input.Authored = vaultrecord.PhotoAuthored{Rating: 4, Caption: strings.Repeat("c", vaultrecord.MaxPhotoAuthoredTextBytes), Confirmed: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption}
 		for _, format := range []string{"jpeg", "png"} {
 			out, _, err := renderPhotoExport(t.Context(), data, input, bundle.PhotoRenderProfile{Format: format, Quality: 90, IncludeMetadata: true})
 			if format == "jpeg" && strings.Contains(packet, "History") {
@@ -1379,7 +1380,7 @@ func TestPhotoExportXMPKeepsThePhotoSubject(t *testing.T) {
 	render := func(subject string) ([]byte, error) {
 		source := syntheticJPEGSegment(t, mediatest.JPEG(3, 2, color.White), 0xe1, append([]byte(photoXMPJPEGPrefix), packet(subject)...))
 		input := photoRenderInput(source, "image/jpeg")
-		input.Authored = store.PhotoAuthored{Rating: 5, Confirmed: store.PhotoConfirmedRating}
+		input.Authored = vaultrecord.PhotoAuthored{Rating: 5, Confirmed: vaultrecord.PhotoConfirmedRating}
 		out, _, err := renderPhotoExport(t.Context(), source, input, bundle.PhotoRenderProfile{Format: "png", IncludeMetadata: true})
 		if err != nil {
 			return nil, err

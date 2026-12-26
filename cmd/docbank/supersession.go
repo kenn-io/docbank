@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"strconv"
@@ -169,7 +168,7 @@ var validityCmd = &cobra.Command{
 			return err
 		}
 		if validityJSON {
-			return json.MarshalWrite(cmd.OutOrStdout(), view)
+			return writeCLIJSON(cmd.OutOrStdout(), view)
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %s (as of %s)\n", strconv.QuoteToASCII(view.Node.Path), humanValidityState(view.State), view.AsOf)
 		if err != nil {

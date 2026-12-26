@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type PhotoBestShotResponse struct {
@@ -19,7 +20,7 @@ func (s *Store) bestShotsTx(ctx context.Context, tx *sql.Tx, ids []string, prep 
 	versions := map[string]string{}
 	var versionIDs []string
 	for _, t := range prep.Targets {
-		if t.Values.Confirmed&PhotoConfirmedFlag != 0 && t.Values.Flag == "pick" {
+		if t.Values.Confirmed&vaultrecord.PhotoConfirmedFlag != 0 && t.Values.Flag == "pick" {
 			return nil, nil
 		}
 		if t.FileID == t.DisplayFileID {
@@ -37,7 +38,7 @@ func (s *Store) bestShotsTx(ctx context.Context, tx *sql.Tx, ids []string, prep 
 		confirmed := false
 		for _, t := range prep.Targets {
 			if t.AssetID == id {
-				confirmed = confirmed || t.Values.Confirmed&PhotoConfirmedFlag != 0
+				confirmed = confirmed || t.Values.Confirmed&vaultrecord.PhotoConfirmedFlag != 0
 				frame.Raw = frame.Raw || loaded[t.FileID].file.Role == "raw"
 			}
 		}
@@ -84,7 +85,7 @@ func (s *Store) PhotoStackBestShots(ctx context.Context, stacks []PhotoStack, hi
 
 // respondPhotoBestShotsTx shares membership and complete-file revision checks.
 func (s *Store) respondPhotoBestShotsTx(ctx context.Context, tx *sql.Tx, request PhotoStackDecision, prep PhotoAuthoredPreparation, loaded map[string]photoAuthoredLoaded) (PhotoAuthoredReceipt, error) {
-	result := PhotoAuthoredReceipt{Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}
+	result := PhotoAuthoredReceipt{Before: []vaultrecord.PhotoAuthoredSnapshot{}, After: []vaultrecord.PhotoAuthoredSnapshot{}}
 	offers, err := s.bestShotsTx(ctx, tx, request.AssetIDs, prep, loaded)
 	if err != nil {
 		return result, err
@@ -96,7 +97,7 @@ func (s *Store) respondPhotoBestShotsTx(ctx context.Context, tx *sql.Tx, request
 	targets := []PhotoAuthoredTarget{}
 	for _, response := range request.Responses {
 		if request.Decision != "all" || response.Response != request.Responses[0].Response || seen[response.AssetID] || !slices.Contains([]string{"accepted", "dismissed"}, response.Response) {
-			return result, ErrInvalidPhotoAsset
+			return result, vaultrecord.ErrInvalidPhotoAsset
 		}
 		seen[response.AssetID] = true
 		if !slices.ContainsFunc(offers, func(p document.PhotoBestShotProposal) bool {
@@ -110,7 +111,7 @@ func (s *Store) respondPhotoBestShotsTx(ctx context.Context, tx *sql.Tx, request
 				if response.Response == "accepted" {
 					flag = response.Flag
 				}
-				targets = append(targets, PhotoAuthoredTarget{FileID: t.FileID, Revision: t.Revision, Patch: PhotoAuthoredPatch{Flag: new(flag)}})
+				targets = append(targets, PhotoAuthoredTarget{FileID: t.FileID, Revision: t.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(flag)}})
 			}
 		}
 	}

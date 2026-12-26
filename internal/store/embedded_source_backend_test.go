@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkMixedCaseEmbeddedSourceSQLite(t *testing.T) {
@@ -77,12 +78,12 @@ func checkMixedCaseEmbeddedSource(t *testing.T, s *Store) {
 		return validateCollectionLabelMetadataState(ctx, tx, s.postgresSchema != "")
 	})
 	require.ErrorContains(t, err, "collection label references a caller-supplied ingest")
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != ""))
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET source_provenance_identity=$1 WHERE node_id=$2`, facts.Items[0].Identity, evidence.ID); err != nil {
 			return err
 		}
-		return validatePhotoMetadataState(ctx, tx, currentStorageSchemaVersion, s.postgresSchema != "")
+		return validatePhotoMetadataState(ctx, tx, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != "")
 	})
 	require.ErrorContains(t, err, "invalid photo source provenance reference")
 }

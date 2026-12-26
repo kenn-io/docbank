@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoHiddenClientErrors(t *testing.T) {
@@ -147,10 +148,10 @@ func TestPhotoNodeAddressedResponsesMustContainTheNode(t *testing.T) {
 	_, err = client.AttachPhotoFile(t.Context(), assetID, 1, 1, "image", nil)
 	require.NoError(t, err)
 
-	asset.Files[0].Confirmed = store.PhotoConfirmedCaption
+	asset.Files[0].Confirmed = vaultrecord.PhotoConfirmedCaption
 	confirmed, err := client.PhotoAssetForNode(t.Context(), 1)
 	require.NoError(t, err)
-	assert.Equal(t, store.PhotoConfirmedCaption, confirmed.Files[0].Confirmed)
+	assert.Equal(t, vaultrecord.PhotoConfirmedCaption, confirmed.Files[0].Confirmed)
 
 	asset.Files[0].Confirmed = 128
 	_, err = client.PhotoAsset(t.Context(), assetID)

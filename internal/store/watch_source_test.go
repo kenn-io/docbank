@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seedWatchRebind(t *testing.T, s *Store, ref, name string) Node {
@@ -179,7 +180,7 @@ func TestWatchProvenanceOneOwnerCannotHaveConflictingOriginalPaths(t *testing.T)
 		if _, err := s.ensureIngestRunTx(ctx, tx, run); err != nil {
 			return err
 		}
-		fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID,
+		fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 			IngestID: run.ID(), OriginalPath: "different.md"}
 		var err error
 		fact.Identity, err = provenanceIdentity(fact)

@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func bestShotPreparation(t *testing.T, s *Store, ids []string) PhotoAuthoredPreparation {
@@ -73,7 +74,7 @@ func checkPhotoBestShotsDecisions(t *testing.T, newStore func(*testing.T) *Store
 			if response == "dismissed" {
 				for _, target := range receipt.After {
 					require.Empty(t, target.Values.Flag)
-					require.NotZero(t, target.Values.Confirmed&PhotoConfirmedFlag)
+					require.NotZero(t, target.Values.Confirmed&vaultrecord.PhotoConfirmedFlag)
 				}
 				mustExec(t, s.db, `UPDATE photo_quality_signals SET focus=1.0-focus`)
 				require.Empty(t, bestShotPreparation(t, s, ids).Proposals)
@@ -119,11 +120,11 @@ func checkPhotoBestShotsReadsAndStaleOffers(t *testing.T, newStore func(*testing
 	request := bestShotRequest(t, s, ids)
 	request.Responses[0].Response = "dismissed"
 	_, err := s.DecidePhotoStack(ctx, request)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	request.Responses[0].Response = "accepted"
 	request.Decision = "representative"
 	_, err = s.DecidePhotoStack(ctx, request)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	request.Decision = "all"
 	subset := bestShotPreparation(t, s, ids[:2])
 	require.Len(t, subset.Proposals, 2)
@@ -176,7 +177,7 @@ func checkPhotoBestShotsConfirmedWinner(t *testing.T, newStore func(*testing.T) 
 			target := prep.Targets[tc.target]
 			mustEditBatch(t, s, PhotoAuthoredBatch{
 				Targets: []PhotoAuthoredEditTarget{{PhotoAuthoredTargetRevision: target.PhotoAuthoredTargetRevision}},
-				Patch:   PhotoAuthoredPatch{Flag: new(tc.flag)},
+				Patch:   vaultrecord.PhotoAuthoredPatch{Flag: new(tc.flag)},
 			})
 			offers := bestShotPreparation(t, s, ids).Proposals
 			if tc.flag == "pick" {

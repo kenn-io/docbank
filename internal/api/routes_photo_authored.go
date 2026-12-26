@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type PhotoAuthoredPrepareRequest struct {
@@ -26,7 +27,7 @@ type PhotoAuthoredPrepareRequest struct {
 
 type PhotoAuthoredEditRequest struct {
 	Targets       []store.PhotoAuthoredEditTarget `json:"targets" minItems:"1" maxItems:"1000"`
-	Patch         store.PhotoAuthoredPatch        `json:"patch"`
+	Patch         vaultrecord.PhotoAuthoredPatch  `json:"patch"`
 	RotationDelta *int                            `json:"rotation_delta,omitempty" enum:"90" doc:"Rotate each target clockwise by 90 degrees."`
 	Keywords      []store.PhotoKeywordEdit        `json:"keywords,omitempty" maxItems:"100"`
 }

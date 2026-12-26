@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func seedNULMailbox(t *testing.T, s *Store) *Store {
@@ -63,7 +64,7 @@ func seedNULXMP(t *testing.T, s *Store) *Store {
 	require.NoError(t, err)
 	steps := work.Steps()
 	for i := range steps {
-		steps[i].Packet = PhotoXMPPacket{Keywords: []string{}}
+		steps[i].Packet = vaultrecord.PhotoXMPPacket{Keywords: []string{}}
 	}
 	plan, mask := PlanPhotoXMP(work, steps, "")
 	require.Zero(t, mask)

@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // The candidate query drives from the smaller of the content's versions and
@@ -110,13 +112,68 @@ func TestPDFWakeAfterIngestTransaction(t *testing.T) {
 	ctx := t.Context()
 	run := mustIngestRun(t, s, "cli", "/src/docs")
 	parent := s.RootID()
+	pdfWake := s.PDFAdded()
+	textWake := s.TextAdded()
+
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "report.pdf", fakeHash("a1"), 10, "application/pdf; version=1.7", "/src/docs/report.pdf", "", ingestFileOptions{})
-		assert.Empty(t, s.PDFAdded())
+		assert.Empty(t, pdfWake)
+		assert.Empty(t, textWake)
 		return err
 	})
 	require.NoError(t, err)
-	require.Len(t, s.PDFAdded(), 1)
+	require.Len(t, pdfWake, 1)
+	require.Empty(t, textWake)
+	<-pdfWake
+
+	hash := fakeHash("b2")
+	var note ContentWriteReceipt
+	ingestNote := func(tx *sql.Tx) error {
+		var err error
+		note, _, _, err = s.ingestFileTx(ctx, tx, run, parent, "note.md", hash, 11, "text/markdown", "/src/docs/note.md", "", ingestFileOptions{})
+		assert.Empty(t, pdfWake)
+		assert.Empty(t, textWake)
+		return err
+	}
+	rollback := errors.New("roll back")
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := ingestNote(tx); err != nil {
+			return err
+		}
+		return rollback
+	})
+	require.ErrorIs(t, err, rollback)
+	require.Empty(t, pdfWake)
+	require.Empty(t, textWake)
+
+	require.NoError(t, s.withStorageTx(ctx, ingestNote))
+	require.Empty(t, pdfWake)
+	require.Len(t, textWake, 1)
+	<-textWake
+
+	_, err = s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{note.Node.CurrentVersionID}})
+	require.NoError(t, err)
+	// Purge suppresses only this version, even when a new file shares its blob.
+	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		return s.queueVersionTextTx(ctx, tx, note.Node.CurrentVersionID, hash, "text/markdown", 11)
+	}))
+	require.Empty(t, pdfWake)
+	require.Empty(t, textWake)
+	mustFile(t, s, parent, "copy.md", hash, 11, "text/markdown")
+	require.Empty(t, pdfWake)
+	require.Len(t, textWake, 1)
+	<-textWake
+
+	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if _, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.pdf", fakeHash("c3"), 12, "application/pdf", "/src/docs/both.pdf", "", ingestFileOptions{}); err != nil {
+			return err
+		}
+		_, _, _, err := s.ingestFileTx(ctx, tx, run, parent, "both.txt", fakeHash("d4"), 13, "text/plain", "/src/docs/both.txt", "", ingestFileOptions{})
+		return err
+	})
+	require.NoError(t, err)
+	require.Len(t, pdfWake, 1)
+	require.Len(t, textWake, 1)
 }
 
 func TestPDFWakeOnReplacement(t *testing.T) {
@@ -369,7 +426,7 @@ func TestIngestFileRecordsProvenance(t *testing.T) {
 	).Scan(&storedIngestID))
 	assert.Equal(t, ing.ID(), storedIngestID)
 	wantIdentity, err := provenanceIdentity(metadataProvenance{
-		Type: metadataProvenanceType, NodeID: n.ID, IngestID: ing.ID(),
+		Type: vaultrecord.MetadataProvenanceType, NodeID: n.ID, IngestID: ing.ID(),
 		OriginalPath: origPath, OriginalMTime: &origMtime,
 	})
 	require.NoError(t, err)
@@ -546,7 +603,7 @@ func TestIngestIdempotencyUsesActiveProvenanceLeaf(t *testing.T) {
 		`SELECT identity FROM provenance WHERE node_id=?`, node.ID,
 	).Scan(&priorIdentity))
 	corrected := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: node.ID, IngestID: ingestID.ID(),
+		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: ingestID.ID(),
 		OriginalPath: "/corrected/renamed.pdf", Supersedes: &priorIdentity,
 	}
 	corrected.Identity, err = provenanceIdentity(corrected)
@@ -690,7 +747,7 @@ func TestIngestNameConflictsUseLiteralSuffixFamily(t *testing.T) {
 			name := tc.name
 			s := newTestStore(t)
 			ctx := t.Context()
-			base, ext := splitSuffix(name)
+			base, ext := vaultrecord.SplitSuffix(name)
 			mustDir(t, s, s.RootID(), name)
 			mustFile(t, s, s.RootID(), base+" (02)"+ext,
 				fakeHash("a1"), 1, "application/octet-stream")
@@ -754,7 +811,7 @@ func TestIngestFileExactTaggedRollsBackOnMissingTag(t *testing.T) {
 			mustTag(t, s, "café")
 			mustTag(t, s, "2026")
 			run := mustIngestRun(t, s, "watch", "receipts")
-			for name, want := range map[string]error{"missing": ErrNotFound, "": ErrInvalidTag} {
+			for name, want := range map[string]error{"missing": ErrNotFound, "": vaultrecord.ErrInvalidTag} {
 				_, err := s.IngestFileExactTagged(t.Context(), run, parent, "receipt.txt", fakeHash("a1"), 10, "text/plain", "receipt.txt", "", []string{"café", name}, false)
 				require.ErrorIs(t, err, want)
 				require.ErrorAs(t, err, new(*TagResolutionError))

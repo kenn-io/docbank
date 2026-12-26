@@ -60,6 +60,7 @@ export async function startProcessing(
   onProgress?: (event: ProcessingJobEvent) => void,
   signal?: AbortSignal,
   pdfPassword?: string,
+  allowOfficeExternalReferences = false,
 ): Promise<ProcessingRun> {
   const response = await generated.startDocumentProcessing(
     {
@@ -67,6 +68,7 @@ export async function startProcessing(
       plan_fingerprint: planFingerprint,
       consent,
       pdf_password: pdfPassword || undefined,
+      allow_office_external_references: allowOfficeExternalReferences || undefined,
     },
     { session, signal, headers: { Accept: "application/x-ndjson" } },
   );

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -714,7 +715,7 @@ func (s *Store) observePhotoImportSourceTx(
 	if member.OriginalMtime != "" {
 		originalMtime = &member.OriginalMtime
 	}
-	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID,
+	fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 		IngestID: run.record.ID, OriginalPath: member.OriginalPath, OriginalMTime: originalMtime}
 	if err := validateProvenanceFields(fact); err != nil {
 		return Node{}, fmt.Errorf("validating photo import observation: %w", err)
@@ -791,7 +792,7 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 					physical = []BlobPhysical{member.Physical}
 				}
 				options := ingestFileOptions{observeMembership: true, deferPhotoEnrollment: true}
-				name, err := NormalizeName(member.Name)
+				name, err := vaultrecord.NormalizeName(member.Name)
 				if err != nil {
 					return err
 				}

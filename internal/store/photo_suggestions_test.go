@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 var (
@@ -257,7 +258,7 @@ func checkPhotoSuggestionResponseChecksTheAssetItWasReviewedUnder(t *testing.T, 
 		ctx := t.Context()
 		asset := albumAsset(t, s, "dismiss-stale.jpg")
 		proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor."})
-		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Rating: new(3)}})
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 
 		_, err := s.RespondPhotoSuggestion(ctx, proposal.ID, dismissal(proposal))
 		require.ErrorIs(t, err, ErrPhotoSuggestionConflict, "the photo changed since the owner looked")
@@ -276,14 +277,14 @@ func TestPhotoSuggestionRanksBelowAuthoredTextAndMarksItself(t *testing.T) {
 	ctx := t.Context()
 	authored := albumAsset(t, s, "authored.jpg")
 	machine := albumAsset(t, s, "machine.jpg")
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}})
 	putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 	// Each needs only part of the AND query from its suggestion, or none of it.
 	split := albumAsset(t, s, "split.jpg")
 	owned := albumAsset(t, s, "owned-both.jpg")
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{split.ID}}), Patch: PhotoAuthoredPatch{Caption: new("quay")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{split.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("quay")}})
 	putPhotoSuggestion(t, s, split, document.PhotoDescription{Tags: []string{"boat"}})
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{owned.ID}}), Patch: PhotoAuthoredPatch{Caption: new("We tied the little boat up beside the old stone quay before the storm came in")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{owned.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("We tied the little boat up beside the old stone quay before the storm came in")}})
 	putPhotoSuggestion(t, s, owned, document.PhotoDescription{VisibleText: "boat"})
 
 	page := browsePhotoPage(t, s, `{"syntax":"simple","text":"harbor","sort":{"field":"relevance","direction":"desc"}}`)
@@ -513,7 +514,7 @@ func TestPhotoSuggestionPlainMatchCanComeFromAnotherFile(t *testing.T) {
 	pair = mustAttach(t, s, pair.ID, pair.Revision, raw.ID, PhotoRoleRAW, nil)
 	putPhotoSuggestion(t, s, pair, document.PhotoDescription{Tags: []string{"coast"}})
 	authored := albumAsset(t, s, "other.jpg")
-	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: PhotoAuthoredPatch{Caption: new("lighthouse")}})
+	mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{authored.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("lighthouse")}})
 
 	// With suggestions the RAW matches; without them the JPEG matches instead.
 	// The photo still has a filename match, which ranks above an authored caption.
@@ -572,7 +573,7 @@ func TestPhotoSnapshotSearchKeepsItsRowsWhenASuggestionIsDecidedBetweenPages(t *
 	authored := make(map[string]bool)
 	for i := range 50 {
 		asset := albumAsset(t, s, fmt.Sprintf("authored-%02d.jpg", i))
-		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("harbor")}})
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("harbor")}})
 		authored[asset.ID] = true
 	}
 	machine := albumAsset(t, s, "machine.jpg")
@@ -635,7 +636,7 @@ func checkPhotoSuggestionOffersNothingTheOwnerAlreadyHas(t *testing.T, newStore 
 				return
 			}
 
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("A harbor.")}})
 			offered = photoSuggestionValues(t, s, asset.ID)
 			require.Len(t, offered, 1)
 			require.Equal(t, document.PhotoDescription{Tags: []string{"sunset"}}, offered[0].Value, "a caption typed identically is no longer offered")
@@ -645,7 +646,7 @@ func checkPhotoSuggestionOffersNothingTheOwnerAlreadyHas(t *testing.T, newStore 
 
 			// The same holds when the owner authored the values before the description arrived.
 			early := albumAsset(t, s, "authored-first.jpg")
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{early.ID}}), Patch: PhotoAuthoredPatch{Caption: new("A harbor.")}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{early.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("A harbor.")}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
 			publishPhotoDescription(t, s, early, producerA, false, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"Coast", "sunset"}})
 			// Reading filters owned values again, so check what publication stored.
 			var caption, tags string
@@ -666,7 +667,7 @@ func TestPhotoSuggestionBackupKeepsDecisions(t *testing.T) {
 		proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor.", Tags: []string{"coast", "sunset", "boats"}, VisibleText: "QUAYSIDE"})
 		acceptPhotoSuggestion(t, s, proposal, true, "coast")
 		// The owner rewrites the accepted caption and removes the accepted tag.
-		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: PhotoAuthoredPatch{Caption: new("My caption.")}})
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("My caption.")}})
 		coast, err := s.TagByName(ctx, "coast")
 		require.NoError(t, err)
 		_, err = s.UnassignTag(ctx, coast.ID, asset.Files[0].NodeID, UnconditionalRev)
@@ -955,7 +956,7 @@ func checkPhotoDescriptionJobPublishesOneSuggestionAndSettles(t *testing.T, newS
 		grantRenditionJobConsent(t, s, emptyRequest)
 		_, _, claim = startPhotoDescription(t, s, emptyRequest, at)
 		if caption == "Owned" {
-			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{empty.ID}}), Patch: PhotoAuthoredPatch{Caption: new(caption)}})
+			mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{empty.ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new(caption)}})
 		}
 		_, before, err = s.VaultChanges(ctx, "", 500)
 		require.NoError(t, err)
@@ -1259,12 +1260,12 @@ func checkPhotoRotationResponses(t *testing.T, newStore func(*testing.T) *Store)
 				want = 90
 			}
 			require.Equal(t, want, prepared.Targets[0].Values.Rotation)
-			require.NotZero(t, prepared.Targets[0].Values.Confirmed&PhotoConfirmedRotation)
+			require.NotZero(t, prepared.Targets[0].Values.Confirmed&vaultrecord.PhotoConfirmedRotation)
 			require.Len(t, prepared.Suggestions, 1)
 			require.Equal(t, "A harbor.", prepared.Suggestions[0].Value.Caption)
 			mustUndoAuthored(t, s, got.AuthoredReceipt.ReceiptID)
 			prepared = mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-			require.Zero(t, prepared.Targets[0].Values.Confirmed&PhotoConfirmedRotation, "undo clears the confirmed bit")
+			require.Zero(t, prepared.Targets[0].Values.Confirmed&vaultrecord.PhotoConfirmedRotation, "undo clears the confirmed bit")
 		})
 	}
 }
@@ -1479,7 +1480,7 @@ func checkPhotoRotationResponseRequiresCurrentProposal(t *testing.T, newStore fu
 	_, err := s.RespondPhotoSuggestion(t.Context(), node.CurrentVersionID, PhotoSuggestionResponse{AssetID: asset.ID, AssetRevision: target.AssetRevision, SourceRevision: target.Revision, NodeRevision: target.NodeRevision, Response: "accepted", Rotation: new(90)})
 	require.ErrorIs(t, err, ErrPhotoSuggestionConflict)
 	got := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{asset.ID}})
-	require.Zero(t, got.Targets[0].Values.Confirmed&PhotoConfirmedRotation)
+	require.Zero(t, got.Targets[0].Values.Confirmed&vaultrecord.PhotoConfirmedRotation)
 }
 
 func checkPhotoDescriptionExplicitRefreshKeepsTextDecisions(t *testing.T, newStore func(*testing.T) *Store) {

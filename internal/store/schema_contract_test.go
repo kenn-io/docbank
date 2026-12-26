@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -133,7 +134,7 @@ func checkSchemaIndexes(records []schemaContract, version int, digest string, cu
 		}
 		for name, hash := range record.Indexes {
 			if current[name] != hash {
-				return fmt.Errorf("non-unique index %q was changed or removed; if the record is yours and unmerged, remove it, rerun this test, and add its replacement; if main already records it, preserve main's record and set currentStorageSchemaVersion to %d", name, version+1)
+				return fmt.Errorf("non-unique index %q was changed or removed; if the record is yours and unmerged, remove it, rerun this test, and add its replacement; if main already records it, preserve main's record and set vaultrecord.CurrentStorageSchemaVersion to %d", name, version+1)
 			}
 			baseline[name] = hash
 		}
@@ -202,7 +203,7 @@ func checkSchemaContract(records []schemaContract, version int, digest string) e
 	name := schemaContractFile(schemaContract{Version: version, Digest: digest}, "<summary-slug>")
 	guidance := "add a file with a short lowercase hyphenated summary in " + name
 	if mismatches > 0 {
-		return fmt.Errorf("schema version %d differs from recorded layouts; if the records are yours and unmerged, remove the old records and %s; if main already records this version, preserve main's record, set currentStorageSchemaVersion to %d, rerun this test against the combined layout, and add the record it prints", version, guidance, version+1)
+		return fmt.Errorf("schema version %d differs from recorded layouts; if the records are yours and unmerged, remove the old records and %s; if main already records this version, preserve main's record, set vaultrecord.CurrentStorageSchemaVersion to %d, rerun this test against the combined layout, and add the record it prints", version, guidance, version+1)
 	}
 	if matches == 0 {
 		return fmt.Errorf("add a schema contract under testdata/schema-contracts: %s", guidance)
@@ -234,12 +235,12 @@ func TestStorageSchemaVersionContract(t *testing.T) {
 	t.Parallel()
 	records, err := loadSchemaContracts("testdata/schema-contracts")
 	require.NoError(t, err)
-	require.NoError(t, checkNightlySchemaCoverage(records, currentStorageSchemaVersion, releasedStorageSchemaVersions))
+	require.NoError(t, checkNightlySchemaCoverage(records, vaultrecord.CurrentStorageSchemaVersion, releasedStorageSchemaVersions))
 	for _, driver := range v090UpgradeDrivers() {
 		t.Run(driver.name, func(t *testing.T) {
 			db := schemaContractDB(t, driver.driver, schemaSQL)
 			digest := schemaCatalogDigest(t, db)
-			require.NoError(t, checkSchemaLayout(records, currentStorageSchemaVersion, digest, schemaIndexDigests(t, db)))
+			require.NoError(t, checkSchemaLayout(records, vaultrecord.CurrentStorageSchemaVersion, digest, schemaIndexDigests(t, db)))
 		})
 	}
 }
@@ -315,7 +316,7 @@ func TestReleasedSchemaFixturesMatchContracts(t *testing.T) {
 					assert.Equal(t, record.Digest, digest, "%s: the fixture for schema %d must have the layout main recorded; copy schema.sql from main before the bump", driver.name, version)
 				}
 			}
-			assert.NoError(t, checkSavedSchemaIndexes(records, version, currentStorageSchemaVersion, releaseCopies[fixture], schemaIndexDigests(t, db)), driver.name)
+			assert.NoError(t, checkSavedSchemaIndexes(records, version, vaultrecord.CurrentStorageSchemaVersion, releaseCopies[fixture], schemaIndexDigests(t, db)), driver.name)
 		}
 	}
 }
@@ -473,10 +474,10 @@ func TestStorageSchemaContractChanges(t *testing.T) {
 			changed := schemaCatalogDigest(t, db)
 			indexes = schemaIndexDigests(t, db)
 			collision := checkSchemaLayout(records, 49, changed, indexes)
-			require.ErrorContains(t, collision, "set currentStorageSchemaVersion to 50")
+			require.ErrorContains(t, collision, "set vaultrecord.CurrentStorageSchemaVersion to 50")
 			require.NotContains(t, collision.Error(), "with these index records")
 			both := append(slices.Clone(records), schemaContract{Version: 49, Digest: changed, Indexes: indexes})
-			require.ErrorContains(t, checkSchemaLayout(both, 49, digest, indexes), "set currentStorageSchemaVersion to 50")
+			require.ErrorContains(t, checkSchemaLayout(both, 49, digest, indexes), "set vaultrecord.CurrentStorageSchemaVersion to 50")
 			writeRecord(50, changed, indexes)
 			records, err = loadSchemaContracts(dir)
 			require.NoError(t, err)
@@ -506,12 +507,12 @@ func TestStorageSchemaNonUniqueIndexChanges(t *testing.T) {
 			t.Run("replacement", func(t *testing.T) {
 				err := checkSchemaIndexes(records, 49, digest, schemaIndexDigests(t, db))
 				require.ErrorContains(t, err, "if the record is yours and unmerged, remove it, rerun this test, and add its replacement")
-				require.ErrorContains(t, err, "if main already records it, preserve main's record and set currentStorageSchemaVersion to 50")
+				require.ErrorContains(t, err, "if main already records it, preserve main's record and set vaultrecord.CurrentStorageSchemaVersion to 50")
 			})
 			_, err = db.ExecContext(t.Context(), `DROP INDEX contract_index`)
 			require.NoError(t, err)
 			t.Run("removal", func(t *testing.T) {
-				require.ErrorContains(t, checkSchemaIndexes(records, 49, digest, schemaIndexDigests(t, db)), "set currentStorageSchemaVersion to 50")
+				require.ErrorContains(t, checkSchemaIndexes(records, 49, digest, schemaIndexDigests(t, db)), "set vaultrecord.CurrentStorageSchemaVersion to 50")
 			})
 		})
 	}
