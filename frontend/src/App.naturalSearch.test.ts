@@ -1384,7 +1384,7 @@ it.each([false, true])(
     expect(
       within(hint).getByText(
         "/Reports/scan.pdf: The text is longer than this profile's character limit. " +
-          "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run `docbank daemon restart`. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then select Extract text or Transcribe on the file.",
+          "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
       ),
     ).toBeTruthy();
     expect(
