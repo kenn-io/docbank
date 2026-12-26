@@ -383,6 +383,15 @@ or unusable dates into precise ones.
 Date review lists each record once, with the dates from all its files. Selected
 documents are reviewed file by file.
 
+A calendar file is dated by the start of one event: the first one with a known
+time zone, or else the first with a date and no time. A time without a zone
+needs the report's source timezone. The other events stay available in date
+review.
+
+In document text, Docbank reads dates such as `2024-03-03`, `March 3, 2024`,
+`3 March 2024`, and `3rd Mar. 2024`. A numeric date such as `3/4/2024` needs
+review unless you set `numeric_date_order`.
+
 Reports ignore file modification dates. When an import or recorded date puts
 matching documents outside a term's date range, the CLI and web app show a
 warning with how many weren't counted. Each document counts once, even if it

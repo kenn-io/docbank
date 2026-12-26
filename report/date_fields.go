@@ -24,6 +24,12 @@ const (
 // the existing event derivation. Callers must supply disclosure-filtered fields
 // from one frozen read; this function never reads or rebuilds live metadata.
 func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) (_ []DateCandidate, err error) {
+	return adaptDateFields(ctx, budget, fields, true)
+}
+
+// adaptDateFields can leave calendar events undated, as reports made before
+// Docbank dated them do, so that those reports still verify.
+func adaptDateFields(ctx context.Context, budget Budget, fields []RawDateField, dateCalendars bool) (_ []DateCandidate, err error) {
 	if budget == nil {
 		return nil, errors.New("missing report budget")
 	}
@@ -39,6 +45,10 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			}
 		}
 	}()
+	var calendarStarts map[Identity]string
+	if dateCalendars {
+		calendarStarts = primaryCalendarStarts(fields)
+	}
 	for _, field := range fields {
 		if err = ctx.Err(); err != nil {
 			return nil, err
@@ -64,6 +74,9 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 		}
 		releases = append(releases, release)
 		role, sourceClass := classifyRawDateField(field)
+		if isCalendarStart(field) && calendarStarts[field.Document] == field.Key {
+			role, sourceClass = roleStarted, "native"
+		}
 		candidate := DateCandidate{
 			Document: field.Document,
 			Role:     role, SourceClass: sourceClass,
@@ -74,7 +87,18 @@ func AdaptDateFields(ctx context.Context, budget Budget, fields []RawDateField) 
 			Locator: Locator{EvidenceID: strings.Clone(field.GenerationID), EvidenceSHA256: strings.Clone(field.GenerationSHA256)},
 		}
 		candidate.ID = dateCandidateID(field, role)
+		local, zone, isLocal := calendarLocalTime(field)
+		isLocal = isLocal && dateCalendars
+		if isLocal {
+			candidate.Value, candidate.Timezone, candidate.Precision = local, zone, "second"
+			if !strings.Contains(local, "T") {
+				candidate.Precision = "date"
+			}
+		}
 		candidate.Rejection = rawFieldRejection(candidate)
+		if isLocal && zone != "omitted" {
+			candidate.Rejection = ""
+		}
 		result = append(result, candidate)
 	}
 	return result, nil

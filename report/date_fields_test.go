@@ -100,3 +100,27 @@ func TestDateFieldsRejectYearOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestCalendarFileIsDatedByOneEventStart(t *testing.T) {
+	root := NewBudget(1 << 20)
+	defer func() { _ = root.Close() }()
+	identity := Identity{NodeID: 1, VersionID: "v1", SHA256: strings.Repeat("a", 64)}
+	event := func(key, source, raw, normalized, zone string) RawDateField {
+		return RawDateField{Document: identity, Namespace: "calendar", SourceField: source, Key: key,
+			Raw: raw, Normalized: normalized, Timezone: zone,
+			GenerationID: "g1", GenerationSHA256: strings.Repeat("b", 64)}
+	}
+	candidates, err := AdaptDateFields(t.Context(), root, []RawDateField{
+		event("calendar.event.e000001.end", "DTEND", "20240611", "2024-06-11", "omitted"),
+		event("calendar.event.e000001.start.raw", "DTSTART;TZID=Asia/Tokyo", "20240610T010000", "", ""),
+		event("calendar.event.e000002.start", "DTSTART", "20240801T090000Z", "2024-08-01T09:00:00Z", "utc"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SelectDate("calendar", candidates, nil, Request{Timezone: "UTC"})
+	// 01:00 in Tokyo is still the previous day in UTC.
+	if err != nil || got.Date != "2024-06-09" || got.CandidateID != candidates[1].ID {
+		t.Fatalf("selection=%+v err=%v candidates=%+v", got, err, candidates)
+	}
+}

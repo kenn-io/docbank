@@ -48,6 +48,39 @@ func TestBundleRoundTripRecomputesSevenDocumentOracle(t *testing.T) {
 	}
 }
 
+// Reports from before Docbank dated calendar files keep verifying.
+func TestVerifyBundleReadsCalendarDatesAsTheReportDid(t *testing.T) {
+	for _, dateCalendars := range []bool{true, false} {
+		budget := NewBudget(4 << 20)
+		defer func() { _ = budget.Close() }()
+		frame := oracleFrame()
+		frame.RawDateFields = []RawDateField{{Document: frame.Members[0].Identity, Namespace: "calendar",
+			SourceField: "DTSTART;TZID=Asia/Tokyo", Key: "calendar.event.e000001.start.raw", Raw: "20240610T010000",
+			GenerationID: "g1", GenerationSHA256: hex.EncodeToString(sha256.New().Sum(nil))}}
+		candidates, err := adaptDateFields(t.Context(), budget, frame.RawDateFields, dateCalendars)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The ID that Docbank wrote before it dated calendar files.
+		const undated = "e11de0fbf420294a62cb7761bd107853e66bc7ae4ff2229749e231efa9acd0d4"
+		if (candidates[0].ID == undated) == dateCalendars || (candidates[0].Value == "") == dateCalendars {
+			t.Fatalf("calendars=%t: candidate=%+v", dateCalendars, candidates[0])
+		}
+		frame.Members[0].Candidates = append(frame.Members[0].Candidates, candidates...)
+		result, err := Calculate(t.Context(), budget, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		packet, err := BuildBundle(t.Context(), budget, result)
+		if err != nil {
+			t.Fatalf("calendars=%t: %v", dateCalendars, err)
+		}
+		if _, err := VerifyBundle(t.Context(), budget, bytes.NewReader(packet), int64(len(packet))); err != nil {
+			t.Fatalf("calendars=%t: %v", dateCalendars, err)
+		}
+	}
+}
+
 func TestBundleRejectsMutatedCountAndCSV(t *testing.T) {
 	budget := NewBudget(4 << 20)
 	defer func() { _ = budget.Close() }()
