@@ -121,6 +121,9 @@ identity.
 
 ## Receive a numbered redaction package
 
+Imported documents stay for good: you can move them to the trash, but
+[emptying the trash keeps them](trash-and-gc.md#what-emptying-trash-keeps).
+
 To import a recipient's numbered redaction package without allocating numbers
 locally:
 

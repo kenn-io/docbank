@@ -106,6 +106,25 @@ dry run reports that expanded group, and `More` reports another eligible group.
 Photo and album relationships remain recoverable until permanent deletion, and
 file bytes stay in place throughout trash and restore.
 
+### What emptying trash keeps
+
+Some documents must stay. `trash empty` skips every trash root that holds one,
+counts it in `retained_roots`, and deletes the rest. A folder is skipped as a
+whole when anything inside it is held.
+
+| Held by | How long |
+| --- | --- |
+| Recordings added with `docbank media` and their transcripts and captions | Always. There is no release command. |
+| Imported packages and sealed document sets | Always. There is no release command. |
+| Mailbox imports and explicit EML transfers | Always. See [below](#release-email-attachment-references). |
+| Published email attachments | Until you release the publication. |
+| Photo checkouts | Until the checkout releases its hold. |
+| Exports | Until the export expires, 24 hours after it finishes. |
+
+To delete exported documents sooner, run `docbank export release <job-id>`. An
+export's selection stays held for up to 10 minutes after Docbank prepares it, so
+wait that long after you release it, then run `trash empty` again.
+
 ### Release email attachment references
 
 Mailbox imports and explicit EML transfers keep their messages and attachment
@@ -116,8 +135,7 @@ receipts cannot be released. See
 
 Published email attachments keep their source and child versions. When a
 receipt holds trashed roots, `trash empty` does not fail with an error.
-Instead, it skips the held trash roots, counts them in `retained_roots`, and
-prints `retained N trashed root(s) referenced by email publications or photo checkouts`.
+Instead, it skips the held trash roots and counts them in `retained_roots`.
 Version pruning fails with an error that names the blocking receipt's operation
 ID. Inspect a blocking receipt before you release its references:
 
