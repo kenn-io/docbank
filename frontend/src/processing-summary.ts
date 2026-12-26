@@ -183,23 +183,25 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
   provider_task_failed: {
     what: "The worker couldn't process this file.",
     remedy:
-      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then select Extract text or Transcribe on the file.",
   },
   provider_authentication: {
     what: "The provider rejected the API key.",
-    remedy: "Correct the key, restart Docbank, then try again.",
+    remedy: "Correct the key, restart Docbank, then select Extract text or Transcribe on the file.",
   },
   unsupported_input: {
     what: "The provider doesn't accept this file type.",
-    remedy: "Rename or convert the file, then try again.",
+    remedy: "Rename or convert the file, then select Extract text or Transcribe on the file.",
   },
   provider_rejected: {
     what: "The provider refused this file.",
-    remedy: "Check the provider's size and page limits, then try again.",
+    remedy:
+      "Check the provider's size and page limits, then select Extract text or Transcribe on the file.",
   },
   document_chars_exceeded: {
     what: "The text is longer than this profile's max_document_chars.",
-    remedy: "Raise max_document_chars, restart Docbank, then try again.",
+    remedy:
+      "Raise max_document_chars, restart Docbank, then select Extract text or Transcribe on the file.",
   },
 };
 

@@ -1384,7 +1384,7 @@ it.each([false, true])(
     expect(
       within(hint).getByText(
         "/Reports/scan.pdf: The text is longer than this profile's max_document_chars. " +
-          "Raise max_document_chars, restart Docbank, then try again.",
+          "Raise max_document_chars, restart Docbank, then select Extract text or Transcribe on the file.",
       ),
     ).toBeTruthy();
     expect(
