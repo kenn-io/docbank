@@ -243,6 +243,14 @@ func TestBatchMoveRejectsCollisionThroughMovedParent(t *testing.T) {
 
 func TestBatchMoveRejectsInvalidNodes(t *testing.T) {
 	t.Parallel()
+	t.Run("trailing slash", func(t *testing.T) {
+		s := newTestStore(t)
+		file := mustFile(t, s, s.RootID(), "a.txt", fakeHash("file"), 4, "text/plain")
+		_, err := s.BatchMove(t.Context(), []BatchMoveRequest{{SourcePath: "/a.txt", DestinationPath: "/filed/"}})
+		require.ErrorIs(t, err, ErrInvalidBatchMove)
+		assert.Equal(t, file, mustNodeAt(t, s, "/a.txt"))
+	})
+
 	t.Run("file parent", func(t *testing.T) {
 		s := newTestStore(t)
 		ctx := t.Context()
