@@ -61,6 +61,25 @@ func TestCollectionCoverageRetainsActivatedOutputAfterFailure(t *testing.T) {
 	}
 }
 
+func TestCollectionCoverageFailedRunOnSearchableCSV(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "port,count\nharbor,3\n"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "ports.csv", testSHA256([]byte(content)), int64(len(content)), "text/csv", "ports.csv", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	collectionCoverageFail(t, s, node, profile, false)
+	hits, _, err := s.SearchPage(t.Context(), "harbor", 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
+}
+
 func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	t.Parallel()
 	s, run, nodes, profile := collectionCoverageFixture(t, 1)

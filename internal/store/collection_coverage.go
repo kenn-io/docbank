@@ -152,8 +152,8 @@ processing_coverage AS (
    WHEN serving.nonempty>0 THEN
     CASE WHEN b.truncated<>0 OR b.partial_success<>0 OR b.completeness='partial' THEN 'partial' ELSE 'complete' END
    WHEN serving.nonempty=0 THEN 'none'
-   WHEN native.version_id IS NOT NULL THEN 'complete'
    WHEN attempt.waiter_state='rejected' OR attempt.job_state IN ('failed','operator_required') THEN 'failed'
+   WHEN native.version_id IS NOT NULL THEN 'complete'
    ELSE 'unprocessed'
   END state
  FROM coverage_versions v CROSS JOIN coverage_selection p
