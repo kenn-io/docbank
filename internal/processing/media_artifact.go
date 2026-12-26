@@ -1,16 +1,19 @@
 package processing
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"path"
 	"strings"
 
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/mediatranscript"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -162,6 +165,11 @@ func (service *Service) ImportRecordingArtifact(
 	if owned {
 		defer func() { _ = staged.Close() }()
 	}
+	if request.Kind == "caption" {
+		if err := checkSubRipCaption(staged, request); err != nil {
+			return MediaReceipt{}, err
+		}
+	}
 	ext := path.Ext(request.Filename)
 	if ext == "" {
 		ext = ".bin"
@@ -195,6 +203,22 @@ func (service *Service) ImportRecordingArtifact(
 		})
 	})
 	return mediaReceiptFromStore(stored), err
+}
+
+// checkSubRipCaption refuses a SubRip file that caption processing could not
+// read, then rewinds it for publication. Other types are retained as supplied.
+func checkSubRipCaption(staged *StagedMediaContent, request MediaArtifactRequest) error {
+	if mediaType, _, _ := mime.ParseMediaType(request.MediaType); mediaType != "application/x-subrip" {
+		return nil
+	}
+	raw, err := io.ReadAll(staged)
+	if err != nil {
+		return fmt.Errorf("reading staged caption: %w", err)
+	}
+	if _, err := mediatranscript.ParseSubRip(raw, cmp.Or(request.Provider, "supplied"), request.Language); err != nil {
+		return err
+	}
+	return staged.rewind()
 }
 
 func (service *Service) importRemoteRecordingMedia(

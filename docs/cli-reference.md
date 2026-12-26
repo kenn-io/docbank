@@ -2481,7 +2481,9 @@ a caption or transcript. Pass
 fixed upload table maps `.mp4` to `video/mp4` and `.srt` to
 `application/x-subrip`. The receipt returns the input ID; when more than one
 transcript exists for the recording, pass that value with
-`media retry --supplied-input-id INPUT_ID`. The selected input stays fixed for
+`media retry --supplied-input-id INPUT_ID`. The import refuses a SubRip file
+that is not UTF-8 or has a broken caption, and names the problem and the
+caption's position in the file. The selected input stays fixed for
 the job, and importing another transcript does not change work already queued.
 Artifact imports retain inputs only; run `media retry` after importing to
 request processing. Retry selects the caller's newest visible occurrence for
@@ -2496,7 +2498,18 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
+restart. To grant that consent, get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Run
+`docbank processing plan id:<node-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. A build always
+takes the newest transcript or caption file. To process an older one with
+`--supplied-input-id`, grant the plan's fingerprint through
+[`POST /api/v1/processing/consent/grants`](architecture/http-api.md#processing-consent)
+instead of building, and then run `media retry` with that ID. In
+`media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
 provider, `running` from when Docbank starts sending it, and then `succeeded`

@@ -1197,11 +1197,15 @@ and
 [ALAC/M4A](https://github.com/kenn-io/docbank/blob/main/document/docling/testdata/asr-m4a-alac-qualification.json)
 speech.
 
-The adapter requests `from_formats=audio`, JSON output, and in-body results; it
-accepts only timed tracks in document schema 1.10.0. It does not select or claim
+The adapter requests `from_formats=audio`, JSON output, and in-body results. It
+accepts only timed tracks in document schema 1.10.0, 1.11.0, 1.12.0, or 1.13.0,
+and refuses cues without times or with no duration. Accepting a newer schema
+leaves profile fingerprints and consent unchanged. It does not select or claim
 a particular model. The M4A path inspects audio-only AAC/ALAC containers.
 Transcript artifacts from a v2 profile omit `provider_version` because the
-response does not identify the deployment's installed version.
+response does not identify the deployment's installed version. A v1 profile also
+omits it for schema 1.11.0 or later, which the qualified 1.32.0 release does not
+return.
 
 Use `adapter_contract = "docbank-docling-asr/v3"` to add original MP4 video
 with an AAC or ALAC sound track. This contract also accepts every v2 audio

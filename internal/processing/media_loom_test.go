@@ -338,8 +338,9 @@ func TestSuppliedCaptionInvalidBytesAreMalformed(t *testing.T) {
 	invalid := []byte("1\n00:00:00,000 --> 00:00:01,000\ncaf\xe9\n")
 	caption, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: remote.SourceID, OccurrenceID: remote.OccurrenceID,
-		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "loom.srt",
-		MediaType: "application/x-subrip", SHA256: processingSHA256(invalid),
+		// Import checks SubRip only; other retained bytes are checked when read.
+		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "loom.vtt",
+		MediaType: "text/vtt", SHA256: processingSHA256(invalid),
 		ByteLength: int64(len(invalid)), Content: bytes.NewReader(invalid),
 	})
 	require.NoError(t, err)
@@ -455,7 +456,8 @@ func TestLoomCoverageStaysTruthful(t *testing.T) { //nolint:paralleltest // swap
 	require.NoError(t, err)
 	assert.Equal(t, "content_available", status.Outcome)
 	assert.Equal(t, "unprocessed", status.CoverageState)
-	invalid := []byte("1\n00:00:00,000 --> 00:00:01,000\ncaf\xe9\n")
+	// Readable at import, but its cue starts after the recording ends.
+	invalid := []byte("1\n01:00:00,000 --> 01:00:01,000\nlate cue\n")
 	badCaption, err := service.ImportRecordingArtifact(t.Context(), MediaArtifactRequest{
 		OperationID: uuid.New().String(), SourceID: remote.SourceID, OccurrenceID: remote.OccurrenceID,
 		Kind: "caption", Origin: "supplied", Provider: "loom", Filename: "bad.srt",
