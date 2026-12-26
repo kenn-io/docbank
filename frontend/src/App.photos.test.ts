@@ -3338,12 +3338,12 @@ it("discards shared photo Undo when signing into a replacement web session", asy
 
 // Opens Metadata over a vault with more keywords than one catalog page, loads the second page,
 // and opens the keyword list. `hold` makes the next first-page read wait until `release` is called,
-// and later reads report the last keyword in use. The refresh steps by full pages of 1,000.
+// and later reads report the last keyword in use.
 async function openKeywordsPastFirstPage() {
   visit("/photos", { height: 200 });
   stubPhotoTimeline();
   const prepare = vi.spyOn(PhotoAuthoredEditor.prototype, "prepare");
-  const catalog = Array.from({ length: 1000 }, (_, index) => ({
+  const catalog = Array.from({ length: 2 }, (_, index) => ({
     id: `tag-${index}`,
     name: `Keyword ${index}`,
     revision: 1,
@@ -3353,21 +3353,21 @@ async function openKeywordsPastFirstPage() {
   const hold = { active: false, release: undefined as (() => void) | undefined };
   const fetcher = serveLibrary({
     route: async (url: string) => {
-      if (url === "/api/v1/tags?limit=1000&offset=0") {
+      if (url === "/api/v1/tags?limit=2&offset=0") {
         if (hold.active)
           await new Promise<void>((resolve) => {
             hold.release = resolve;
           });
-        return Response.json({ items: catalog, total: 1001 });
+        return Response.json({ items: catalog, total: 3 });
       }
-      if (url === "/api/v1/tags?limit=1000&offset=1000")
+      if (url === "/api/v1/tags?limit=2&offset=2")
         return Response.json({
           items: [hold.active ? { ...last, revision: 2, assignment_count: 7 } : last],
-          total: 1001,
+          total: 3,
         });
     },
   });
-  render(App);
+  render(App, { tagPageSize: 2 });
   await fireEvent.click(await screen.findByRole("checkbox", { name: "Select photo Photo 1.jpg" }));
   await fireEvent.click(screen.getByRole("button", { name: "Metadata" }));
   const inspector = await screen.findByRole("region", { name: "Photo metadata" });
@@ -3377,9 +3377,7 @@ async function openKeywordsPastFirstPage() {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Load more keywords" })).toBeNull(),
   );
-  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=1000")).toBe(
-    true,
-  );
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=2&offset=2")).toBe(true);
   const picker = within(inspector).getByRole("combobox", { name: "Keyword" });
   await fireEvent.input(picker, { target: { value: "Beyond the first page" } });
   expect(
