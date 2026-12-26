@@ -3,11 +3,13 @@
   import type { DocbankRestart } from "./docbankRestart.svelte.js";
 
   // automatic: Docbank restarts without being asked, so the button only offers another try.
+  // lead: opens the progress line where nothing else says Docbank is restarting.
   let {
     restart,
     size,
     automatic = false,
-  }: { restart: DocbankRestart; size?: "sm"; automatic?: boolean } = $props();
+    lead = "",
+  }: { restart: DocbankRestart; size?: "sm"; automatic?: boolean; lead?: string } = $props();
 </script>
 
 {#if restart.hint}
@@ -33,9 +35,9 @@
     {#if restart.embedded}
       Docbank is restarting
     {:else if restart.openedWindow}
-      Continuing in a new window
+      {lead}Continuing in a new window{lead && "."}
     {:else}
-      Reload this page and sign in again.
+      {lead}Reload this page and sign in again.
     {/if}
   </p>
 {/if}

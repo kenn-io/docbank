@@ -1457,7 +1457,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		report, err := service.Search(ctx, request)
 		require.NoError(t, err)
 		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-		require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. These are keyword results."))
+		require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. This search used keywords only."))
 		require.Len(t, report.Results, 1)
 	}
 	require.Eventually(t, func() bool { return downloads.Load() == 1 }, time.Second, 10*time.Millisecond)

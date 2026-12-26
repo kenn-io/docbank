@@ -1074,7 +1074,7 @@ choices.
 If the built-in model is deleted, the next search that needs it starts a new
 download. Docbank retries a failed download or start every minute while search by
 meaning is on. Until the model is ready, searches return keyword results with the
-note "The search by meaning model isn't ready. These are keyword results."
+note "The search by meaning model isn't ready. This search used keywords only."
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search

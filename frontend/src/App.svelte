@@ -2791,6 +2791,13 @@
   }
 
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
+  // Sentences from the server read on their own; bare codes need the label.
+  function degradationNote(notes: string[]): string {
+    return notes.every((note) => note.endsWith("."))
+      ? notes.join(" ")
+      : `Search note: ${notes.join(", ")}`;
+  }
+
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
     localText.pending = true;
@@ -3127,7 +3134,7 @@
       if (requestedSort) applyResultSort(requestedSort);
       naturalSearchNote =
         baseReport.degradations.length > 0
-          ? `Search note: ${baseReport.degradations.join(", ")}`
+          ? degradationNote(baseReport.degradations)
           : baseRows.length === 0 &&
               nameRows.length === 0 &&
               baseReport.coverage.state === "complete" &&
@@ -6087,8 +6094,10 @@
                       aria-live="polite"
                     >
                       {#if status?.restart_required}
-                        {restart.underway ? "Restarting" : "Restart required"}
-                        <RestartDocbank {restart} size="sm" automatic />
+                        {#if !restart.started || restart.timedOut}
+                          {restart.underway ? "Restarting" : "Restart required"}
+                        {/if}
+                        <RestartDocbank {restart} size="sm" automatic lead="Restarting. " />
                       {:else if localText.pending}
                         Turning on search by meaning…
                       {:else if status?.active}

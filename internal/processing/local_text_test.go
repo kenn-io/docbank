@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1674,4 +1675,15 @@ func twoProfiles(t *testing.T, providers [2]document.RenditionProvider) map[stri
 			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"}}
 	}
 	return profiles
+}
+
+func TestModelNotReadySummaryNamesTheFailedDownloadHost(t *testing.T) {
+	t.Parallel()
+	failed := &ModelNotReadyError{Cause: fmt.Errorf("download helper: %w", &url.Error{
+		Op: "Get", URL: "https://example.test/releases/helper.tar.gz",
+		Err: fmt.Errorf("proxyconnect: %w", errors.New("connection refused")),
+	})}
+	require.Equal(t, "the model download from example.test failed (connection refused)", failed.Summary())
+	other := &ModelNotReadyError{Cause: errors.New("disk full")}
+	require.Equal(t, other.Error(), other.Summary())
 }

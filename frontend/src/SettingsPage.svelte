@@ -221,10 +221,10 @@
 
   /* The section title names the setting, so the row leads with its state. */
   .row :global(.kit-search-by-meaning) {
-    grid-template-columns: max-content max-content;
-    justify-content: start;
-    align-items: baseline;
-    column-gap: var(--space-6);
+    /* The flexible track keeps the line below from widening the chip's column. */
+    grid-template-columns: max-content minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-4);
   }
 
   .row :global(.kit-search-by-meaning__name) {
@@ -234,6 +234,7 @@
   .row :global(.kit-search-by-meaning__action) {
     grid-column: 2;
     grid-row: 1;
+    justify-self: start;
   }
 
   /* A pending restart is an action still owed, not a healthy state. */

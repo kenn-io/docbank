@@ -1404,7 +1404,7 @@ it("offers Restart after the automatic restart fails", async () => {
   await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
   expect(await within(hint).findByText("Failed to launch restart.")).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
-  expect(await within(hint).findByText("Reload this page and sign in again.")).toBeTruthy();
+  expect(await within(hint).findByText("Restarting. Reload this page and sign in again.")).toBeTruthy();
   expect(harness.restarts).toHaveLength(2);
 });
 

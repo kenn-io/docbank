@@ -2071,7 +2071,7 @@ func (service *Service) beginSearchEgress(ctx context.Context, profile configure
 	return fence.Close, nil
 }
 
-const modelFallback retrieval.Degradation = "The search by meaning model isn't ready. These are keyword results."
+const modelFallback retrieval.Degradation = "The search by meaning model isn't ready. This search used keywords only."
 
 type preparedSearch struct {
 	modelUnavailable    bool

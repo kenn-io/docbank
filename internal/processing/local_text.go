@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
+	"net/url"
 )
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
@@ -44,6 +45,20 @@ func (e *ModelNotReadyError) Error() string {
 	return message + "."
 }
 func (e *ModelNotReadyError) Unwrap() error { return e.Cause }
+
+// Summary is Error with a failed download cut to its host and last cause, without the URL chain.
+func (e *ModelNotReadyError) Summary() string {
+	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
+		if target, err := url.Parse(failure.URL); err == nil && target.Hostname() != "" {
+			root := failure.Err
+			for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+				root = next
+			}
+			return fmt.Sprintf("the model download from %s failed (%s)", target.Hostname(), root)
+		}
+	}
+	return e.Error()
+}
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -601,6 +616,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 		return LocalTextPlan{}, ErrPlanChanged
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
+		slog.WarnContext(ctx, "local text model did not start", "error", err)
 		return LocalTextPlan{}, &ModelNotReadyError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
