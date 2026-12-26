@@ -322,21 +322,25 @@ func TestRenditionTextHTTPKeepsUnavailableStatesDistinct(t *testing.T) {
 	request := map[string]any{"node_id": pdf.ID, "revision": pdf.Revision,
 		"version_id": pdf.CurrentVersionID, "blob_hash": pdf.BlobHash, "size": pdf.Size,
 		"profile": "archive"}
-	for state, observed := range map[string]map[string]any{
-		"failed":      {"configuration": "configured", "coverage_state": "failed"},
-		"unprocessed": {"configuration": "configured", "coverage_state": "unprocessed"},
-		"historical_unavailable": {"configuration": "configured", "coverage_state": "complete",
-			"attachment_id": testHash("gone-attachment"), "build_id": testHash("gone-build")},
+	for _, tc := range []struct {
+		want     string
+		observed map[string]any
+	}{
+		{"failed", map[string]any{"configuration": "configured", "coverage_state": "failed"}},
+		{"unprocessed", map[string]any{"configuration": "configured", "coverage_state": "unprocessed"}},
+		{"unprocessed", map[string]any{"configuration": "configured", "coverage_state": "complete"}},
+		{"historical_unavailable", map[string]any{"configuration": "configured", "coverage_state": "complete",
+			"attachment_id": testHash("gone-attachment"), "build_id": testHash("gone-build")}},
 	} {
 		resolved, err := configured.ProcessingProfile("archive")
 		require.NoError(t, err)
 		_, fingerprints, err := document.CanonicalProfile(resolved.Document)
 		require.NoError(t, err)
-		observed["profile_fingerprint"] = fingerprints.Profile
-		request["observed"] = observed
+		tc.observed["profile_fingerprint"] = fingerprints.Profile
+		request["observed"] = tc.observed
 		resp, body = do(t, tsConfigured, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		require.Contains(t, body, `"state":"`+state+`"`)
+		require.Contains(t, body, `"state":"`+tc.want+`"`)
 	}
 }
 

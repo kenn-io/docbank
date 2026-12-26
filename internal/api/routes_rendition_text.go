@@ -279,6 +279,9 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	if request.Observed != nil && binding.AttachmentID == "" && binding.BuildID == "" {
 		// A collection-wide generation does not establish a rendition for this row.
 		// Keep its absence frozen instead of adopting a later attachment.
+		if coverage == "complete" { // the file's own text; no rendition was recorded
+			coverage = "unprocessed"
+		}
 		receipt.State = absentRenditionState(coverage)
 		return receipt, nil
 	}
