@@ -147,22 +147,22 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	return true
 }
 
-// Calc can save a named expression without a linked sheet. Check the
-// expression itself, but ignore the source URL in a cached sheet's name.
+// Calc can save external formulas without a cached sheet. A quoted workbook
+// name ends in '# before the sheet reference. Ignore cached sheet names.
 func (container *zipContainer) inspectODFLinks(part string, scope xmlScope, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 		switch {
-		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"}):
-			return true
 		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "expression"}):
-			container.odfReview = container.odfReview || isExternalXMLURI(attr.Value, scope.url, scope.home)
+			container.odfReview = container.odfReview || strings.Contains(attr.Value, "'#") || isExternalXMLURI(attr.Value, scope.url, scope.home)
 			return true
-		case attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href":
-			return false
+		case attr.Name == (xml.Name{Space: odfTableNamespace, Local: "formula"}) && strings.Contains(attr.Value, "'#"):
+			container.odfReview = true
+		case attr.Name == (xml.Name{Space: "http://www.w3.org/1999/xlink", Local: "href"}):
+			passive, reviewable := formatdetect.ODFLink(element, attr.Value)
+			review := reviewable && !referenceInArchive(attr.Value, part, scope.home, container.archiveNames)
+			container.odfReview = container.odfReview || review
+			return passive || review
 		}
-		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
-		review := reviewable && !referenceInArchive(attr.Value, part, scope.home, container.archiveNames)
-		container.odfReview = container.odfReview || review
-		return passive || review
+		return element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"})
 	})
 }

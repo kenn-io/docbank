@@ -368,7 +368,9 @@ func TestInspectLinkedSheet(t *testing.T) {
 		reason       media.CapabilityReason
 	}{
 		{"linked sheet", sheet, media.CapabilityReasonOfficeExternalReference},
+		{"cell formula", `<table:table table:name="Costs"><table:table-row><table:table-cell table:formula="of:=['file:///rates.ods'#$Sheet1.A1]"/></table:table-row></table:table>`, media.CapabilityReasonOfficeExternalReference},
 		{"named expression", expression, media.CapabilityReasonOfficeExternalReference},
+		{"prefixed named expression", strings.Replace(expression, `table:expression="`, `table:expression="of:=`, 1), media.CapabilityReasonOfficeExternalReference},
 		{"cached named expression", sheet + expression, media.CapabilityReasonOfficeExternalReference},
 		{"local expression", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]", "[.B1]", 1), media.CapabilityReasonEligible},
 	} {
