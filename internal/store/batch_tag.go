@@ -10,6 +10,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"math"
 	"slices"
 	"strconv"
@@ -282,7 +283,7 @@ func loadBatchTagTargetsTx(
 }
 
 func (s *Store) applyBatchTagsTx(
-	ctx context.Context, tx *sql.Tx, request BatchTagRequest, tag Tag,
+	ctx context.Context, tx *sql.Tx, request BatchTagRequest, tag vaultrecord.Tag,
 	states []batchTagTargetState, recordedAt string,
 ) ([]BatchTagNodeResultV1, error) {
 	results := make([]BatchTagNodeResultV1, len(states))

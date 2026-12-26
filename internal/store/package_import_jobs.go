@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // PackageIngestRun recovers the original source collection identity admitted
 // with a received package. A worker must never allocate a fresh ingest run on
 // lease reclaim.
 func (s *Store) PackageIngestRun(ctx context.Context, packageID string) (IngestRun, error) {
-	var record metadataIngest
-	record.Type = metadataIngestType
+	var record vaultrecord.MetadataIngest
+	record.Type = vaultrecord.MetadataIngestType
 	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.started_at,i.source_kind,i.source_desc
 		FROM packages p JOIN ingests i ON i.id=p.ingest_id
 		WHERE p.package_id=$1 AND p.direction='received'`, packageID).Scan(

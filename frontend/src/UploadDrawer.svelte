@@ -546,7 +546,7 @@
                   {#if !running && item.state !== "added" && item.state !== "skipped"}
                     <IconButton
                       size="sm"
-                      ariaLabel={`Remove ${item.file.name} from upload`}
+                      ariaLabel={`Remove ${localFilePath(item.file)} from upload`}
                       title="Remove"
                       onclick={() => removeItem(item.id)}
                     >

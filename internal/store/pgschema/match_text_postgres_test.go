@@ -13,12 +13,7 @@ import (
 	"go.kenn.io/kit/search/textmatch"
 )
 
-// Letters kit folds and match_text leaves as stored: symbol and archaic forms
-// (µ, long s, Greek symbol letters, old Cyrillic, Armenian ligatures), and
-// capitals newer than PostgreSQL's ICU.
-var matchTextExceptions = "µŉſϐϑϕϖϰϱϵևᲀᲁᲂᲃᲄᲅᲆᲇᲈẚẛ\ua7ce\ua7d2\ua7d4ﬓﬔﬕﬖﬗ"
-
-// match_text copies kit's rule into SQL, so compare the two over every
+// match_text pastes kit's FoldBody into SQL, so compare it with Fold over every
 // character, alone and accented, and every mark after each kind of letter:
 // whatever kit treats as equal must be equal here, and the reverse.
 func TestMatchTextFollowsFold(t *testing.T) {
@@ -55,36 +50,25 @@ func TestMatchTextFollowsFold(t *testing.T) {
 	}
 	encoded, err := json.Marshal(characters)
 	require.NoError(t, err)
-	rows, err := db.QueryContext(t.Context(), `SELECT text, documents.match_text(text),
-		documents.match_text(text) = documents.match_text(folded)
+	rows, err := db.QueryContext(t.Context(), `SELECT text, documents.match_text(text) = folded
 		FROM json_to_recordset($1::json) AS c(text text, folded text)`, string(encoded))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, rows.Close()) }()
-	var missed, extra []string
+	var diffs []string
 	seen := 0
 	for rows.Next() {
-		var text, matched string
+		var text string
 		var same bool
-		require.NoError(t, rows.Scan(&text, &matched, &same))
+		require.NoError(t, rows.Scan(&text, &same))
 		seen++
-		if !same && !isMatchTextException(text) {
-			missed = append(missed, text)
-		}
-		if textmatch.Fold(matched) != textmatch.Fold(text) && !strings.ContainsAny(text, matchTextNewMarks) {
-			extra = append(extra, text)
+		if !same && (!strings.ContainsAny(text, matchTextNewMarks) || !strings.ContainsAny(text, "\u0301\u0308")) {
+			diffs = append(diffs, text)
 		}
 	}
 	require.NoError(t, rows.Err())
 	require.Equal(t, len(characters), seen)
-	require.Empty(t, extra, "characters match_text equates and kit keeps apart")
-	require.Empty(t, missed, "characters kit equates and match_text keeps apart")
+	require.Empty(t, diffs, "characters where match_text differs from kit's Fold")
 }
 
 // Marks newer than PostgreSQL's Unicode tables, which its NFD doesn't reorder.
 const matchTextNewMarks = "\u1add\u1ae6\u1aeb\U00010efa\U00010efb\U000113ce\U000113cf\U000113d0\U0001612f\U0001e5ef"
-
-func isMatchTextException(text string) bool {
-	r, _ := utf8.DecodeRuneInString(text)
-	return strings.ContainsAny(text, matchTextNewMarks) ||
-		strings.ContainsRune(matchTextExceptions, r) || r >= 0x16ea0 && r <= 0x16eb8
-}

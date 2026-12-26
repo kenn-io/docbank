@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestBatchTagsReplayAfterInterveningChange(t *testing.T) {
@@ -476,7 +477,7 @@ func createBatchTagDirectories(t *testing.T, s *Store, count int) []Node {
 	recordedAt := time.Date(2026, time.September, 11, 12, 0, 0, 0, time.UTC).Format(timestampLayout)
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		for i := range count {
-			id, err := s.insertNodeTx(t.Context(), tx, s.RootID(), fmt.Sprintf("node-%04d", i), nodeKindDir, nil, recordedAt)
+			id, err := s.insertNodeTx(t.Context(), tx, s.RootID(), fmt.Sprintf("node-%04d", i), vaultrecord.NodeKindDir, nil, recordedAt)
 			if err != nil {
 				return err
 			}

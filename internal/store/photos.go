@@ -6,6 +6,8 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 	"sort"
 )
@@ -44,11 +46,14 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 	return completePhotoAsset(asset, settings)
 }
 
-// Older vaults ranked files by role alone. Check for a live alternative
-// before promoting a preview from a partially trashed pair.
+// Older vaults could keep a trashed or non-previewable file as the default
+// display when a better alternative existed. Find multi-file photos whose
+// stored display is trashed beside a live file or non-previewable beside a
+// previewable one.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
-	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,'')
+	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''),
+       n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
   FROM (SELECT asset_id FROM photo_files
         WHERE asset_id IS NOT NULL AND role IN ('raw','image')
         GROUP BY asset_id HAVING COUNT(*) > 1) candidates
@@ -66,10 +71,11 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
         WHERE m.asset_id=a.asset_id AND m.role IN ('raw','image') AND mn.trashed_at IS NULL))
   ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
 		var id, mime, alternative string
-		if err := rows.Scan(&id, &mime, &alternative); err != nil {
+		var trashedWithLive bool
+		if err := rows.Scan(&id, &mime, &alternative, &trashedWithLive); err != nil {
 			return err
 		}
-		if !photoPreviewable(mime) && photoPreviewable(alternative) && (len(ids) == 0 || ids[len(ids)-1] != id) {
+		if (trashedWithLive || (!photoPreviewable(mime) && photoPreviewable(alternative))) && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil
@@ -136,13 +142,13 @@ func (s *Store) refreshPhotoDisplaysTx(ctx context.Context, tx *sql.Tx, ids []st
 
 func completePhotoAsset(asset PhotoAsset, settings PhotoSettings) (PhotoAsset, error) {
 	if len(asset.Files) > PhotoMaxFiles {
-		return PhotoAsset{}, ErrInvalidPhotoAsset
+		return PhotoAsset{}, vaultrecord.ErrInvalidPhotoAsset
 	}
 	asset.Agreement = photoAgreement(asset.Files)
 	choice := selectPhotoDisplay(asset.Files, settings.Preference, asset.DisplayOverrideFileID)
 	asset.DisplaySource = choice.Source
 	if !equalPhotoOptional(asset.DisplayFileID, choice.FileID) {
-		return PhotoAsset{}, fmt.Errorf("%w: asset %s has a stale display pointer", ErrInvalidPhotoAsset, asset.ID)
+		return PhotoAsset{}, fmt.Errorf("%w: asset %s has a stale display pointer", vaultrecord.ErrInvalidPhotoAsset, asset.ID)
 	}
 	if err := validatePhotoAssetPointers(asset, asset.Files); err != nil {
 		return PhotoAsset{}, err
@@ -168,7 +174,7 @@ func photoSettingsTx(ctx context.Context, q metadataQuerier) (PhotoSettings, err
 		settings.Preference = new(preference.String)
 	}
 	if !photoPreferenceValid(settings.Preference) || settings.Revision < 1 || settings.BurstGapSeconds < 1 || settings.BurstGapSeconds > 30 {
-		return PhotoSettings{}, fmt.Errorf("%w: invalid settings row", ErrInvalidPhotoAsset)
+		return PhotoSettings{}, fmt.Errorf("%w: invalid settings row", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	return settings, nil
 }
@@ -349,7 +355,7 @@ func marshalPhotoState(value any) (string, error) {
 		return "", fmt.Errorf("encoding photo receipt: %w", err)
 	}
 	if len(raw) > maxPhotoReceiptBytes {
-		return "", fmt.Errorf("%w: receipt state exceeds %d bytes", ErrInvalidPhotoAsset, maxPhotoReceiptBytes)
+		return "", fmt.Errorf("%w: receipt state exceeds %d bytes", vaultrecord.ErrInvalidPhotoAsset, maxPhotoReceiptBytes)
 	}
 	return string(raw), nil
 }
@@ -475,7 +481,7 @@ func loadPhotoFiles(ctx context.Context, q metadataQuerier, assetID string) ([]P
 		return nil, fmt.Errorf("listing photo files: %w", err)
 	}
 	if len(files) > PhotoMaxFiles {
-		return nil, fmt.Errorf("%w: asset has more than %d files", ErrInvalidPhotoAsset, PhotoMaxFiles)
+		return nil, fmt.Errorf("%w: asset has more than %d files", vaultrecord.ErrInvalidPhotoAsset, PhotoMaxFiles)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -521,7 +527,7 @@ func (s *Store) insertPhotoFileTx(ctx context.Context, tx *sql.Tx, member PhotoF
 
 func photoRoleValidOrError(role string) error {
 	if !photoRoleValid(role) {
-		return fmt.Errorf("%w: unknown role %q", ErrInvalidPhotoAsset, role)
+		return fmt.Errorf("%w: unknown role %q", vaultrecord.ErrInvalidPhotoAsset, role)
 	}
 	return nil
 }
@@ -571,7 +577,7 @@ func photoNodeForMutationTx(ctx context.Context, tx *sql.Tx, nodeID int64) (Node
 	if err != nil {
 		return Node{}, PhotoNodeFacts{}, err
 	}
-	if node.Kind != nodeKindFile || node.TrashedAt != nil {
+	if node.Kind != vaultrecord.NodeKindFile || node.TrashedAt != nil {
 		return Node{}, PhotoNodeFacts{}, fmt.Errorf("node %d: %w", nodeID, ErrPhotoNodeNotEligible)
 	}
 	return node, photoNodeFacts(node), nil
@@ -597,7 +603,7 @@ func (s *Store) photoAssetCreateTx(ctx context.Context, tx *sql.Tx, nodeID int64
 		return PhotoAsset{}, fmt.Errorf("node %d: %w", nodeID, ErrPhotoNodeNotEligible)
 	}
 	if role == PhotoRoleSidecar {
-		return PhotoAsset{}, fmt.Errorf("%w: sidecars require a same-asset raw target", ErrInvalidPhotoAsset)
+		return PhotoAsset{}, fmt.Errorf("%w: sidecars require a same-asset raw target", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	kind := explicitKind
 	if kind == "" {
@@ -610,7 +616,7 @@ func (s *Store) photoAssetCreateTx(ctx context.Context, tx *sql.Tx, nodeID int64
 		kind = PhotoKindPhoto
 	}
 	if !photoKindValid(kind) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown kind %q", ErrInvalidPhotoAsset, kind)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown kind %q", vaultrecord.ErrInvalidPhotoAsset, kind)
 	}
 	if err := validatePhotoFileForAsset(kind, role, facts); err != nil {
 		return PhotoAsset{}, err
@@ -661,10 +667,10 @@ func (s *Store) insertPhotoAssetTx(ctx context.Context, tx *sql.Tx, nodeID int64
 // kind are optional only for callers that explicitly classify a RAW node.
 func (s *Store) CreatePhotoAsset(ctx context.Context, nodeID int64, role, kind string) (PhotoAsset, error) {
 	if role != "" && !photoRoleValid(role) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown create role %q", ErrInvalidPhotoAsset, role)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown create role %q", vaultrecord.ErrInvalidPhotoAsset, role)
 	}
 	if kind != "" && !photoKindValid(kind) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown create kind %q", ErrInvalidPhotoAsset, kind)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown create kind %q", vaultrecord.ErrInvalidPhotoAsset, kind)
 	}
 	var result PhotoAsset
 	err := s.withLogicalTx(ctx, func(tx *sql.Tx) error {
@@ -844,10 +850,10 @@ func (s *Store) PromotePhotoNode(ctx context.Context, nodeID int64, expectedRevi
 		return PhotoAsset{}, fmt.Errorf("%w: revision must be positive", ErrStaleRevision)
 	}
 	if role != "" && !photoRoleValid(role) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown promote role %q", ErrInvalidPhotoAsset, role)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown promote role %q", vaultrecord.ErrInvalidPhotoAsset, role)
 	}
 	if kind != "" && !photoKindValid(kind) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown promote kind %q", ErrInvalidPhotoAsset, kind)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown promote kind %q", vaultrecord.ErrInvalidPhotoAsset, kind)
 	}
 	var result PhotoAsset
 	err := s.withLogicalTx(ctx, func(tx *sql.Tx) error {
@@ -868,11 +874,11 @@ func (s *Store) PromotePhotoNode(ctx context.Context, nodeID int64, expectedRevi
 		result, err = s.mutatePhotoAssetTx(ctx, tx, ownedID, *expectedRevision, "promote", func(tx *sql.Tx, asset *PhotoAsset) (bool, error) {
 			for _, file := range asset.Files {
 				if file.NodeID == nodeID && role != "" && file.Role != role {
-					return false, fmt.Errorf("%w: existing member role is %s, requested %s", ErrInvalidPhotoAsset, file.Role, role)
+					return false, fmt.Errorf("%w: existing member role is %s, requested %s", vaultrecord.ErrInvalidPhotoAsset, file.Role, role)
 				}
 			}
 			if kind != "" && asset.Kind != kind {
-				return false, fmt.Errorf("%w: existing asset kind is %s, requested %s", ErrInvalidPhotoAsset, asset.Kind, kind)
+				return false, fmt.Errorf("%w: existing asset kind is %s, requested %s", vaultrecord.ErrInvalidPhotoAsset, asset.Kind, kind)
 			}
 			if _, _, err := photoNodeForMutationTx(ctx, tx, nodeID); err != nil {
 				return false, err
@@ -894,10 +900,10 @@ func (s *Store) PromotePhotoNode(ctx context.Context, nodeID int64, expectedRevi
 // AttachPhotoFile adds an ordinary node to an existing asset.
 func (s *Store) AttachPhotoFile(ctx context.Context, assetID string, revision, nodeID int64, role string, sidecar *string) (PhotoAsset, error) {
 	if nodeID < 1 {
-		return PhotoAsset{}, fmt.Errorf("%w: node_id must be positive", ErrInvalidPhotoAsset)
+		return PhotoAsset{}, fmt.Errorf("%w: node_id must be positive", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	if role != "" && !photoRoleValid(role) {
-		return PhotoAsset{}, fmt.Errorf("%w: unknown role %q", ErrInvalidPhotoAsset, role)
+		return PhotoAsset{}, fmt.Errorf("%w: unknown role %q", vaultrecord.ErrInvalidPhotoAsset, role)
 	}
 	return s.mutatePhotoAsset(ctx, assetID, revision, "attach", func(tx *sql.Tx, asset *PhotoAsset) (bool, error) {
 		node, facts, err := photoNodeForMutationTx(ctx, tx, nodeID)
@@ -920,17 +926,17 @@ func (s *Store) AttachPhotoFile(ctx context.Context, assetID string, revision, n
 		}
 		if role == PhotoRoleSidecar {
 			if sidecar == nil {
-				return false, fmt.Errorf("%w: sidecar requires a RAW or image target", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: sidecar requires a RAW or image target", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			target, ok := photoFileByID(asset.Files, *sidecar)
 			if !ok {
-				return false, fmt.Errorf("%w: sidecar target not found", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: sidecar target not found", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			if !photoSidecarTargetRole(target.Role) {
-				return false, fmt.Errorf("%w: sidecar target must be a same-asset RAW or image", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: sidecar target must be a same-asset RAW or image", vaultrecord.ErrInvalidPhotoAsset)
 			}
 		} else if sidecar != nil {
-			return false, fmt.Errorf("%w: only sidecars may point to RAW or image files", ErrInvalidPhotoAsset)
+			return false, fmt.Errorf("%w: only sidecars may point to RAW or image files", vaultrecord.ErrInvalidPhotoAsset)
 		}
 		return true, s.insertPhotoFileTx(ctx, tx, PhotoFile{
 			AssetID: asset.ID, NodeID: node.ID, Role: role, SidecarOfID: sidecar, CreatedAt: nowRFC3339(),
@@ -942,7 +948,7 @@ func (s *Store) AttachPhotoFile(ctx context.Context, assetID string, revision, n
 // when ClearDependentSidecars is explicit; otherwise a photo source is refused.
 func (s *Store) DetachPhotoFile(ctx context.Context, assetID string, revision int64, fileID string, options PhotoDetachOptions) (PhotoAsset, error) {
 	if fileID == "" {
-		return PhotoAsset{}, fmt.Errorf("%w: file_id is required", ErrInvalidPhotoAsset)
+		return PhotoAsset{}, fmt.Errorf("%w: file_id is required", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	return s.mutatePhotoAsset(ctx, assetID, revision, "detach", func(tx *sql.Tx, asset *PhotoAsset) (bool, error) {
 		file, ok := photoFileByID(asset.Files, fileID)
@@ -962,7 +968,7 @@ func (s *Store) DetachPhotoFile(ctx context.Context, assetID string, revision in
 				}
 			}
 			if dependents > 0 && !options.ClearDependentSidecars {
-				return false, fmt.Errorf("%w: photo source has dependent sidecars", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: photo source has dependent sidecars", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			if dependents > 0 {
 				if err := s.recordPhotoXMPDetachedTx(ctx, tx, fileID, true); err != nil {
@@ -1001,10 +1007,10 @@ func (s *Store) SetPhotoDisplay(ctx context.Context, assetID string, revision in
 		if override != nil {
 			file, ok := photoFileByID(asset.Files, *override)
 			if !ok {
-				return false, fmt.Errorf("%w: display override is not an asset member", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: display override is not an asset member", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			if file.Role == PhotoRoleSidecar {
-				return false, fmt.Errorf("%w: sidecars cannot display", ErrInvalidPhotoAsset)
+				return false, fmt.Errorf("%w: sidecars cannot display", vaultrecord.ErrInvalidPhotoAsset)
 			}
 		}
 		if equalPhotoOptional(asset.DisplayOverrideFileID, override) {
@@ -1046,10 +1052,10 @@ func (s *Store) SetPhotoSettings(ctx context.Context, revision int64, update Pho
 		return PhotoSettings{}, fmt.Errorf("%w: revision must be positive", ErrStaleRevision)
 	}
 	if update.ResetPreference && update.Preference != nil || update.ResetBackupInterval && update.BackupIntervalSeconds != nil || update.ResetBackupKeepLast && update.BackupKeepLast != nil || update.ResetHiddenUnlockLifetime && update.HiddenUnlockLifetimeSeconds != nil {
-		return PhotoSettings{}, fmt.Errorf("%w: a setting cannot be set and reset together", ErrInvalidPhotoAsset)
+		return PhotoSettings{}, fmt.Errorf("%w: a setting cannot be set and reset together", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	if gap := update.BurstGapSeconds; gap != nil && (*gap < 1 || *gap > 30) {
-		return PhotoSettings{}, fmt.Errorf("%w: burst gap must be 1 to 30 seconds", ErrInvalidPhotoAsset)
+		return PhotoSettings{}, fmt.Errorf("%w: burst gap must be 1 to 30 seconds", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	var result PhotoSettings
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -1095,7 +1101,7 @@ func (s *Store) SetPhotoSettings(ctx context.Context, revision int64, update Pho
 		if active && !equalPhotoOptional(current.Preference, next.Preference) {
 			return fmt.Errorf("%w: display preference cannot be changed in an audited vault; set the burst gap without a preference", ErrAuditMutationUnsupported)
 		}
-		priorBurst, err := photoBurstSettingsTx(ctx, tx)
+		priorBurst, err := audithistory.PhotoBurstSettingsTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -1136,7 +1142,7 @@ func (s *Store) SetPhotoSettings(ctx context.Context, revision int64, update Pho
 				return err
 			}
 		}
-		return validatePhotoGraph(ctx, tx, currentStorageSchemaVersion)
+		return validatePhotoGraph(ctx, tx, vaultrecord.CurrentStorageSchemaVersion)
 	})
 	if err != nil {
 		return PhotoSettings{}, err

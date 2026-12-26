@@ -366,6 +366,21 @@ func configuredDoclingProfile(configured config.RenditionProfileConfig) (docling
 	if err != nil {
 		return docling.Profile{}, err
 	}
+	if descriptor.Fingerprint == configured.DescriptorFingerprint {
+		return configuredDoclingTransportProfile(configured, descriptor), nil
+	}
+	for _, build := range []func(document.RenditionTrustBoundary) (document.RenditionDescriptor, error){
+		docling.OpenDocumentDescriptor, docling.ImpressDescriptor,
+	} {
+		extended, err := build(descriptor.TrustBoundary)
+		if err != nil {
+			return docling.Profile{}, err
+		}
+		if extended.Fingerprint == configured.DescriptorFingerprint {
+			descriptor = extended
+			break
+		}
+	}
 	return configuredDoclingTransportProfile(configured, descriptor), nil
 }
 

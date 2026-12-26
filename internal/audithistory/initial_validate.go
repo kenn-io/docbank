@@ -1,4 +1,4 @@
-package store
+package audithistory
 
 import (
 	"context"
@@ -9,37 +9,38 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-type initialAuditAuthority struct {
+type InitialAuditAuthority struct {
 	lineageID       string
-	sequence        int64
+	Sequence        int64
 	genesisDigest   string
 	allocationCount int64
 	allocationHead  string
 }
 
-type initialAuditScope struct {
-	scopeID      string
+type InitialAuditScope struct {
+	ScopeID      string
 	targetNodeID uint64
 	operationID  string
-	entryCount   int64
+	EntryCount   int64
 	chainHead    string
 }
 
-func validateAuditAuthority(
+func ValidateAuditAuthority(
 	ctx context.Context, tx metadataQuerier, vaultID string, nodeSequence int64,
 ) error {
-	return validateAuditAuthorityForLayout(
-		ctx, tx, vaultID, nodeSequence, currentMetadataLayout(),
+	return ValidateAuditAuthorityForLayout(
+		ctx, tx, vaultID, nodeSequence, vaultrecord.CurrentMetadataLayout(),
 	)
 }
 
-func validateAuditAuthorityForLayout(
+func ValidateAuditAuthorityForLayout(
 	ctx context.Context, tx metadataQuerier, vaultID string, nodeSequence int64,
-	layout metadataSourceLayout,
+	layout vaultrecord.MetadataSourceLayout,
 ) error {
-	counts, err := auditAuthorityCounts(ctx, tx)
+	counts, err := AuditAuthorityCounts(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -52,40 +53,40 @@ func validateAuditAuthorityForLayout(
 		return nil
 	}
 	maxScopes := MaxAuditEvidenceScopes
-	if layout.maxAuditEvidenceScopes > 0 {
-		maxScopes = layout.maxAuditEvidenceScopes
+	if layout.MaxAuditEvidenceScopes > 0 {
+		maxScopes = layout.MaxAuditEvidenceScopes
 	}
 	if counts[1] > int64(maxScopes) {
 		return fmt.Errorf(
 			"audit authority has %d permanent scopes (maximum %d): %w",
-			counts[1], maxScopes, ErrAuditScopeLimit,
+			counts[1], maxScopes, vaultrecord.ErrAuditScopeLimit,
 		)
 	}
 	if counts[0] != 1 || counts[1] < 1 || counts[2] < counts[1] || counts[3] == 0 {
 		return fmt.Errorf("audit authority must contain one authority and at least one complete scope: counts=%v", counts)
 	}
-	authority, err := loadAuditAuthorityProjection(ctx, tx)
+	authority, err := LoadAuditAuthorityProjection(ctx, tx)
 	if err != nil {
 		return err
 	}
-	records, err := loadInitialAuditRecords(ctx, tx)
+	records, err := LoadInitialAuditRecords(ctx, tx)
 	if err != nil {
 		return err
 	}
-	if layout.schemaVersion >= auditEventSequenceStorageSchemaVersion {
+	if layout.SchemaVersion >= auditEventSequenceStorageSchemaVersion {
 		if err := validateAuditEventSequences(records); err != nil {
 			return err
 		}
 	}
-	scopes, err := loadAuditScopeProjections(ctx, tx)
+	scopes, err := LoadAuditScopeProjections(ctx, tx)
 	if err != nil {
 		return err
 	}
-	scope, err := initialAuditScopeProjection(scopes, records)
+	scope, err := InitialAuditScopeProjection(scopes, records)
 	if err != nil {
 		return err
 	}
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := SelectInitialAuditRecords(authority, scope, records)
 	if err != nil {
 		return err
 	}
@@ -99,7 +100,7 @@ func validateAuditAuthorityForLayout(
 	)
 }
 
-func auditAuthorityCounts(ctx context.Context, tx metadataQuerier) ([5]int64, error) {
+func AuditAuthorityCounts(ctx context.Context, tx metadataQuerier) ([5]int64, error) {
 	var counts [5]int64
 	err := tx.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM audit_authority),
@@ -114,14 +115,14 @@ func auditAuthorityCounts(ctx context.Context, tx metadataQuerier) ([5]int64, er
 	return counts, nil
 }
 
-func loadAuditAuthorityProjection(
+func LoadAuditAuthorityProjection(
 	ctx context.Context, tx metadataQuerier,
-) (initialAuditAuthority, error) {
-	var authority initialAuditAuthority
+) (InitialAuditAuthority, error) {
+	var authority InitialAuditAuthority
 	err := tx.QueryRowContext(ctx, `SELECT lineage_id,operation_sequence_high_water,
 		allocation_genesis_digest,allocation_entry_count,allocation_head
 		FROM audit_authority WHERE singleton=1`).Scan(
-		&authority.lineageID, &authority.sequence, &authority.genesisDigest,
+		&authority.lineageID, &authority.Sequence, &authority.genesisDigest,
 		&authority.allocationCount, &authority.allocationHead)
 	if err != nil {
 		return authority, fmt.Errorf("reading initial audit authority: %w", err)
@@ -129,20 +130,20 @@ func loadAuditAuthorityProjection(
 	return authority, nil
 }
 
-func loadAuditScopeProjections(
+func LoadAuditScopeProjections(
 	ctx context.Context, tx metadataQuerier,
-) ([]initialAuditScope, error) {
+) ([]InitialAuditScope, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT scope_id,target_node_id,enable_operation_id,
 		entry_count,chain_head FROM audit_scopes ORDER BY scope_id`)
 	if err != nil {
 		return nil, fmt.Errorf("reading audit scopes: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	var scopes []initialAuditScope
+	var scopes []InitialAuditScope
 	for rows.Next() {
-		var scope initialAuditScope
-		if err := rows.Scan(&scope.scopeID, &scope.targetNodeID, &scope.operationID,
-			&scope.entryCount, &scope.chainHead); err != nil {
+		var scope InitialAuditScope
+		if err := rows.Scan(&scope.ScopeID, &scope.targetNodeID, &scope.operationID,
+			&scope.EntryCount, &scope.chainHead); err != nil {
 			return nil, fmt.Errorf("scanning audit scope: %w", err)
 		}
 		scopes = append(scopes, scope)
@@ -153,50 +154,50 @@ func loadAuditScopeProjections(
 	return scopes, nil
 }
 
-func initialAuditScopeProjection(
-	scopes []initialAuditScope, records map[string][]storedAuditRecord,
-) (initialAuditScope, error) {
+func InitialAuditScopeProjection(
+	scopes []InitialAuditScope, records map[string][]StoredAuditRecord,
+) (InitialAuditScope, error) {
 	var operationID string
 	for _, mutation := range records["canonical_mutation"] {
-		if mutation.index.operationSequence == nil || *mutation.index.operationSequence != 1 {
+		if mutation.Index.OperationSequence == nil || *mutation.Index.OperationSequence != 1 {
 			continue
 		}
 		var err error
-		operationID, err = auditUUIDField(mutation.record, auditOperationIDField)
+		operationID, err = AuditUUIDField(mutation.Record, AuditOperationIDField)
 		if err != nil {
-			return initialAuditScope{}, err
+			return InitialAuditScope{}, err
 		}
 		break
 	}
 	if operationID == "" {
-		return initialAuditScope{}, errors.New("audit authority lacks its initial mutation")
+		return InitialAuditScope{}, errors.New("audit authority lacks its initial mutation")
 	}
-	var result initialAuditScope
+	var result InitialAuditScope
 	for _, scope := range scopes {
 		if scope.operationID != operationID {
 			continue
 		}
-		if result.scopeID != "" {
-			return initialAuditScope{}, errors.New("audit authority repeats its initial scope")
+		if result.ScopeID != "" {
+			return InitialAuditScope{}, errors.New("audit authority repeats its initial scope")
 		}
 		result = scope
 	}
-	if result.scopeID == "" {
-		return initialAuditScope{}, errors.New("audit authority lacks its initial scope projection")
+	if result.ScopeID == "" {
+		return InitialAuditScope{}, errors.New("audit authority lacks its initial scope projection")
 	}
 	return result, nil
 }
 
-func loadInitialAuditRecords(
+func LoadInitialAuditRecords(
 	ctx context.Context, tx metadataQuerier,
-) (map[string][]storedAuditRecord, error) {
+) (map[string][]StoredAuditRecord, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT digest,kind,operation_id,operation_sequence,
 		scope_id,entry_count,event_id,event_ordinal,node_id,record_json FROM audit_records`)
 	if err != nil {
 		return nil, fmt.Errorf("reading initial audit records: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
-	result := make(map[string][]storedAuditRecord)
+	result := make(map[string][]StoredAuditRecord)
 	for rows.Next() {
 		var digest, kind, recordJSON string
 		var operationID, scopeID, eventID sql.NullString
@@ -205,27 +206,27 @@ func loadInitialAuditRecords(
 			&entryCount, &eventID, &ordinal, &nodeID, &recordJSON); err != nil {
 			return nil, fmt.Errorf("scanning initial audit record: %w", err)
 		}
-		record, index, canonical, err := validateAuditRecord(metadataAuditRecord{
-			Type: metadataAuditRecordType, Digest: digest, Record: []byte(recordJSON),
+		record, index, canonical, err := ValidateAuditRecord(MetadataAuditRecord{
+			Type: vaultrecord.MetadataAuditRecordType, Digest: digest, Record: []byte(recordJSON),
 		})
 		if err != nil {
 			return nil, err
 		}
 		if kind != record.Kind || recordJSON != string(canonical) ||
-			!sameNullString(operationID, index.operationID) ||
-			(kind != auditEventField && !sameNullInt64(sequence, index.operationSequence)) ||
-			!sameNullString(scopeID, index.scopeID) ||
-			!sameNullInt64(entryCount, index.entryCount) ||
-			!sameNullString(eventID, index.eventID) ||
-			!sameNullInt64(ordinal, index.eventOrdinal) ||
-			!sameNullInt64(nodeID, index.nodeID) {
+			!sameNullString(operationID, index.OperationID) ||
+			(kind != AuditEventField && !sameNullInt64(sequence, index.OperationSequence)) ||
+			!sameNullString(scopeID, index.ScopeID) ||
+			!sameNullInt64(entryCount, index.EntryCount) ||
+			!sameNullString(eventID, index.EventID) ||
+			!sameNullInt64(ordinal, index.EventOrdinal) ||
+			!sameNullInt64(nodeID, index.NodeID) {
 			return nil, fmt.Errorf("audit record %s relational index does not match canonical fields", digest)
 		}
-		if kind == auditEventField && sequence.Valid {
-			index.operationSequence = &sequence.Int64
+		if kind == AuditEventField && sequence.Valid {
+			index.OperationSequence = &sequence.Int64
 		}
-		result[kind] = append(result[kind], storedAuditRecord{
-			digest: digest, record: record, index: index,
+		result[kind] = append(result[kind], StoredAuditRecord{
+			Digest: digest, Record: record, Index: index,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -242,10 +243,10 @@ func sameNullInt64(value sql.NullInt64, expected *int64) bool {
 	return value.Valid == (expected != nil) && (!value.Valid || value.Int64 == *expected)
 }
 
-func selectInitialAuditRecords(
-	authority initialAuditAuthority, scope initialAuditScope,
-	records map[string][]storedAuditRecord,
-) (map[string][]storedAuditRecord, error) {
+func SelectInitialAuditRecords(
+	authority InitialAuditAuthority, scope InitialAuditScope,
+	records map[string][]StoredAuditRecord,
+) (map[string][]StoredAuditRecord, error) {
 	for _, kind := range []string{
 		"topology_genesis", "attached_metadata_genesis", "allocation_genesis",
 	} {
@@ -253,21 +254,21 @@ func selectInitialAuditRecords(
 			return nil, fmt.Errorf("audit authority has %d %s records, want 1", len(records[kind]), kind)
 		}
 	}
-	if authority.sequence < 1 || authority.allocationCount != authority.sequence ||
-		int64(len(records["canonical_mutation"])) > authority.sequence ||
+	if authority.Sequence < 1 || authority.allocationCount != authority.Sequence ||
+		int64(len(records["canonical_mutation"])) > authority.Sequence ||
 		int64(len(records["allocation_entry"])) != authority.allocationCount {
 		return nil, errors.New("audit allocation projection does not match its operation records")
 	}
-	if scope.entryCount < 1 {
+	if scope.EntryCount < 1 {
 		return nil, errors.New("initial audit scope projection has no chain records")
 	}
-	result := map[string][]storedAuditRecord{
+	result := map[string][]StoredAuditRecord{
 		"topology_genesis":          records["topology_genesis"],
 		"attached_metadata_genesis": records["attached_metadata_genesis"],
 		"allocation_genesis":        records["allocation_genesis"],
 	}
 	for _, record := range records["enrollment_baseline"] {
-		operationID, err := auditUUIDField(record.record, auditOperationIDField)
+		operationID, err := AuditUUIDField(record.Record, AuditOperationIDField)
 		if err != nil {
 			return nil, err
 		}
@@ -281,21 +282,21 @@ func selectInitialAuditRecords(
 	}
 	selectors := []struct {
 		kind  string
-		match func(storedAuditRecord) bool
+		match func(StoredAuditRecord) bool
 	}{
-		{"canonical_mutation", func(record storedAuditRecord) bool {
-			return record.index.operationSequence != nil && *record.index.operationSequence == 1
+		{"canonical_mutation", func(record StoredAuditRecord) bool {
+			return record.Index.OperationSequence != nil && *record.Index.OperationSequence == 1
 		}},
-		{"allocation_entry", func(record storedAuditRecord) bool {
-			return record.index.operationSequence != nil && *record.index.operationSequence == 1
+		{"allocation_entry", func(record StoredAuditRecord) bool {
+			return record.Index.OperationSequence != nil && *record.Index.OperationSequence == 1
 		}},
-		{"scope_chain_entry", func(record storedAuditRecord) bool {
-			return record.index.scopeID != nil && *record.index.scopeID == scope.scopeID &&
-				record.index.entryCount != nil && *record.index.entryCount == 1
+		{"scope_chain_entry", func(record StoredAuditRecord) bool {
+			return record.Index.ScopeID != nil && *record.Index.ScopeID == scope.ScopeID &&
+				record.Index.EntryCount != nil && *record.Index.EntryCount == 1
 		}},
-		{auditEventField, func(record storedAuditRecord) bool {
-			return record.index.operationID != nil && *record.index.operationID == scope.operationID &&
-				record.index.eventOrdinal != nil && *record.index.eventOrdinal == 0
+		{AuditEventField, func(record StoredAuditRecord) bool {
+			return record.Index.OperationID != nil && *record.Index.OperationID == scope.operationID &&
+				record.Index.EventOrdinal != nil && *record.Index.EventOrdinal == 0
 		}},
 	}
 	for _, selector := range selectors {
@@ -314,18 +315,18 @@ func selectInitialAuditRecords(
 
 func validateInitialAuditRecords(
 	ctx context.Context, tx metadataQuerier, vaultID string,
-	authority initialAuditAuthority, scope initialAuditScope,
-	records map[string][]storedAuditRecord,
+	authority InitialAuditAuthority, scope InitialAuditScope,
+	records map[string][]StoredAuditRecord,
 ) error {
 	topology := records["topology_genesis"][0]
 	attachments := records["attached_metadata_genesis"][0]
 	allocationGenesis := records["allocation_genesis"][0]
 	baseline := records["enrollment_baseline"][0]
-	event := records[auditEventField][0]
+	event := records[AuditEventField][0]
 	mutation := records["canonical_mutation"][0]
 	scopeEntry := records["scope_chain_entry"][0]
 	allocationEntry := records["allocation_entry"][0]
-	if err := validateInitialGenesis(vaultID, authority,
+	if err := ValidateInitialGenesis(vaultID, authority,
 		topology, attachments, allocationGenesis); err != nil {
 		return err
 	}
@@ -340,7 +341,7 @@ func validateInitialAuditRecords(
 	if err := validateInitialScopeChain(vaultID, scope, mutation, scopeEntry); err != nil {
 		return err
 	}
-	genesisHighWater, err := auditUnsignedField(allocationGenesis.record, "node_id_high_water")
+	genesisHighWater, err := AuditUnsignedField(allocationGenesis.Record, "node_id_high_water")
 	if err != nil {
 		return err
 	}
@@ -348,36 +349,36 @@ func validateInitialAuditRecords(
 		allocationGenesis, mutation, allocationEntry)
 }
 
-func validateInitialGenesis(
+func ValidateInitialGenesis(
 	vaultID string,
-	authority initialAuditAuthority, topology, attachments, allocation storedAuditRecord,
+	authority InitialAuditAuthority, topology, attachments, allocation StoredAuditRecord,
 ) error {
-	storedTopology, err := auditRecordListField(topology.record, "nodes")
+	storedTopology, err := AuditRecordListField(topology.Record, "nodes")
 	if err != nil {
 		return err
 	}
-	if err := validateReplayedAuditTopology(storedTopology); err != nil {
+	if err := ValidateReplayedAuditTopology(storedTopology); err != nil {
 		return fmt.Errorf("validating audit topology genesis: %w", err)
 	}
-	storedAttachments, err := auditRecordListField(attachments.record, "records")
+	storedAttachments, err := AuditRecordListField(attachments.Record, "records")
 	if err != nil {
 		return err
 	}
-	for _, record := range []audit.Record{topology.record, attachments.record, allocation.record} {
-		if err := requireAuditUUID(record, auditVaultIDField, vaultID); err != nil {
+	for _, record := range []audit.Record{topology.Record, attachments.Record, allocation.Record} {
+		if err := requireAuditUUID(record, AuditVaultIDField, vaultID); err != nil {
 			return err
 		}
 		if err := requireAuditUUID(record, "lineage_id", authority.lineageID); err != nil {
 			return err
 		}
 	}
-	if allocation.digest != authority.genesisDigest {
+	if allocation.Digest != authority.genesisDigest {
 		return errors.New("audit allocation genesis pointer does not match its record")
 	}
-	if err := requireAuditAbsent(allocation.record, "previous_head"); err != nil {
+	if err := requireAuditAbsent(allocation.Record, "previous_head"); err != nil {
 		return err
 	}
-	nodeHighWater, err := auditUnsignedField(allocation.record, "node_id_high_water")
+	nodeHighWater, err := AuditUnsignedField(allocation.Record, "node_id_high_water")
 	if err != nil {
 		return fmt.Errorf("reading audit allocation genesis node high-water mark: %w", err)
 	}
@@ -386,7 +387,7 @@ func validateInitialGenesis(
 	}
 	var topologyHighWater uint64
 	for _, node := range storedTopology {
-		nodeID, err := auditUnsignedField(node, metadataNodeIDField)
+		nodeID, err := AuditUnsignedField(node, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return err
 		}
@@ -398,45 +399,45 @@ func validateInitialGenesis(
 			nodeHighWater, topologyHighWater,
 		)
 	}
-	if err := requireAuditUnsigned(allocation.record, "operation_sequence_high_water", 0); err != nil {
+	if err := requireAuditUnsigned(allocation.Record, "operation_sequence_high_water", 0); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(allocation.record, "topology_count", uint64(len(storedTopology))); err != nil {
+	if err := requireAuditUnsigned(allocation.Record, "topology_count", uint64(len(storedTopology))); err != nil {
 		return err
 	}
-	if err := requireAuditDigest(allocation.record, "topology_digest", topology.digest); err != nil {
+	if err := requireAuditDigest(allocation.Record, "topology_digest", topology.Digest); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(allocation.record, "attached_metadata_count", uint64(len(storedAttachments))); err != nil {
+	if err := requireAuditUnsigned(allocation.Record, "attached_metadata_count", uint64(len(storedAttachments))); err != nil {
 		return err
 	}
-	return requireAuditDigest(allocation.record, "attached_metadata_digest", attachments.digest)
+	return requireAuditDigest(allocation.Record, "attached_metadata_digest", attachments.Digest)
 }
 
 func validateInitialBaseline(
-	ctx context.Context, tx metadataQuerier, vaultID string, scope initialAuditScope,
-	baseline, topology, attachments storedAuditRecord,
+	ctx context.Context, tx metadataQuerier, vaultID string, scope InitialAuditScope,
+	baseline, topology, attachments StoredAuditRecord,
 ) error {
-	if err := requireAuditUUID(baseline.record, auditVaultIDField, vaultID); err != nil {
+	if err := requireAuditUUID(baseline.Record, AuditVaultIDField, vaultID); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(baseline.record, auditScopeIDField, scope.scopeID); err != nil {
+	if err := requireAuditUUID(baseline.Record, AuditScopeIDField, scope.ScopeID); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(baseline.record, "target_node_id", scope.targetNodeID); err != nil {
+	if err := requireAuditUnsigned(baseline.Record, "target_node_id", scope.targetNodeID); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(baseline.record, auditOperationIDField, scope.operationID); err != nil {
+	if err := requireAuditUUID(baseline.Record, AuditOperationIDField, scope.operationID); err != nil {
 		return err
 	}
-	if err := requireAuditText(baseline.record, "cause", "explicit"); err != nil {
+	if err := RequireAuditText(baseline.Record, "cause", "explicit"); err != nil {
 		return err
 	}
-	members, err := auditUnsignedListField(baseline.record, "members")
+	members, err := auditUnsignedListField(baseline.Record, "members")
 	if err != nil {
 		return err
 	}
-	genesisTopology, err := auditRecordListField(topology.record, "nodes")
+	genesisTopology, err := AuditRecordListField(topology.Record, "nodes")
 	if err != nil {
 		return err
 	}
@@ -449,14 +450,14 @@ func validateInitialBaseline(
 	if !slices.Equal(members, expectedMembers) {
 		return errors.New("audit enrollment members do not match the protected closure")
 	}
-	if err := validateInitialMembershipRows(ctx, tx, scope, baseline.digest, members); err != nil {
+	if err := validateInitialMembershipRows(ctx, tx, scope, baseline.Digest, members); err != nil {
 		return err
 	}
-	storedStates, err := auditRecordListField(baseline.record, "member_states")
+	storedStates, err := AuditRecordListField(baseline.Record, "member_states")
 	if err != nil {
 		return err
 	}
-	storedVersions, err := auditRecordListField(baseline.record, "versions")
+	storedVersions, err := AuditRecordListField(baseline.Record, "versions")
 	if err != nil {
 		return err
 	}
@@ -465,15 +466,15 @@ func validateInitialBaseline(
 	); err != nil {
 		return err
 	}
-	allAttachments, err := auditRecordListField(attachments.record, "records")
+	allAttachments, err := AuditRecordListField(attachments.Record, "records")
 	if err != nil {
 		return err
 	}
-	expectedAttachments, err := auditRecordsForNodes(allAttachments, auditMemberSet(members))
+	expectedAttachments, err := AuditRecordsForNodes(allAttachments, AuditMemberSet(members))
 	if err != nil {
 		return err
 	}
-	storedAttachments, err := auditRecordListField(baseline.record, "attachments")
+	storedAttachments, err := AuditRecordListField(baseline.Record, "attachments")
 	if err != nil {
 		return err
 	}
@@ -481,27 +482,27 @@ func validateInitialBaseline(
 		return errors.New("audit enrollment attachments do not match current metadata")
 	}
 	return validateInitialBaselineTopology(
-		baseline.record, members, scope.operationID, genesisTopology,
+		baseline.Record, members, scope.operationID, genesisTopology,
 	)
 }
 
 func validateInitialBaselineTopology(
 	baseline audit.Record, members []uint64, operationID string, topology []audit.Record,
 ) error {
-	expectedNodes, expectedWitnesses, err := initialBaselineTopology(
+	expectedNodes, expectedWitnesses, err := InitialBaselineTopology(
 		topology, members, operationID,
 	)
 	if err != nil {
 		return err
 	}
-	storedNodes, err := auditRecordListField(baseline, "nodes")
+	storedNodes, err := AuditRecordListField(baseline, "nodes")
 	if err != nil {
 		return err
 	}
 	if !equalAuditRecordLists(storedNodes, expectedNodes) {
 		return errors.New("audit enrollment topology does not match current dependencies")
 	}
-	storedWitnesses, err := auditRecordListField(baseline, "witnesses")
+	storedWitnesses, err := AuditRecordListField(baseline, "witnesses")
 	if err != nil {
 		return err
 	}
@@ -512,7 +513,7 @@ func validateInitialBaselineTopology(
 }
 
 func validateInitialMembershipRows(
-	ctx context.Context, tx metadataQuerier, scope initialAuditScope,
+	ctx context.Context, tx metadataQuerier, scope InitialAuditScope,
 	baselineDigest string, members []uint64,
 ) error {
 	var relationScope, relationOperation string
@@ -523,12 +524,12 @@ func validateInitialMembershipRows(
 	if err != nil {
 		return fmt.Errorf("reading audit baseline relation: %w", err)
 	}
-	if relationScope != scope.scopeID || targetID != scope.targetNodeID ||
+	if relationScope != scope.ScopeID || targetID != scope.targetNodeID ||
 		relationOperation != scope.operationID {
 		return errors.New("audit baseline relation does not match its scope and operation")
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT node_id,baseline_digest FROM audit_memberships
-		WHERE scope_id=$1 AND baseline_digest=$2 ORDER BY node_id`, scope.scopeID, baselineDigest)
+		WHERE scope_id=$1 AND baseline_digest=$2 ORDER BY node_id`, scope.ScopeID, baselineDigest)
 	if err != nil {
 		return fmt.Errorf("reading audit membership projection: %w", err)
 	}
@@ -555,8 +556,8 @@ func validateInitialMembershipRows(
 }
 
 func validateInitialMutation(
-	vaultID string, scope initialAuditScope, baseline, eventWrapper,
-	mutation storedAuditRecord,
+	vaultID string, scope InitialAuditScope, baseline, eventWrapper,
+	mutation StoredAuditRecord,
 ) error {
 	return validateAuditEnrollmentMutation(
 		vaultID, scope, baseline, eventWrapper, mutation, 1,
@@ -564,86 +565,86 @@ func validateInitialMutation(
 }
 
 func validateAuditEnrollmentMutation(
-	vaultID string, scope initialAuditScope, baseline, eventWrapper,
-	mutation storedAuditRecord, operationSequence uint64,
+	vaultID string, scope InitialAuditScope, baseline, eventWrapper,
+	mutation StoredAuditRecord, operationSequence uint64,
 ) error {
-	event, err := auditNestedField(eventWrapper.record, auditEventField)
+	event, err := AuditNestedField(eventWrapper.Record, AuditEventField)
 	if err != nil {
 		return err
 	}
 	if err := validateInitialEvent(scope, baseline, event); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(mutation.record, auditVaultIDField, vaultID); err != nil {
+	if err := requireAuditUUID(mutation.Record, AuditVaultIDField, vaultID); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(mutation.record, "operation_sequence", operationSequence); err != nil {
+	if err := requireAuditUnsigned(mutation.Record, "operation_sequence", operationSequence); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(mutation.record, auditOperationIDField, scope.operationID); err != nil {
+	if err := requireAuditUUID(mutation.Record, AuditOperationIDField, scope.operationID); err != nil {
 		return err
 	}
-	if err := requireAuditAbsent(mutation.record, "grouping_id"); err != nil {
+	if err := requireAuditAbsent(mutation.Record, "grouping_id"); err != nil {
 		return err
 	}
-	events, err := auditRecordListField(mutation.record, "events")
+	events, err := AuditRecordListField(mutation.Record, "events")
 	if err != nil {
 		return err
 	}
-	if len(events) != 1 || !auditRecordEqual(events[0], event) {
+	if len(events) != 1 || !AuditRecordEqual(events[0], event) {
 		return errors.New("initial audit mutation does not bind its enrollment event")
 	}
-	changes, err := auditRecordListField(mutation.record, "member_state_changes")
+	changes, err := AuditRecordListField(mutation.Record, "member_state_changes")
 	if err != nil {
 		return err
 	}
 	if len(changes) != 0 {
 		return errors.New("initial audit enrollment must not contain member-state changes")
 	}
-	bindings, err := auditRecordListField(mutation.record, "baselines")
+	bindings, err := AuditRecordListField(mutation.Record, "baselines")
 	if err != nil {
 		return err
 	}
 	if len(bindings) != 1 {
 		return errors.New("initial audit mutation must bind one enrollment baseline")
 	}
-	if err := validateInitialBaselineBinding(bindings[0], scope, baseline.digest); err != nil {
+	if err := validateInitialBaselineBinding(bindings[0], scope, baseline.Digest); err != nil {
 		return err
 	}
-	if err := requireNoChangeMutationFields(mutation.record); err != nil {
+	if err := requireNoChangeMutationFields(mutation.Record); err != nil {
 		return err
 	}
-	return requireMatchingEventEnvelope(mutation.record, event)
+	return requireMatchingEventEnvelope(mutation.Record, event)
 }
 
-func validateInitialEvent(scope initialAuditScope, baseline storedAuditRecord, event audit.Record) error {
+func validateInitialEvent(scope InitialAuditScope, baseline StoredAuditRecord, event audit.Record) error {
 	identityOperation, err := audit.UUID(scope.operationID)
 	if err != nil {
 		return err
 	}
 	identityDigest, err := audit.Hash(audit.Record{Kind: "event_identity", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: identityOperation},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(0)},
+		{Name: AuditOperationIDField, Value: identityOperation},
+		{Name: AuditEventOrdinalField, Value: audit.Unsigned(0)},
 	}})
 	if err != nil {
 		return err
 	}
 	checks := []func() error{
 		func() error { return requireAuditDigest(event, "event_id", hex.EncodeToString(identityDigest[:])) },
-		func() error { return requireAuditUUID(event, auditOperationIDField, scope.operationID) },
-		func() error { return requireAuditUnsigned(event, metadataNodeIDField, scope.targetNodeID) },
-		func() error { return requireAuditText(event, "event_kind", "audit_enroll") },
-		func() error { return requireAuditUUID(event, auditScopeIDField, scope.scopeID) },
+		func() error { return requireAuditUUID(event, AuditOperationIDField, scope.operationID) },
+		func() error { return requireAuditUnsigned(event, vaultrecord.MetadataNodeIDField, scope.targetNodeID) },
+		func() error { return RequireAuditText(event, "event_kind", "audit_enroll") },
+		func() error { return requireAuditUUID(event, AuditScopeIDField, scope.ScopeID) },
 		func() error { return requireAuditUnsigned(event, "target_node_id", scope.targetNodeID) },
-		func() error { return requireAuditUnsigned(event, auditEventOrdinalField, 0) },
-		func() error { return requireAuditDigest(event, "baseline_digest", baseline.digest) },
+		func() error { return requireAuditUnsigned(event, AuditEventOrdinalField, 0) },
+		func() error { return requireAuditDigest(event, "baseline_digest", baseline.Digest) },
 	}
 	for _, check := range checks {
 		if err := check(); err != nil {
 			return err
 		}
 	}
-	states, err := auditRecordListField(baseline.record, "member_states")
+	states, err := AuditRecordListField(baseline.Record, "member_states")
 	if err != nil {
 		return err
 	}
@@ -651,19 +652,19 @@ func validateInitialEvent(scope initialAuditScope, baseline storedAuditRecord, e
 		return err
 	}
 	return requireAuditAbsentFields(event, "attachment_kind", "attachment_identity",
-		"source_version_id", "pre", "post", auditTopologyDeltaField)
+		"source_version_id", "pre", "post", AuditTopologyDeltaField)
 }
 
 func validateInitialEventState(event audit.Record, targetNodeID uint64, states []audit.Record) error {
 	for _, state := range states {
-		nodeID, err := auditUnsignedField(state, metadataNodeIDField)
+		nodeID, err := AuditUnsignedField(state, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return err
 		}
 		if nodeID != targetNodeID {
 			continue
 		}
-		revision, err := auditUnsignedField(state, "node_revision")
+		revision, err := AuditUnsignedField(state, "node_revision")
 		if err != nil {
 			return err
 		}
@@ -673,7 +674,7 @@ func validateInitialEventState(event audit.Record, targetNodeID uint64, states [
 		if err := requireAuditUnsigned(event, "resulting_node_revision", revision); err != nil {
 			return err
 		}
-		current, err := auditOptionalUUIDField(state, "current_version_id")
+		current, err := AuditOptionalUUIDField(state, "current_version_id")
 		if err != nil {
 			return err
 		}
@@ -685,8 +686,8 @@ func validateInitialEventState(event audit.Record, targetNodeID uint64, states [
 	return errors.New("initial audit event target has no baseline member state")
 }
 
-func validateInitialBaselineBinding(record audit.Record, scope initialAuditScope, digest string) error {
-	if err := requireAuditUUID(record, auditScopeIDField, scope.scopeID); err != nil {
+func validateInitialBaselineBinding(record audit.Record, scope InitialAuditScope, digest string) error {
+	if err := requireAuditUUID(record, AuditScopeIDField, scope.ScopeID); err != nil {
 		return err
 	}
 	if err := requireAuditUnsigned(record, "target_node_id", scope.targetNodeID); err != nil {
@@ -696,12 +697,12 @@ func validateInitialBaselineBinding(record audit.Record, scope initialAuditScope
 }
 
 func requireNoChangeMutationFields(record audit.Record) error {
-	if err := requireAuditAbsentFields(record, auditTopologyDeltaField, "path_effect_digest",
+	if err := requireAuditAbsentFields(record, AuditTopologyDeltaField, "path_effect_digest",
 		"witness_change_digest", "attached_metadata_change_digest"); err != nil {
 		return err
 	}
 	for _, field := range []string{
-		"path_effect_count", auditWitnessChangeCountField, auditAttachedMetadataChangeCountField,
+		"path_effect_count", AuditWitnessChangeCountField, AuditAttachedMetadataChangeCountField,
 	} {
 		if err := requireAuditUnsigned(record, field, 0); err != nil {
 			return err
@@ -711,12 +712,12 @@ func requireNoChangeMutationFields(record audit.Record) error {
 }
 
 func requireMatchingEventEnvelope(mutation, event audit.Record) error {
-	for _, field := range []string{auditRecordedAtField, auditOriginField, "agent_label"} {
-		left, err := auditField(mutation, field)
+	for _, field := range []string{AuditRecordedAtField, AuditOriginField, "agent_label"} {
+		left, err := AuditField(mutation, field)
 		if err != nil {
 			return err
 		}
-		right, err := auditField(event, field)
+		right, err := AuditField(event, field)
 		if err != nil {
 			return err
 		}
@@ -728,43 +729,43 @@ func requireMatchingEventEnvelope(mutation, event audit.Record) error {
 }
 
 func validateInitialScopeChain(
-	vaultID string, scope initialAuditScope, mutation, entry storedAuditRecord,
+	vaultID string, scope InitialAuditScope, mutation, entry StoredAuditRecord,
 ) error {
-	if err := requireAuditUUID(entry.record, auditVaultIDField, vaultID); err != nil {
+	if err := requireAuditUUID(entry.Record, AuditVaultIDField, vaultID); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(entry.record, auditScopeIDField, scope.scopeID); err != nil {
+	if err := requireAuditUUID(entry.Record, AuditScopeIDField, scope.ScopeID); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(entry.record, "entry_count", 1); err != nil {
+	if err := requireAuditUnsigned(entry.Record, "entry_count", 1); err != nil {
 		return err
 	}
-	if err := requireAuditAbsent(entry.record, "previous_head"); err != nil {
+	if err := requireAuditAbsent(entry.Record, "previous_head"); err != nil {
 		return err
 	}
-	return requireAuditDigest(entry.record, "mutation_hash", mutation.digest)
+	return requireAuditDigest(entry.Record, "mutation_hash", mutation.Digest)
 }
 
 func validateInitialAllocation(
-	vaultID string, nodeHighWater uint64, authority initialAuditAuthority,
-	scope initialAuditScope, genesis, mutation, entry storedAuditRecord,
+	vaultID string, nodeHighWater uint64, authority InitialAuditAuthority,
+	scope InitialAuditScope, genesis, mutation, entry StoredAuditRecord,
 ) error {
-	if err := requireAuditUUID(entry.record, auditVaultIDField, vaultID); err != nil {
+	if err := requireAuditUUID(entry.Record, AuditVaultIDField, vaultID); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(entry.record, "lineage_id", authority.lineageID); err != nil {
+	if err := requireAuditUUID(entry.Record, "lineage_id", authority.lineageID); err != nil {
 		return err
 	}
-	if err := requireAuditDigest(entry.record, "previous_head", genesis.digest); err != nil {
+	if err := requireAuditDigest(entry.Record, "previous_head", genesis.Digest); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(entry.record, "operation_sequence", 1); err != nil {
+	if err := requireAuditUnsigned(entry.Record, "operation_sequence", 1); err != nil {
 		return err
 	}
-	if err := requireAuditUUID(entry.record, auditOperationIDField, scope.operationID); err != nil {
+	if err := requireAuditUUID(entry.Record, AuditOperationIDField, scope.operationID); err != nil {
 		return err
 	}
-	allocated, err := auditUnsignedListField(entry.record, "allocated_node_ids")
+	allocated, err := auditUnsignedListField(entry.Record, "allocated_node_ids")
 	if err != nil {
 		return err
 	}
@@ -774,31 +775,31 @@ func validateInitialAllocation(
 	for field, want := range map[string]uint64{
 		"node_id_high_water":                  nodeHighWater,
 		"operation_sequence_high_water":       1,
-		auditWitnessChangeCountField:          0,
-		auditAttachedMetadataChangeCountField: 0,
+		AuditWitnessChangeCountField:          0,
+		AuditAttachedMetadataChangeCountField: 0,
 	} {
-		if err := requireAuditUnsigned(entry.record, field, want); err != nil {
+		if err := requireAuditUnsigned(entry.Record, field, want); err != nil {
 			return err
 		}
 	}
-	if err := requireAuditBool(entry.record, "has_audited_mutation", true); err != nil {
+	if err := requireAuditBool(entry.Record, "has_audited_mutation", true); err != nil {
 		return err
 	}
-	if err := requireAuditDigest(entry.record, "mutation_hash", mutation.digest); err != nil {
+	if err := requireAuditDigest(entry.Record, "mutation_hash", mutation.Digest); err != nil {
 		return err
 	}
 	for _, field := range []string{
 		"has_topology_change", "has_witness_change", "has_attached_metadata_change",
 	} {
-		if err := requireAuditBool(entry.record, field, false); err != nil {
+		if err := requireAuditBool(entry.Record, field, false); err != nil {
 			return err
 		}
 	}
-	return requireAuditAbsentFields(entry.record, auditTopologyDeltaField, "witness_change_digest",
+	return requireAuditAbsentFields(entry.Record, AuditTopologyDeltaField, "witness_change_digest",
 		"attached_metadata_change_digest")
 }
 
-func auditRecordListField(record audit.Record, name string) ([]audit.Record, error) {
+func AuditRecordListField(record audit.Record, name string) ([]audit.Record, error) {
 	values, err := auditListField(record, name)
 	if err != nil {
 		return nil, err
@@ -815,7 +816,7 @@ func auditUnsignedListField(record audit.Record, name string) ([]uint64, error) 
 }
 
 func requireAuditUUID(record audit.Record, name, want string) error {
-	got, err := auditUUIDField(record, name)
+	got, err := AuditUUIDField(record, name)
 	if err != nil {
 		return err
 	}
@@ -826,7 +827,7 @@ func requireAuditUUID(record audit.Record, name, want string) error {
 }
 
 func requireAuditDigest(record audit.Record, name, want string) error {
-	got, err := auditDigestField(record, name)
+	got, err := AuditDigestField(record, name)
 	if err != nil {
 		return err
 	}
@@ -837,7 +838,7 @@ func requireAuditDigest(record audit.Record, name, want string) error {
 }
 
 func requireAuditUnsigned(record audit.Record, name string, want uint64) error {
-	got, err := auditUnsignedField(record, name)
+	got, err := AuditUnsignedField(record, name)
 	if err != nil {
 		return err
 	}
@@ -847,8 +848,8 @@ func requireAuditUnsigned(record audit.Record, name string, want uint64) error {
 	return nil
 }
 
-func requireAuditText(record audit.Record, name, want string) error {
-	got, err := auditTextField(record, name)
+func RequireAuditText(record audit.Record, name, want string) error {
+	got, err := AuditTextField(record, name)
 	if err != nil {
 		return err
 	}
@@ -870,7 +871,7 @@ func requireAuditBool(record audit.Record, name string, want bool) error {
 }
 
 func requireAuditOptionalUUID(record audit.Record, name string, want *string) error {
-	got, err := auditOptionalUUIDField(record, name)
+	got, err := AuditOptionalUUIDField(record, name)
 	if err != nil {
 		return err
 	}
@@ -881,7 +882,7 @@ func requireAuditOptionalUUID(record audit.Record, name string, want *string) er
 }
 
 func requireAuditAbsent(record audit.Record, name string) error {
-	value, err := auditField(record, name)
+	value, err := AuditField(record, name)
 	if err != nil {
 		return err
 	}
@@ -917,15 +918,15 @@ func equalAuditEnvelopeValue(left, right audit.Value) bool {
 	return false
 }
 
-func validateAuditEventSequences(records map[string][]storedAuditRecord) error {
+func validateAuditEventSequences(records map[string][]StoredAuditRecord) error {
 	sequences := make(map[string]int64)
 	for _, mutation := range records["canonical_mutation"] {
-		sequences[*mutation.index.operationID] = *mutation.index.operationSequence
+		sequences[*mutation.Index.OperationID] = *mutation.Index.OperationSequence
 	}
-	for _, event := range records[auditEventField] {
-		sequence, ok := sequences[*event.index.operationID]
-		if !ok || event.index.operationSequence == nil || *event.index.operationSequence != sequence {
-			return fmt.Errorf("audit event %s sequence number does not match its operation record", event.digest)
+	for _, event := range records[AuditEventField] {
+		sequence, ok := sequences[*event.Index.OperationID]
+		if !ok || event.Index.OperationSequence == nil || *event.Index.OperationSequence != sequence {
+			return fmt.Errorf("audit event %s sequence number does not match its operation record", event.Digest)
 		}
 	}
 	return nil

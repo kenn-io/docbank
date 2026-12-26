@@ -1917,6 +1917,14 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportEditedSourceLeavesSharedNodeAlone(t, newPostgresQueryStore)
 		}},
+		{"PhotoImportUnchangedSourceKeepsEdit", func(t *testing.T) { t.Helper(); checkPhotoImportUnchangedSourceKeepsEdit(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportUnchangedSourceKeepsEdit(t, newPostgresQueryStore)
+		}},
+		{"PhotoImportSourceChangedBackInstalls", func(t *testing.T) { t.Helper(); checkPhotoImportSourceChangedBackInstalls(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportSourceChangedBackInstalls(t, newPostgresQueryStore)
+		}},
 		{"PhotoImportDuplicateRawNextToSeparateJPEGIsReported", func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t, newTestStore)
@@ -3078,6 +3086,7 @@ var backendSuites = []backendSuite{
 			checkQuerySnapshotLexicalGenerationPinning(t, newPostgresQueryStore)
 		}},
 		{"DocumentSnapshotSavedFacets", func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotSavedFacets(t, newPostgresQueryStore) }},
+		{"DocumentSnapshotNativeTextCoverage", func(t *testing.T) { t.Helper(); checkDocumentSnapshotNativeTextCoverage(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotNativeTextCoverage(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalTerms", func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkDocumentSnapshotLexicalTerms(t, newPostgresQueryStore) }},
 		{"DocumentSnapshotLexicalNUL", nil, checkDocumentSnapshotLexicalNULPostgres},
 		{"DocumentSnapshotMediaFamilies", func(t *testing.T) {

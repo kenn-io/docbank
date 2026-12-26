@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
@@ -169,7 +170,7 @@ func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
 	if err := w.Flush(); err != nil {
 		return fmt.Errorf("write local text plan: %w", err)
 	}
-	return writeProcessingFlow(cmd, p.Flow)
+	return processingplan.WriteFlow(cmd.OutOrStdout(), p.Flow)
 }
 
 // installLocalText installs the shared embeddings server when it is missing.

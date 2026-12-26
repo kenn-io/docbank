@@ -402,6 +402,17 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+      # Playwright clears this directory at the start of the next suite.
+      - name: Upload photo-map failure page snapshots
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: photo-map-failure-context-attempt-${{ github.run_attempt }}
+          path: .superpowers/playwright/**/error-context.md
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: ignore
+
       - name: Qualify live photo tabs in Chromium
         env:
           CGO_ENABLED: "0"

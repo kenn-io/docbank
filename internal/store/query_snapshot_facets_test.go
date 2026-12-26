@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
@@ -140,7 +141,7 @@ type snapshotFacetFixture struct {
 	store       *Store
 	selection   CoverageSelection
 	collections []IngestRun
-	tags        []Tag
+	tags        []vaultrecord.Tag
 	nodes       map[string]Node
 }
 
@@ -203,7 +204,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 	}
 	return snapshotFacetFixture{
 		store: s, selection: CoverageSelection{Configuration: "configured", ProfileFingerprint: testSHA256([]byte("facet-profile"))},
-		collections: []IngestRun{first, second}, tags: []Tag{red, blue},
+		collections: []IngestRun{first, second}, tags: []vaultrecord.Tag{red, blue},
 		nodes: map[string]Node{"a": a, "b": b, "c": c, "zip": zip, "mp3": mp3, "bin": bin},
 	}
 }

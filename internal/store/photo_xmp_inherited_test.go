@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"strings"
 	"testing"
 
@@ -21,7 +22,7 @@ func inheritedPair(t *testing.T, s *Store) (PhotoAsset, Node) {
 func ratePhotoRole(t *testing.T, s *Store, assetID, role string, rating int) {
 	t.Helper()
 	file := fileByRole(mustAsset(t, s, assetID).Files, role)
-	_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Rating: &rating}}})
+	_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: &rating}}})
 	require.NoError(t, err)
 }
 

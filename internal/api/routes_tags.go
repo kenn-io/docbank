@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type tagOutput struct {
@@ -284,15 +285,15 @@ func tagAssignmentResult(change store.TagAssignmentChange) *tagAssignmentOutput 
 	}
 }
 
-func tagResult(tag store.Tag) *tagOutput {
+func tagResult(tag vaultrecord.Tag) *tagOutput {
 	return &tagOutput{ETag: tagETag(tag), Body: fromStoreTag(tag)}
 }
 
-func tagETag(tag store.Tag) string {
+func tagETag(tag vaultrecord.Tag) string {
 	return fmt.Sprintf("%q", strconv.FormatInt(tag.Revision, 10))
 }
 
-func tagPage(tags []store.Tag, total, limit, offset int) *tagPageOutput {
+func tagPage(tags []vaultrecord.Tag, total, limit, offset int) *tagPageOutput {
 	out := &tagPageOutput{Body: TagPage{
 		Items: []Tag{}, Total: total, Limit: limit, Offset: offset,
 	}}

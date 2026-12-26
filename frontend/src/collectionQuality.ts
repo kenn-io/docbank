@@ -148,7 +148,7 @@ export function qualitySuggestion(id: string, field: string, values: string[]): 
   check(uuid.test(id) && qualitySuggestionFields.has(field));
   check(
     values.length > 0 &&
-      values.length <= 32 &&
+      values.length <= 50 &&
       values.every((value) => value.length > 0 && value.length <= 1024),
   );
   const operand = field === "media_type" ? "mime" : field;

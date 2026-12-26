@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestSavedQueryBackupRoundTripPreservesEveryFieldAndKind(t *testing.T) {
@@ -292,7 +293,7 @@ func TestSavedQueryOldestReleasedSchemaUpgradeCreatesEmptyAuthority(t *testing.T
 			t.Cleanup(func() { require.NoError(t, s.Close()) })
 			var schemaVersion int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata WHERE singleton=1`).Scan(&schemaVersion))
-			assert.Equal(t, currentStorageSchemaVersion, schemaVersion)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, schemaVersion)
 			rows, total, err := s.SavedQueries(t.Context(), "", 10, 0)
 			require.NoError(t, err)
 			assert.Zero(t, total)

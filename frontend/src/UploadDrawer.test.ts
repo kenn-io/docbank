@@ -343,23 +343,27 @@ it("passes folder uploads to uploadParent and retries in place", async () => {
     oncomplete: complete,
     onauthfailure: vi.fn(),
   });
-  const first = new File(["a"], "first.txt");
-  const second = new File(["b"], "second.txt");
-  Object.defineProperty(first, "webkitRelativePath", { value: "Reports/2026/first.txt" });
-  Object.defineProperty(second, "webkitRelativePath", { value: "Reports/2026/second.txt" });
+  const first = new File(["a"], "summary.txt");
+  const second = new File(["b"], "summary.txt");
+  Object.defineProperty(first, "webkitRelativePath", { value: "Reports/Q1/summary.txt" });
+  Object.defineProperty(second, "webkitRelativePath", { value: "Reports/Q2/summary.txt" });
   await fireEvent.change(screen.getByLabelText("Choose local folder"), {
     target: { files: [first, second] },
   });
+  for (const quarter of ["Q1", "Q2"])
+    screen.getByRole("button", { name: `Remove Reports/${quarter}/summary.txt from upload` });
   await fireEvent.click(screen.getByRole("button", { name: "Upload 2 files" }));
   await screen.findByText("Failed");
   await waitFor(() => expect(complete).toHaveBeenCalledOnce());
   await fireEvent.click(await screen.findByRole("button", { name: "Upload 1 file" }));
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(2));
   expect(parents).toEqual([12, 12, 12]);
-  expect(uploadParent.mock.calls.map(([file, root]) => [file.name, root.id, root.path])).toEqual([
-    ["first.txt", 3, "/Work"],
-    ["second.txt", 3, "/Work"],
-    ["first.txt", 3, "/Work"],
+  expect(
+    uploadParent.mock.calls.map(([file, root]) => [file.webkitRelativePath, root.id, root.path]),
+  ).toEqual([
+    ["Reports/Q1/summary.txt", 3, "/Work"],
+    ["Reports/Q2/summary.txt", 3, "/Work"],
+    ["Reports/Q1/summary.txt", 3, "/Work"],
   ]);
 });
 

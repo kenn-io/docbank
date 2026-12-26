@@ -7,48 +7,50 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func (s *Store) deleteAuditedTagTx(
-	ctx context.Context, tx *sql.Tx, current Tag,
-) (Tag, error) {
+	ctx context.Context, tx *sql.Tx, current vaultrecord.Tag,
+) (vaultrecord.Tag, error) {
 	assignmentNodeIDs, err := tagAssignmentNodeIDsTx(ctx, tx, current.ID)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	priorNodes, candidates, scopes, err := auditedTaggedNodesTx(ctx, tx, current.ID)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	authority, nodeSequence, err := s.loadAuditAuthorityTx(ctx, tx)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	operationID, err := newUUIDv4()
 	if err != nil {
-		return Tag{}, fmt.Errorf("allocating audited tag-delete operation: %w", err)
+		return vaultrecord.Tag{}, fmt.Errorf("allocating audited tag-delete operation: %w", err)
 	}
 	recordedAt := catalogTimestamp()
 	if err := s.touchAuditedTagDefinitionNodesTx(
 		ctx, tx, current.ID, priorNodes, recordedAt,
 	); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	if err := s.deleteTagDefinitionTx(ctx, tx, current.ID); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	resultingNodes := make([]Node, len(priorNodes))
 	for index, prior := range priorNodes {
 		resultingNodes[index], err = nodeByIDTx(ctx, tx, prior.ID)
 		if err != nil {
-			return Tag{}, err
+			return vaultrecord.Tag{}, err
 		}
 	}
 	if err := persistAuditedTagDelete(
 		ctx, tx, s.vaultID, operationID, recordedAt, nodeSequence,
 		authority, scopes, candidates, current, assignmentNodeIDs, priorNodes, resultingNodes,
 	); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return current, nil
 }
@@ -81,7 +83,7 @@ func persistAuditedTagDelete(
 	ctx context.Context, tx *sql.Tx, vaultID, operationID, recordedAt string,
 	nodeSequence int64, authority auditAuthorityState, scopes []auditScopeState,
 	candidates []auditedTagCandidate,
-	deletedTag Tag, assignmentNodeIDs []int64, priorNodes, resultingNodes []Node,
+	deletedTag vaultrecord.Tag, assignmentNodeIDs []int64, priorNodes, resultingNodes []Node,
 ) error {
 	if len(priorNodes) != len(resultingNodes) ||
 		(len(candidates) != 0) != (len(scopes) != 0) {
@@ -95,7 +97,7 @@ func persistAuditedTagDelete(
 	if err != nil {
 		return err
 	}
-	definition, err := tagDefinitionAuditRecord(deletedTag)
+	definition, err := audithistory.TagDefinitionAuditRecord(deletedTag)
 	if err != nil {
 		return err
 	}
@@ -169,19 +171,19 @@ func persistAuditedTagDelete(
 		if err != nil {
 			return err
 		}
-		mutation, err = replaceAuditRecordField(
-			mutation, auditAttachedMetadataChangeCountField, audit.Unsigned(changeCount),
+		mutation, err = audithistory.ReplaceAuditRecordField(
+			mutation, audithistory.AuditAttachedMetadataChangeCountField, audit.Unsigned(changeCount),
 		)
 		if err != nil {
 			return err
 		}
-		mutation, err = replaceAuditRecordField(
-			mutation, "attached_metadata_change_digest", deltaDigest.value,
+		mutation, err = audithistory.ReplaceAuditRecordField(
+			mutation, "attached_metadata_change_digest", deltaDigest.Value,
 		)
 		if err != nil {
 			return err
 		}
-		mutationDigest, err := hashAuditRecord(mutation)
+		mutationDigest, err := audithistory.HashAuditRecord(mutation)
 		if err != nil {
 			return err
 		}
@@ -189,11 +191,11 @@ func persistAuditedTagDelete(
 			return err
 		}
 		if err := advanceAuditedMutationScopes(
-			ctx, tx, values, scopes, mutationDigest.value,
+			ctx, tx, values, scopes, mutationDigest.Value,
 		); err != nil {
 			return err
 		}
-		mutationHash = mutationDigest.value
+		mutationHash = mutationDigest.Value
 	}
 	allocation, err := makeAuditAllocationEntry(
 		values, sequence, nodeSequence, authority.allocationHead, mutationHash,
@@ -202,7 +204,7 @@ func persistAuditedTagDelete(
 		return err
 	}
 	allocation, err = addAttachedMetadataToAllocation(
-		allocation, changeCount, deltaDigest.value,
+		allocation, changeCount, deltaDigest.Value,
 	)
 	if err != nil {
 		return err
@@ -217,15 +219,15 @@ func makeAuditedTagDeleteEvent(
 	if priorNode.ID != resultingNode.ID {
 		return audit.Record{}, errors.New("audited tag delete changes node identity")
 	}
-	nodeID, err := positiveAuditNodeID(priorNode.ID)
+	nodeID, err := audithistory.PositiveAuditNodeID(priorNode.ID)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	priorRevision, err := positiveAuditRevision(priorNode.Revision)
+	priorRevision, err := audithistory.PositiveAuditRevision(priorNode.Revision)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	resultingRevision, err := positiveAuditRevision(resultingNode.Revision)
+	resultingRevision, err := audithistory.PositiveAuditRevision(resultingNode.Revision)
 	if err != nil || resultingRevision != priorRevision+1 {
 		return audit.Record{}, errors.New("audited tag delete has an invalid revision transition")
 	}
@@ -233,13 +235,13 @@ func makeAuditedTagDeleteEvent(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	identity, err := attachedAuditIdentity(definition)
+	identity, err := audithistory.AttachedAuditIdentity(definition)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	eventIdentity, err := hashAuditRecord(audit.Record{Kind: auditEventIdentityKind, Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+	eventIdentity, err := audithistory.HashAuditRecord(audit.Record{Kind: auditEventIdentityKind, Fields: []audit.Field{
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
 	}})
 	if err != nil {
 		return audit.Record{}, err
@@ -248,7 +250,7 @@ func makeAuditedTagDeleteEvent(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	attachmentKind, err := audit.Text(auditTagDefinitionKind)
+	attachmentKind, err := audit.Text(audithistory.AuditTagDefinitionKind)
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -261,26 +263,26 @@ func makeAuditedTagDeleteEvent(
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "audit_event", Fields: []audit.Field{
-		{Name: "event_id", Value: eventIdentity.value},
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: metadataNodeIDField, Value: audit.Unsigned(nodeID)},
+		{Name: "event_id", Value: eventIdentity.Value},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(nodeID)},
 		{Name: "event_kind", Value: kind},
-		{Name: auditScopeIDField, Value: scopeValue},
-		{Name: auditTargetNodeIDField, Value: audit.Absent()},
+		{Name: audithistory.AuditScopeIDField, Value: scopeValue},
+		{Name: audithistory.AuditTargetNodeIDField, Value: audit.Absent()},
 		{Name: "attachment_kind", Value: attachmentKind},
 		{Name: "attachment_identity", Value: audit.Nested(identity)},
-		{Name: auditSourceVersionIDField, Value: audit.Absent()},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditSourceVersionIDField, Value: audit.Absent()},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
 		{Name: "prior_node_revision", Value: audit.Unsigned(priorRevision)},
 		{Name: "resulting_node_revision", Value: audit.Unsigned(resultingRevision)},
 		{Name: "prior_current_version_id", Value: priorVersion},
 		{Name: "resulting_current_version_id", Value: resultingVersion},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: auditAgentLabelField, Value: audit.Absent()},
-		{Name: auditPreField, Value: audit.Nested(definition)},
-		{Name: auditPostField, Value: audit.Absent()},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
-		{Name: auditBaselineDigestField, Value: audit.Absent()},
+		{Name: audithistory.AuditPreField, Value: audit.Nested(definition)},
+		{Name: audithistory.AuditPostField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditBaselineDigestField, Value: audit.Absent()},
 	}}, nil
 }

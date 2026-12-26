@@ -213,7 +213,7 @@ When a generation has at least one camera, lens, exposure, dimension,
 capture-time, orientation, or GPS claim, Docbank also writes one indexed photo
 technical projection row that maps those claims into nullable typed columns.
 Generations without any of those claims, such as PDFs and email, get no row.
-The store records the `photo-technical/v4` recipe that built its rows in a
+The store records the `photo-technical/v6` recipe that built its rows in a
 one-row state table, separate from extractor fingerprints, because the mapping
 and embedded map can change without changing the source evidence. When the
 recipe changes, the next store open re-projects every generation from its

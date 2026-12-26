@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.kenn.io/docbank/internal/vaultrecord"
 
 	"github.com/stretchr/testify/require"
 )
@@ -238,7 +239,7 @@ func checkCleanupPhotoReceiptsPostgres(t *testing.T) {
 	ctx := t.Context()
 	asset, nodes := photoTrashFixture(t, source)
 	raw := fileByRole(asset.Files, PhotoRoleRAW)
-	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "retained keyword")
+	importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "retained keyword")
 	current := mustAsset(t, source, asset.ID)
 	_, err := source.TrashPhotoAsset(ctx, asset.ID, current.Revision)
 	require.NoError(t, err)
@@ -305,7 +306,7 @@ func checkCleanupSidecarHistoryPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = source.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &raw.ID)
 	require.NoError(t, err)
-	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	facts, err := source.NodeProvenance(ctx, sidecar.ID, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, facts.Items, 1)
@@ -339,7 +340,7 @@ func checkCleanupPhotoTimelinePostgres(t *testing.T) {
 	require.NoError(t, err)
 	node, _ = mustReplace(t, source, node.ID, node.Revision, fakeHash("b2"), 9, "image/jpeg")
 	last := mustIngestRun(t, source, "cli", "Later observation")
-	receipt, _, err := source.ReplaceContentForIngest(ctx, last, node.ID, node.Revision, fakeHash("a1"), 8, "image/jpeg", "/later/photo.jpg", "2024-03-04T05:06:07Z")
+	receipt, _, err := source.ReplaceContentForIngest(ctx, last, node.ID, node.Revision, fakeHash("a1"), 8, "image/jpeg", "/first/photo.jpg", "2024-03-04T05:06:07Z")
 	require.NoError(t, err)
 	target, _ := copyRetentionStore(t, source)
 	read := func(s *Store) [3]string {
@@ -352,7 +353,7 @@ func checkCleanupPhotoTimelinePostgres(t *testing.T) {
 		result, err := s.PruneContentVersions(ctx, node.ID, receipt.Node.Revision, VersionPruneSelector{KeepNewest: 1}, true)
 		require.NoError(t, err)
 		require.Equal(t, 2, result.DeletedVersions)
-		require.Equal(t, [3]string{"/later/photo.jpg", "2024-03-04T05:06:07Z", "2024-03-04"}, read(s))
+		require.Equal(t, [3]string{"/first/photo.jpg", "2024-03-04T05:06:07Z", "2024-03-04"}, read(s))
 		checkRetentionMetadata(t, s)
 	}
 }

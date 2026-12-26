@@ -183,12 +183,12 @@ func (w *treeWalker) omitChildren(
 }
 
 func writeTree(w io.Writer, listing treeListing) error {
-	if _, err := fmt.Fprintln(w, listing.Root.Path); err != nil {
+	if _, err := fmt.Fprintln(w, displayName(listing.Root.Path)); err != nil {
 		return fmt.Errorf("writing tree: %w", err)
 	}
 	for _, item := range listing.Items {
 		if _, err := fmt.Fprintf(w, "%s%s  [%s]\n",
-			strings.Repeat("  ", item.Depth), item.Node.Name,
+			strings.Repeat("  ", item.Depth), displayName(item.Node.Name),
 			formatNodeSelector(item.Node.ID)); err != nil {
 			return fmt.Errorf("writing tree: %w", err)
 		}
@@ -209,7 +209,7 @@ func writeTree(w io.Writer, listing treeListing) error {
 			entryWord = "entry"
 		}
 		if _, err := fmt.Fprintf(w, "  %s: %d direct %s hidden by %s\n",
-			omission.Path, omission.DirectChildren, entryWord, reason); err != nil {
+			displayName(omission.Path), omission.DirectChildren, entryWord, reason); err != nil {
 			return fmt.Errorf("writing tree: %w", err)
 		}
 	}

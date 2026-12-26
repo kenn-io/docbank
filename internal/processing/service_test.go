@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"encoding/hex"
@@ -42,6 +43,87 @@ func TestRenditionReadinessPreservesMalformedJSONForPlaintext(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, capability.Eligible)
 	require.Equal(t, media.CapabilityReasonMalformed, capability.Reason)
+}
+
+func TestOfficeReferenceApprovalOnlyAppliesToReviewedRun(t *testing.T) {
+	t.Parallel()
+	t.Run("linked image", func(t *testing.T) { testOfficeReferenceApproval(t, true) })
+	t.Run("unnecessary approval", func(t *testing.T) { testOfficeReferenceApproval(t, false) })
+}
+
+func testOfficeReferenceApproval(t *testing.T, linked bool) {
+	t.Helper()
+	const mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+	var source bytes.Buffer
+	writer := zip.NewWriter(&source)
+	entries := map[string]string{
+		"[Content_Types].xml":              `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`,
+		"ppt/presentation.xml":             `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
+		"ppt/slides/slide1.xml":            `<a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:link="rId1"/>`,
+		"ppt/slides/_rels/slide1.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Target="https://example.invalid/logo.png" TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/></Relationships>`,
+	}
+	if !linked {
+		delete(entries, "ppt/slides/_rels/slide1.xml.rels")
+		entries["ppt/slides/slide1.xml"] = `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`
+	}
+	for name, body := range entries {
+		entry, err := writer.Create(name)
+		require.NoError(t, err)
+		_, err = entry.Write([]byte(body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	fixture := newPublicationFixture(t)
+	provider := newWorkerProvider(t)
+	desc := provider.Descriptor()
+	desc.Fingerprint = ""
+	desc.SupportedFormats = []document.RenditionFormatCapability{{
+		MediaFamily: "presentation", MediaType: mime, InputKind: document.RenditionInputOriginalFile,
+	}}
+	provider.descriptor = mustRenditionDescriptor(t, desc)
+	stored := workerProcessingProfile(t, provider.Descriptor())
+	var profile document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &profile))
+	profile.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: map[string]ProfileConfig{"office": {Profile: profile, RenditionProvider: provider}},
+	})
+	node := storeFile(t, fixture.catalog, fixture.blobs, "slides.pptx", source.Bytes(), mime)
+	selector := Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "office"}
+	plan := mustPlan(t, service, selector)
+	request := StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	if linked {
+		require.Equal(t, "office_external_reference", plan.RenditionIneligibleReason)
+		_, err := service.Start(t.Context(), request)
+		require.ErrorIs(t, err, ErrSourceIneligible)
+		require.Zero(t, provider.calls)
+		version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
+		_, err = prepareProviderExecution(t.Context(), fixture.catalog, fixture.blobs, t.TempDir(), node, version,
+			service.profiles["office"], service.clock, &document.AuthorizedUploadMetadata{CapabilityRecordChecksum: strings.Repeat("0", 64)})
+		require.ErrorIs(t, err, ErrSourceIneligible)
+	} else {
+		require.Empty(t, plan.RenditionIneligibleReason)
+	}
+	request.AllowOfficeExternalReferences = true
+	// A daemon worker may claim the job before the initiating request does.
+	worker := fixture.worker(t, RenditionWorkerConfig{Runtime: service.renditions, Gate: service.gate, Clock: service.clock})
+	_, err := service.StartWithProgress(t.Context(), request, func(job Job) {
+		processed, err := worker.RunJob(t.Context(), job.RenditionJobID)
+		require.NoError(t, err)
+		require.True(t, processed)
+		require.Equal(t, 1, provider.calls)
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, provider.calls)
+	if !linked {
+		return
+	}
+	require.Equal(t, "office_external_reference", mustPlan(t, service, selector).RenditionIneligibleReason)
+	request.AllowOfficeExternalReferences = false
+	_, err = service.Start(t.Context(), request)
+	require.ErrorIs(t, err, ErrSourceIneligible)
+	require.Equal(t, 1, provider.calls)
 }
 
 func TestProcessingServiceRefusesUnsupportedFormatBeforeEnqueue(t *testing.T) {

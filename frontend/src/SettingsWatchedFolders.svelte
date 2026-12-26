@@ -120,8 +120,6 @@
     if (!form || busy || tagPending) return;
     busy = true;
     error = destinationError = nameError = "";
-    // Name stays editable while Save is busy, so the error judges what was sent.
-    const submitted = form.name;
     try {
       const value = {
         ...form,
@@ -144,7 +142,7 @@
         return;
       }
       if (!remove && form) {
-        if (form.name === submitted) nameError = nameFailure(cause, form.name);
+        nameError = nameFailure(cause, form.name);
         if (!nameError) destinationError = destinationFailure(cause, form.destination);
       }
       if (!nameError && !destinationError) failure(cause);
@@ -179,7 +177,7 @@
           <TextInput
             id="watch-name"
             bind:value={form.name}
-            disabled={!adding}
+            disabled={!adding || busy}
             invalid={!!nameError}
             ariaDescribedby="watch-name-hint watch-name-error"
             oninput={() => (nameError = "")}
@@ -193,12 +191,13 @@
             ? ""
             : "Keeping the name preserves document identity when you move the same folder. Add an unrelated folder under a new name."}
         >
-          <TextInput id="watch-source" bind:value={form.source} required block />
+          <TextInput id="watch-source" bind:value={form.source} disabled={busy} required block />
         </SettingsField>
         <SettingsField label="Destination" id="watch-destination" error={destinationError}>
           <TextInput
             id="watch-destination"
             bind:value={form.destination}
+            disabled={busy}
             invalid={!!destinationError}
             required
             block
@@ -210,6 +209,7 @@
                 ><TagLabel tag={tagFor(tag)} size="sm" /><button
                   type="button"
                   class="remove-tag"
+                  disabled={busy}
                   aria-label={"Remove " + tag}
                   onclick={() => {
                     if (form) form.tags = form.tags.filter((name) => name !== tag);
@@ -224,7 +224,7 @@
               {onauthfailure}
               bind:pending={tagPending}
               tags={tags.items}
-              disabled={tags.loading || (!!tags.error && tags.items.length === 0)}
+              disabled={busy || tags.loading || (!!tags.error && tags.items.length === 0)}
               excludedTagIDs={tags.items
                 .filter((tag) => form?.tags.includes(tag.name))
                 .map((tag) => tag.id)}
@@ -246,14 +246,17 @@
             </div>{/if}
         </SettingsField>
         <SettingsField label="Literal exclusions" id="watch-exclude" hint="One path per line."
-          ><textarea id="watch-exclude" bind:value={exclusions}></textarea></SettingsField
+          ><textarea id="watch-exclude" bind:value={exclusions} disabled={busy}
+          ></textarea></SettingsField
         >
         <SettingsField label="Glob exclusions" id="watch-patterns" hint="One pattern per line."
-          ><textarea id="watch-patterns" bind:value={patterns}></textarea></SettingsField
+          ><textarea id="watch-patterns" bind:value={patterns} disabled={busy}
+          ></textarea></SettingsField
         >
         <SettingsField label="Built-in exclusions"
           ><Checkbox
             bind:checked={form.default_excludes}
+            disabled={busy}
             label="Exclude partial and conflict files"
           /></SettingsField
         >
@@ -393,6 +396,9 @@
     border-radius: var(--radius-md);
     padding: var(--space-2) var(--space-3);
     font: inherit;
+  }
+  textarea:disabled {
+    opacity: var(--opacity-disabled);
   }
   textarea:focus-visible {
     outline: 1px solid var(--accent-blue);

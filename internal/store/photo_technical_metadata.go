@@ -23,7 +23,7 @@ import (
 // gazetteer data used to derive projection rows. Changing it re-projects every
 // retained source generation the next time a store opens, and repairs stored
 // photo display pointers, so also change it when display selection changes.
-const PhotoTechnicalProjectionRecipe = "photo-technical/v5"
+const PhotoTechnicalProjectionRecipe = "photo-technical/v6"
 
 // PhotoTechnicalFields are typed facts projected from one source-metadata
 // generation. Nil values mean that the source did not provide a valid fact.

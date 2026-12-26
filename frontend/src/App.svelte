@@ -1528,6 +1528,8 @@
   // The page error that predates the reader's latest step, which that step's result replaces.
   let readerStaleError = $state<unknown>();
   let loading = $state(false);
+  // The load in progress rereads the list on screen.
+  let reloading = $state(false);
   let searchPending = $state(false);
   // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
   const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
@@ -1972,17 +1974,30 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
-  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+  // Rows with search evidence or validity are always replaced, so neither goes stale.
+  function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
+    return nextRows.map((row) => {
+      const old = listed.get(row.node.id);
+      return old &&
+        old.node.revision === row.node.revision &&
+        old.path === row.path &&
+        old.match === row.match &&
+        old.excerpt === row.excerpt &&
+        old.naturalMode === row.naturalMode &&
+        !old.evidence &&
+        !row.evidence &&
+        !old.validity &&
+        !row.validity
+        ? old
+        : row;
+    });
+  }
+
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
     const previous = selected;
     const wasEmpty = rows.length === 0;
-    replaceRows(
-      nextRows.map((row) => {
-        const old = listed.get(row.node.id);
-        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
-      }),
-      true,
-    );
+    replaceRows(reuseRows(nextRows), true);
     const current = selected;
     if (previous && !current) selectNode(replacementID);
     else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
@@ -2852,6 +2867,13 @@
     return items.map((item) => ({ node: item.node, path: item.path! }));
   }
 
+  // A row the user picked while a reload was pending, if the reload still lists it.
+  function newerSelection(selectedAtStart: number | undefined, nextRows: Row[]) {
+    return selectedID !== selectedAtStart && nextRows.some((row) => row.node.id === selectedID)
+      ? selectedID
+      : undefined;
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
@@ -2860,6 +2882,7 @@
   ): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     const refreshing = !remember && directory?.id === nodeID && !activeQuery && !activeTagID;
@@ -2868,6 +2891,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2926,14 +2950,15 @@
       ) {
         nextRows.push(preferredRow);
       }
-      replaceRows(nextRows, refreshing);
+      replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
       applyKeptSort(false);
       selectNode(
-        rows.some((row) => row.node.id === preferredSelectedID)
-          ? preferredSelectedID
-          : preferredSelectedID === undefined
-            ? sortedRows[0]?.node.id
-            : undefined,
+        (refreshing ? newerSelection(selectedAtStart, rows) : undefined) ??
+          (rows.some((row) => row.node.id === preferredSelectedID)
+            ? preferredSelectedID
+            : preferredSelectedID === undefined
+              ? sortedRows[0]?.node.id
+              : undefined),
       );
       activeQuery = "";
       activeSearchProfileName = "";
@@ -2974,9 +2999,11 @@
     preferredSelectedID = selectedID,
     submitted = false,
     requestedSort?: Query["sort"],
+    showSpinner = submitted,
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
@@ -3001,6 +3028,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
+    reloading = refreshing && !showSpinner;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3008,7 +3036,8 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(query, preferredSelectedID, submitted, requestedSort).then((outcome) => {
+      const again = runSearch(query, preferredSelectedID, submitted, requestedSort, showSpinner);
+      void again.then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -3021,6 +3050,7 @@
           requestedTagID,
           request,
           preferredSelectedID,
+          selectedAtStart,
           refreshing,
           session,
           controller.signal,
@@ -3090,6 +3120,7 @@
         requestedTagID,
         baseReport.truncated || nameReport.truncated,
         preferredSelectedID,
+        selectedAtStart,
         refreshing,
         false,
         profile.name,
@@ -3170,6 +3201,7 @@
           requestedTagID,
           reranked.truncated || nameReport.truncated,
           preferredSelectedID,
+          selectedAtStart,
           true,
           true,
           profile.name,
@@ -3226,6 +3258,7 @@
             requestedTagID,
             request,
             preferredSelectedID,
+            selectedAtStart,
             refreshing,
             session,
             controller.signal,
@@ -3275,6 +3308,7 @@
     requestedTagID: string,
     request: number,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     session: string,
     signal: AbortSignal,
@@ -3299,6 +3333,7 @@
       requestedTagID,
       report.truncated,
       preferredSelectedID,
+      selectedAtStart,
       refreshing,
     );
     naturalSearchNote = note;
@@ -3321,12 +3356,16 @@
     requestedTagID: string,
     isTruncated: boolean,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     preserveCurrentSelection = false,
     profileName = "",
   ): void {
-    const selectedBefore = preserveCurrentSelection ? selectedID : preferredSelectedID;
-    replaceRows(nextRows, refreshing);
+    const selectedBefore = preserveCurrentSelection
+      ? selectedID
+      : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
+        preferredSelectedID);
+    replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
       query,
@@ -3419,6 +3458,7 @@
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     if (!directory) return;
@@ -3429,6 +3469,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3440,7 +3481,7 @@
       );
       if (request !== generation) return;
       const liveRows = tagRows(page.items);
-      replaceRows(liveRows, refreshing);
+      replaceRows(refreshing ? reuseRows(liveRows) : liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
       activeTagID = tagID;
@@ -3450,9 +3491,10 @@
       truncated = page.total > liveRows.length;
       applyKeptSort(true);
       selectNode(
-        liveRows.some((row) => row.node.id === selectedToPreserve)
-          ? selectedToPreserve
-          : sortedRows[0]?.node.id,
+        (refreshing ? newerSelection(selectedAtStart, liveRows) : undefined) ??
+          (liveRows.some((row) => row.node.id === selectedToPreserve)
+            ? selectedToPreserve
+            : sortedRows[0]?.node.id),
       );
     } catch (cause) {
       if (request === generation) {
@@ -3627,7 +3669,7 @@
     naturalRerank = checked;
     if (!submittedQuery) return;
     leavePage();
-    void runSearch(submittedQuery);
+    void runSearch(submittedQuery, selectedID, false, undefined, true);
   }
 
   function changeTagFilter(tagID: string): void {
@@ -3851,7 +3893,9 @@
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
-        clearBulkSelection();
+        // The next load must not count as a reload and keep the deleted tag's rows.
+        if (activeTagID === selectedTagID) replaceRows([], false);
+        else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";
         taggedInspected = 0;
@@ -4379,7 +4423,11 @@
       ) {
         handleTrashed({ ...target.node, path: target.path });
       } else {
-        selectNode(undefined);
+        const at = sortedRows.findIndex((row) => row.node.id === target.node.id);
+        updateRows(
+          rows.filter((row) => row.node.id !== target.node.id),
+          (sortedRows[at + 1] ?? sortedRows[at - 1])?.node.id,
+        );
         reloadAfterChange();
       }
       showToast(message, { action: { label: "Undo", run: () => undoMove(session, receipt) } });
@@ -4604,7 +4652,7 @@
 
     const preferredSelectedID = selectedID;
     if (change.kind === "deleted" && activeTagID === changedTag.id) {
-      clearBulkSelection();
+      replaceRows([], false);
       tagFilterID = "";
       activeTagID = "";
       taggedInspected = 0;
@@ -6112,7 +6160,7 @@
                     {shortcutNotice}
                   </div>
                 {/if}
-                {#if loading}
+                {#if loading && !(reloading && rows.length > 0)}
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
