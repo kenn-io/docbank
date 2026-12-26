@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { APIError } from "./api-transport.js";
 import * as generated from "./generated/docbank.js";
 import { readExactBody, digestHeaderMatches } from "./download.js";
 import { parseMediaType } from "./query.js";
@@ -294,7 +295,7 @@ function parseArtifact(raw: Record<string, unknown>, mixed: boolean) {
     [...id].length < 1 ||
     [...id].length > 128 ||
     !sha.test(artifactHash) ||
-    size > maxTextBytes ||
+    (size > maxTextBytes && !raw.profile_fingerprint) ||
     mediaType !== "text/markdown; charset=utf-8" ||
     !raw.attachment_id ||
     !raw.build_id
@@ -320,11 +321,19 @@ export async function readVerifiedRenditionText(
   authorizationRevision: number,
   ready: ReadyRenditionText,
   signal: AbortSignal,
+  onScanFailed: () => void,
 ): Promise<string> {
   const read = (r: Reading) => readSections(session, source, authorizationRevision, r, signal);
   const typed = await read(ready);
   if (!ready.scanned) return typed[0].text;
-  const extra = (await read(ready.scanned)).filter((s) => !ready.artifact.pages?.includes(s.page));
+  let extra: typeof typed = [];
+  try {
+    if (ready.scanned.artifact.size > maxTextBytes) throw new Error("Scanned text is too large.");
+    extra = (await read(ready.scanned)).filter((s) => !ready.artifact.pages?.includes(s.page));
+  } catch (cause) {
+    if (signal.aborted || (cause instanceof APIError && cause.status === 401)) throw cause;
+    onScanFailed();
+  }
   const sections = typed.concat(extra).sort((a, b) => a.page - b.page);
   return sections.map((s) => s.text).join(separator) + "\n";
 }

@@ -260,7 +260,8 @@ async function readArtifact(
   const headers = renditionHeaders(ready, digest, bytes);
   if (providerID !== undefined) headers.set("X-Docbank-Rendition-Provider-ID", providerID);
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(bytes, { headers }));
-  return readVerifiedRenditionText("session", selected, 9, ready, new AbortController().signal);
+  const signal = new AbortController().signal;
+  return readVerifiedRenditionText("session", selected, 9, ready, signal, vi.fn());
 }
 
 it("returns verified inert rendition text", async () => {
@@ -315,7 +316,7 @@ it.each(["body digest", "generation header"])("rejects a wrong %s", async (probl
     headers.set("X-Docbank-Rendition-Generation", "9".repeat(64));
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(bytes, { headers }));
   await expect(
-    readVerifiedRenditionText("session", source, 9, ready, new AbortController().signal),
+    readVerifiedRenditionText("session", source, 9, ready, new AbortController().signal, vi.fn()),
   ).rejects.toThrow(/disagreed with the selected rendition/);
 });
 
@@ -393,15 +394,17 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   const first = () =>
     new Response(typed, { headers: renditionHeaders(ready, ready.artifact.sha256, typed) });
   const headers = renditionHeaders(ready.scanned, ready.scanned.artifact.sha256, scan);
-  const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal);
+  const lost = vi.fn();
+  const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal, lost);
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe(
     "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n",
   );
 
   fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));
-  await expect(read()).rejects.toThrow("missing scan");
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
   ready.scanned.artifact.pages = [2];
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
-  await expect(read()).rejects.toThrow("page count mismatch");
+  await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
+  expect(lost).toHaveBeenCalledTimes(2);
 });
