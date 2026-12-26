@@ -358,7 +358,7 @@ function renditionHeaders(
   });
 }
 
-it("interleaves verified PDF sections and uses only the scan on a stamped page", async () => {
+it("interleaves verified PDF sections and keeps typed text when the reader also covers a page", async () => {
   const pdf = { ...source, mimeType: "application/pdf" };
   const signal = new AbortController().signal;
   const typed = renditionArtifact("Start\n\n\\-\\-\\-\n\ncontinued\n\n---\n\nFooter\n");
@@ -389,7 +389,7 @@ it("interleaves verified PDF sections and uses only the scan on a stamped page",
   const read = () => readVerifiedRenditionText("session", pdf, 9, ready, signal);
   fetch.mockResolvedValueOnce(first()).mockResolvedValueOnce(new Response(scan, { headers }));
   await expect(read()).resolves.toBe(
-    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nTerms\n",
+    "Start\n\n---\n\ncontinued\n\n---\n\nSignature\n\n---\n\nFooter\n",
   );
 
   fetch.mockResolvedValueOnce(first()).mockRejectedValueOnce(new Error("missing scan"));

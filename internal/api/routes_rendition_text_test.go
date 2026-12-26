@@ -551,14 +551,12 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	t.Cleanup(endpoint.Close)
 	pagesName := config.ImageReaderProfile + "-pdf-pages"
 	var (
-		deps    api.Deps
-		base    config.Config
 		cfg     config.Config
 		service *processing.Service
 	)
-	setup := func(d *api.Deps, model string) {
+	ts, s := newTestServer(t, func(d *api.Deps) {
 		var err error
-		cfg, err = base.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: model, Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
 		require.NoError(t, err)
 		cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
 		require.NoError(t, err)
@@ -567,7 +565,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		require.NoError(t, err)
 		profiles := map[string]processing.ProfileConfig{textName: textProfile}
 		for name, task := range map[string]string{config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
-			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: model, TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
+			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
 			require.NoError(t, err)
 			profile := processingTestProfile(provider.Descriptor())
 			profile.Rendition.Name = name
@@ -580,19 +578,12 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			}
 			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
 		}
-		if d.Gate == nil {
-			d.Gate = api.NewOperationGate()
-		}
+		d.Gate = api.NewOperationGate()
 		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: profiles})
 		require.NoError(t, err)
 		t.Cleanup(service.Stop)
 		d.Processing = service
 		d.PDFReader = &processing.ImageReaderSetup{Service: service, Profile: pagesName}
-	}
-	ts, s := newTestServer(t, func(d *api.Deps) {
-		base = d.Cfg
-		setup(d, "synthetic")
-		deps = *d
 	})
 	process := func(node store.Node, profile string) {
 		selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profile}
@@ -669,21 +660,21 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	for _, want := range []struct {
 		node    store.Node
 		profile string
-	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}, {stamped, pagesName}} {
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {mixed, processing.PDFTextProfileName}, {stamped, processing.PDFTextProfileName}} {
 		name, state = text(want.node, nil)
 		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
 	}
 
-	// Remove the image from page one without changing PDF offsets.
-	dataWithFooter := mediatest.PDFScanPages(2, "Typed agreement page one", "Signed footer")
-	footer := add("footer.pdf", bytes.Replace(dataWithFooter, []byte("/Photo Do"), []byte("         "), 1))
-	process(footer, pagesName)
-	r := resolve(footer, nil)
+	assert.Nil(t, resolve(stamped, nil).Scanned)
+	contract := add("contract.pdf", mediatest.PDFScanPages(2, "Signed on 3 March 2026"))
+	process(contract, pagesName)
+	r := resolve(contract, nil)
 	require.NotNil(t, r.Scanned)
-	assert.Equal(t, []int{1, 2}, r.Artifact.Pages)
-	assert.Equal(t, []int{2}, r.Scanned.Artifact.Pages)
-	assert.Contains(t, download(footer, r.reading), "Signed footer")
-	assert.Contains(t, download(footer, *r.Scanned), "LEASE AGREEMENT scanned words")
+	assert.Equal(t, []int{1}, r.Artifact.Pages)
+	assert.Equal(t, []int{1, 2}, r.Scanned.Artifact.Pages)
+	assert.Empty(t, r.Missing)
+	assert.Contains(t, download(contract, r.reading), "Signed on 3 March 2026")
+	assert.Contains(t, download(contract, *r.Scanned), "LEASE AGREEMENT scanned words")
 
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
 	data, err := os.ReadFile("../../document/testdata/scanassessment/image-only.pdf")
@@ -700,23 +691,8 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NoError(t, err)
 	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
-
-	first := resolve(scanned, nil)
-	setup(&deps, "replacement")
-	server := api.NewServer(deps)
-	t.Cleanup(server.Close)
-	ts = httptest.NewServer(server.Handler())
-	t.Cleanup(ts.Close)
-	ts.Client().Transport = &apiKeyTransport{key: deps.Cfg.Server.APIKey, next: ts.Client().Transport}
-	kept := resolve(scanned, nil)
-	require.Equal(t, "ready", kept.State)
-	assert.Equal(t, first.Fingerprint, kept.Fingerprint)
-	assert.NotContains(t, kept.Missing, 1)
-	assert.Contains(t, download(scanned, kept.reading), "LEASE AGREEMENT scanned words")
-	both := resolve(mixed, nil)
-	require.NotNil(t, both.Scanned)
-	assert.NotContains(t, both.Missing, 2)
-	assert.Contains(t, download(mixed, *both.Scanned), "LEASE AGREEMENT scanned words")
+	assert.NotContains(t, resolve(scanned, nil).Missing, 1)
+	assert.NotContains(t, resolve(mixed, nil).Missing, 2)
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {

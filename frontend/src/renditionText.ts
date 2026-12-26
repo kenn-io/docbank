@@ -324,8 +324,8 @@ export async function readVerifiedRenditionText(
   const read = (r: Reading) => readSections(session, source, authorizationRevision, r, signal);
   const typed = await read(ready);
   if (!ready.scanned) return typed[0].text;
-  const pages = new Set(ready.scanned.artifact.pages);
-  const sections = typed.filter((s) => !pages.has(s.page)).concat(await read(ready.scanned));
+  const pages = new Set(ready.artifact.pages);
+  const sections = typed.concat((await read(ready.scanned)).filter((s) => !pages.has(s.page)));
   sections.sort((a, b) => a.page - b.page);
   return sections.map((s) => s.text).join(separator) + "\n";
 }

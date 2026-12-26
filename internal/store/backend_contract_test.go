@@ -2702,7 +2702,6 @@ var backendSuites = []backendSuite{
 			checkPublishRenditionJobPersistsRejectionsOnFailure(t, newPostgresQueryStore)
 		}},
 		{"ResolveRenditionTextOmissionOnlyPDF", func(t *testing.T) { t.Helper(); checkResolveRenditionTextOmissionOnlyPDF(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkResolveRenditionTextOmissionOnlyPDF(t, newPostgresQueryStore) }},
-		{"ScannedPDFReading", func(t *testing.T) { t.Helper(); checkScannedPDFReading(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkScannedPDFReading(t, newPostgresQueryStore) }},
 		{"EmptyPDFChunkSettlement", func(t *testing.T) { t.Helper(); checkEmptyPDFChunkSettlement(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkEmptyPDFChunkSettlement(t, newPostgresQueryStore) }},
 		{"ResolveRenditionTextReportsExactFailedAttempts", func(t *testing.T) { t.Helper(); checkResolveRenditionTextReportsExactFailedAttempts(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()

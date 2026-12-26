@@ -140,7 +140,7 @@ func absentRenditionState(coverage string) string {
 	}
 }
 
-// For unnamed PDF requests, supplement the built-in text when the scanned reader misses typed pages.
+// For unnamed PDF requests, use scanned text only for pages without typed text.
 func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest, version store.ContentVersion, selection collectionProfileSelection) (renditionTextRequest, collectionProfileSelection, string, error) {
 	if mediaType, _, _ := mime.ParseMediaType(version.MimeType); request.Profile != "" || mediaType != "application/pdf" {
 		return request, selection, "", nil
@@ -170,14 +170,7 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		}
 	}
 	name, fingerprint := processing.PDFTextProfileName, processingProfileFingerprint(d, processing.PDFTextProfileName)
-	var scanned string
-	if current := scannedPDFProfileFingerprint(d); current != "" {
-		var err error
-		scanned, err = d.Store.ScannedPDFReading(ctx, version.ID, current)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return request, selection, "", FromStoreError(err)
-		}
-	}
+	scanned := scannedPDFProfileFingerprint(d)
 	read, err := d.Store.ActiveRendition(ctx, version.ID, scanned)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return request, selection, "", FromStoreError(err)
@@ -190,13 +183,15 @@ func pdfTextSelection(ctx context.Context, d Deps, request renditionTextRequest,
 		}
 		// A text layer not read yet may have pages the scanned reading lacks.
 		if err == nil {
-			pages := renditionTextPages(read.Build)
-			for _, page := range renditionTextPages(layer.Build) {
-				if !slices.Contains(pages, page) {
+			typed := renditionTextPages(layer.Build)
+			if len(typed) == 0 {
+				return request, selection.configured(d.PDFReader.Profile, scanned), "", nil
+			}
+			for _, page := range renditionTextPages(read.Build) {
+				if !slices.Contains(typed, page) {
 					return request, selection.configured(name, fingerprint), scanned, nil
 				}
 			}
-			name, fingerprint = d.PDFReader.Profile, scanned
 		}
 	}
 	return request, selection.configured(name, fingerprint), "", nil
