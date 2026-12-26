@@ -734,11 +734,15 @@ func (ing *Ingester) CommitPhotoGroup(
 	candidates := make([]PhotoImportCandidate, len(prepared))
 	byPath := make(map[string]store.PhotoImportMember, len(prepared))
 	for i, upload := range prepared {
+		physical, err := upload.publish(ctx)
+		if err != nil {
+			return result, err
+		}
 		member := store.PhotoImportMember{
 			Name:          upload.name,
 			BlobHash:      upload.result.ComputedHash,
 			Size:          upload.result.ComputedSize,
-			Physical:      upload.result.physical,
+			Physical:      physical,
 			OriginalPath:  commit.Paths[i],
 			OriginalMtime: commit.Mtimes[i],
 		}

@@ -146,6 +146,9 @@ type Vault struct {
 	processingErrMu   sync.Mutex
 	processingErr     error
 	emailSpoolParent  string
+	// owned is set when a PostgreSQL lock, not the root's, makes this process
+	// the vault's only owner.
+	owned *store.PostgresVaultLock
 
 	lifecycle    store.WaitRWMutex
 	mutation     store.WaitRWMutex
@@ -247,11 +250,12 @@ func openVaultWithRootOpener(
 			return nil, err
 		}
 		return store.Open(ctx, layout.DBPath(), config.SQLite)
-	})
+	}, nil)
 }
 
 // The catalog opener runs while the root lock is held. After it succeeds, the
-// Vault owns the catalog, blob storage, upload directory, and workers.
+// Vault owns the catalog, blob storage, upload directory, and workers. owned is
+// set when a PostgreSQL lock makes this process the vault's only owner.
 func openVaultWithCatalog(
 	ctx context.Context,
 	config Config,
@@ -259,6 +263,7 @@ func openVaultWithCatalog(
 	layout home.Layout,
 	openRoot func() (*os.Root, *home.Lock, error),
 	openCatalog func(context.Context) (*store.Store, error),
+	owned *store.PostgresVaultLock,
 ) (_ *Vault, retErr error) {
 	root, lock, err := openRoot()
 	if err != nil {
@@ -303,7 +308,9 @@ func openVaultWithCatalog(
 	blobOptions.Registry = blob.NewRegistry(ctx, metadata.VaultID(), bindings, specs)
 	packCatalog := store.NewPackCatalog(metadata)
 	var blobs *blob.Store
-	if metadata.SQLiteDriver() == nil {
+	if blobOptions.Objects != nil {
+		blobs, err = blob.NewWithObjects(ctx, packCatalog, layout.BlobsDir(), blobOptions.Objects, blobOptions.Registry)
+	} else if metadata.SQLiteDriver() == nil {
 		blobs, err = blob.NewExistingWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
 	} else {
 		blobs, err = blob.NewWithOptions(packCatalog, layout.BlobsDir(), blobOptions)
@@ -346,6 +353,7 @@ func openVaultWithCatalog(
 	vault := &Vault{
 		vaultRoot: config.Root, root: root, lock: lock, spoolLock: spoolLock, metadata: metadata, blobs: blobs,
 		emailSpoolParent: layout.BlobTmpDir(),
+		owned:            owned,
 		lifecycle:        store.NewWaitRWMutex(), mutation: store.NewWaitRWMutex(), preservation: store.NewWaitRWMutex(),
 	}
 	profiles := make(map[string]internalprocessing.ProfileConfig, len(config.Processing.Profiles))
@@ -500,7 +508,31 @@ func (v *Vault) startProcessingWorker(ctx context.Context, run func(context.Cont
 
 type embeddedMutationGate struct{ vault *Vault }
 
+// MutateContext runs one change to the vault. On the local disk changes wait
+// for each other, because the cleanup after a refused write can delete content
+// that another write is about to record. Nothing deletes from an object store,
+// and storing there takes a network request, so changes overlap and only the
+// catalog puts their transactions in order.
 func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() error) error {
+	if !gate.vault.blobs.UsesObjects() {
+		return gate.exclusive(ctx, fn)
+	}
+	if err := gate.vault.mutation.RLock(ctx); err != nil {
+		return err
+	}
+	defer gate.vault.mutation.RUnlock()
+	return fn()
+}
+
+func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
+	return gate.exclusive(ctx, fn)
+}
+
+func (gate embeddedMutationGate) exclusive(ctx context.Context, fn func() error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -512,14 +544,6 @@ func (gate embeddedMutationGate) MutateContext(ctx context.Context, fn func() er
 		return err
 	}
 	return fn()
-}
-
-func (gate embeddedMutationGate) MaintainContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
-}
-
-func (gate embeddedMutationGate) CaptureContext(ctx context.Context, fn func() error) error {
-	return gate.MutateContext(ctx, fn)
 }
 
 // Close waits for active operations and readers, then releases storage and
@@ -551,7 +575,11 @@ func (v *Vault) Close() error {
 	v.processingErrMu.Lock()
 	workerErr := v.processingErr
 	v.processingErrMu.Unlock()
-	return errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	closeErr := errors.Join(workerErr, v.blobs.Close(), v.metadata.Close(), v.spoolLock.Release(), v.lock.Release(), v.root.Close())
+	if v.owned != nil {
+		closeErr = errors.Join(closeErr, v.owned.Release())
+	}
+	return closeErr
 }
 
 // SQLiteDriver reports the adapter selected for this vault. PostgreSQL vaults
@@ -1112,6 +1140,9 @@ func (v *Vault) RepairContent(
 		return RepairReceipt{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return RepairReceipt{}, ErrObjectStorageUnsupported
+	}
 	if trusted == nil {
 		return RepairReceipt{}, errors.New("docbank trusted repair reader is required")
 	}
@@ -1281,19 +1312,25 @@ func (v *Vault) writeHeld(
 	var receipt PutReceipt
 	var physicalCreated bool
 	err = v.blobs.WithMutation(ctx, func() (resultErr error) {
-		written, writeErr := v.blobs.WriteDetailedContext(ctx, content)
-		if writeErr != nil {
-			return writeErr
+		staged, stageErr := v.blobs.Stage(ctx, content)
+		if stageErr != nil {
+			return stageErr
 		}
-		hash, size := written.Hash, written.Size
-		physical, physicalErr := blobPhysical(written)
-		if physicalErr != nil {
-			return physicalErr
+		hash, size := staged.Identity()
+		// Publish last, so that a refused write stores nothing in an object store.
+		publish := func() (store.BlobPhysical, error) {
+			written, err := staged.Publish(ctx)
+			if err != nil {
+				return store.BlobPhysical{}, err
+			}
+			physical, err := blobPhysical(written)
+			physicalCreated = physical.Created
+			return physical, err
 		}
-		physicalCreated = physical.Created
 		defer func() {
+			discardErr := staged.Discard()
 			if resultErr != nil {
-				resultErr = errors.Join(resultErr, v.removeUnrecordedLoose(ctx, hash))
+				resultErr = errors.Join(resultErr, discardErr, v.removeUnrecordedLoose(ctx, hash))
 				return
 			}
 			if receipt.Physical.Kind == "" {
@@ -1329,6 +1366,10 @@ func (v *Vault) writeHeld(
 		case errors.Is(lookupErr, store.ErrNotFound):
 			if opts.IfRevision > 0 {
 				return lookupErr
+			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
 			}
 			var created store.ContentWriteReceipt
 			var createErr error
@@ -1371,6 +1412,10 @@ func (v *Vault) writeHeld(
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
 			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
+			}
 			var confirmed store.ContentWriteReceipt
 			var confirmErr error
 			if provenance == nil {
@@ -1403,6 +1448,10 @@ func (v *Vault) writeHeld(
 			revision := existing.Revision
 			if opts.IfRevision > 0 {
 				revision = opts.IfRevision
+			}
+			physical, publishErr := publish()
+			if publishErr != nil {
+				return publishErr
 			}
 			updated, replaceErr := v.metadata.ReplaceContentWithReceipt(
 				ctx, existing.ID, revision, hash, size, opts.MediaType, physical,
@@ -1486,6 +1535,10 @@ func (v *Vault) LooseBacklog(ctx context.Context) (LooseBacklog, error) {
 }
 
 func (v *Vault) removeUnrecordedLoose(ctx context.Context, hash string) error {
+	if v.blobs.UsesObjects() {
+		// Published objects are never deleted. See blob.Objects.
+		return nil
+	}
 	// Cleanup runs after a failed put, including one failed by cancellation.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -1583,12 +1636,12 @@ func (v *Vault) OpenVersionContent(ctx context.Context, versionID string) (*Vers
 }
 
 // OpenVersionContentRange opens a bounded decoded logical byte range from one
-// exact immutable content version. Raw loose content uses native offsets;
-// compressed loose content decodes to a temporary file and packed content
-// decodes into memory in full before the range is served. A range outside the
-// version returns ErrInvalidContentRange; a stream that ends early returns
-// io.ErrUnexpectedEOF. A partial range proves catalog authorization and slice
-// bounds, not whole-object integrity.
+// exact immutable content version. An object store sends only the range. Raw
+// loose content uses native offsets; compressed loose content decodes to a
+// temporary file and packed content decodes into memory in full before the
+// range is served. A range outside the version returns ErrInvalidContentRange;
+// a stream that ends early returns io.ErrUnexpectedEOF. A partial range proves
+// catalog authorization and slice bounds, not whole-object integrity.
 func (v *Vault) OpenVersionContentRange(
 	ctx context.Context, versionID string, opts ContentRangeOptions,
 ) (*VersionContentRange, error) {
@@ -1610,29 +1663,13 @@ func (v *Vault) OpenVersionContentRange(
 			ErrInvalidContentRange,
 		)
 	}
-	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	reader, err := v.openContentRange(ctx, version, opts)
 	if err != nil {
 		v.lifecycle.RUnlock()
 		return nil, fmt.Errorf(
 			"opening content version range %q: %w: %w",
 			versionID, ErrContentUnavailable, err,
 		)
-	}
-	if size != version.Size {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"physical size %d does not match version size %d: %w",
-			size, version.Size, ErrContentUnavailable,
-		), closeErr)
-	}
-	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
-		closeErr := reader.Close()
-		v.lifecycle.RUnlock()
-		return nil, errors.Join(fmt.Errorf(
-			"seeking content version range %q: %w: %w",
-			versionID, ErrContentUnavailable, err,
-		), closeErr)
 	}
 	return &VersionContentRange{
 		Version: fromStoreVersion(version),
@@ -1644,8 +1681,31 @@ func (v *Vault) OpenVersionContentRange(
 	}, nil
 }
 
+// openContentRange returns the version's content starting at opts.Offset. It
+// can continue past opts.Length, so the caller limits it.
+func (v *Vault) openContentRange(
+	ctx context.Context, version store.ContentVersion, opts ContentRangeOptions,
+) (io.ReadCloser, error) {
+	if reader, ok := v.blobs.OpenObjectRange(ctx, version.BlobHash, opts.Offset, opts.Length); ok {
+		return reader, nil
+	}
+	reader, size, err := v.blobs.OpenSeekableContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf(
+			"physical size %d does not match version size %d", size, version.Size,
+		), reader.Close())
+	}
+	if _, err := reader.Seek(opts.Offset, io.SeekStart); err != nil {
+		return nil, errors.Join(fmt.Errorf("seeking to offset %d: %w", opts.Offset, err), reader.Close())
+	}
+	return reader, nil
+}
+
 type leasedLimitedReader struct {
-	source   io.ReadSeekCloser
+	source   io.ReadCloser
 	limited  *io.LimitedReader
 	release  func()
 	once     sync.Once
@@ -1653,7 +1713,7 @@ type leasedLimitedReader struct {
 }
 
 func newLeasedLimitedReader(
-	source io.ReadSeekCloser, length int64, release func(),
+	source io.ReadCloser, length int64, release func(),
 ) *leasedLimitedReader {
 	return &leasedLimitedReader{
 		source:  source,
@@ -1693,6 +1753,9 @@ func (v *Vault) Pack(ctx context.Context, opts PackOptions) (PackReport, error) 
 		return PackReport{}, err
 	}
 	defer v.lifecycle.RUnlock()
+	if v.blobs.UsesObjects() {
+		return PackReport{}, ErrObjectStorageUnsupported
+	}
 	if err := v.preservation.Lock(ctx); err != nil {
 		return PackReport{}, err
 	}
@@ -1717,6 +1780,10 @@ func (v *Vault) begin(ctx context.Context) error {
 	if v.closed {
 		v.lifecycle.RUnlock()
 		return ErrClosed
+	}
+	if v.owned.Lost() {
+		v.lifecycle.RUnlock()
+		return ErrOwnershipLost
 	}
 	return nil
 }

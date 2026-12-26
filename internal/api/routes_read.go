@@ -154,16 +154,8 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 	if err != nil {
 		return nil, NewError(http.StatusRequestedRangeNotSatisfiable, "invalid_content_range", "content byte range is invalid or unsatisfiable")
 	}
-	// Streaming to the offset reads each blob once without materializing it.
-	// Seekable opens copy and verify the whole decoded blob first.
-	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
-	if err == nil && size == version.Size {
-		_, err = io.CopyN(io.Discard, reader, start)
-	}
-	if err != nil || size != version.Size {
-		if reader != nil {
-			_ = reader.Close()
-		}
+	reader, err := openContentRange(ctx, d, version, start, end-start)
+	if err != nil {
 		return nil, NewError(http.StatusInternalServerError, "internal", "opening content byte range failed (run docbank verify)")
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -173,10 +165,33 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 		hctx.SetHeader("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, version.Size))
 		hctx.SetStatus(http.StatusPartialContent)
 		digest := sha256.New()
-		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), io.LimitReader(reader, end-start)); err == nil && n == end-start {
+		if n, err := io.Copy(io.MultiWriter(hctx.BodyWriter(), digest), reader); err == nil && n == end-start {
 			hctx.SetHeader("Content-Digest", contentDigest(digest.Sum(nil)))
 		}
 	}}, nil
+}
+
+// openContentRange opens length bytes of the version's content at start.
+func openContentRange(ctx context.Context, d Deps, version store.ContentVersion, start, length int64) (io.ReadCloser, error) {
+	if reader, ok := d.Blobs.OpenObjectRange(ctx, version.BlobHash, start, length); ok {
+		return reader, nil
+	}
+	// Streaming to the offset reads each blob once without materializing it.
+	// Seekable opens copy and verify the whole decoded blob first.
+	reader, size, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
+	if err != nil {
+		return nil, err
+	}
+	if size != version.Size {
+		return nil, errors.Join(fmt.Errorf("blob has %d bytes, expected %d", size, version.Size), reader.Close())
+	}
+	if _, err := io.CopyN(io.Discard, reader, start); err != nil {
+		return nil, errors.Join(err, reader.Close())
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.LimitReader(reader, length), reader}, nil
 }
 
 func registerReadRoutes(api huma.API, d Deps) {

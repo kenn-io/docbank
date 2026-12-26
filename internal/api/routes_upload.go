@@ -229,7 +229,7 @@ func commitUpload(ctx context.Context, d Deps, prepared *ingest.PreparedUpload, 
 		// request that brought them.
 		cleanup := prepared.Discard(ctx)
 		if d.RemoveUncommittedUpload != nil {
-			cleanup = d.RemoveUncommittedUpload(ctx, prepared.ComputedHash())
+			cleanup = errors.Join(cleanup, d.RemoveUncommittedUpload(ctx, prepared.ComputedHash()))
 		}
 		outcome := NewError(http.StatusForbidden, "upload_refused", "the upload was refused before it committed")
 		if hostErr != nil {

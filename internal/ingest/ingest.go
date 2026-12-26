@@ -213,7 +213,6 @@ type UploadResult struct {
 	Added        bool
 	ComputedHash string
 	ComputedSize int64
-	physical     store.BlobPhysical
 }
 
 // ReplacementResult is the independently verified byte identity and the new
@@ -289,7 +288,18 @@ type PreparedUpload struct {
 	push          *store.PushContent
 	name          string
 	mimeType      string
+	staged        *blob.Staged
 	result        UploadResult
+}
+
+// publish makes the verified bytes durable. Every commit calls it before it
+// records them.
+func (p *PreparedUpload) publish(ctx context.Context) (store.BlobPhysical, error) {
+	written, err := p.staged.Publish(ctx)
+	if err != nil {
+		return store.BlobPhysical{}, err
+	}
+	return physicalReceipt(written)
 }
 
 // PrepareUpload streams one remote file through Kit's durable writer and
@@ -371,19 +381,16 @@ func (ing *Ingester) prepareContent(
 	if !utf8.ValidString(mimeType) {
 		return nil, errors.New("MIME type is not valid UTF-8")
 	}
-	written, err := ing.Blobs.WriteDetailedContext(ctx, r)
+	staged, err := ing.Blobs.Stage(ctx, r)
 	if err != nil {
 		return nil, err
 	}
-	result.ComputedHash, result.ComputedSize = written.Hash, written.Size
-	result.physical, err = physicalReceipt(written)
-	if err != nil {
-		return nil, errors.Join(err, ing.cleanupLoose(ctx, written.Hash))
-	}
+	result.ComputedHash, result.ComputedSize = staged.Identity()
+	prepared := &PreparedUpload{ing: ing, name: name, mimeType: mimeType, staged: staged, result: result}
 	if err := checkUploadContent(result.ComputedSize, expectedSize, result.ComputedHash, expectedHash); err != nil {
-		return nil, errors.Join(err, ing.cleanupLoose(ctx, written.Hash))
+		return nil, errors.Join(err, prepared.Discard(ctx))
 	}
-	return &PreparedUpload{ing: ing, name: name, mimeType: mimeType, result: result}, nil
+	return prepared, nil
 }
 
 // Commit grants application authority to a prepared upload and returns the
@@ -395,17 +402,19 @@ func (p *PreparedUpload) Commit(ctx context.Context) (UploadResult, error) {
 // CommitSource publishes verified content with its source evidence.
 func (p *PreparedUpload) CommitSource(ctx context.Context, kind, description, origin string) (result UploadResult, retErr error) {
 	result = p.result
-	defer func() {
-		retErr = mutationCleanupResult(retErr, p.ing.cleanupLoose(ctx, result.ComputedHash))
-	}()
+	defer func() { retErr = mutationCleanupResult(retErr, p.Discard(ctx)) }()
 	ingestID, err := p.ing.Store.BeginIngest(ctx, kind, description)
 	if err != nil {
 		return result, err
 	}
+	physical, err := p.publish(ctx)
+	if err != nil {
+		return result, err
+	}
 	if p.directoryPlan != nil {
-		result.Node, result.Added, err = p.ing.Store.IngestFilePlanned(ctx, ingestID, *p.directoryPlan, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", result.physical)
+		result.Node, result.Added, err = p.ing.Store.IngestFilePlanned(ctx, ingestID, *p.directoryPlan, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", physical)
 	} else {
-		result.Node, result.Added, err = p.ing.Store.IngestFile(ctx, ingestID, p.parentID, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", result.physical)
+		result.Node, result.Added, err = p.ing.Store.IngestFile(ctx, ingestID, p.parentID, p.name, result.ComputedHash, result.ComputedSize, p.mimeType, origin, "", physical)
 	}
 	if err != nil {
 		return result, err
@@ -419,27 +428,32 @@ func (p *PreparedUpload) CommitSource(ctx context.Context, kind, description, or
 // CommitPush grants source and version authority only after transport verification.
 func (p *PreparedUpload) CommitPush(ctx context.Context, source store.PushSource) (result UploadResult, outcome string, retErr error) {
 	result = p.result
-	defer func() { retErr = mutationCleanupResult(retErr, p.ing.cleanupLoose(ctx, result.ComputedHash)) }()
+	defer func() { retErr = mutationCleanupResult(retErr, p.Discard(ctx)) }()
 	if p.push == nil {
 		return result, "", errors.New("push commit requires a payload prepared for push")
+	}
+	physical, err := p.publish(ctx)
+	if err != nil {
+		return result, "", err
 	}
 	content := *p.push
 	content.Name, content.MIMEType = p.name, p.mimeType
 	content.Hash, content.Size = result.ComputedHash, result.ComputedSize
-	result.Node, outcome, retErr = p.ing.Store.AcceptPush(ctx, source, content, result.physical)
+	result.Node, outcome, retErr = p.ing.Store.AcceptPush(ctx, source, content, physical)
 	result.Added = outcome == "added"
 	return result, outcome, retErr
 }
 
-// Discard removes a loose duplicate of already-packed authority when a
-// transport envelope is rejected before Commit. Authority-free bytes are left
-// for exclusively serialized GC because another writer may still be using the
-// same content-addressed path.
+// Discard drops the staged copy, and removes a loose duplicate of
+// already-packed authority, when a transport envelope is rejected before
+// Commit. Authority-free bytes on the local disk are left for exclusively
+// serialized GC because another writer may still be using the same
+// content-addressed path.
 func (p *PreparedUpload) Discard(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	return p.ing.cleanupLoose(ctx, p.result.ComputedHash)
+	return errors.Join(p.staged.Discard(), p.ing.cleanupLoose(ctx, p.result.ComputedHash))
 }
 
 // ComputedHash is the SHA-256 of the bytes this upload stored.

@@ -27,6 +27,7 @@ import (
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/objectstore/local"
 	"go.kenn.io/kit/pack"
 	"go.kenn.io/kit/packstore"
 	"golang.org/x/image/tiff"
@@ -256,6 +257,44 @@ func checkPackageImportWorkerCommitsOneVerifiedRootRecord(t *testing.T, openCata
 	require.NoError(t, err)
 	require.Len(t, custodians, 1)
 	require.Equal(t, "Doe, Jane", custodians[0].RawLabel)
+}
+
+func TestPackageImportWorkerSavesDocumentsInAnObjectStore(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	env := newPackageImportTestEnv(t, 2, false)
+	catalog := store.NewPackCatalog(env.Catalog)
+	objects, err := local.New(t.TempDir())
+	require.NoError(t, err)
+	require.NoError(t, blob.ClaimObjects(ctx, objects, catalog.PrimaryOwnership()))
+	scratch := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(scratch, "tmp"), 0o700))
+	stored, err := blob.NewWithObjects(ctx, catalog, scratch, objects, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, stored.Close()) })
+	pkg, err := env.Catalog.Package(ctx, env.PackageID)
+	require.NoError(t, err)
+	manifest, err := env.Blobs.OpenContext(ctx, pkg.ManifestBlobSHA256)
+	require.NoError(t, err)
+	_, err = stored.WriteDetailedContext(ctx, manifest)
+	require.NoError(t, errors.Join(err, manifest.Close()))
+	env.Blobs = stored
+
+	worker, err := NewPackageImportWorker(env.config())
+	require.NoError(t, err)
+	_, err = worker.ProcessOnce(ctx)
+	require.NoError(t, err)
+	pkg, err = env.Catalog.Package(ctx, env.PackageID)
+	require.NoError(t, err)
+	require.Equal(t, "complete", pkg.State)
+	require.Equal(t, 2, pkg.MemberCount)
+	for _, want := range env.Contents {
+		reader, err := stored.OpenContext(ctx, packageImportTestHash(want))
+		require.NoError(t, err)
+		got, err := io.ReadAll(reader)
+		require.NoError(t, errors.Join(err, reader.Close()))
+		require.Equal(t, want, got)
+	}
 }
 
 func TestPackageImportDetectsMIMEFromVerifiedBytes(t *testing.T) {

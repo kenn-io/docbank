@@ -168,64 +168,49 @@ type LabelLookupResult struct {
 // PreflightPackage validates a load-file source and retains the result for a
 // later ImportPackage call.
 func (v *Vault) PreflightPackage(ctx context.Context, request PackagePreflightRequest) (PackagePreflight, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackagePreflight{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackagePreflight{}, ErrClosed
-	}
 	return api.PreflightPackage(ctx, api.Deps{Store: v.metadata, Blobs: v.blobs, VaultRoot: v.vaultRoot},
 		embeddedMutationGate{vault: v}, v.packageOwner(), request)
 }
 
 // PackagePreflight reads one retained preflight owned by this vault.
 func (v *Vault) PackagePreflight(ctx context.Context, preflightID string) (PackagePreflight, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackagePreflight{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackagePreflight{}, ErrClosed
-	}
 	return api.ReadPackagePreflight(ctx, v.metadata, v.packageOwner(), preflightID)
 }
 
 // ImportPackage admits one durable import. Repeating the same OperationID
 // returns the original job.
 func (v *Vault) ImportPackage(ctx context.Context, request PackageImportRequest) (PackageImportJob, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackageImportJob{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackageImportJob{}, ErrClosed
-	}
 	return api.AdmitPackageImport(ctx, api.Deps{Store: v.metadata, Blobs: v.blobs, VaultRoot: v.vaultRoot},
 		embeddedMutationGate{vault: v}, v.packageOwner(), request)
 }
 
 // PackageImportStatus reports progress for one admitted operation.
 func (v *Vault) PackageImportStatus(ctx context.Context, operationID string) (PackageImportJob, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackageImportJob{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackageImportJob{}, ErrClosed
-	}
 	return api.ReadPackageImport(ctx, v.metadata, v.packageOwner(), operationID)
 }
 
 // Packages lists retained packages in stable ID order.
 func (v *Vault) Packages(ctx context.Context, request PackageListRequest) (PackagePage, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackagePage{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackagePage{}, ErrClosed
-	}
 	limit, err := packagePageLimit(request.Limit)
 	if err != nil {
 		return PackagePage{}, err
@@ -246,13 +231,10 @@ func (v *Vault) Packages(ctx context.Context, request PackageListRequest) (Packa
 
 // Package reads one retained package by ID.
 func (v *Vault) Package(ctx context.Context, packageID string) (Package, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return Package{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return Package{}, ErrClosed
-	}
 	row, err := v.metadata.Package(ctx, packageID)
 	if err != nil {
 		return Package{}, err
@@ -262,13 +244,10 @@ func (v *Vault) Package(ctx context.Context, packageID string) (Package, error) 
 
 // PackageMembers lists the immutable members of one package in ordinal order.
 func (v *Vault) PackageMembers(ctx context.Context, request PackageMemberRequest) (PackageMemberPage, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackageMemberPage{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackageMemberPage{}, ErrClosed
-	}
 	after := 0
 	if request.Cursor != "" {
 		parsed, err := strconv.Atoi(request.Cursor)
@@ -307,13 +286,10 @@ func (v *Vault) PackageMembers(ctx context.Context, request PackageMemberRequest
 
 // PackageRecord reads one retained sender row with every column.
 func (v *Vault) PackageRecord(ctx context.Context, packageID, rowID string) (PackageRecord, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return PackageRecord{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return PackageRecord{}, ErrClosed
-	}
 	row, err := v.metadata.PackageRecord(ctx, packageID, rowID)
 	if err != nil {
 		return PackageRecord{}, err
@@ -351,13 +327,10 @@ func (v *Vault) PackageRecord(ctx context.Context, packageID, rowID string) (Pac
 
 // LookupLabel finds every scoped match for one exact Bates label.
 func (v *Vault) LookupLabel(ctx context.Context, request LabelLookupRequest) (LabelLookupResult, error) {
-	if err := v.lifecycle.RLock(ctx); err != nil {
+	if err := v.begin(ctx); err != nil {
 		return LabelLookupResult{}, err
 	}
 	defer v.lifecycle.RUnlock()
-	if v.closed {
-		return LabelLookupResult{}, ErrClosed
-	}
 	limit, err := packagePageLimit(request.Limit)
 	if err != nil {
 		return LabelLookupResult{}, err

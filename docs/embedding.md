@@ -20,8 +20,8 @@ HTTP API instead.
 You can back an embedded vault with PostgreSQL 16 or 18 using UTF-8 encoding,
 while the standalone daemon and `New` use SQLite. For each PostgreSQL vault,
 provision a dedicated schema owner and a separate runtime login, give the
-process a private local directory for its vault files, and run one owning
-process per vault catalog.
+process a private local directory, and run one owning process per vault
+catalog.
 
 Docbank's numbered PostgreSQL catalog starts at version 1. See the
 [schema lifecycle and runtime grants](https://github.com/kenn-io/docbank/blob/main/docs/internal/development.md#postgresql-schema-lifecycle)
@@ -88,6 +88,79 @@ close the vault.
 Run `SetupPostgres` and `GrantPostgresRuntime` with the new build and the
 owner connection, then reopen. For data written by a fingerprint-only
 development build, restore a portable backup into a fresh numbered catalog.
+
+### Keep content in an object store
+
+By default a PostgreSQL vault keeps document bytes in its local vault
+directory. An application can keep them in an object store instead, for example
+when its local disk does not outlive a container.
+
+To set up and open a vault with object storage:
+
+1. Call `InitializePostgresObjects(ctx, owner, catalog, objects)` to create
+   the vault.
+2. Call `GrantPostgresRuntime` as usual.
+3. Call `OpenPostgresObjects(ctx, config, catalog, runtime, objects)` to open
+   it.
+
+`objects` is an `ObjectStore`. Kit's `go.kenn.io/kit/objectstore/gcs` (Google
+Cloud Storage), `objectstore/s3` (Amazon S3), and `objectstore/local` packages
+provide one. The application opens the store and supplies its credentials.
+Docbank reads no cloud settings.
+
+```go
+objects, err := gcs.New(ctx, gcs.Config{
+    Bucket: "example-documents", Prefix: "vaults/studio", Credentials: creds,
+})
+if err != nil {
+    return err
+}
+defer objects.Close()
+vault, err := docbank.OpenPostgresObjects(
+    ctx, docbank.Config{Root: workDir}, catalog, runtime, objects,
+)
+if err != nil {
+    return err
+}
+defer vault.Close()
+```
+
+Give each vault its own empty prefix. Docbank writes one ownership object there
+and refuses a prefix that holds anything else or belongs to another catalog. If
+initialization was interrupted after claiming the prefix, a retry returns
+`ErrPostgresPrimaryUnbound`. Use a fresh prefix.
+
+`Config.Root` is then a private local directory for work in progress. It holds
+nothing durable, is created if missing, and can be new on every start.
+
+One process owns a vault at a time, through a PostgreSQL session lock.
+`OpenPostgresObjects` waits for the current owner to close until its context
+ends. The runtime connection must reach PostgreSQL directly or through a pooler
+in session mode. If the lock's connection drops, operations that already
+started may finish, and later ones return `ErrOwnershipLost`. Close the vault
+and open it again.
+
+Docbank never replaces or deletes an object. The credentials need permission to
+create, read, and list objects. They do not need permission to delete them. On
+Amazon S3, create permission includes `s3:AbortMultipartUpload`.
+
+Docbank publishes content after it checks the declared size and checksum. For an
+HTTP upload, it publishes after `CommitUpload` allows the upload. A refused
+write stores nothing. If a write fails after Docbank publishes the content, for
+example because the database connection drops, the object stays and nothing
+refers to it. Storing the same content again uses it.
+
+The object store holds only document content. Everything else, such as folders,
+names, and search, comes from PostgreSQL. Adding a new document takes one
+upload to the store, and opening a document takes one download. An HTTP request
+for a byte range fetches only that range. HTTP uploads to one vault can run at
+the same time, while calls to `Create` and `Put` on one vault still run one
+after another.
+
+`Pack`, `Repack`, `GarbageCollect`, `RepairContent`, and loose compression need
+local files. Those methods return `ErrObjectStorageUnsupported`, and opening
+with loose compression enabled fails. `CreateBackup` works. `RestorePostgres`
+restores into a local vault directory.
 
 ## Run native MCP reads
 
@@ -222,8 +295,8 @@ the uploaded bytes:
 
 ```go
 CommitUpload: func(ctx context.Context, commit func() error) error {
-    mu.Lock()
-    defer mu.Unlock()
+    mu.RLock()
+    defer mu.RUnlock()
     allowed, err := canStillUpload(ctx)
     if err != nil {
         return err
@@ -234,6 +307,11 @@ CommitUpload: func(ctx context.Context, commit func() error) error {
     return commit()
 },
 ```
+
+Here `mu` is a `sync.RWMutex`, and code that withdraws access takes `mu.Lock()`.
+When a vault keeps its content in an object store, uploads can run at the same
+time and `commit` includes sending the content to the store. An exclusive lock
+here would make uploads wait for each other.
 
 The service marks every response as a download a browser may not sniff or run
 by setting `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
@@ -1023,6 +1101,8 @@ _, err = io.Copy(dst, part.Reader)
 
 Range-read costs depend on how the object is stored:
 
+- When the vault's primary storage is an object store, Docbank downloads only
+  the requested range.
 - Raw loose content uses filesystem offsets.
 - Compressed loose content is decoded to a temporary file first.
 - Packed content is decoded in full into memory, so reading a small range can
