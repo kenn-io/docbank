@@ -130,7 +130,21 @@ func TestExecutableProcessingProfilesDoclingASRIdentityAndReuse(t *testing.T) {
 		require.NoError(t, cfg.Validate())
 
 		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-		require.ErrorContains(t, err, `expected descriptor_fingerprint = "`+descriptor.Fingerprint+`", disclosure_fingerprint = "`+profile.DisclosureFingerprint+`"`)
+		require.ErrorContains(t, err, `expected descriptor_fingerprint = "`+descriptor.Fingerprint+`"`)
+		require.NotContains(t, err.Error(), "disclosure_fingerprint")
+	})
+
+	t.Run("descriptor and disclosure drift", func(t *testing.T) {
+		cfg, descriptor := doclingASRProcessingConfig(t, "http://127.0.0.1:5001")
+		profile := cfg.RenditionProfiles["asr"]
+		wantDisclosure := profile.DisclosureFingerprint
+		profile.DescriptorFingerprint = strings.Repeat("0", 64)
+		profile.DisclosureFingerprint = strings.Repeat("0", 64)
+		cfg.RenditionProfiles["asr"] = profile
+		require.NoError(t, cfg.Validate())
+
+		_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
+		require.ErrorContains(t, err, `expected descriptor_fingerprint = "`+descriptor.Fingerprint+`", disclosure_fingerprint = "`+wantDisclosure+`"`)
 	})
 
 	t.Run("identical settings share provider", func(t *testing.T) {
