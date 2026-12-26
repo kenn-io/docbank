@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -171,20 +172,9 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 		"size": fixture.node.Size, "profile": "archive",
 		"observed": observed,
 	}
-	resp, encoded := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body)
-	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
-	var receipt struct {
-		State    string `json:"state"`
-		Artifact struct {
-			ID     string `json:"id"`
-			SHA256 string `json:"sha256"`
-			Size   int64  `json:"size"`
-		} `json:"artifact"`
-		AttachmentID string `json:"attachment_id"`
-		BuildID      string `json:"build_id"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(encoded), &receipt))
-	require.Equal(t, "ready", receipt.State)
+	receipt := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body, http.StatusOK)
+	require.Equal(t, apiclient.Ready, receipt.State)
+	require.NotNil(t, receipt.Artifact)
 	require.Equal(t, fixture.artifact, receipt.Artifact.ID)
 	require.Equal(t, fixture.attachment, receipt.AttachmentID)
 	require.Equal(t, fixture.build, receipt.BuildID)
@@ -200,8 +190,8 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 	require.Equal(t, http.StatusOK, contentResp.StatusCode, content)
 	require.Equal(t, fixture.markdown, []byte(content))
 	assert.Equal(t, document.PDFTextProviderID, contentResp.Header.Get("X-Docbank-Rendition-Provider-Id"))
-	require.Equal(t, receipt.Artifact.SHA256, contentResp.Header.Get("X-Docbank-Rendition-Sha256"))
-	require.Equal(t, base64.StdEncoding.EncodeToString(mustDecodeTestHash(t, receipt.Artifact.SHA256)),
+	require.Equal(t, receipt.Artifact.Sha256, contentResp.Header.Get("X-Docbank-Rendition-Sha256"))
+	require.Equal(t, base64.StdEncoding.EncodeToString(mustDecodeTestHash(t, receipt.Artifact.Sha256)),
 		strings.TrimSuffix(strings.TrimPrefix(contentResp.Header.Get("Content-Digest"), "sha-256=:"), ":"))
 	require.NotContains(t, contentResp.Header.Get("Content-Type"), "html")
 
@@ -257,10 +247,7 @@ func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	})
 	pdf, err := os.ReadFile("../../document/testdata/scanassessment/mixed-below-ratio.pdf")
 	require.NoError(t, err)
-	hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(pdf))
-	require.NoError(t, err)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "mixed.pdf", hash, size, "application/pdf")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "mixed.pdf", string(pdf), "application/pdf")
 	selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: processing.PDFTextProfileName}
 	plan, err := runner.Service.Plan(t.Context(), selector)
 	require.NoError(t, err)
@@ -270,25 +257,14 @@ func TestRenditionTextHTTPReportsMissingPDFPages(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
 	require.Contains(t, body, `"pages_without_text":1`)
 	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size, "profile": processing.PDFTextProfileName}
-	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var receipt struct {
-		Pages   []int  `json:"pages_without_text"`
-		BuildID string `json:"build_id"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
-	require.Equal(t, []int{2}, receipt.Pages)
-	buildID := receipt.BuildID
+	receipt := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request, http.StatusOK)
+	require.Equal(t, []int64{2}, receipt.PagesWithoutText)
 	request["profile"] = "archive"
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var archiveReceipt struct {
-		Pages []int `json:"pages_without_text"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(body), &archiveReceipt))
+	archiveReceipt := decodeReply[apiclient.RenditionTextReceipt](t, http.StatusOK, resp, body)
 	require.Contains(t, body, `"state":"unprocessed"`)
-	require.Equal(t, []int{2}, archiveReceipt.Pages)
-	build, err := s.RenditionBuild(t.Context(), buildID)
+	require.Equal(t, []int64{2}, archiveReceipt.PagesWithoutText)
+	build, err := s.RenditionBuild(t.Context(), receipt.BuildID)
 	require.NoError(t, err)
 	for _, artifact := range build.Artifacts {
 		if artifact.Role == "normalized_evidence" {
@@ -626,10 +602,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 		require.NoError(t, err)
 	}
 	add := func(name string, data []byte) store.Node {
-		hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(data))
-		require.NoError(t, err)
-		node, err := s.CreateFile(t.Context(), s.RootID(), name, hash, size, "application/pdf")
-		require.NoError(t, err)
+		node := createStoredFile(t, s, s.RootID(), name, string(data), "application/pdf")
 		process(node, processing.PDFTextProfileName)
 		return node
 	}
@@ -644,6 +617,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	}
 	type receipt struct {
 		reading
+
 		State   string `json:"state"`
 		Profile struct {
 			Name        string `json:"name"`
@@ -714,10 +688,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
 	data, err := os.ReadFile("../../document/testdata/scanassessment/image-only.pdf")
 	require.NoError(t, err)
-	hash, size, err := s.Blobs.WriteContext(t.Context(), bytes.NewReader(append(data, '\n')))
-	require.NoError(t, err)
-	unread, err := s.CreateFile(t.Context(), s.RootID(), "unread.pdf", hash, size, "application/pdf")
-	require.NoError(t, err)
+	unread := createStoredFile(t, s, s.RootID(), "unread.pdf", string(data)+"\n", "application/pdf")
 	process(unread, pagesName)
 	name, state = text(unread, nil)
 	assert.Equal(t, []string{processing.PDFTextProfileName, "unprocessed"}, []string{name, state})
