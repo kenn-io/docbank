@@ -512,8 +512,8 @@ does not tell you which one produced the matching text.
 An unknown profile returns `processing_profile_unavailable` along with the
 available names. When no query binding is attempted, `hybrid` and profile-free
 `auto` return lexical results with `actual_mode: lexical` and setup guidance in
-`skipped_reasons`, naming another query-capable profile or recommending
-`docbank processing local` when none exists. An unknown binding returns
+`skipped_reasons`, naming another query-capable profile or saying that search by
+meaning is off when none exists. An unknown binding returns
 `not_found`. Selecting an image binding with `hybrid` returns keyword results
 and names a usable text-query binding when the profile has one; with `semantic`,
 the same selection returns `semantic_unavailable` and names that text-query
@@ -521,7 +521,10 @@ binding. When all query candidates fail, lexical fallback reports the first
 failure code and adds guidance for consent or index setup. `semantic` preserves
 `consent_required` when consent is missing, expired, or revoked, and other
 `semantic` failures return `semantic_unavailable` with the failure cause or
-setup guidance.
+setup guidance. While the built-in model isn't ready, `hybrid` and `auto` return
+keyword results and say so in `skipped_reasons`, and `semantic` returns
+`embedding_runtime_unavailable`. A configured embedding server that can't be
+reached returns the same code.
 
 To request the profile's configured reranker, set `rerank: true`. Docbank sends
 the query and bounded candidate excerpts to the provider only under your
@@ -571,6 +574,7 @@ at 1 KiB and a stable code:
 - `scope_too_large`
 - `cursor_expired`
 - `daemon_unavailable`
+- `embedding_runtime_unavailable`
 - `daemon_version_order`
 - `invalid_document_cursor`
 - `invalid_rendition_window`

@@ -691,7 +691,7 @@ func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok boo
 		"kata_evidence_unsupported", "kata_evidence_limit", "kata_timeout", "kata_request_failed", "kata_unauthorized", "kata_forbidden", "kata_issue_unavailable",
 		"kata_token_invalid", "kata_evidence_integrity", "kata_idempotency_deleted":
 		return facts.Code, 0
-	case "reranking_unavailable", "reranking_failed", "vector_backend_unavailable":
+	case "reranking_unavailable", "reranking_failed", "vector_backend_unavailable", "embedding_runtime_unavailable":
 		return facts.Code, 0
 	case "invalid_text_navigation", "text_navigation_limit",
 		"invalid_text_citation", "citation_unavailable", "citation_limit", "invalid_citation_range",
@@ -749,6 +749,8 @@ func domainErrorMessage(code string) string {
 		return message
 	}
 	switch code {
+	case "embedding_runtime_unavailable":
+		return "Search by meaning isn't ready: its model or embedding server is unavailable. Retry later, or use lexical mode."
 	case "invalid_resolution":
 		return "Supply a node and version or a SHA-256 and byte size."
 	case "redaction_busy":

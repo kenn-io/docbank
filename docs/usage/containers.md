@@ -189,6 +189,20 @@ to your setup:
   from `public_origin`, restart Docbank, and run
   `docker compose --profile proxy up -d --force-recreate`.
 
+## Restart Docbank
+
+Turning on Search by meaning, `docbank processing local`, and
+`docbank daemon restart` restart Docbank without stopping the container, so they
+don't need a Docker restart policy:
+
+```bash
+docker exec docbank docbank daemon restart
+```
+
+This works when `docbank daemon run` is the container's main process or a direct
+child of it. If a shell script starts Docbank, use `exec docbank daemon run` in
+the script.
+
 ## Check from a second container
 
 A container on the same network can check liveness without a credential:

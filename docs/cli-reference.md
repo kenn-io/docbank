@@ -2327,7 +2327,7 @@ docbank daemon stop
 | `daemon run` | Run in the foreground until signaled or stopped; log to stderr |
 | `daemon start` | Reuse a compatible daemon unchanged, or start detached until stopped; write JSON logs to `$DOCBANK_HOME/logs/` |
 | `daemon status` | Report pid, address, version, and uptime without starting a daemon; `--ready` checks whether the vault is serving |
-| `daemon restart` | Stop a running daemon, then start it; also works when none is running |
+| `daemon restart` | Stop a running daemon, then start it; also works when none is running. In a [container](usage/containers.md#restart-docbank), restart the daemon without stopping the container |
 | `daemon stop` | Stop gracefully, or print `no daemon running`; never start a daemon |
 
 `status --ready` prints `ready` and exits 0 when the full vault handler serves requests. It prints `vault upgrading` and exits 5 during an upgrade, or `daemon not running` or `not ready` and exits 1 otherwise. It doesn't start a daemon or check database health.
