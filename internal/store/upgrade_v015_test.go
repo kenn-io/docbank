@@ -1195,6 +1195,26 @@ func TestUpgradeDatabaseCopyMatchesFreshSchema(t *testing.T) {
 	}
 }
 
+func TestUpgradeDatabaseCopyReplacesPartialStage(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "docbank.db")
+			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
+			require.NoError(t, db.Close())
+			require.NoError(t, os.WriteFile(upgradeStagePath(path, 54), []byte("partial copy"), 0o600))
+
+			upgraded, err := Open(t.Context(), path, driver.driver)
+			require.NoError(t, err)
+			require.NoError(t, upgraded.Close())
+			files, err := filepath.Glob(filepath.Join(dir, "*docbank.db*"))
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{path, path + ".schema-v54.bak"}, files)
+		})
+	}
+}
+
 func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
 	t.Parallel()
 	for _, driver := range v090UpgradeDrivers() {

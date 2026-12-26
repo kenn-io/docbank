@@ -865,15 +865,13 @@ func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver doc
 	if err != nil {
 		return err
 	}
-	stage, err := atomicfile.Create(stagePath, atomicfile.WithPerm(info.Mode().Perm()))
+	// Use the exact staging name so the next open removes a partial copy.
+	stage, err := os.OpenFile(stagePath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm())
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, stage.Abort()) }()
-	if _, err := stage.ReadFrom(src); err != nil {
-		return err
-	}
-	if err := stage.Commit(); err != nil {
+	_, copyErr := io.Copy(stage, src)
+	if err := errors.Join(copyErr, stage.Close()); err != nil {
 		return err
 	}
 

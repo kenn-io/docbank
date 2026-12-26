@@ -253,8 +253,7 @@ For an additive SQLite version bump, set `inPlace` on the previous entry in
 `releasedStorageSchemas`. Use an empty slice if `schema.sql` suffices. Otherwise,
 list `ADD COLUMN` statements and drop changed triggers or indexes with
 `IF EXISTS` so the schema can recreate them. Append embedding columns last:
-the layout check compares their order. Adding a non-unique index alone needs
-no version bump.
+the layout check compares their order.
 
 Keep entries in ascending version order. Docbank runs all applicable statements
 on a copy before applying `schema.sql` once. Each statement must work on every
