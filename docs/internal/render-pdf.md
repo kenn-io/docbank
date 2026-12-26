@@ -29,7 +29,8 @@ source SHA-256. The digest and approval change the policy fingerprint in
 the receipt. Both stages retain their original sandbox restrictions.
 
 The scan rejects XML Base, scripts, event handlers, DDE, database sources,
-external formulas, charts, and active objects such as OLE,
+formulas that use `WEBSERVICE` or contain a `file:`, `http:`, `https:`, or `ftp:` address,
+charts, and active objects such as OLE,
 plugins, applets, and nested documents. Internal fragment links and embedded
 raster images remain valid. The scanner accepts empty Basic library metadata,
 presentation layout placeholders, and local spreadsheet filter and sort ranges.
