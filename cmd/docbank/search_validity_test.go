@@ -24,7 +24,7 @@ func TestSearchCLIKeepsTabbedPathInItsColumn(t *testing.T) {
 		{NodeID: 2, Rank: 2, Path: "/c.txt", Excerpt: "bravo"},
 	}}
 	require.NoError(t, writeDocumentSearchReport(cmd, report, false, true, nil))
-	require.Contains(t, out.String(), "/a b.txt")
+	require.Contains(t, out.String(), `/a\tb.txt`)
 	require.Equal(t, displayColumn(t, out.String(), "EXCERPT"), displayColumn(t, out.String(), "alpha"))
 }
 
