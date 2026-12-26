@@ -271,7 +271,7 @@ func inspectAttribute(element xml.StartElement, attribute xml.Attr) error {
 		}
 	}
 	if (local == "value" && strings.Contains(attribute.Name.Space, "field")) ||
-		local == "formula" || local == "f" || local == "instr" || local == "command" {
+		formulaElement(attribute.Name) || local == "instr" || local == "command" {
 		if hasUnsafeFormula(attribute.Value) {
 			return errors.New("normalized ODF contains an external or linked formula")
 		}
