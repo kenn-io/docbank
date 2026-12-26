@@ -65,6 +65,17 @@ func BenchmarkPhotoImportMetadata(b *testing.B) {
 							Name: name, Role: PhotoRoleImage, BlobHash: fmt.Sprintf("%064x", existing+i+1),
 							Size: 128, MediaType: "image/jpeg", OriginalPath: "/synthetic/" + name,
 						}}}
+						if edit {
+							id := PhotoCaptureIdentity{
+								CaptureSortKey: "2025-01-10T09:00:00.000000000",
+								CameraMake:     "synthetic",
+								CameraModel:    "benchmark",
+							}
+							groups[i].CaptureIdentities = map[string]PhotoCaptureIdentity{
+								prior[i].BlobHash:             id,
+								groups[i].Members[0].BlobHash: id,
+							}
+						}
 					}
 					require.NoError(b, s.Checkpoint(b.Context()))
 					stop := func() {}

@@ -150,49 +150,133 @@ func BackfillSourceMetadataTargets(ctx context.Context, catalog sourceMetadataCa
 	return completed, targetErrors
 }
 
-func sourceMetadataForTarget(
-	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target store.SourceMetadataTarget,
-) (document.SourceMetadataV1, error) {
+func withVerifiedSourceTarget[T any](
+	ctx context.Context,
+	blobs sourceMetadataBlobReader,
+	target store.SourceMetadataTarget,
+	fromBytes func(data []byte) (T, error),
+	fromLarge func(reader io.ReaderAt, size int64) (T, error),
+) (T, error) {
+	var zero T
 	if target.Size <= maxSourceMetadataOriginalBytes {
 		stream, size, err := blobs.OpenStreamContext(ctx, target.SourceSHA256)
 		if err != nil {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(
-				fmt.Errorf("opening verified stream: %w", err))
+			return zero, sourceContentUnavailable(fmt.Errorf("opening verified stream: %w", err))
 		}
 		if size != target.Size {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+			return zero, sourceContentUnavailable(errors.Join(
 				fmt.Errorf("size changed: catalog=%d opened=%d", target.Size, size), stream.Close()))
 		}
 		data, readErr := io.ReadAll(io.LimitReader(stream, size+1))
 		if err := errors.Join(readErr, stream.Close()); err != nil {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(
-				fmt.Errorf("verifying stream: %w", err))
+			return zero, sourceContentUnavailable(fmt.Errorf("verifying stream: %w", err))
 		}
 		if int64(len(data)) != size {
-			return document.SourceMetadataV1{}, sourceContentUnavailable(fmt.Errorf(
+			return zero, sourceContentUnavailable(fmt.Errorf(
 				"length changed: catalog=%d read=%d", size, len(data)))
 		}
-		if size > maxSourceMetadataWindowBytes && boundedLargeMediaSignature(data) {
-			return extractLargeSourceMetadata(ctx, bytes.NewReader(data), size, spoolParent)
-		}
-		return ExtractSourceMetadata(ctx, spoolParent, data)
+		return fromBytes(data)
 	}
-
 	reader, size, err := blobs.OpenSeekableContext(ctx, target.SourceSHA256)
 	if err != nil {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(
-			fmt.Errorf("opening seekable content: %w", err))
+		return zero, sourceContentUnavailable(fmt.Errorf("opening seekable content: %w", err))
 	}
 	if size != target.Size {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+		return zero, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("size changed: catalog=%d opened=%d", target.Size, size), reader.Close()))
 	}
 	if err := blob.VerifySeekableSource(ctx, reader, target.SourceSHA256, size); err != nil {
-		return document.SourceMetadataV1{}, sourceContentUnavailable(errors.Join(
+		return zero, sourceContentUnavailable(errors.Join(
 			fmt.Errorf("verifying seekable content: %w", err), reader.Close()))
 	}
-	metadata, extractErr := extractLargeSourceMetadata(ctx, &blob.SeekReaderAt{Seeker: reader}, size, spoolParent)
-	return metadata, errors.Join(extractErr, reader.Close())
+	result, extractErr := fromLarge(&blob.SeekReaderAt{Seeker: reader}, size)
+	return result, errors.Join(extractErr, reader.Close())
+}
+
+func sourceMetadataForTarget(
+	ctx context.Context, blobs sourceMetadataBlobReader, spoolParent string, target store.SourceMetadataTarget,
+) (document.SourceMetadataV1, error) {
+	return withVerifiedSourceTarget(ctx, blobs, target,
+		func(data []byte) (document.SourceMetadataV1, error) {
+			if int64(len(data)) > maxSourceMetadataWindowBytes && boundedLargeMediaSignature(data) {
+				return extractLargeSourceMetadata(ctx, bytes.NewReader(data), int64(len(data)), spoolParent)
+			}
+			return ExtractSourceMetadata(ctx, spoolParent, data)
+		},
+		func(reader io.ReaderAt, size int64) (document.SourceMetadataV1, error) {
+			return extractLargeSourceMetadata(ctx, reader, size, spoolParent)
+		},
+	)
+}
+
+// PhotoCaptureIdentityFromReader extracts capture time and camera identity from
+// a bounded photo or RAW reader using the same parser as source-metadata
+// backfill.
+func PhotoCaptureIdentityFromReader(ctx context.Context, reader io.ReaderAt, size int64) (store.PhotoCaptureIdentity, error) {
+	if err := ctx.Err(); err != nil {
+		return store.PhotoCaptureIdentity{}, err
+	}
+	metadata, err := extractPhotoCaptureMetadata(reader, size)
+	if err != nil {
+		return store.PhotoCaptureIdentity{}, err
+	}
+	return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+}
+
+// PhotoCaptureIdentityFromBlob extracts capture time and camera identity from
+// a verified catalog-authorized blob when photo_technical_metadata is absent
+// or stale.
+func PhotoCaptureIdentityFromBlob(ctx context.Context, blobs sourceMetadataBlobReader, target store.SourceMetadataTarget) (store.PhotoCaptureIdentity, error) {
+	if err := ctx.Err(); err != nil {
+		return store.PhotoCaptureIdentity{}, err
+	}
+	return withVerifiedSourceTarget(ctx, blobs, target,
+		func(data []byte) (store.PhotoCaptureIdentity, error) {
+			metadata, err := extractPhotoCaptureMetadata(bytes.NewReader(data), int64(len(data)))
+			if err != nil {
+				return store.PhotoCaptureIdentity{}, err
+			}
+			return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+		},
+		func(reader io.ReaderAt, size int64) (store.PhotoCaptureIdentity, error) {
+			metadata, err := extractPhotoCaptureMetadata(reader, size)
+			if err != nil {
+				return store.PhotoCaptureIdentity{}, err
+			}
+			return store.PhotoCaptureIdentityFromMetadata(metadata), nil
+		},
+	)
+}
+
+func extractPhotoCaptureMetadata(reader io.ReaderAt, size int64) (document.SourceMetadataV1, error) {
+	if size <= 0 {
+		return emptySourceMetadata(), nil
+	}
+	header, err := readSourceMetadataRange(reader, 0, min(size, sourceMetadataRAFHeaderBytes))
+	if err != nil {
+		return document.SourceMetadataV1{}, fmt.Errorf("reading photo metadata signature: %w", err)
+	}
+	switch {
+	case isSourceMetadataRAF(header):
+		return extractRAFSourceMetadata(reader, size)
+	case isSourceMetadataCR3(header):
+		return extractCR3SourceMetadata(reader, size)
+	case bytes.HasPrefix(header, []byte{0xff, 0xd8}), exifTIFFSignature(header):
+		window, err := readSourceMetadataRange(reader, 0, min(size, maxSourceMetadataWindowBytes))
+		if err != nil {
+			return document.SourceMetadataV1{}, fmt.Errorf("reading photo metadata window: %w", err)
+		}
+		result := emptySourceMetadata()
+		collector := metadataCollector{record: &result, seen: map[string]bool{}}
+		if bytes.HasPrefix(window, []byte{0xff, 0xd8}) {
+			collector.extractVisual(window)
+		} else {
+			collector.extractTIFFVisual(window)
+		}
+		return canonicalSourceMetadataResult(result), nil
+	default:
+		return emptySourceMetadata(), nil
+	}
 }
 
 func sourceContentUnavailable(err error) error {

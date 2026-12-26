@@ -2082,6 +2082,43 @@ func TestExifCR3CaptureCompanions(t *testing.T) {
 	require.Empty(t, metadata.Warnings)
 }
 
+func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
+	t.Parallel()
+	jpegTIFF := syntheticTIFF(42,
+		[]syntheticTIFFEntry{tiffASCII(0x010f, "Canon"), tiffASCII(0x0110, "Canon EOS R5")},
+		[]syntheticTIFFEntry{tiffASCII(0x9003, "2025:01:10 09:00:00"), tiffASCII(0xa431, "SER-123")},
+	)
+	for _, tc := range []struct {
+		name     string
+		payload  []byte
+		complete bool
+	}{
+		{name: "jpeg", payload: jpegWithExif(jpegTIFF), complete: true},
+		{name: "tiff", payload: syntheticRichExifTIFF(), complete: true},
+		{name: "raf", payload: syntheticRAF(), complete: true},
+		{name: "cr3", payload: syntheticCR3(), complete: true},
+		{name: "plain_non_exif", payload: []byte("not a camera image"), complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tc.payload)
+			require.NoError(t, err)
+			expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+			require.Equal(t, tc.complete, expected.Complete())
+
+			fromReader, err := PhotoCaptureIdentityFromReader(t.Context(), bytes.NewReader(tc.payload), int64(len(tc.payload)))
+			require.NoError(t, err)
+			require.Equal(t, expected, fromReader)
+
+			sum := sha256.Sum256(tc.payload)
+			fromBlob, err := PhotoCaptureIdentityFromBlob(t.Context(), &sourceMetadataReaderStub{payload: tc.payload},
+				store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
+			require.NoError(t, err)
+			require.Equal(t, expected, fromBlob)
+		})
+	}
+}
+
 func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
 	t.Parallel()
 	for _, prefix := range []string{"\n", "\xef\xbb\xbf"} {

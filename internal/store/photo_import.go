@@ -42,8 +42,21 @@ type PhotoImportGroup struct {
 	// Successful groups rebase the plan so later groups retain the directory identity.
 	DestinationPlan *IngestDirectoryPlan
 	Members         []PhotoImportMember
+	// CaptureIdentities maps blob SHA-256 hashes to capture time and camera
+	// metadata read outside the transaction. Entries here take precedence over
+	// stored photo_technical_metadata so freshly imported or stale-extractor
+	// blobs compare with the same parser.
+	CaptureIdentities map[string]PhotoCaptureIdentity
 	// CreateOnly preserves existing content when a source path has changed bytes.
 	CreateOnly bool
+}
+
+// PhotoImportCaptureCandidates lists the incoming member indices and prior
+// blobs that need capture identity extraction before IngestPhotoGroup decides
+// whether changed bytes at an existing source path are an edit or a new photo.
+type PhotoImportCaptureCandidates struct {
+	Incoming []int
+	Prior    []SourceMetadataTarget
 }
 
 // Ambiguity reasons tell the operator why a group was left for manual pairing.
@@ -217,9 +230,9 @@ func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
 	accepted := `CASE WHEN (p.original_path,n.id) IN ` + s.photoSourceLastReadSQL("$1", anyNode) +
 		` THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
 	if s.postgresSchema != "" {
-		return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p` + photoImportSidecarTail
+		return `SELECT ` + nodeCols + `,p.original_path,` + accepted + `,COALESCE(pf.asset_id,'') FROM provenance p` + photoImportSidecarTail
 	}
-	return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p INDEXED BY provenance_source_path` + photoImportSidecarTail
+	return `SELECT ` + nodeCols + `,p.original_path,` + accepted + `,COALESCE(pf.asset_id,'') FROM provenance p INDEXED BY provenance_source_path` + photoImportSidecarTail
 }
 
 // browserPhotoPathSQL is the browser path a photo's matched bytes came from.
@@ -338,7 +351,7 @@ func (s *Store) ResolveBrowserPhotoPaths(ctx context.Context, members []PhotoImp
 
 func (s *Store) photoImportCurrentDuplicateTx(
 	ctx context.Context, tx *sql.Tx, run IngestRun, member PhotoImportMember, role, target string,
-	fallback, createOnly bool, claimed map[int64]bool, changedSource *bool,
+	fallback, createOnly, constrainSidecar bool, groupAssets map[string]bool, claimed map[int64]bool, changedSource *bool,
 ) (Node, bool, error) {
 	var node Node
 	photoFilter, roleArgs := photoImportRoleFilter(role)
@@ -346,7 +359,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 	// A photo matches on its current bytes, or on an earlier version that is
 	// still the last one read from its source: the file is unchanged outside.
 	query, args := `
-		SELECT `+nodeCols+`, COALESCE(p.original_path, ''), ''
+		SELECT `+nodeCols+`, COALESCE(p.original_path, ''), '', COALESCE(pf.asset_id, '')
 		FROM `+nodeFrom+`
 		LEFT JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL
 		LEFT JOIN provenance p ON p.node_id=n.id
@@ -365,7 +378,7 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		}
 		// Exact paths take priority over content matches and a generated attachment.
 		accepted := `CASE WHEN n.id IN (SELECT node_id FROM ` + s.photoSourceLastReadSQL("$1", !createOnly) + ` read) THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
-		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + accepted + `
+		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + accepted + `,COALESCE(pf.asset_id,'')
  FROM ` + nodeFrom + ` JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id=$4 AND pf.role='sidecar'
  WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + accepted + `<>'' OR pf.sidecar_of_file_id=$6)`
 		args = append(args, target, bound, original)
@@ -376,17 +389,24 @@ func (s *Store) photoImportCurrentDuplicateTx(
 	}
 	defer func() { _ = rows.Close() }()
 	source := photoImportSourcePath(member.OriginalPath)
-	found, takeover, content := false, false, Node{}
+	found, takeover, content, elsewhere := false, false, Node{}, Node{}
 	var fallbackNode Node
-	fallbackChanged, ambiguous := false, false
+	fallbackChanged, ambiguous, ownChanged := false, false, false
 	for rows.Next() {
-		var sourcePath, accepted string
-		row, err := scanNode(rows, &sourcePath, &accepted)
+		var sourcePath, accepted, ownerAssetID string
+		row, err := scanNode(rows, &sourcePath, &accepted, &ownerAssetID)
 		if err != nil {
 			return Node{}, false, fmt.Errorf("scanning duplicate photo member: %w", err)
 		}
+		if role == PhotoRoleSidecar && constrainSidecar && ownerAssetID != "" && !groupAssets[ownerAssetID] {
+			continue
+		}
 		// The query already decided images, RAW, and video.
 		changed := role == PhotoRoleSidecar && row.BlobHash != member.BlobHash && accepted != member.BlobHash
+		if changed && !createOnly && groupAssets[ownerAssetID] && sourcePath != "" && photoImportSourcePath(sourcePath) == source {
+			// This photo's own sidecar changed, so equal bytes elsewhere don't matter.
+			ownChanged = true
+		}
 		if changed && (sourcePath != "" || !fallback || target == "") {
 			continue
 		}
@@ -405,6 +425,14 @@ func (s *Store) photoImportCurrentDuplicateTx(
 			continue
 		}
 		if sourcePath != "" && photoImportSourcePath(sourcePath) == source {
+			// Cards that reuse a path can hold equal sidecars. Prefer the one
+			// that belongs to this group's photos.
+			if role == PhotoRoleSidecar && !groupAssets[ownerAssetID] {
+				if elsewhere.ID == 0 {
+					elsewhere = row
+				}
+				continue
+			}
 			node, found, takeover = row, true, changed
 			break
 		}
@@ -416,6 +444,9 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		return Node{}, false, fmt.Errorf("reading duplicate photo members: %w", err)
 	}
 	_ = rows.Close()
+	if !found && elsewhere.ID != 0 && !ownChanged {
+		node, found = elsewhere, true
+	}
 	if !found && fallbackNode.ID != 0 && !ambiguous {
 		node, found, takeover = fallbackNode, true, fallbackChanged
 	}
@@ -452,19 +483,100 @@ func (s *Store) photoImportCurrentDuplicateTx(
 	return observed, true, nil
 }
 
+// PhotoImportChangedSourceCandidates finds non-sidecar members whose exact
+// source path already belongs to a live photo with different current bytes. It
+// returns the incoming member indices and any prior blobs lacking
+// current-extractor source metadata so the caller can extract capture time and
+// camera metadata outside the write transaction.
+func (s *Store) PhotoImportChangedSourceCandidates(
+	ctx context.Context, members []PhotoImportMember, extractorFingerprint string,
+) (PhotoImportCaptureCandidates, error) {
+	var candidates PhotoImportCaptureCandidates
+	seenPrior := make(map[string]bool)
+	err := s.withReadTx(ctx, func(tx *sql.Tx) error {
+		embedded := (provenanceSQLDialect{postgres: s.postgresSchema != ""}).embedded("i.source_kind")
+		for i, member := range members {
+			role, _, _, err := photoImportMemberRole(member)
+			if err != nil || role == PhotoRoleSidecar || member.OriginalPath == "" || member.BlobHash == "" {
+				continue
+			}
+			photoFilter, roleArgs := photoImportRoleFilter(role)
+			pathParam := "$" + strconv.Itoa(len(roleArgs)+1)
+			type priorRow struct {
+				hash        string
+				size        int64
+				fingerprint string
+			}
+			var priors []priorRow
+			exactCurrent := false
+			err = queryRows(ctx, tx, `
+				SELECT DISTINCT n.id, cv.blob_hash, cv.size, COALESCE(mg.extractor_fingerprint, '')
+				FROM nodes n
+				JOIN content_versions cv ON cv.version_id=n.current_version_id
+				JOIN provenance p ON p.node_id=n.id
+				  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
+				LEFT JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL
+				LEFT JOIN source_metadata_heads h ON h.source_sha256=cv.blob_hash
+				LEFT JOIN source_metadata_generations mg ON mg.generation_id=h.generation_id
+				WHERE n.kind='file' AND n.trashed_at IS NULL AND `+photoFilter+` AND p.original_path=`+pathParam+`
+				  AND NOT EXISTS (SELECT 1 FROM provenance other JOIN ingests i ON i.id=other.ingest_id
+				    WHERE other.node_id=n.id AND other.original_path IS DISTINCT FROM `+pathParam+` AND NOT (`+embedded+`)
+				      AND i.source_kind<>'photo-checkout'
+				      AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=other.identity))
+				ORDER BY n.id`, append(roleArgs, storedString(s.postgresSchema != "", member.OriginalPath)), func(rows *sql.Rows) error {
+				var nodeID int64
+				var row priorRow
+				if err := rows.Scan(&nodeID, &row.hash, &row.size, &row.fingerprint); err != nil {
+					return err
+				}
+				if row.hash == member.BlobHash {
+					exactCurrent = true
+				}
+				priors = append(priors, row)
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if exactCurrent || len(priors) == 0 {
+				continue
+			}
+			candidates.Incoming = append(candidates.Incoming, i)
+			for _, prior := range priors {
+				if !seenPrior[prior.hash] && (prior.fingerprint == "" || (extractorFingerprint != "" && prior.fingerprint != extractorFingerprint)) {
+					seenPrior[prior.hash] = true
+					candidates.Prior = append(candidates.Prior, SourceMetadataTarget{SourceSHA256: prior.hash, Size: prior.size})
+				}
+			}
+		}
+		return nil
+	})
+	return candidates, err
+}
+
+func resolvePhotoCaptureIdentityTx(
+	ctx context.Context, tx *sql.Tx, blobHash string, captureIdentities map[string]PhotoCaptureIdentity,
+) (PhotoCaptureIdentity, error) {
+	if id, ok := captureIdentities[blobHash]; ok {
+		return id, nil
+	}
+	return photoCaptureIdentityForBlobTx(ctx, tx, blobHash)
+}
+
 // photoImportChangedSourceTx finds the live node last imported from the
 // member's exact source path and records the member's bytes as its new
-// version, so an edited sidecar or JPEG stays one photo member.
+// version, so an edited sidecar or verified same-capture photo stays one
+// photo member without letting a reused memory card replace an earlier picture.
 func (s *Store) photoImportChangedSourceTx(
 	ctx context.Context, tx *sql.Tx, run IngestRun, member PhotoImportMember, role, mediaType string,
-	claimed map[int64]bool,
+	constrainSidecar, allowUnownedSidecar bool, groupAssets map[string]bool, captureIdentities map[string]PhotoCaptureIdentity, claimed map[int64]bool,
 ) (Node, bool, error) {
 	photoFilter, roleArgs := photoImportRoleFilter(role)
 	pathParam := "$" + strconv.Itoa(len(roleArgs)+1)
 	sidecarParam := "$" + strconv.Itoa(len(roleArgs)+2)
-	var nodeID int64
+	var candidateIDs []int64
 	err := queryRows(ctx, tx, `
-		SELECT DISTINCT n.id FROM nodes n
+		SELECT DISTINCT n.id, COALESCE(pf.asset_id, '') FROM nodes n
 		JOIN provenance p ON p.node_id=n.id
 		  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
 		LEFT JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL
@@ -478,32 +590,96 @@ func (s *Store) photoImportChangedSourceTx(
 		      AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=other.identity))
 		ORDER BY n.id`, append(roleArgs, storedString(s.postgresSchema != "", member.OriginalPath), role == PhotoRoleSidecar), func(rows *sql.Rows) error {
 		var id int64
-		if err := rows.Scan(&id); err != nil {
+		var ownerAssetID string
+		if err := rows.Scan(&id, &ownerAssetID); err != nil {
 			return err
 		}
-		if nodeID == 0 && !claimed[id] {
-			nodeID = id
+		if claimed[id] {
+			return nil
 		}
+		if role == PhotoRoleSidecar && constrainSidecar && !groupAssets[ownerAssetID] && (!allowUnownedSidecar || ownerAssetID != "") {
+			return nil
+		}
+		candidateIDs = append(candidateIDs, id)
 		return nil
 	})
-	if err != nil || nodeID == 0 {
+	if err != nil || len(candidateIDs) == 0 {
 		return Node{}, false, err
 	}
-	prior, err := nodeByIDTx(ctx, tx, nodeID)
-	if err != nil {
-		return Node{}, false, err
-	}
-	if role == PhotoRoleSidecar {
-		unchanged, version, err := s.photoXMPSourceUnchangedTx(ctx, tx, prior, member)
+	// An unchanged file keeps the node that last read it, even after another
+	// card used the same path, so an edit made in Docbank stays current.
+	var unchangedNode Node
+	var unchangedVersion string
+	unchangedCount := 0
+	for _, id := range candidateIDs {
+		prior, err := nodeByIDTx(ctx, tx, id)
+		if err != nil {
+			return Node{}, false, err
+		}
+		unchanged, version, err := s.photoSourceUnchangedTx(ctx, tx, prior, member)
 		if err != nil {
 			return Node{}, false, err
 		}
 		if unchanged {
-			observed, err := s.observePhotoImportSourceTx(ctx, tx, run, prior, member, version)
-			return observed, err == nil, err
+			unchangedNode, unchangedVersion = prior, version
+			unchangedCount++
 		}
 	}
-	return s.replacePhotoImportSourceTx(ctx, tx, run, prior, member, mediaType)
+	if unchangedCount == 1 {
+		observed, err := s.observePhotoImportSourceTx(ctx, tx, run, unchangedNode, member, unchangedVersion)
+		return observed, err == nil, err
+	}
+	if role == PhotoRoleSidecar {
+		if len(candidateIDs) != 1 {
+			return Node{}, false, nil
+		}
+		prior, err := nodeByIDTx(ctx, tx, candidateIDs[0])
+		if err != nil {
+			return Node{}, false, err
+		}
+		return s.replacePhotoImportSourceTx(ctx, tx, run, prior, member, mediaType)
+	}
+
+	incomingIdentity, err := resolvePhotoCaptureIdentityTx(ctx, tx, member.BlobHash, captureIdentities)
+	if err != nil {
+		return Node{}, false, err
+	}
+	var matches []Node
+	for _, id := range candidateIDs {
+		prior, err := nodeByIDTx(ctx, tx, id)
+		if err != nil {
+			return Node{}, false, err
+		}
+		priorIdentity, err := resolvePhotoCaptureIdentityTx(ctx, tx, prior.BlobHash, captureIdentities)
+		if err != nil {
+			return Node{}, false, err
+		}
+		if priorIdentity.Unreadable {
+			continue
+		}
+		// When both files carry complete capture identities, they must agree
+		// even if the incoming hash already exists in version history (e.g. a
+		// vault affected before capture-identity checks were enforced).
+		if incomingIdentity.Complete() && priorIdentity.Complete() {
+			if priorIdentity == incomingIdentity {
+				matches = append(matches, prior)
+			}
+			continue
+		}
+		var hasVersion bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS(SELECT 1 FROM content_versions WHERE node_id=$1 AND blob_hash=$2)`,
+			prior.ID, member.BlobHash).Scan(&hasVersion); err != nil {
+			return Node{}, false, fmt.Errorf("checking prior photo versions: %w", err)
+		}
+		if hasVersion {
+			matches = append(matches, prior)
+		}
+	}
+	if len(matches) != 1 {
+		return Node{}, false, nil
+	}
+	return s.replacePhotoImportSourceTx(ctx, tx, run, matches[0], member, mediaType)
 }
 
 func (s *Store) replacePhotoImportSourceTx(ctx context.Context, tx *sql.Tx, run IngestRun, prior Node, member PhotoImportMember, mediaType string) (Node, bool, error) {
@@ -649,20 +825,31 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 			owners[i], _, err = photoAssetOwningNodeTx(ctx, tx, node.ID)
 			return err
 		}
-		// Every member first takes the node it was imported as, so no other member's content match can take it.
-		// An edited source becomes that node's new version unless the group is create-only. RAW and image files then settle by
-		// content so sidecars can see which photo the group joins.
+		// Non-sidecar members settle first: exact-path duplicates and verified
+		// same-capture edits claim their prior nodes, then remaining RAW, image,
+		// and video members settle by content or create new nodes. When the group
+		// introduces a new RAW, image, or video (such as a reused memory card),
+		// sidecars match identical bytes only on unowned files or a photo this
+		// group settled into, and replace changed bytes only on sidecars owned by
+		// one of those photos. When every non-sidecar member already existed,
+		// unchanged rescans and edits to an unattached sidecar stay on the
+		// existing sidecar node.
+		hasNonSidecar := slices.ContainsFunc(roles, func(role string) bool { return role != PhotoRoleSidecar })
+		allNonSidecarsMatched := hasNonSidecar
 		for i, member := range group.Members {
-			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], "", false, group.CreateOnly, claimed, &added)
+			if roles[i] == PhotoRoleSidecar {
+				continue
+			}
+			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], "", false, group.CreateOnly, false, nil, claimed, &added)
 			if err != nil {
 				return err
 			}
 			if !duplicate && !group.CreateOnly {
-				node, duplicate, err = s.photoImportChangedSourceTx(ctx, tx, run, member, roles[i], mediaTypes[i], claimed)
+				node, duplicate, err = s.photoImportChangedSourceTx(ctx, tx, run, member, roles[i], mediaTypes[i], false, false, nil, group.CaptureIdentities, claimed)
 				if err != nil {
 					return err
 				}
-				added = added || duplicate
+				added = added || duplicate && node.BlobHash == member.BlobHash // An edit that stays current adds nothing.
 			}
 			if duplicate {
 				if err := settle(i, node, true); err != nil {
@@ -674,30 +861,57 @@ func (s *Store) IngestPhotoGroup(ctx context.Context, run IngestRun, group Photo
 			if decided[i] || roles[i] == PhotoRoleSidecar {
 				continue
 			}
-			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], "", true, group.CreateOnly, claimed, &added)
+			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], "", true, group.CreateOnly, false, nil, claimed, &added)
 			if err != nil {
 				return err
+			}
+			if !duplicate {
+				allNonSidecarsMatched = false
 			}
 			if err := settle(i, node, duplicate); err != nil {
 				return err
 			}
 		}
+		groupAssets := make(map[string]bool)
 		joined := ""
 		for i := range owners {
-			if !decided[i] || owners[i] == "" || owners[i] == joined {
+			if !decided[i] || owners[i] == "" {
 				continue
 			}
-			if joined != "" {
-				joined = ""
-				break
+			groupAssets[owners[i]] = true
+		}
+		if len(groupAssets) == 1 {
+			for assetID := range groupAssets {
+				joined = assetID
 			}
-			joined = owners[i]
+		}
+		constrainDuplicateSidecar := hasNonSidecar && !allNonSidecarsMatched
+		for i, member := range group.Members {
+			if decided[i] {
+				continue
+			}
+			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], joined, false, group.CreateOnly, constrainDuplicateSidecar, groupAssets, claimed, &added)
+			if err != nil {
+				return err
+			}
+			if !duplicate && !group.CreateOnly {
+				node, duplicate, err = s.photoImportChangedSourceTx(ctx, tx, run, member, roles[i], mediaTypes[i], hasNonSidecar, allNonSidecarsMatched, groupAssets, group.CaptureIdentities, claimed)
+				if err != nil {
+					return err
+				}
+				added = added || duplicate && node.BlobHash == member.BlobHash // An edit that stays current adds nothing.
+			}
+			if duplicate {
+				if err := settle(i, node, true); err != nil {
+					return err
+				}
+			}
 		}
 		for i, member := range group.Members {
 			if decided[i] {
 				continue
 			}
-			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], joined, true, group.CreateOnly, claimed, &added)
+			node, duplicate, err := s.photoImportCurrentDuplicateTx(ctx, tx, run, member, roles[i], joined, true, group.CreateOnly, constrainDuplicateSidecar, groupAssets, claimed, &added)
 			if err != nil {
 				return err
 			}

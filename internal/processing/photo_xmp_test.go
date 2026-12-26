@@ -3,6 +3,8 @@ package processing
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -106,8 +108,13 @@ func (e *xmpEnv) importFilesFrom(folder string, files ...photoGroupFile) store.P
 // importRun imports files from folder inside an ingest run the caller began.
 func (e *xmpEnv) importRun(run store.IngestRun, folder string, files ...photoGroupFile) store.PhotoImportResult {
 	e.t.Helper()
+	return e.importRunWithCapture(run, folder, nil, files...)
+}
+
+func (e *xmpEnv) importRunWithCapture(run store.IngestRun, folder string, capture map[string]store.PhotoCaptureIdentity, files ...photoGroupFile) store.PhotoImportResult {
+	e.t.Helper()
 	ctx := e.t.Context()
-	group := store.PhotoImportGroup{DestinationID: e.catalog.RootID()}
+	group := store.PhotoImportGroup{DestinationID: e.catalog.RootID(), CaptureIdentities: capture}
 	for _, file := range files {
 		receipt, err := e.blobs.WriteDetailedContext(ctx, strings.NewReader(file.payload))
 		require.NoError(e.t, err)
@@ -545,7 +552,19 @@ func TestPhotoXMPSourceReplacementKeepsAuthoredRotation(t *testing.T) {
 				require.Equal(t, test.rotation, e.raw().Rotation)
 				before := e.node(e.raw().NodeID)
 				if test.importSource {
-					e.importFiles(photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "replacement RAW"})
+					replacement := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "replacement RAW"}
+					sum := sha256.Sum256([]byte(replacement.payload))
+					sameCapture := store.PhotoCaptureIdentity{
+						CaptureSortKey: "2025-01-10T09:00:00.000000000",
+						CameraMake:     "sony",
+						CameraModel:    "ilce-7m4",
+					}
+					run, err := e.catalog.BeginIngest(t.Context(), "photo-import", filepath.Join(e.root, "camera"))
+					require.NoError(t, err)
+					e.importRunWithCapture(run, "camera", map[string]store.PhotoCaptureIdentity{
+						before.BlobHash:            sameCapture,
+						hex.EncodeToString(sum[:]): sameCapture,
+					}, replacement)
 					e.orient(e.node(e.raw().NodeID).BlobHash, SourceMetadataExtractorFingerprint, 6)
 				} else {
 					hash, _, err := e.blobs.WriteContext(t.Context(), strings.NewReader("replacement source"))
