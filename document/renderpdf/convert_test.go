@@ -329,7 +329,6 @@ func testPolicyWithLimits(t *testing.T, runner Runner, limits Limits) Policy {
 	return policy
 }
 
-//nolint:unparam // the helper keeps the source contract explicit for future profiles.
 func testSource(t *testing.T, content []byte, mediaType string) ocr.Source {
 	t.Helper()
 	source, err := ocr.NewSource(io.NopCloser(bytes.NewReader(content)), mediaType,
