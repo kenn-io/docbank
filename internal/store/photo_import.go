@@ -81,7 +81,8 @@ type PhotoImportRequest struct {
 
 // PhotoImportReceipt is the progress and final receipt JSON of a
 // photo_import operation. Final receipts include every scanned ambiguity.
-// Unsupported counts scanned files whose type the import does not read.
+// Unsupported counts scanned files whose type the import does not read, and
+// DateFiles the Google Takeout .json files matched to a picture or video.
 type PhotoImportReceipt struct {
 	Added       int64                  `json:"added"`
 	Skipped     int64                  `json:"skipped"`
@@ -90,6 +91,7 @@ type PhotoImportReceipt struct {
 	Ambiguous   int64                  `json:"ambiguous"`
 	Unsupported int64                  `json:"unsupported"`
 	Ambiguities []PhotoImportAmbiguity `json:"ambiguities,omitzero"`
+	DateFiles   int64                  `json:"date_files,omitzero"`
 }
 
 func photoImportSourceKey(path string) (folder, stem string) {
@@ -209,22 +211,35 @@ const photoImportSidecarTail = `
 
 // Find exact source paths first; accepted outside bytes may differ from the
 // current published sidecar. SQLite keeps its indexed source-path lookup.
-func (s *Store) photoImportSidecarCandidatesSQL() string {
+func (s *Store) photoImportSidecarCandidatesSQL(anyNode bool) string {
+	// Bytes last read from this source are accepted, so a Docbank edit stays.
+	accepted := `CASE WHEN (p.original_path,n.id) IN ` + s.photoSourceLastReadSQL("$1", anyNode) +
+		` THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
 	if s.postgresSchema != "" {
-		return `SELECT ` + nodeCols + `,p.original_path,` + photoImportAcceptedPostgres + ` FROM provenance p` + photoImportSidecarTail
+		return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p` + photoImportSidecarTail
 	}
-	return `SELECT ` + nodeCols + `,p.original_path,` + photoImportAcceptedSQLite + ` FROM provenance p INDEXED BY provenance_source_path` + photoImportSidecarTail
+	return `SELECT ` + nodeCols + `,p.original_path,` + accepted + ` FROM provenance p INDEXED BY provenance_source_path` + photoImportSidecarTail
 }
+
+// browserPhotoPathSQL is the browser path a photo's matched bytes came from.
+const browserPhotoPathSQL = `COALESCE(c.original_path, (SELECT p.original_path
+ FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
+ WHERE b.content_version_id=cv.version_id AND substr(p.original_path,1,8)='browser:' ORDER BY b.observed_at, p.identity LIMIT 1))`
 
 // browserPhotoSourceSQL selects the eligible earlier browser photos: live,
 // visible, included, non-sidecar, and claimed by a canonical browser folder.
+// A photo edited in Docbank or a photo checkout has no non-checkout claim,
+// so its import history names the folder.
 func browserPhotoSourceSQL() string {
 	return `
- FROM nodes n JOIN content_versions cv ON cv.version_id=n.current_version_id
+ FROM nodes n JOIN content_versions cv ON cv.node_id=n.id
  JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL AND pf.role<>'sidecar'
- JOIN photo_source_claims c ON c.file_id=pf.file_id
- WHERE n.trashed_at IS NULL AND c.folder_key IS NOT NULL
- AND ` + photoBrowseEligibleMemberPredicate(false)
+ LEFT JOIN photo_source_claims c ON c.file_id=pf.file_id AND c.folder_key IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM provenance cp JOIN ingests ci ON ci.id=cp.ingest_id
+   WHERE cp.node_id=n.id AND cp.original_path=c.original_path AND ci.source_kind='photo-checkout'
+   AND NOT EXISTS (SELECT 1 FROM provenance s WHERE s.supersedes=cp.identity))
+ WHERE n.trashed_at IS NULL AND (c.file_id IS NULL OR cv.version_id=n.current_version_id)
+ AND substr(` + browserPhotoPathSQL + `, 1, 8)='browser:' AND ` + photoBrowseEligibleMemberPredicate(false)
 }
 
 // BrowserPhotoSizeCandidates returns which of sizes belong to an eligible
@@ -255,11 +270,9 @@ func (s *Store) BrowserPhotoSizeCandidates(ctx context.Context, sizes []int64) (
 func (s *Store) browserPhotoSizeCandidatesSQL() string {
 	if s.postgresSchema != "" {
 		return `SELECT DISTINCT cv.size` + browserPhotoSourceSQL() + `
- AND substr(c.original_path, 1, 8)='browser:'
  AND cv.size IN (SELECT value::bigint FROM json_array_elements_text($1::json))`
 	}
 	return `SELECT DISTINCT cv.size` + browserPhotoSourceSQL() + `
- AND substr(c.original_path, 1, 8)='browser:'
  AND printf('%020d',cv.size) IN (SELECT printf('%020d',value) FROM json_each($1))`
 }
 
@@ -278,7 +291,7 @@ func (s *Store) ResolveBrowserPhotoPaths(ctx context.Context, members []PhotoImp
 		return nil, err
 	}
 	rows, err := s.db.QueryContext(ctx, `
- SELECT cv.blob_hash, c.original_path`+browserPhotoSourceSQL()+`
+ SELECT cv.blob_hash, `+browserPhotoPathSQL+browserPhotoSourceSQL()+`
  AND cv.blob_hash IN (SELECT value FROM (`+s.jsonArrayRowsSQL()+`) hashes)`, string(encoded))
 	if err != nil {
 		return nil, fmt.Errorf("finding browser photo provenance: %w", err)
@@ -289,9 +302,6 @@ func (s *Store) ResolveBrowserPhotoPaths(ctx context.Context, members []PhotoImp
 		var hash, original string
 		if err := rows.Scan(&hash, &original); err != nil {
 			return nil, err
-		}
-		if !strings.HasPrefix(original, "browser:") {
-			continue
 		}
 		if folders[hash] == nil {
 			folders[hash] = map[string]bool{}
@@ -331,16 +341,21 @@ func (s *Store) photoImportCurrentDuplicateTx(
 ) (Node, bool, error) {
 	var node Node
 	photoFilter, roleArgs := photoImportRoleFilter(role)
+	hashParam := "$" + strconv.Itoa(len(roleArgs)+1)
+	// A photo matches on its current bytes, or on an earlier version that is
+	// still the last one read from its source: the file is unchanged outside.
 	query, args := `
 		SELECT `+nodeCols+`, COALESCE(p.original_path, ''), ''
 		FROM `+nodeFrom+`
 		LEFT JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id IS NOT NULL
 		LEFT JOIN provenance p ON p.node_id=n.id
 		  AND NOT EXISTS (SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)
-		WHERE n.trashed_at IS NULL AND `+photoFilter+` AND cv.blob_hash=$`+strconv.Itoa(len(roleArgs)+1)+`
-		ORDER BY n.id, p.identity`, slices.Concat(roleArgs, []any{member.BlobHash})
+		WHERE n.trashed_at IS NULL AND `+photoFilter+`
+		  AND n.id IN (SELECT node_id FROM content_versions WHERE blob_hash=`+hashParam+`)
+		  AND (cv.blob_hash=`+hashParam+` OR (p.original_path,n.id) IN `+s.photoSourceLastReadSQL(hashParam, !createOnly)+`)
+		ORDER BY cv.blob_hash<>`+hashParam+`, n.id, p.identity`, slices.Concat(roleArgs, []any{member.BlobHash})
 	if role == PhotoRoleSidecar {
-		query, args = s.photoImportSidecarCandidatesSQL(), []any{member.BlobHash, storedString(s.postgresSchema != "", normalizePhotoSourcePath(member.OriginalPath)), storedString(s.postgresSchema != "", member.OriginalPath)}
+		query, args = s.photoImportSidecarCandidatesSQL(!createOnly), []any{member.BlobHash, storedString(s.postgresSchema != "", normalizePhotoSourcePath(member.OriginalPath)), storedString(s.postgresSchema != "", member.OriginalPath)}
 	}
 	if role == PhotoRoleSidecar && fallback && target != "" {
 		original, bound, err := s.photoSidecarSourceTx(ctx, tx, target, member.OriginalPath, "", false)
@@ -348,9 +363,10 @@ func (s *Store) photoImportCurrentDuplicateTx(
 			return Node{}, false, err
 		}
 		// Exact paths take priority over content matches and a generated attachment.
-		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + s.photoImportAcceptedSQL() + `
+		accepted := `CASE WHEN n.id IN (SELECT node_id FROM ` + s.photoSourceLastReadSQL("$1", !createOnly) + ` read) THEN $1 ELSE ` + s.photoImportAcceptedSQL() + ` END`
+		query = `SELECT * FROM (` + query + `) UNION ALL SELECT ` + nodeCols + `, '',` + accepted + `
  FROM ` + nodeFrom + ` JOIN photo_files pf ON pf.node_id=n.id AND pf.asset_id=$4 AND pf.role='sidecar'
- WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + s.photoImportAcceptedSQL() + `<>'' OR pf.sidecar_of_file_id=$6)`
+ WHERE n.trashed_at IS NULL AND (NOT $5 OR pf.sidecar_of_file_id=$6) AND (cv.blob_hash=$1 OR ` + accepted + `<>'' OR pf.sidecar_of_file_id=$6)`
 		args = append(args, target, bound, original)
 	}
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -368,8 +384,9 @@ func (s *Store) photoImportCurrentDuplicateTx(
 		if err != nil {
 			return Node{}, false, fmt.Errorf("scanning duplicate photo member: %w", err)
 		}
-		changed := row.BlobHash != member.BlobHash && accepted != member.BlobHash
-		if changed && (role != PhotoRoleSidecar || sourcePath != "" || !fallback || target == "") {
+		// The query already decided images, RAW, and video.
+		changed := role == PhotoRoleSidecar && row.BlobHash != member.BlobHash && accepted != member.BlobHash
+		if changed && (sourcePath != "" || !fallback || target == "") {
 			continue
 		}
 		// Another member of this group already holds the node, so it can't also be this file.

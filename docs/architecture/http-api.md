@@ -2120,11 +2120,11 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
 and the asset ETag. The default display order is RAW, image, then video. The
-vault `image` preference puts image before RAW. If Docbank can't
+vault `image` preference puts image before RAW. Trashed members are skipped
+while the asset has a live RAW or image, previewable or not. If Docbank can't
 preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
 TIFF, the asset displays its first previewable RAW or image in the same order,
-when it has one. That fallback skips trashed members while the asset has a live
-RAW or image. An asset override wins over all of these. A sidecar must point
+when it has one. An asset override wins over all of these. A sidecar must point
 to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,

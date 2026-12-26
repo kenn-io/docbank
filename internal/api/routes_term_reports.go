@@ -82,7 +82,7 @@ func registerTermReportRoutes(api huma.API, d Deps, gate *OperationGate, cache *
 		return &reporting.ReportService{Source: d.Store,
 			Text: reporting.CapturedReportTextReader{Open: d.Blobs.OpenStreamContext},
 			Coverage: func(context.Context) (report.CoverageSelection, error) {
-				selection, err := selectCollectionProfile(d, profile, false)
+				selection, err := selectCoverageProfile(d, profile)
 				if err != nil {
 					return report.CoverageSelection{}, err
 				}

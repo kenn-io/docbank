@@ -109,7 +109,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling turns with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -478,7 +478,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	}
 	renditionRuntimes := config.RenditionRuntimes
 	if renditionRuntimes == nil {
-		renditionRuntimes = NewRenditionRuntimeRegistry()
+		renditionRuntimes = renditionRegistryBeside(config.EmbeddingHoldsFrom)
 	}
 	mediaOrigins := make(map[string]MediaOriginPolicy, len(config.MediaOrigins))
 	maps.Copy(mediaOrigins, config.MediaOrigins)
@@ -1499,11 +1499,12 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		if err != nil {
+		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		if err != nil && !overdue {
 			return renditionRun{}, err
 		}
-		if options.noTaskWait && current.State == store.RenditionJobRetryWait &&
-			current.FailureCode == store.RenditionFailureAmbiguous {
+		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous) {
 			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.

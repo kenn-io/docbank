@@ -107,36 +107,6 @@ func doclingTestZIP(t *testing.T, entries []doclingTestZIPEntry) []byte {
 	return data.Bytes()
 }
 
-func doclingTestPPTX(t *testing.T, slideCount int) []byte {
-	t.Helper()
-	entries := []doclingTestZIPEntry{
-		{name: "[Content_Types].xml", body: `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`},
-		{name: "ppt/presentation.xml", body: `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`},
-	}
-	for index := 1; index <= slideCount; index++ {
-		entries = append(entries, doclingTestZIPEntry{
-			name: fmt.Sprintf("ppt/slides/slide%d.xml", index),
-			body: `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`,
-		})
-	}
-	return doclingTestZIP(t, entries)
-}
-
-func doclingTestXLSX(t *testing.T, sheetCount int) []byte {
-	t.Helper()
-	entries := []doclingTestZIPEntry{
-		{name: "[Content_Types].xml", body: `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`},
-		{name: "xl/workbook.xml", body: `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
-	}
-	for index := 1; index <= sheetCount; index++ {
-		entries = append(entries, doclingTestZIPEntry{
-			name: fmt.Sprintf("xl/worksheets/sheet%d.xml", index),
-			body: `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`,
-		})
-	}
-	return doclingTestZIP(t, entries)
-}
-
 func TestExecutableProcessingProfilesRegistersDoclingDocument(t *testing.T) {
 	cfg, descriptor := doclingDocumentProcessingConfig(t, "http://127.0.0.1:5001")
 	require.NoError(t, cfg.Validate())
@@ -284,6 +254,20 @@ func TestDoclingDocumentRuntimeBounds(t *testing.T) {
 }
 
 func TestDaemonDoclingDocumentProcessing(t *testing.T) {
+	const slide = `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`
+	twoSlides := doclingTestZIP(t, []doclingTestZIPEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`},
+		{"ppt/presentation.xml", `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>`},
+		{"ppt/slides/slide1.xml", slide},
+		{"ppt/slides/slide2.xml", slide},
+	})
+	const sheet = `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`
+	twoSheets := doclingTestZIP(t, []doclingTestZIPEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>`},
+		{"xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>`},
+		{"xl/worksheets/sheet1.xml", sheet},
+		{"xl/worksheets/sheet2.xml", sheet},
+	})
 	word := func(target string) []byte {
 		return doclingTestZIP(t, []doclingTestZIPEntry{
 			{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`},
@@ -321,8 +305,8 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 		{name: "filename disclosed", disclose: true},
 		{name: "large response limit", maxResponseBytes: docling.MaxResponseBytes},
 		{name: "PDF pages exceed max units", filename: "report.pdf", source: doclingTestPDFPages(2), disclose: true, maxUnits: 1, failure: "max-units"},
-		{name: "PPTX slides exceed max units", filename: "deck.pptx", source: doclingTestPPTX(t, 2), disclose: true, maxUnits: 1, failure: "max-units"},
-		{name: "XLSX sheets exceed max units", filename: "book.xlsx", source: doclingTestXLSX(t, 2), disclose: true, maxUnits: 1, failure: "max-units"},
+		{name: "PPTX slides exceed max units", filename: "deck.pptx", source: twoSlides, disclose: true, maxUnits: 1, failure: "max-units"},
+		{name: "XLSX sheets exceed max units", filename: "book.xlsx", source: twoSheets, disclose: true, maxUnits: 1, failure: "max-units"},
 		{name: "DOCX web link", filename: "report.docx", source: word("https://example.invalid/report")},
 		{name: "DOCX file link", filename: "report.docx", source: word("file:///example.docx"), review: true},
 		{name: "ODT needs capable deployment", filename: "report.odt", source: odf("text", `<office:text/>`), failure: "unsupported"},

@@ -1092,10 +1092,9 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function prepares both indexed text and queries. It calls `match_text`, a SQL
-copy of Kit's `search/textmatch.Fold`, to remove case and accent differences,
-then replaces punctuation with spaces. PostgreSQL leaves a few rare characters
-unfolded; `matchTextExceptions` in `match_text_postgres_test.go` lists them.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
 Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
 tokenization and relevance scores differ from SQLite FTS5; ranks are not
 portable between engines. Equal native scores use byte-ordered names and node
@@ -1111,14 +1110,15 @@ rebuilds that same projection; exports keep their existing bytes.
 
 On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
 before indexing it. The query builders fold search terms the same way. Excerpts
-come from the original text, so they keep its case and accents. PostgreSQL
-excerpts don't mark a word whose accents differ from the query: `muller` finds
-`Müller`, but the excerpt leaves it unmarked.
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
 
 Both databases store folded text in their indexes. If a dependency update
 changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
-fails. Add a schema version for SQLite and for PostgreSQL that rebuilds the
-indexes, then record the new hash in the test.
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,

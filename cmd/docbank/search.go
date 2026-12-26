@@ -316,10 +316,12 @@ var searchCmd = &cobra.Command{
 
 func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underPath string) error {
 	if rep.Fuzzy != nil && rep.Fuzzy.Status != store.FuzzyStatusComplete {
-		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); "+
-			"use a more specific ASCII query or --under; "+
-			"increase --limit if ordinary hits filled the page\n",
-			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "))
+		advice := "use a more specific ASCII query or --under"
+		if rep.Limit < maxSearchLimit {
+			advice += "; increase --limit if ordinary hits filled the page"
+		}
+		_, err := fmt.Fprintf(cmd.OutOrStdout(), "some filename matches may be missing (%s: %s); %s\n",
+			rep.Fuzzy.Status, strings.Join(rep.Fuzzy.Reasons, ", "), advice)
 		if err != nil {
 			return fmt.Errorf("writing fuzzy coverage: %w", err)
 		}
@@ -365,9 +367,13 @@ func writeSearchReport(cmd *cobra.Command, rep api.SearchReport, tagName, underP
 		if rep.Limit == 1 {
 			noun = "result"
 		}
+		advice := "increase --limit to see more"
+		if rep.Limit >= maxSearchLimit {
+			advice = "narrow the query to see the rest"
+		}
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(),
-			"more than %d %s; showing the first %d (increase --limit to see more)\n",
-			rep.Limit, noun, rep.Limit)
+			"more than %d %s; showing the first %d (%s)\n",
+			rep.Limit, noun, rep.Limit, advice)
 	}
 	return nil
 }
