@@ -129,8 +129,11 @@ identity read that an unversioned v0.9 binary runs at startup fails against any
 newer database, which stops an older process from ignoring an unfamiliar
 version column and mutating current storage with obsolete rules.
 
-Docbank does not maintain an in-place migration ledger. Unreleased development
-layouts stay disposable, while every supported released layout has an exact
+For [additive upgrades](storage.md#released-upgrades), Docbank updates the
+schema and version together on a copy and checks its layout before publication.
+It keeps the original database under the same backup naming rules.
+
+Unreleased development layouts stay disposable, while every supported released layout has an exact
 fixture and a direct-to-current end-to-end cutover test under both SQLite
 implementations. Metadata stays at format v1 until a released logical-format
 change requires a deterministic version normalizer.

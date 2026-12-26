@@ -1135,3 +1135,91 @@ func TestUpgradePhotoPreviewDisplay(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradeNightlyV54KeepsVectorIndex(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
+			docs := newVectorIndexDocuments(t, func(*testing.T) *Store { return legacy }, 1)
+			vectors := docs.vectors([2]float32{1, 0})
+			published := publishVectorIndexForTest(t, legacy, docs.space, time.Now().UTC(), vectorIndexPublish{Vectors: vectors})
+			require.NoError(t, db.Close())
+
+			upgraded, err := Open(ctx, path, driver.driver)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, upgraded.Close()) }()
+			backup, err := driver.driver.Open(path+".schema-v54.bak", docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+			require.NoError(t, err)
+			defer func() { require.NoError(t, backup.Close()) }()
+			var version int
+			require.NoError(t, backup.QueryRowContext(ctx, `SELECT schema_version FROM vault_metadata`).Scan(&version))
+			require.Equal(t, 54, version)
+			old := &Store{db: backup, writeDB: backup, driver: driver.driver}
+			for _, s := range []*Store{old, upgraded} {
+				view, err := s.OpenVectorIndexView(ctx, published)
+				require.NoError(t, err)
+				neighbors, err := view.Search(ctx, vectorIndexQuery(1, 0), 1)
+				require.NoError(t, err)
+				assert.Equal(t, docs.rows, neighborRows(neighbors))
+			}
+		})
+	}
+}
+
+func TestUpgradeDatabaseCopyMatchesFreshSchema(t *testing.T) {
+	t.Parallel()
+	for _, source := range releasedStorageSchemas {
+		if source.inPlaceStatements() == nil {
+			continue
+		}
+		for _, driver := range v090UpgradeDrivers() {
+			t.Run(fmt.Sprintf("v%d/%s", source.version, driver.name), func(t *testing.T) {
+				ctx := t.Context()
+				path := filepath.Join(t.TempDir(), "docbank.db")
+				db, _ := newReleasedFixtureStore(t, path, driver.driver, releasedSchemaFixtures[source.version], source.version)
+				require.NoError(t, db.Close())
+				require.NoError(t, prepareReleasedSchemaUpgrade(ctx, path, driver.driver))
+				upgraded, err := driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+				require.NoError(t, err)
+				defer func() { require.NoError(t, upgraded.Close()) }()
+				fresh, err := Open(ctx, filepath.Join(t.TempDir(), "fresh.db"), driver.driver)
+				require.NoError(t, err)
+				defer func() { require.NoError(t, fresh.Close()) }()
+				assert.Equal(t, schemaCatalogDigest(t, fresh.db), schemaCatalogDigest(t, upgraded))
+				assert.Equal(t, schemaIndexDigests(t, fresh.db), schemaIndexDigests(t, upgraded))
+			})
+		}
+	}
+}
+
+func TestUpgradeDatabaseCopyRetriesFailedStatement(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, _ := newReleasedFixtureStore(t, path, driver.driver, schemaNightlyV54SQL, 54)
+			kind, err := classifyDatabaseSchema(ctx, driver.driver, db, "")
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			source := *kind.source
+			source.inPlace = []string{"DROP TRIGGER photo_timeline_refresh", "DROP TABLE missing_table"}
+			require.ErrorContains(t, cutoverReleasedDatabase(ctx, path, driver.driver, source), "missing_table")
+			require.NoFileExists(t, path+source.backupSuffix)
+			require.NoFileExists(t, upgradeStagePath(path, source.version))
+
+			db, err = driver.driver.Open(path, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Deferred})
+			require.NoError(t, err)
+			var trigger string
+			require.NoError(t, db.QueryRowContext(ctx, "SELECT name FROM sqlite_master WHERE name='photo_timeline_refresh'").Scan(&trigger))
+			require.NoError(t, db.Close())
+			upgraded, err := Open(ctx, path, driver.driver)
+			require.NoError(t, err)
+			require.NoError(t, upgraded.Close())
+			require.FileExists(t, path+source.backupSuffix)
+		})
+	}
+}

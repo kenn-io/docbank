@@ -249,6 +249,21 @@ JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
+For an additive SQLite version bump, set `inPlace` on the previous entry in
+`releasedStorageSchemas`. Use an empty slice if `schema.sql` suffices. Otherwise,
+list `ADD COLUMN` statements and drop changed triggers or indexes with
+`IF EXISTS` so the schema can recreate them. Append embedding columns last:
+the layout check compares their order. Adding a non-unique index alone needs
+no version bump.
+
+Keep entries in ascending version order. Docbank runs all applicable statements
+on a copy before applying `schema.sql` once. Each statement must work on every
+older layout taking that path. If a statement needs a table that an earlier
+step only adds through `schema.sql`, reset that earlier entry to `nil`.
+Never edit merged statements. Leave `inPlace` nil for changes that convert or
+remove data. A nil entry forces a JSONL rebuild from that version and all
+earlier versions.
+
 Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token

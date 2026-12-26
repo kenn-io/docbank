@@ -75,6 +75,9 @@ type releasedStorageSchema struct {
 	// processing incarnation, so existing consent and backup repository
 	// ownership stay valid.
 	keepsProcessingIncarnation bool
+	// inPlace prepares a copy for the next layout. Nil requires a rebuild;
+	// an empty slice needs only the final applySchema.
+	inPlace []string
 }
 
 var releasedStorageSchemas = []releasedStorageSchema{
@@ -192,6 +195,7 @@ var releasedStorageSchemas = []releasedStorageSchema{
 	},
 	{
 		version: 54, release: "nightly schema v54", backupSuffix: ".schema-v54.bak",
+		inPlace: []string{"DROP TRIGGER IF EXISTS photo_timeline_refresh"},
 		validate: func(ctx context.Context, db *sql.DB, _, _ []string) error {
 			return validateReleasedLayout(ctx, db, "nightly schema v54", schemaV54Layout)
 		},
@@ -389,9 +393,9 @@ func PrepareReleasedSchemaUpgrade(
 }
 
 // prepareReleasedSchemaUpgrade recognizes supported released and nightly storage
-// layouts. Older layouts rebuild through the same deterministic JSONL
-// authority used by backup and restore; source schemas are never mutated in
-// place. v0.9.0 is the sole unversioned released layout. Every later layout
+// layouts. Additive updates run SQL on a copy. Other updates rebuild from
+// metadata JSONL. Both preserve the original database as a recovery copy.
+// v0.9.0 is the sole unversioned released layout. Every later layout
 // carries an explicit schema version and adds a source adapter here only when
 // its physical or logical shape differs from the current schema.
 func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsqlite.Driver) error {
@@ -439,12 +443,15 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 func validateReleasedStorageSchemas() error {
 	versions := make(map[int]bool, len(releasedStorageSchemas))
 	suffixes := make(map[string]bool, len(releasedStorageSchemas))
-	for _, source := range releasedStorageSchemas {
+	for i, source := range releasedStorageSchemas {
 		if source.version < 1 || source.version >= vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf("invalid released storage schema version %d", source.version)
 		}
 		if versions[source.version] {
 			return fmt.Errorf("duplicate released storage schema version %d", source.version)
+		}
+		if i > 0 && source.version < releasedStorageSchemas[i-1].version {
+			return fmt.Errorf("released storage schema version %d is out of order", source.version)
 		}
 		if source.release == "" || source.backupSuffix == "" ||
 			source.validate == nil || source.exportMetadata == nil || source.restoreSourceState == nil {
@@ -803,6 +810,104 @@ func cutoverReleasedDatabase(
 	if err != nil {
 		return err
 	}
+	if statements := sourceSchema.inPlaceStatements(); statements != nil {
+		// Close SQLite before copying: closing a separate file descriptor
+		// would release SQLite's process-wide locks on POSIX.
+		if err := source.Close(); err != nil {
+			return fmt.Errorf("closing %s source database: %w", sourceSchema.release, err)
+		}
+		if err := upgradeDatabaseCopy(ctx, path, stagePath, driver, statements); err != nil {
+			return fmt.Errorf("upgrading %s database copy: %w", sourceSchema.release, err)
+		}
+	} else if err := rebuildReleasedDatabase(ctx, source, stagePath, jsonlPath, driver, sourceSchema); err != nil {
+		return err
+	}
+	if err := syncRegularFile(stagePath); err != nil {
+		return err
+	}
+	if err := removeUpgradeFileSetSidecars(stagePath); err != nil {
+		return err
+	}
+	if err := removeIfExists(jsonlPath); err != nil {
+		return err
+	}
+	if err := syncUpgradeDirectory(path); err != nil {
+		return fmt.Errorf("syncing %s upgrade staging: %w", sourceSchema.release, err)
+	}
+	if err := publishReleasedUpgrade(path, stagePath, backupPath); err != nil {
+		return err
+	}
+	published = true
+	return nil
+}
+
+func (source releasedStorageSchema) inPlaceStatements() []string {
+	statements := slices.Clone(source.inPlace)
+	for _, next := range releasedStorageSchemas {
+		if next.version <= source.version {
+			continue
+		}
+		if statements == nil || next.inPlace == nil {
+			return nil
+		}
+		statements = append(statements, next.inPlace...)
+	}
+	return statements
+}
+
+func upgradeDatabaseCopy(ctx context.Context, path, stagePath string, driver docsqlite.Driver, statements []string) (err error) {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, src.Close()) }()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	stage, err := atomicfile.Create(stagePath, atomicfile.WithPerm(info.Mode().Perm()))
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, stage.Abort()) }()
+	if _, err := stage.ReadFrom(src); err != nil {
+		return err
+	}
+	if err := stage.Commit(); err != nil {
+		return err
+	}
+
+	db, err := driver.Open(stagePath, docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, db.Close()) }()
+	target := &Store{db: db, writeDB: db, driver: driver}
+	if err := target.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for _, statement := range statements {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return fmt.Errorf("applying %q: %w", statement, err)
+			}
+		}
+		if err := applySchema(ctx, tx); err != nil {
+			return fmt.Errorf("applying current schema: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE vault_metadata SET schema_version = ? WHERE singleton = 1", vaultrecord.CurrentStorageSchemaVersion)
+		return err
+	}); err != nil {
+		return err
+	}
+	kind, err := classifyDatabaseSchema(ctx, driver, db, "")
+	if err != nil {
+		return err
+	}
+	if !kind.current {
+		return errors.New("upgraded database does not use the current schema")
+	}
+	return target.Checkpoint(ctx)
+}
+
+func rebuildReleasedDatabase(ctx context.Context, source *sql.DB, stagePath, jsonlPath string, driver docsqlite.Driver, sourceSchema releasedStorageSchema) error {
 	snapshot, err := source.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		_ = source.Close()
@@ -863,22 +968,6 @@ func cutoverReleasedDatabase(
 	if err := closeSource(); err != nil && !errors.Is(err, sql.ErrTxDone) {
 		return fmt.Errorf("closing %s source database: %w", sourceSchema.release, err)
 	}
-	if err := syncRegularFile(stagePath); err != nil {
-		return err
-	}
-	if err := removeUpgradeFileSetSidecars(stagePath); err != nil {
-		return err
-	}
-	if err := removeIfExists(jsonlPath); err != nil {
-		return err
-	}
-	if err := syncUpgradeDirectory(path); err != nil {
-		return fmt.Errorf("syncing %s upgrade staging: %w", sourceSchema.release, err)
-	}
-	if err := publishReleasedUpgrade(path, stagePath, backupPath); err != nil {
-		return err
-	}
-	published = true
 	return nil
 }
 
