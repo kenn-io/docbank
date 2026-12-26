@@ -2477,7 +2477,9 @@ a caption or transcript. Pass
 fixed upload table maps `.mp4` to `video/mp4` and `.srt` to
 `application/x-subrip`. The receipt returns the input ID; when more than one
 transcript exists for the recording, pass that value with
-`media retry --supplied-input-id INPUT_ID`. The selected input stays fixed for
+`media retry --supplied-input-id INPUT_ID`. The import refuses a SubRip file
+that is not UTF-8 or has a broken caption, and names the problem and the
+caption's position in the file. The selected input stays fixed for
 the job, and importing another transcript does not change work already queued.
 Artifact imports retain inputs only; run `media retry` after importing to
 request processing. Retry selects the caller's newest visible occurrence for
@@ -2492,7 +2494,14 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
+restart. To grant that consent, find the recording with
+`docbank document tree /media --json`: its `current_version_id` is the
+`content_version_id` in the media receipt. Run
+`docbank processing plan <path-or-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. In
+`media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
 provider, `running` from when Docbank starts sending it, and then `succeeded`

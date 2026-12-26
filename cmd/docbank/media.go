@@ -190,7 +190,7 @@ var mediaRetryCmd = &cobra.Command{
 	}}
 
 var mediaImportCmd = &cobra.Command{
-	Example: `  docbank media import-artifact <source-id> --file ./captions.vtt --kind caption --occurrence-id <occurrence-id> --operation-id <uuidv4>`,
+	Example: `  docbank media import-artifact <source-id> --file ./captions.srt --kind caption --occurrence-id <occurrence-id> --operation-id <uuidv4>`,
 	Use:     "import-artifact <source-id>",
 	Short:   "Retain a bounded original input artifact",
 	Args:    cobra.ExactArgs(1),

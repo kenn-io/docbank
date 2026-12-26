@@ -259,8 +259,11 @@ fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
 For supplied recordings, `media submit` stores the original bytes and caller
-occurrence before processing starts. Review the ASR plan, grant its exact
-disclosure, and track the attempt with `media status`. After a transient or
+occurrence before processing starts. Find the recording with
+`docbank document tree /media --json`, where its `current_version_id` is the
+`content_version_id` in the media receipt. Review its ASR plan with
+`processing plan`, grant that exact disclosure with `processing build --consent`,
+and then run `media retry`, so that `media status` shows the attempt. After a transient or
 credential failure, `media retry` queues a later attempt. It still requires the
 same consent and returns before the provider finishes, and `coverage_state`
 keeps the last successful transcript separate from the newest attempt.

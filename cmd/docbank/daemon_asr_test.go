@@ -299,7 +299,7 @@ func TestDaemonDoclingASRFailures(t *testing.T) {
 
 	t.Run("malformed provider schema fails the attempt", func(t *testing.T) {
 		provider := newDaemonDoclingServer(t)
-		provider.resultSchemaVersion = "1.11.0"
+		provider.resultSchemaVersion = "2.0.0"
 		_, daemon, _ := startDaemonASRTest(t, provider, "synthetic-provider-secret", false)
 		receipt, selector, plan := daemonASRSourceAndPlan(t, daemon, "malformed.wav", mediatest.WAV())
 		_, err := daemon.API().GrantDocumentProcessingConsent(t.Context(), &apiclient.GrantDocumentProcessingConsentRequestOptions{Body: &api.ProcessingConsentGrantRequest{

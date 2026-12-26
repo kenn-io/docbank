@@ -3,6 +3,7 @@ package mediatranscript
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -16,7 +17,10 @@ const (
 	MaxSubRipBytes = 16 << 20
 )
 
-var errInvalidSubRip = errors.New("invalid subrip caption")
+// subRipError names what is wrong with a caption file without quoting it.
+func subRipError(format string, args ...any) error {
+	return fmt.Errorf("invalid SubRip caption file: "+format, args...)
+}
 
 // ParseSubRip maps one exact SubRip caption file to a supplied timed
 // transcript. It never infers language, speakers, or timing.
@@ -25,17 +29,18 @@ func ParseSubRip(raw []byte, provider, language string) (ArtifactV1, error) {
 }
 
 func parseSubRipWithLimit(raw []byte, provider, language string, segmentLimit int) (ArtifactV1, error) {
-	if len(raw) == 0 || len(raw) > MaxSubRipBytes || !utf8.Valid(raw) {
-		return ArtifactV1{}, errInvalidSubRip
+	if len(raw) > MaxSubRipBytes {
+		return ArtifactV1{}, subRipError("larger than 16 MiB")
 	}
-	if bytes.Contains(raw, []byte{0}) {
-		return ArtifactV1{}, errInvalidSubRip
+	// UTF-16 is full of NUL bytes and may also be invalid UTF-8.
+	if !utf8.Valid(raw) || bytes.Contains(raw, []byte{0}) {
+		return ArtifactV1{}, subRipError("not UTF-8 text; save it as UTF-8 and import it again")
 	}
 	text := string(raw)
 	text = strings.TrimPrefix(text, "\ufeff")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
-	if strings.ContainsRune(text, '\r') || text == "" {
-		return ArtifactV1{}, errInvalidSubRip
+	if strings.ContainsRune(text, '\r') {
+		return ArtifactV1{}, subRipError("lines must end with LF or CRLF")
 	}
 
 	lines := strings.Split(text, "\n")
@@ -48,7 +53,7 @@ func parseSubRipWithLimit(raw []byte, provider, language string, segmentLimit in
 		end--
 	}
 	if start == end {
-		return ArtifactV1{}, errInvalidSubRip
+		return ArtifactV1{}, subRipError("no captions")
 	}
 
 	segments := make([]Segment, 0, min(end-start, 256))
@@ -61,12 +66,12 @@ func parseSubRipWithLimit(raw []byte, provider, language string, segmentLimit in
 		block := lines[blockStart:position]
 		segment, err := parseSubRipBlock(block, len(segments), previousStart)
 		if err != nil {
-			return ArtifactV1{}, errInvalidSubRip
+			return ArtifactV1{}, subRipError("caption %d %w", len(segments)+1, err)
 		}
 		previousStart = segment.StartMS
 		segments = append(segments, segment)
 		if len(segments) > segmentLimit {
-			return ArtifactV1{}, errInvalidSubRip
+			return ArtifactV1{}, subRipError("more than %d captions", segmentLimit)
 		}
 		for position < end && isSubRipBlank(lines[position]) {
 			position++
@@ -81,22 +86,33 @@ func parseSubRipWithLimit(raw []byte, provider, language string, segmentLimit in
 		Segments:        segments,
 	}
 	if _, _, err := Marshal(artifact); err != nil {
-		return ArtifactV1{}, errInvalidSubRip
+		return ArtifactV1{}, subRipError("%w", err)
 	}
 	return artifact, nil
 }
 
+// parseSubRipBlock completes the sentence "caption N ..." in its errors.
 func parseSubRipBlock(lines []string, order int, previousStart int64) (Segment, error) {
-	if len(lines) < 3 || !validSubRipIndex(lines[0]) {
-		return Segment{}, errInvalidSubRip
+	if !validSubRipIndex(lines[0]) {
+		return Segment{}, errors.New("must start with a line holding its number")
 	}
-	startMS, endMS, ok := parseSubRipTiming(lines[1])
-	if !ok || startMS < previousStart || endMS <= startMS {
-		return Segment{}, errInvalidSubRip
+	var startMS, endMS int64
+	ok := len(lines) > 1
+	if ok {
+		startMS, endMS, ok = parseSubRipTiming(lines[1])
+	}
+	if !ok {
+		return Segment{}, errors.New("needs a timing line like 00:00:01,000 --> 00:00:02,000")
+	}
+	if endMS <= startMS {
+		return Segment{}, errors.New("must end after it starts")
+	}
+	if startMS < previousStart {
+		return Segment{}, errors.New("starts before the caption above it")
 	}
 	text := strings.Join(lines[2:], "\n")
 	if strings.TrimSpace(text) == "" {
-		return Segment{}, errInvalidSubRip
+		return Segment{}, errors.New("has no text")
 	}
 	return Segment{EndMS: endMS, Order: order, StartMS: startMS, Text: text}, nil
 }
