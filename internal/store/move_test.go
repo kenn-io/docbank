@@ -1,11 +1,17 @@
-package store
+package store_test
 
 import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vaultrecord"
+)
+
+var (
+	newTestStore, fakeHash                                       = store.NewTestStore, store.FakeHash
+	mustDir, mustFile, mustMove, mustNode, mustNodeAt, mustTrash = store.MustDir, store.MustFile, store.MustMove, store.MustNode, store.MustNodeAt, store.MustTrash
 )
 
 func TestMoveRename(t *testing.T) {
@@ -58,23 +64,23 @@ func TestMoveRejectsCycleCollisionRoot(t *testing.T) {
 
 	// Cycle: a under its own child b; and a under itself.
 	_, _, err := s.Move(ctx, a.ID, b.ID, "a", -1)
-	require.ErrorIs(t, err, ErrCycle)
+	require.ErrorIs(t, err, store.ErrCycle)
 	_, _, err = s.Move(ctx, a.ID, a.ID, "a", -1)
-	require.ErrorIs(t, err, ErrCycle)
+	require.ErrorIs(t, err, store.ErrCycle)
 
 	// Collision at destination.
 	mustDir(t, s, s.RootID(), "b")
 	_, _, err = s.Move(ctx, b.ID, s.RootID(), "b", -1)
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, store.ErrExists)
 
 	// Root cannot move.
 	_, _, err = s.Move(ctx, s.RootID(), a.ID, "root", -1)
-	require.ErrorIs(t, err, ErrIsRoot)
+	require.ErrorIs(t, err, store.ErrIsRoot)
 
 	// Destination must be a live dir.
 	f := mustFile(t, s, s.RootID(), "f.txt", fakeHash("a1"), 1, "text/plain")
 	_, _, err = s.Move(ctx, b.ID, f.ID, "b", -1)
-	assert.ErrorIs(t, err, ErrNotDir)
+	assert.ErrorIs(t, err, store.ErrNotDir)
 }
 
 func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
@@ -84,13 +90,13 @@ func TestMoveRejectsMissingOrTrashedSource(t *testing.T) {
 
 	// Nonexistent node id.
 	_, _, err := s.Move(ctx, 999999, s.RootID(), "nope", -1)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	// Trashed source node.
 	f := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
 	mustTrash(t, s, f.ID, -1)
 	_, _, err = s.Move(ctx, f.ID, s.RootID(), "b.txt", -1)
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 }
 
 func TestMovePath(t *testing.T) {
@@ -117,18 +123,18 @@ func TestMovePath(t *testing.T) {
 	// Dest exists and is a file: refused.
 	mustFile(t, s, docs.ID, "c.txt", fakeHash("c1"), 1, "text/plain")
 	_, _, err = s.MovePath(ctx, "/filed/b.txt", "/docs/c.txt")
-	require.ErrorIs(t, err, ErrExists)
+	require.ErrorIs(t, err, store.ErrExists)
 
 	// Missing source, missing dest parent, root source, cycle.
 	_, _, err = s.MovePath(ctx, "/nope", "/docs/x")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, _, err = s.MovePath(ctx, "/filed/b.txt", "/nope/x")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 	_, _, err = s.MovePath(ctx, "/", "/docs")
-	require.ErrorIs(t, err, ErrIsRoot)
+	require.ErrorIs(t, err, store.ErrIsRoot)
 	mustDir(t, s, docs.ID, "sub")
 	_, _, err = s.MovePath(ctx, "/docs", "/docs/sub")
-	assert.ErrorIs(t, err, ErrCycle)
+	assert.ErrorIs(t, err, store.ErrCycle)
 }
 
 func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
@@ -148,7 +154,7 @@ func TestMoveToPathUsesStableIdentityAndRevision(t *testing.T) {
 	assert.Equal(t, "/filed/b.txt", movedPath)
 
 	_, _, err = s.MoveToPath(ctx, f.ID, f.Revision, "/docs")
-	require.ErrorIs(t, err, ErrStaleRevision)
+	require.ErrorIs(t, err, store.ErrStaleRevision)
 	stillMoved := mustNodeAt(t, s, "/filed/b.txt")
 	assert.Equal(t, f.ID, stillMoved.ID)
 }
@@ -167,7 +173,7 @@ func TestMovePathRejectsDotSegments(t *testing.T) {
 	_, _, err := s.MovePath(ctx, "/docs/a.txt", "/missing/../renamed")
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 	_, err = s.NodeByPath(ctx, "/renamed")
-	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, store.ErrNotFound)
 
 	_, _, err = s.MovePath(ctx, "/docs/a.txt", "/docs/..")
 	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)

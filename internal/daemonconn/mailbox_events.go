@@ -12,13 +12,14 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"io"
 	"net/http"
+	"net/url"
 )
 
 // WatchMailboxJob closes its response stream on cancellation or callback error.
 // Disconnecting a watcher does not cancel the durable daemon job.
 func (c *Connection) WatchMailboxJob(ctx context.Context, id string, receive func(store.MailboxJob) error) error {
 	var response *http.Response
-	_, err := c.apiWithResponse(&response).MailboxEvents(runtime.WithStreamingResponse(ctx), &apiclient.MailboxEventsRequestOptions{PathParams: &apiclient.MailboxEventsPath{ID: id}})
+	_, err := c.apiWithResponse(&response).MailboxEvents(runtime.WithStreamingResponse(ctx), &apiclient.MailboxEventsRequestOptions{PathParams: &apiclient.MailboxEventsPath{ID: url.PathEscape(id)}})
 	if err != nil {
 		return err
 	}

@@ -1094,11 +1094,13 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1106,8 +1108,19 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
+before indexing it. The query builders fold search terms the same way. Excerpts
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
+
+Both databases store folded text in their indexes. If a dependency update
+changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1293,9 +1306,16 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
+the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
+matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
+
+A `person:` filter looks for the exact case-folded name first. If nobody has it,
+the filter compares whole names after `match_text` on PostgreSQL or
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 

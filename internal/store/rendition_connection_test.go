@@ -29,7 +29,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 			at := time.Now().UTC().Add(time.Second)
 			var claim RenditionJobClaim
 			if failure == "waiter selection" {
-				claim, err = s.ClaimRenditionJob(ctx, job.ID, "first-worker", at, time.Minute)
+				claim, err = s.ClaimRenditionJob(ctx, job.ID, "first-worker", at, time.Minute, nil)
 				require.NoError(t, err)
 			}
 			conn, err := s.db.Conn(ctx)
@@ -74,7 +74,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 			if failure == "waiter selection" {
 				_, err = s.RenditionJobWorkByClaim(ctx, claim, at)
 			} else {
-				_, _, err = s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute)
+				_, _, err = s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute, nil)
 			}
 			require.NoError(t, injectionErr)
 			require.True(t, injected)
@@ -85,7 +85,7 @@ func checkRenditionConnectionFailurePostgres(t *testing.T) {
 				stored, err := s.RenditionJobByID(ctx, job.ID)
 				require.NoError(t, err)
 				require.Equal(t, RenditionJobQueued, stored.State)
-				claim, found, err := s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute)
+				claim, found, err := s.ClaimNextRenditionJob(ctx, "first-worker", at, time.Minute, nil)
 				require.NoError(t, err)
 				require.True(t, found)
 				require.Equal(t, job.ID, claim.JobID)

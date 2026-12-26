@@ -28,7 +28,7 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 			return err
 		}
 		if owned {
-			return fmt.Errorf("watched node %d is already owned by push", expectedNodeID)
+			return fmt.Errorf("watched node %d is already owned by push: %w", expectedNodeID, ErrExists)
 		}
 		if ValidatePushName(watchName) == nil && ValidatePushRef(newRef) == nil {
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM push_sources WHERE push_name=$1 AND source_ref=$2)`, watchName, newRef).Scan(&occupied); err != nil {
@@ -36,7 +36,7 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 			}
 		}
 		if occupied {
-			return fmt.Errorf("watched destination %q/%q is owned by push", watchName, newRef)
+			return fmt.Errorf("watched destination %q/%q is owned by push: %w", watchName, newRef, ErrExists)
 		}
 		old, err := watchSourceTx(ctx, tx, watchName, oldRef, s.postgresSchema != "")
 		retry := errors.Is(err, ErrNotFound)
@@ -53,7 +53,7 @@ func (s *Store) RebindWatchedSource(ctx context.Context, watchName, oldRef, newR
 		case retry && (err != nil || destination.nodeID != expectedNodeID):
 			return fmt.Errorf("watched source %q/%q: %w", watchName, oldRef, ErrNotFound)
 		case err == nil && !retry:
-			return fmt.Errorf("watched destination %q/%q is occupied", watchName, newRef)
+			return fmt.Errorf("watched destination %q/%q is occupied: %w", watchName, newRef, ErrExists)
 		}
 		node, err = nodeByIDTx(ctx, tx, expectedNodeID)
 		if err != nil {

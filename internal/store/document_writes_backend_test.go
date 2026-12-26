@@ -237,7 +237,7 @@ func checkDocumentTextSuppressionPostgres(t *testing.T) {
 	// Purge isn't ported yet. Its real SQLite output supplies the retained
 	// suppression against which the shared scheduling query must operate.
 	require.NoError(t, target.withStorageTx(ctx, func(tx *sql.Tx) error {
-		return queueTextExtractionTx(ctx, tx, node.CurrentVersionID, hash, "text/plain")
+		return target.queueVersionTextTx(ctx, tx, node.CurrentVersionID, hash, "text/plain", 4)
 	}))
 	var queued, searchable int
 	require.NoError(t, target.db.QueryRowContext(ctx, `SELECT

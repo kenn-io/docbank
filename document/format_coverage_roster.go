@@ -25,7 +25,6 @@ var pendingFormats = [...]PendingFormatV1{
 	{Label: "JPX", Extensions: []string{"jpx"}, Note: pendingNoteImage},
 	{Label: "KEY", Extensions: []string{"key"}, Note: "iWork presentation support is not cataloged."},
 	{Label: "LEF", Extensions: []string{"l01", "lef"}, Note: "LEF container support is not cataloged."},
-	{Label: "ODP", Extensions: []string{"odp"}, Note: "Office presentation support is not cataloged."},
 	{Label: "OLM", Extensions: []string{"olm"}, Note: "Outlook for Mac container support is not cataloged."},
 	{Label: "OST", Extensions: []string{"ost"}, Note: "Outlook offline store support is not cataloged."},
 	{Label: "PAGES", Extensions: []string{"pages"}, Note: "iWork document support is not cataloged."},

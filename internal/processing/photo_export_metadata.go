@@ -320,7 +320,13 @@ func photoSourcePackets(ctx context.Context, data []byte, metadata, retainKeywor
 		}
 		if fields, found := visualPreviewEXIF(payload); found {
 			result.orientation = fields.orientation
-			result.unsupportedColor = result.unsupportedColor || fields.colorSpace != 0 && fields.colorSpace != 1
+			switch fields.colorSpace {
+			case 0, 1:
+			case 0xffff:
+				result.unsupportedColor = result.unsupportedColor || fields.adobeRGB
+			default:
+				result.unsupportedColor = true
+			}
 		}
 		if metadata {
 			reader, ok := newExifReader(payload)

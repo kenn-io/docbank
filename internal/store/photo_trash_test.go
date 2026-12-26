@@ -387,6 +387,7 @@ func TestPhotoTrashPageUsesLatestMemberTime(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=? WHERE id=?`, time.Now().UTC().Add(-24*time.Hour).Format(timestampLayout), doc.ID)
 	require.NoError(t, err)
+	asset = mustAsset(t, s, asset.ID)
 	_, err = s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
 	require.NoError(t, err)
 	newest, err := s.NodeByID(t.Context(), nodes[1].ID)

@@ -121,10 +121,11 @@ type WatchEmbeddingConsentPlan struct {
 }
 
 type StartProcessingRequest struct {
-	Selector        ProcessingSelector `json:"selector"`
-	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Consent         bool               `json:"consent"`
-	PDFPassword     string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	AllowOfficeExternalReferences bool               `json:"allow_office_external_references,omitzero" doc:"Process this version with external Office relationships that the converter may follow. Requires separate provider consent."`
+	Selector                      ProcessingSelector `json:"selector"`
+	PlanFingerprint               string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Consent                       bool               `json:"consent"`
+	PDFPassword                   string             `json:"pdf_password,omitempty" maxLength:"1024"`
 }
 
 type ProcessingConsentGrantRequest struct {
@@ -1006,6 +1007,8 @@ type SearchTextCoverage struct {
 	PagesWithoutText           int      `json:"pages_without_text" minimum:"0"`
 	PDFPageCoverageUnavailable int      `json:"pdf_page_coverage_unavailable" minimum:"0"`
 	PDFPageCoveragePartial     bool     `json:"pdf_page_coverage_partial"`
+	TextTooLarge               int      `json:"text_too_large" minimum:"0" doc:"Text files whose text is over the 16 MiB index limit"`
+	TextUnreadable             int      `json:"text_unreadable" minimum:"0" doc:"Text files whose content could not be read as text"`
 }
 
 // SearchReport is one bounded search result page.

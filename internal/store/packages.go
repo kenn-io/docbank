@@ -13,6 +13,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/loadfile"
 )
 
 const (
@@ -614,6 +615,24 @@ func loadSnapshotMembersTx(ctx context.Context, tx metadataQuerier, id string, a
 	return members, nil
 }
 
+// PackageFrozenField retains the import mapping's disclosure decision.
+type PackageFrozenField struct {
+	Field     loadfile.Field `json:"field"`
+	Sensitive bool           `json:"sensitive"`
+}
+
+func decodeSnapshotMember(encoded []byte, checksum string) (CollectionSnapshotMember, error) {
+	member, err := canonical.Decode[CollectionSnapshotMember](encoded)
+	if err != nil {
+		return CollectionSnapshotMember{}, err
+	}
+	hash := sha256.Sum256(encoded)
+	if hex.EncodeToString(hash[:]) != checksum {
+		return CollectionSnapshotMember{}, ErrPackageConflict
+	}
+	return member, nil
+}
+
 func loadSnapshotMemberRows(ctx context.Context, tx metadataQuerier, id string, afterOrdinal, limit int) ([]CollectionSnapshotMember, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT canonical_json,checksum,selected_source_pages_json FROM collection_snapshot_members
 		WHERE snapshot_id=$1 AND ordinal>$2 ORDER BY ordinal LIMIT $3`, id, afterOrdinal, limit)
@@ -629,13 +648,9 @@ func loadSnapshotMemberRows(ctx context.Context, tx metadataQuerier, id string, 
 		if err := rows.Scan(&encoded, &checksum, &selected); err != nil {
 			return nil, err
 		}
-		member, err := canonical.Decode[CollectionSnapshotMember](encoded)
+		member, err := decodeSnapshotMember(encoded, checksum)
 		if err != nil {
 			return nil, err
-		}
-		hash := sha256.Sum256(encoded)
-		if hex.EncodeToString(hash[:]) != checksum {
-			return nil, ErrPackageConflict
 		}
 		if selected == nil {
 			member.SelectedSourcePages = nil

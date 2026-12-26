@@ -394,6 +394,29 @@ func (s *Store) persistPhotoAuthoredReceiptTx(ctx context.Context, tx *sql.Tx, r
 	return s.writePhotoReceiptTx(ctx, tx, photoReceipt{ReceiptID: result.ReceiptID, Operation: operation, BeforeRevision: 0, AfterRevision: 1, Before: result.Before, After: result.afterState()})
 }
 
+// inheritPhotoAuthoredTx gives a RAW or image that joined a photo the source
+// file's decisions for the fields it has none of.
+func (s *Store) inheritPhotoAuthoredTx(ctx context.Context, tx *sql.Tx, source, target PhotoFile) error {
+	missing := source.Confirmed &^ target.Confirmed
+	if missing == 0 {
+		return nil
+	}
+	values := vaultrecord.PhotoXMPOverlay(target.Authored(), source.Authored(), missing)
+	if missing&vaultrecord.PhotoConfirmedFlag != 0 {
+		values.FlagOwner = source.flagOwner
+	}
+	node, err := nodeByIDQuery(ctx, tx, target.NodeID)
+	if err != nil {
+		return err
+	}
+	// Supplying the file as loaded lets an import into a locked hidden photo through.
+	if _, err := s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: target.ID, Revision: target.Revision, restore: &values}},
+		photoAuthoredApply{loaded: map[string]photoAuthoredLoaded{target.ID: {target, node}}}); err != nil {
+		return err
+	}
+	return s.recordPhotoXMPInheritedTx(ctx, tx, target, missing)
+}
+
 // photoAuthoredAccessTx keeps a person's edits and undo of hidden photos behind the unlock session.
 func (s *Store) photoAuthoredAccessTx(ctx context.Context, tx *sql.Tx, assetID string) error {
 	var hidden bool

@@ -69,11 +69,6 @@ type packageImageFile struct {
 	File  loadfile.FileRef
 }
 
-type packageFrozenField struct {
-	Field     loadfile.Field `json:"field"`
-	Sensitive bool           `json:"sensitive"`
-}
-
 func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, error) {
 	if cfg.Catalog == nil || cfg.Blobs == nil || cfg.Owner == "" || len(cfg.Owner) > 256 {
 		return nil, errors.New("package import worker requires a catalog, blobs, and owner")
@@ -1202,22 +1197,22 @@ func packageImportDocumentKind(ref loadfile.FileRef) string {
 	}
 }
 
-func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []packageFrozenField {
+func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []store.PackageFrozenField {
 	explicit := make(map[int]bool, len(mapping.Columns))
 	for _, column := range mapping.Columns {
 		if column.SourceOrdinal != nil && column.Sensitive {
 			explicit[*column.SourceOrdinal] = true
 		}
 	}
-	result := make([]packageFrozenField, len(record.Fields))
+	result := make([]store.PackageFrozenField, len(record.Fields))
 	for index, field := range record.Fields {
-		result[index] = packageFrozenField{Field: field,
+		result[index] = store.PackageFrozenField{Field: field,
 			Sensitive: loadfile.PackageFieldSensitive(field.Canonical, explicit[field.Ordinal])}
 	}
 	return result
 }
 
-func packageRowSensitive(fields []packageFrozenField) bool {
+func packageRowSensitive(fields []store.PackageFrozenField) bool {
 	for _, field := range fields {
 		if field.Sensitive {
 			return true

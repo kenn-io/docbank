@@ -1032,7 +1032,7 @@ func (s *Store) importMetadata(ctx context.Context, r io.Reader, beforeCommit fu
 			if err := s.refreshImportedCatalogsTx(ctx, tx); err != nil {
 				return err
 			}
-		} else if _, err := tx.ExecContext(ctx, `INSERT INTO content_fts(rowid,blob_hash,extractor,text)
+		} else if _, err := tx.ExecContext(ctx, `INSERT INTO content_index(row_id,blob_hash,extractor,text)
 			SELECT rowid,blob_hash,extractor,text FROM extracted_text WHERE status=$1 AND text IS NOT NULL`, ExtractionOK); err != nil {
 			return fmt.Errorf("restoring extracted-text search projection: %w", err)
 		}
@@ -1077,7 +1077,7 @@ var metadataPristineStateTables = []string{
 	"derivative_pack_purge_pending", "document_people_generations", "document_people_heads",
 	"document_people_builds", "document_people", "package_preflights", "media_sources",
 	"media_source_versions", "media_occurrences", "media_input_artifacts", "media_operations",
-	"audit_baselines", "email_document_relations", "mailbox_chunks", "page_frames", "content_fts",
+	"audit_baselines", "email_document_relations", "mailbox_chunks", "page_frames", "content_index",
 	"export_plans",
 }
 

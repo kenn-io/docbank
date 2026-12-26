@@ -173,10 +173,18 @@ func (s *Store) MaterializeTermReportFrame(
 				}
 			}
 		}
-		if err := readTermReportFamilies(ctx, q, budget, &frame, postgres); err != nil {
+		metadata := budget.Child()
+		defer func() { _ = metadata.Close() }()
+		records, reachable, err := readTermPackageRecords(ctx, q, metadata, &frame, postgres)
+		if err != nil {
 			return err
 		}
-		return nil
+		for _, r := range records {
+			if err := r.addDates(ctx, budget, &frame); err != nil {
+				return err
+			}
+		}
+		return readTermReportFamilies(ctx, q, budget, &frame, postgres, records, reachable)
 	})
 	if err != nil {
 		return report.Frame{}, err

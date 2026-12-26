@@ -11,6 +11,12 @@ import (
 	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
+// The package size ceiling counts tests, so some live in package store_test.
+var (
+	NewTestStore, FakeHash                                       = newTestStore[*testing.T], fakeHash
+	MustDir, MustFile, MustMove, MustNode, MustNodeAt, MustTrash = mustDir, mustFile, mustMove, mustNode, mustNodeAt, mustTrash
+)
+
 // The must helpers are the setup steps that tests share. Each one fails the
 // test when its step fails. Call the Store method directly when its error, or
 // a result that the helper leaves out, is what the test checks.

@@ -168,6 +168,7 @@ func (s PhotoXMPStep) Path() string {
 // packet needs written; only the last step's packet is the sidecar's.
 func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts vaultrecord.PhotoAuthoredFields, choice string) vaultrecord.PhotoAuthoredFields {
 	w, incoming, catalog, keywords := p.Work, s.Packet.WithBlankKeywords(p.Keywords), p.Values, p.Keywords
+	original := w.Original.Authored()
 	base := vaultrecord.PhotoXMPSnapshot{Packet: vaultrecord.PhotoXMPPacket{Keywords: []string{}}, Keywords: []string{}}
 	known := s.base != nil
 	if known {
@@ -184,6 +185,8 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts vaultreco
 			continue
 		}
 		first := !known || base.Packet.Ignored&field.Bit != 0
+		// A copied value gives way to the first XMP, even a default; cameras always write orientation.
+		inherited := first && len(p.Outside) == 0 && w.inherited&field.Bit != 0 && field.SameState(&catalog, &original)
 		chosen := 0
 		var accounted bool
 		if managed {
@@ -192,8 +195,8 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts vaultreco
 			chosen, accounted = mergePhotoXMPValue(photoXMPComparison{
 				equal:       field.Equal(&catalog, &incoming.PhotoAuthored),
 				samePacket:  !first && field.SamePacket(incoming, base.Packet),
-				sameCatalog: (known || catalog.Confirmed&field.Bit == 0) && field.SameState(&catalog, &base.Catalog),
-				absent:      first && (incoming.Present&field.Bit == 0 || !field.NonDefault(&incoming.PhotoAuthored)),
+				sameCatalog: inherited || (known || catalog.Confirmed&field.Bit == 0) && field.SameState(&catalog, &base.Catalog),
+				absent:      first && (incoming.Present&field.Bit == 0 || !field.NonDefault(&incoming.PhotoAuthored) && (!inherited || field.Bit == vaultrecord.PhotoConfirmedRotation && incoming.Rotation == nil)),
 				sticky:      conflicts&field.Bit != 0,
 				choice:      choice,
 			})

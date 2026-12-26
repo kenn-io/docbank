@@ -46,6 +46,12 @@ var schemaNightlyV51SQL string
 //go:embed testdata/schema-v0.22.0.sql
 var schemaV0220SQL string
 
+//go:embed testdata/schema-nightly-v53.sql
+var schemaNightlyV53SQL string
+
+//go:embed testdata/schema-nightly-v54.sql
+var schemaNightlyV54SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -56,6 +62,8 @@ var releasedSchemaFixtures = map[int]string{
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
 	52: schemaV0220SQL,
+	53: schemaNightlyV53SQL,
+	54: schemaNightlyV54SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -354,7 +362,7 @@ func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID 
 	job, waiter, err := legacy.EnqueueRenditionJob(ctx, request)
 	require.NoError(t, err)
 	now := time.Now().UTC()
-	claim, err := legacy.ClaimRenditionJob(ctx, job.ID, "worker:released", now, time.Minute)
+	claim, err := legacy.ClaimRenditionJob(ctx, job.ID, "worker:released", now, time.Minute, nil)
 	require.NoError(t, err)
 	_, err = legacy.BeginRenditionProvider(ctx, claim, waiter.ID, now.Add(time.Second), renditionJobTestSnapshot(request))
 	require.NoError(t, err)
@@ -427,7 +435,7 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, incarnation, current, "processing consent survives the upgrade")
 			resumedAt := time.Now().UTC().Add(10 * time.Second)
-			claim, err := s.ClaimRenditionJob(t.Context(), jobID, "worker:upgraded", resumedAt, time.Minute)
+			claim, err := s.ClaimRenditionJob(t.Context(), jobID, "worker:upgraded", resumedAt, time.Minute, nil)
 			require.NoError(t, err)
 			_, err = s.RenditionJobWorkByClaim(t.Context(), claim, resumedAt)
 			require.NoError(t, err, "a pending rendition job keeps its authorization")

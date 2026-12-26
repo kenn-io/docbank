@@ -10,10 +10,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/cases"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/geo"
 	"go.kenn.io/docbank/internal/query"
 )
 
@@ -21,7 +23,7 @@ import (
 // gazetteer data used to derive projection rows. Changing it re-projects every
 // retained source generation the next time a store opens, and repairs stored
 // photo display pointers, so also change it when display selection changes.
-const PhotoTechnicalProjectionRecipe = "photo-technical/v4"
+const PhotoTechnicalProjectionRecipe = "photo-technical/v6"
 
 // PhotoTechnicalFields are typed facts projected from one source-metadata
 // generation. Nil values mean that the source did not provide a valid fact.
@@ -112,12 +114,12 @@ type PhotoTechnicalMetadata struct {
 	SourceChecksum       string
 }
 
-var photoNaturalEarth = sync.OnceValues(NewNaturalEarth)
+var photoNaturalEarth = sync.OnceValues(geo.NewNaturalEarth)
 
 // projectPhotoTechnicalMetadata maps accepted canonical claims into nullable
 // typed columns. It does not choose between repeated claims because the
 // canonical source codec rejects duplicate keys before this function runs.
-func projectPhotoTechnicalMetadata(metadata document.SourceMetadataV1, places *NaturalEarth) PhotoTechnicalFields {
+func projectPhotoTechnicalMetadata(metadata document.SourceMetadataV1, places *geo.NaturalEarth) PhotoTechnicalFields {
 	var result PhotoTechnicalFields
 	var containerWidth, containerHeight, exifWidth, exifHeight *int64
 	for _, field := range metadata.Fields {
@@ -254,7 +256,33 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 	stamp := field.Value.Timestamp
 	normalized, raw := stamp.Normalized, stamp.Raw
 	precision, timezone, offset := string(stamp.Precision), string(stamp.Timezone), stamp.Offset
+	// Movie headers record an instant in UTC without the camera's local date.
+	if field.Namespace == "media.container" && stamp.Timezone == document.SourceMetadataTimezoneUTC {
+		if instant, err := time.Parse(time.RFC3339, normalized); err == nil {
+			if local := localCaptureTime(instant); !strings.HasSuffix(local, "Z") {
+				normalized = local
+				timezone = string(document.SourceMetadataTimezoneOffset)
+				offset = local[len(local)-6:]
+			}
+		}
+	}
 	return &normalized, &raw, &precision, &timezone, &offset
+}
+
+// localCaptureTime writes a UTC instant with this machine's offset at that
+// moment, so it lands on the local calendar day.
+func localCaptureTime(instant time.Time) string {
+	_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
+	return instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339)
+}
+
+// sidecarCaptureZone returns the zone of a stored sidecar date, which is
+// either UTC or an offset.
+func sidecarCaptureZone(stamp string) (timezone, offset string) {
+	if strings.HasSuffix(stamp, "Z") {
+		return string(document.SourceMetadataTimezoneUTC), ""
+	}
+	return string(document.SourceMetadataTimezoneOffset), stamp[len(stamp)-6:]
 }
 
 func sourceMetadataGPS(metadata document.SourceMetadataV1) (float64, float64, bool) {

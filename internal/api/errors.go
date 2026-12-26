@@ -173,6 +173,7 @@ var storeErrCodes = []struct {
 	{store.ErrProcessingConsentRequired, http.StatusPreconditionRequired, "processing_consent_required"},
 	{store.ErrProcessingConsentExpired, http.StatusPreconditionFailed, "processing_consent_expired"},
 	{store.ErrProcessingConsentRevoked, http.StatusPreconditionFailed, "processing_consent_revoked"},
+	{store.ErrRenditionJobUnfinished, http.StatusServiceUnavailable, "rendition_runtime_unavailable"},
 	{store.ErrInvalidEmailDocumentRequest, http.StatusUnprocessableEntity, "validation"},
 	{store.ErrInvalidProcessingConsentRequest, http.StatusUnprocessableEntity, "validation"},
 	{store.ErrEmailDerivativeSuppressed, http.StatusConflict, "email_derivative_suppressed"},

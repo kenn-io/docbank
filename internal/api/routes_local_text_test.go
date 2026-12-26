@@ -5,16 +5,20 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/docling"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
@@ -181,4 +185,75 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	request.PlanFingerprint = testHash("stale")
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+}
+
+// unfinishedDocling accepts an upload and never finishes converting it.
+type unfinishedDocling struct{}
+
+func (unfinishedDocling) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Body != nil {
+		_, err := io.Copy(io.Discard, request.Body)
+		if err := errors.Join(err, request.Body.Close()); err != nil {
+			return nil, err
+		}
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}},
+		Body: io.NopCloser(strings.NewReader(`{"task_id":"task-1","task_type":"convert","task_status":"started"}`)),
+	}, nil
+}
+
+func TestLocalTextSetupRouteReportsUnfinishedConversion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
+			ID: document.DoclingProviderID, ContractVersion: document.RenditionProviderContractVersion,
+			PolicyFingerprint: testHash("policy"), TrustBoundary: document.RenditionTrustOperatorNetwork,
+			SupportedFormats: []document.RenditionFormatCapability{{
+				MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile,
+			}},
+			ReturnsStructured: true,
+			ArtifactRoles:     []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+		})
+		require.NoError(t, err)
+		client, err := docling.New(docling.Profile{Origin: "http://127.0.0.1:5001", Descriptor: descriptor},
+			nil, &http.Client{Transport: unfinishedDocling{}})
+		require.NoError(t, err)
+		embedder := newProcessingTestEmbeddingProvider(t)
+		embedder.descriptor.InputKinds = []document.EmbeddingInputKind{document.EmbeddingInputRenditionChunk}
+		embedder.descriptor.Fingerprint = ""
+		embedder.descriptor, err = document.NewEmbeddingDescriptor(embedder.descriptor)
+		require.NoError(t, err)
+		configure := configureProcessingTestServiceWithProviders(t, client, embedder, true, document.EmbeddingOptional, "pdf")
+		ts, catalog := newBubbleTestServer(t, func(deps *api.Deps) {
+			configure(deps)
+			t.Cleanup(deps.Processing.Stop)
+			deps.LocalText = &processing.LocalTextSetup{Service: deps.Processing, Selected: "pdf",
+				Candidate: func(string, string) (*processing.Service, error) {
+					candidate := *deps
+					configure(&candidate)
+					return candidate.Processing, nil
+				},
+				Startup: func(context.Context, bool, string) error { return nil },
+				Save: func(string, string) error {
+					assert.Fail(t, "the previous search configuration must stay active")
+					return nil
+				},
+			}
+		})
+		content := mediatest.PDF()
+		hash, size, err := catalog.Blobs.WriteContext(t.Context(), bytes.NewReader(content))
+		require.NoError(t, err)
+		_, err = catalog.CreateFile(t.Context(), catalog.RootID(), "scan.pdf", hash, size, "application/pdf")
+		require.NoError(t, err)
+
+		response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
+		plan := decodeReply[api.LocalTextPlan](t, http.StatusOK, response, body)
+		response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil,
+			api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true})
+
+		require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
+		require.Contains(t, body, "processing consent was saved: the rendition provider is not ready: "+
+			"a file is still converting; run setup again later")
+	})
 }

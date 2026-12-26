@@ -46,11 +46,14 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 	return completePhotoAsset(asset, settings)
 }
 
-// Older vaults ranked files by role alone. Check for a live alternative
-// before promoting a preview from a partially trashed pair.
+// Older vaults could keep a trashed or non-previewable file as the default
+// display when a better alternative existed. Find multi-file photos whose
+// stored display is trashed beside a live file or non-previewable beside a
+// previewable one.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
-	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,'')
+	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''),
+       n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
   FROM (SELECT asset_id FROM photo_files
         WHERE asset_id IS NOT NULL AND role IN ('raw','image')
         GROUP BY asset_id HAVING COUNT(*) > 1) candidates
@@ -68,10 +71,11 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
         WHERE m.asset_id=a.asset_id AND m.role IN ('raw','image') AND mn.trashed_at IS NULL))
   ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
 		var id, mime, alternative string
-		if err := rows.Scan(&id, &mime, &alternative); err != nil {
+		var trashedWithLive bool
+		if err := rows.Scan(&id, &mime, &alternative, &trashedWithLive); err != nil {
 			return err
 		}
-		if !photoPreviewable(mime) && photoPreviewable(alternative) && (len(ids) == 0 || ids[len(ids)-1] != id) {
+		if (trashedWithLive || (!photoPreviewable(mime) && photoPreviewable(alternative))) && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil
@@ -748,12 +752,36 @@ func (s *Store) mutatePhotoAsset(ctx context.Context, assetID string, revision i
 	return result, nil
 }
 
+// inheritPhotoDecisionsOnJoinTx copies the decisions of the file shown before
+// to each RAW or image that just joined.
+func (s *Store) inheritPhotoDecisionsOnJoinTx(ctx context.Context, tx *sql.Tx, before PhotoAsset, after []PhotoFile) error {
+	if before.DisplayFileID == nil {
+		return nil
+	}
+	shown, ok := photoFileByID(after, *before.DisplayFileID)
+	if !ok {
+		return nil
+	}
+	for _, file := range after {
+		if _, ok := photoFileByID(before.Files, file.ID); ok || !photoSidecarTargetRole(file.Role) {
+			continue
+		}
+		if err := s.inheritPhotoAuthoredTx(ctx, tx, shown, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // commitPhotoAssetTx persists an edited asset: it reloads members, drops an
 // override that no longer names a member, recomputes the display choice,
 // advances the revision once, and records the before and after states.
 func (s *Store) commitPhotoAssetTx(ctx context.Context, tx *sql.Tx, before, asset PhotoAsset, operation string) (PhotoAsset, error) {
 	files, err := loadPhotoFiles(ctx, tx, asset.ID)
 	if err != nil {
+		return PhotoAsset{}, err
+	}
+	if err := s.inheritPhotoDecisionsOnJoinTx(ctx, tx, before, files); err != nil {
 		return PhotoAsset{}, err
 	}
 	asset.Files = files

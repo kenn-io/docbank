@@ -9,7 +9,58 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/pgstoretest"
 )
+
+// BenchmarkRestoreFolder restores a trashed folder of synthetic files.
+// The PostgreSQL runs need DOCBANK_TEST_POSTGRES_DSN.
+func BenchmarkRestoreFolder(b *testing.B) {
+	sizes := []int{2500, 10000, 20000}
+	b.Run("sqlite", func(b *testing.B) {
+		for _, files := range sizes {
+			b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+				benchmarkRestoreFolder(b, newTestStore(b), files)
+			})
+		}
+	})
+	b.Run("postgres", func(b *testing.B) {
+		for _, files := range sizes {
+			b.Run(fmt.Sprintf("files=%d", files), func(b *testing.B) {
+				_, cfg, login := pgstoretest.NewDatabase(b)
+				benchmarkRestoreFolder(b, openPostgresStore(b, cfg.SchemaOwner, login), files)
+			})
+		}
+	})
+}
+
+func benchmarkRestoreFolder(b *testing.B, s *Store, files int) {
+	b.Helper()
+	ctx := b.Context()
+	folder := mustDir(b, s, s.RootID(), "folder")
+	require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for i := range files {
+			if _, _, err := s.createFileTx(ctx, tx, folder.ID,
+				fmt.Sprintf("file-%05d.txt", i),
+				fmt.Sprintf("%064x", i+1), 128, "text/plain"); err != nil {
+				return err
+			}
+		}
+		return nil
+	}))
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if _, _, err := s.Trash(ctx, folder.ID, UnconditionalRev); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		restored, _, err := s.Restore(ctx, folder.ID, UnconditionalRev)
+		if err != nil || restored.TrashedAt != nil {
+			b.Fatalf("restored=%+v err=%v", restored, err)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*files), "ns/file")
+}
 
 // BenchmarkTrashEmptyVaultSize grows the vault with 10% of its folders trashed.
 // Synthetic catalog creation is excluded from the timer.

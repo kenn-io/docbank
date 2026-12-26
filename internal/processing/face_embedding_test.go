@@ -61,7 +61,7 @@ func faceEmbeddingFixtureWithPhoto(t *testing.T, unmatched bool, f *photoDescrip
 	_, _, err := f.catalog.CreatePhotoFace(ctx, f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{X: .6, Y: .1, Width: .2, Height: .3}, "")
 	require.NoError(t, err)
 	x := &faceEmbeddingFixture{f: f, unmatched: unmatched}
-	x.inputs, _, _, err = f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+	x.inputs, _, _, _, err = f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID) //nolint:dogsled // The fixture needs only the face boxes.
 	require.NoError(t, err)
 	server := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if x.onRequest != nil {

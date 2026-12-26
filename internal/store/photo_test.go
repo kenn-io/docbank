@@ -807,6 +807,11 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			other := importDisplayPhoto(t, s, "other", ".jpg")
 			mustDetach(t, s, other.ID, other.Revision, other.Files[0].ID, PhotoDetachOptions{})
 			mustAttach(t, s, images.ID, images.Revision, other.Files[0].NodeID, PhotoRoleImage, nil)
+			arw := importDisplayPhoto(t, s, "arw", ".ARW", ".jpg")
+			mustTrash(t, s, fileByRole(arw.Files, PhotoRoleRAW).NodeID, UnconditionalRev)
+			arwAfterTrash := mustAsset(t, s, arw.ID)
+			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(arw.Files, PhotoRoleRAW).ID, arw.ID)
+			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, images.Files[0].ID, images.ID)
 			require.NoError(t, err)
 			_, err = s.writeDB.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, fileByRole(asset.Files, PhotoRoleRAW).ID, asset.ID)
@@ -817,6 +822,10 @@ func TestPhotoPreviewDisplayReopen(t *testing.T) {
 			s = reopened
 			require.Equal(t, other.Files[0].ID, *mustAsset(t, s, images.ID).DisplayFileID)
 			require.Equal(t, live.DisplayFileID, mustAsset(t, s, partial.ID).DisplayFileID)
+			repairedARW := mustAsset(t, s, arw.ID)
+			require.Equal(t, arwAfterTrash.Revision, repairedARW.Revision)
+			require.Equal(t, fileByRole(arw.Files, PhotoRoleImage).ID, *repairedARW.DisplayFileID)
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, arw.ID))
 			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
 			require.NoError(t, err)
 			restored := mustAsset(t, s, partial.ID)
@@ -890,6 +899,7 @@ func closeAsOlderVault(t *testing.T, s *Store) {
 func TestPhotoPreviewDisplayTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
+	ctx := t.Context()
 	for _, ext := range []string{".ARW", ".CR3"} {
 		asset := importDisplayPhoto(t, s, ext[1:], ext, ".jpg")
 		raw := fileByRole(asset.Files, PhotoRoleRAW)
@@ -899,11 +909,27 @@ func TestPhotoPreviewDisplayTrash(t *testing.T) {
 			live := mustAsset(t, s, asset.ID)
 			require.Equal(t, asset.Revision+1, live.Revision)
 			require.Equal(t, raw.ID, *live.DisplayFileID)
-			require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+			mustTrash(t, s, raw.NodeID, UnconditionalRev)
+			require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
+			require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+			continue
 		}
-		mustTrash(t, s, raw.NodeID, UnconditionalRev)
-		require.Equal(t, asset.DisplayFileID, mustAsset(t, s, asset.ID).DisplayFileID)
-		require.NoError(t, validatePhotoAssetGraph(t.Context(), s.db, asset.ID))
+		trashedRaw := mustTrash(t, s, raw.NodeID, UnconditionalRev)
+		after := mustAsset(t, s, asset.ID)
+		require.Equal(t, asset.Revision+1, after.Revision)
+		require.Equal(t, jpeg.ID, *after.DisplayFileID)
+		require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+		page := browsePhotoPage(t, s, `{}`)
+		require.Len(t, page.Items, 1)
+		require.Equal(t, asset.ID, page.Items[0].AssetID)
+		require.Equal(t, jpeg.ID, page.Items[0].DisplayFileID)
+		_, _, err := s.Restore(ctx, trashedRaw.ID, trashedRaw.Revision)
+		require.NoError(t, err)
+		restored := mustAsset(t, s, asset.ID)
+		require.Equal(t, after.Revision+1, restored.Revision)
+		require.Equal(t, raw.ID, *restored.DisplayFileID)
+		require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
 	}
 }
 

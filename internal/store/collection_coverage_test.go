@@ -61,6 +61,45 @@ func TestCollectionCoverageRetainsActivatedOutputAfterFailure(t *testing.T) {
 	}
 }
 
+func TestCollectionCoverageServingTextSkipsExtractionCache(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain", "notes.txt", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	// Make SQLite raise an overflow if coverage reads the cached body.
+	s.db.SetMaxOpenConns(1)
+	mustExec(t, s.db, `CREATE TEMP VIEW extracted_text AS
+		SELECT blob_hash, status, abs(-9223372036854775808) AS text FROM main.extracted_text`)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Collection.Coverage.GenerationID)
+	require.Equal(t, CoverageCounts{Complete: 1}, *got.Collection.Coverage.Counts)
+}
+
+func TestCollectionCoverageFailedRunOnSearchableCSV(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "port,count\nharbor,3\n"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "ports.csv", testSHA256([]byte(content)), int64(len(content)), "text/csv", "ports.csv", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	collectionCoverageFail(t, s, node, profile, false)
+	hits, _, err := s.SearchPage(t.Context(), "harbor", 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
+}
+
 func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	t.Parallel()
 	s, run, nodes, profile := collectionCoverageFixture(t, 1)
@@ -83,6 +122,26 @@ func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	hits, _, err = s.SearchPage(t.Context(), "nativeuniqueterm", 10)
 	require.NoError(t, err)
 	require.Empty(t, hits, "legacy native text stops serving after a rendition generation activates")
+}
+
+func TestCollectionCoverageOtherRenditionCannotSupplyNativeText(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	original := mustFile(t, s, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain")
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: original.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+
+	// The copy shares the cached text, but its rendition isn't from the plain-text provider.
+	duplicate, err := s.IngestFileExact(t.Context(), run, s.RootID(), "copy.txt", original.BlobHash, original.Size, original.MimeType, "copy.txt", "")
+	require.NoError(t, err)
+	collectionCoveragePublish(t, s, duplicate, profile, "complete")
+	other := catalogProcessingProfile(t, true)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", other.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Unprocessed: 1}, *got.Collection.Coverage.Counts)
 }
 
 func TestCollectionCoverageSelectionAndUnavailableStates(t *testing.T) {
@@ -209,7 +268,7 @@ func TestCollectionCoverageLatestExactAttemptUsesWaiterAndJobTimes(t *testing.T)
 	first.ExecutionIdentity.Authorization.SourceSHA256 = nodes[0].BlobHash
 	oldJob, _ := queueRendition(t, s, first)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, at.Add(time.Second)))
 	second := first
@@ -310,7 +369,7 @@ func collectionCoverageFail(t *testing.T, s *Store, node Node, profile Processin
 	request.ExecutionIdentity.Authorization.SourceSHA256 = node.BlobHash
 	job, _ := queueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	if operator {
 		require.NoError(t, s.MarkRenditionJobOperatorRequired(t.Context(), claim, at.Add(time.Second)))

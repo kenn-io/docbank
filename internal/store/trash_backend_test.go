@@ -61,8 +61,11 @@ func checkTrashRestorePostgres(t *testing.T) {
 			require.Equal(t, separate.ID, cursorPage[0].ID)
 			require.Equal(t, original, path)
 			require.Nil(t, restored.TrashedAt)
+			require.Equal(t, trashed.Revision+1, restored.Revision)
+			trashedChildRev := child.Revision
 			child = mustNodeAt(t, s, path+"/note.txt")
 			require.Equal(t, file.ID, child.ID)
+			require.Equal(t, trashedChildRev+1, child.Revision)
 			require.Equal(t, file.CurrentVersionID, child.CurrentVersionID)
 			retained := mustNode(t, s, separate.ID)
 			require.Equal(t, separate, retained, "independently trashed files stay in trash")

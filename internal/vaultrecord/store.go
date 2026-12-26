@@ -4,7 +4,7 @@ package vaultrecord
 // by this binary. It is intentionally independent of metadata JSONL's logical
 // format version: physical schema changes can rebuild through the same logical
 // format without changing that portable contract.
-const CurrentStorageSchemaVersion = 53
+const CurrentStorageSchemaVersion = 55
 
 const supersessionStorageSchemaVersion = 49
 

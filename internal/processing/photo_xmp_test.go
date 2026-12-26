@@ -226,7 +226,12 @@ func (e *xmpEnv) member(role string) store.PhotoFile {
 
 func (e *xmpEnv) edit(patch vaultrecord.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
 	e.t.Helper()
-	raw, asset := e.raw(), e.asset()
+	return e.editFile(store.PhotoRoleRAW, patch, keywords...)
+}
+
+func (e *xmpEnv) editFile(role string, patch vaultrecord.PhotoAuthoredPatch, keywords ...store.PhotoKeywordEdit) store.PhotoAuthoredReceipt {
+	e.t.Helper()
+	raw, asset := e.member(role), e.asset()
 	receipt, err := e.catalog.EditPhotoAuthoredBatch(e.t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: raw.ID, Revision: raw.Revision, NodeRevision: e.node(raw.NodeID).Revision}}, Patch: patch, Keywords: keywords})
 	require.NoError(e.t, err)
 	return receipt
@@ -2458,5 +2463,212 @@ func TestPhotoXMPCheckoutSidecarNames(t *testing.T) {
 			e.drain()
 			e.state(store.PhotoXMPStateSynced)
 		})
+	})
+}
+
+// A copied value is replaced only by the file's first XMP, and only while the
+// file is unchanged since the copy.
+func TestPhotoXMPCopiedValueStopsYielding(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		edits   []int
+		earlier string
+		// unsynced leaves the earlier sidecar for the same sync as the later one.
+		unsynced bool
+		rating   int
+	}{
+		{name: "edited and set back", edits: []int{4, 5}, rating: 5},
+		{name: "after an earlier sidecar", earlier: ` `, rating: 5},
+		{name: "after another sidecar in the same sync", earlier: ` xmp:Rating="5"`, unsynced: true, rating: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+				raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+				e.assetID = e.importFiles(jpg).Asset.ID
+				e.extract()
+				e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
+				e.importFiles(jpg, raw)
+				e.extract()
+				e.drain()
+				for _, rating := range tc.edits {
+					e.edit(vaultrecord.PhotoAuthoredPatch{Rating: new(rating)})
+					e.drain()
+				}
+				sidecar := func(folder, attrs string) {
+					file := xmpSidecar(attrs, "")
+					file.name = xmpRaw + ".xmp"
+					e.importFilesFrom(folder, jpg, raw, file)
+				}
+				if tc.earlier != "" {
+					sidecar("camera", tc.earlier)
+					if !tc.unsynced {
+						e.drain()
+						e.state("synced")
+					}
+				}
+				sidecar("backup", ` xmp:Rating="3"`)
+				e.drain()
+				e.state("conflict")
+				assert.Equal(t, tc.rating, e.raw().Rating)
+			})
+		})
+	}
+}
+
+// Files that arrived together have nothing to copy, so their XMP stays their own.
+func TestPhotoXMPFreshPairKeepsOwnValues(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newXMPStore(t)
+		rawXMP, jpgXMP := xmpSidecar(` xmp:Label="red"`, ""), xmpSidecar(` xmp:Rating="2"`, "")
+		rawXMP.name, jpgXMP.name = xmpRaw+".xmp", "capture.JPG.xmp"
+		e.assetID = e.importFiles(photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"},
+			photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}, rawXMP, jpgXMP).Asset.ID
+		e.extract()
+		e.drain()
+		assert.Zero(t, e.raw().Rating)
+		assert.Empty(t, e.member(store.PhotoRoleImage).Label)
+	})
+}
+
+// The RAW's first XMP wins over what the RAW copied on joining a rated JPEG.
+func TestPhotoXMPFirstSidecarBeatsCopiedValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, attrs string
+		later       bool
+		rating      int
+		label       string
+		rotation    int
+	}{
+		{name: "arriving after the RAW", attrs: ` xmp:Rating="3"`, later: true, rating: 3, label: "red", rotation: 90},
+		{name: "rating zero", attrs: ` xmp:Rating="0"`, label: "red", rotation: 90},
+		{name: "empty label", attrs: ` xmp:Label=""`, rating: 5, rotation: 90},
+		// Cameras write an orientation into every XMP, so an unrotated one is no clear.
+		{name: "camera orientation", attrs: ` xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Orientation="1"`, rating: 5, label: "red", rotation: 90},
+		{name: "explicit zero rotation", attrs: ` ts:Rotation="0"`, rating: 5, label: "red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newXMPStore(t)
+				jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+				raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+				e.assetID = e.importFiles(jpg).Asset.ID
+				e.extract()
+				e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5), Label: new("red"), Rotation: new(90)})
+				// A name that carries the extension binds the XMP to the RAW.
+				sidecar := xmpSidecar(tc.attrs, "")
+				sidecar.name = xmpRaw + ".xmp"
+				if tc.later {
+					e.importFiles(jpg, raw)
+					e.extract()
+					e.drain()
+					e.importFiles(jpg, raw, sidecar)
+				} else {
+					e.importFiles(jpg, raw, sidecar)
+					e.extract()
+				}
+				e.drain()
+
+				e.state("synced")
+				assert.Equal(t, tc.rating, e.raw().Rating)
+				assert.Equal(t, tc.label, e.raw().Label)
+				assert.Equal(t, tc.rotation, e.raw().Rotation)
+				_, _, packet := e.packet()
+				if packet.Rotation != nil {
+					assert.Equal(t, tc.rotation, *packet.Rotation)
+				}
+				assert.Equal(t, tc.rating, packet.Rating)
+				assert.Equal(t, tc.label, packet.Label)
+			})
+		})
+	}
+}
+
+// Rejoining copies only what the RAW still lacks, and the earlier copy still yields.
+func TestPhotoXMPFirstSidecarBeatsValueCopiedBeforeRejoin(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newXMPStore(t)
+		jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+		e.assetID = e.importFiles(jpg).Asset.ID
+		e.extract()
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
+		e.importFiles(jpg, raw)
+		e.extract()
+
+		joined := e.raw()
+		_, err := e.catalog.DetachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.ID, store.PhotoDetachOptions{})
+		require.NoError(t, err)
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Label: new("red")})
+		_, err = e.catalog.AttachPhotoFile(t.Context(), e.assetID, e.asset().Revision, joined.NodeID, store.PhotoRoleRAW, nil)
+		require.NoError(t, err)
+
+		sidecar := xmpSidecar(` xmp:Rating="3"`, "")
+		sidecar.name = xmpRaw + ".xmp"
+		e.importFiles(jpg, raw, sidecar)
+		e.drain()
+		e.state("synced")
+		assert.Equal(t, 3, e.raw().Rating)
+		assert.Equal(t, "red", e.raw().Label)
+	})
+}
+
+// A sync history that only fits without the copy still reports its conflict.
+func TestPhotoXMPFullReceiptStillSyncs(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		e := newXMPStore(t)
+		jpg := photoGroupFile{"capture.JPG", store.PhotoRoleImage, "image/jpeg", "synthetic JPEG"}
+		raw := photoGroupFile{xmpRaw, store.PhotoRoleRAW, "image/x-sony-arw", "synthetic RAW"}
+		e.assetID = e.importFiles(jpg).Asset.ID
+		e.extract()
+		e.editFile(store.PhotoRoleImage, vaultrecord.PhotoAuthoredPatch{Rating: new(5)})
+		e.importFiles(jpg, raw)
+		e.extract()
+
+		// Three folders' XMPs with long text and many keywords, all read in one sync.
+		long := strings.Repeat(`"`, vaultrecord.MaxPhotoAuthoredTextBytes)
+		var keywords strings.Builder
+		for i := range 240 {
+			keywords.WriteString("<rdf:li>" + strings.Repeat("k", 200) + strconv.Itoa(i) + "</rdf:li>")
+		}
+		text := func(name, list, value string) string {
+			return "<dc:" + name + "><rdf:" + list + `><rdf:li xml:lang="x-default">` + value + "</rdf:li></rdf:" + list + "></dc:" + name + ">"
+		}
+		observe := func(folder, caption string) {
+			file := xmpSidecar("", text("description", "Alt", caption)+text("creator", "Seq", long)+text("rights", "Alt", long)+
+				"<dc:subject><rdf:Bag>"+keywords.String()+"</rdf:Bag></dc:subject>")
+			file.name = xmpRaw + ".xmp"
+			file.payload += "<!--" + folder + "-->"
+			e.importFilesFrom(folder, jpg, raw, file)
+		}
+		size := func() (bytes int) {
+			db, err := e.catalog.SQLiteDriver().Open(filepath.Join(e.root, "docbank.db"), sqlite.OpenOptions{Access: sqlite.ReadWriteExisting})
+			require.NoError(t, err)
+			require.NoError(t, db.QueryRowContext(t.Context(), `SELECT length(CAST(after_json AS BLOB)) FROM photo_change_receipts
+				WHERE operation='xmp_sync' AND json_extract(after_json,'$.file_id')=?`, e.raw().ID).Scan(&bytes))
+			require.NoError(t, db.Close())
+			return bytes
+		}
+		observe("a", long)
+		observe("b", long)
+		observe("c", "x")
+		e.drain()
+		e.state("conflict")
+
+		// Grow the conflicting caption until the history fits, but not beside the copy.
+		limit := 1<<20 - 4<<10 - (3*6*vaultrecord.MaxPhotoAuthoredTextBytes + 1<<10) // the store's receipt limit
+		grow := limit - len("null") + 19 - size()
+		require.Positive(t, grow)
+		require.Less(t, grow, vaultrecord.MaxPhotoAuthoredTextBytes)
+		observe("c", strings.Repeat("x", 1+grow))
+		e.drain()
+		e.state("conflict")
+		assert.Greater(t, size(), limit-100)
 	})
 }
