@@ -194,12 +194,19 @@ communications. Msgvault preserves an immutable record of messages. Docbank
 manages working documents that people and agents still organize, retrieve,
 version, and use.
 
-## Contributing
+## Development
 
 Start with the [development guide](docs/internal/development.md) for the
 repository layout, package ownership, generated clients, and checks. Follow
 [AGENTS.md](AGENTS.md) and the [documentation guide](docs/README.md) when
 updating code or documentation.
+
+## Contributing
+
+We welcome bug reports and feature requests from everyone. To protect our users'
+security, we accept pull requests only from trusted collaborators, so please do
+not send unsolicited ones. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to
+report a problem, request a feature, or become a collaborator.
 
 ## License
 
