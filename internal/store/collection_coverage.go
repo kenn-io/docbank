@@ -125,7 +125,7 @@ coverage_serving AS MATERIALIZED (
 ),
 coverage_native AS (
  SELECT v.version_id FROM coverage_versions v CROSS JOIN coverage_selection p
- WHERE p.profile<>'' AND (p.generation='' OR EXISTS(
+ WHERE p.profile<>'' AND CASE WHEN p.generation<>'' THEN EXISTS(
   SELECT 1 FROM rendition_heads h
   ` + orderedSQLiteJoin(d.postgres) + ` rendition_attachments a ON a.attachment_id=h.attachment_id
    AND a.content_version_id=h.content_version_id AND a.profile_fingerprint=h.profile_fingerprint
@@ -134,9 +134,9 @@ coverage_native AS (
   ` + orderedSQLiteJoin(d.postgres) + ` rendition_lexical_generation_builds gb ON gb.build_id=b.build_id
   WHERE h.content_version_id=v.version_id AND gb.generation_id=p.generation
    AND b.provider_operation_id='` + legacyPlainTextProvider + `'
-   AND ` + renditionHasSearchableTextSQL("b.build_id", d.postgres) + `))
+   AND ` + renditionHasSearchableTextSQL("b.build_id", d.postgres) + `)
+ ELSE EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=v.blob_hash AND e.status='ok' AND ` + nonemptyLegacyTextSQL("e.text", d.postgres) + `) END
  AND EXISTS(SELECT 1 FROM text_searchable_versions sv WHERE sv.version_id=v.version_id)
- AND EXISTS(SELECT 1 FROM extracted_text e WHERE e.blob_hash=v.blob_hash AND e.status='ok' AND ` + nonemptyLegacyTextSQL("e.text", d.postgres) + `)
 ),
 processing_coverage AS (
  SELECT v.node_id, v.version_id, v.blob_hash,

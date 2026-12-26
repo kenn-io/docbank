@@ -61,6 +61,26 @@ func TestCollectionCoverageRetainsActivatedOutputAfterFailure(t *testing.T) {
 	}
 }
 
+func TestCollectionCoverageServingTextSkipsExtractionCache(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain", "notes.txt", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	// Make SQLite raise an overflow if coverage reads the cached body.
+	s.db.SetMaxOpenConns(1)
+	mustExec(t, s.db, `CREATE TEMP VIEW extracted_text AS
+		SELECT blob_hash, status, abs(-9223372036854775808) AS text FROM main.extracted_text`)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Collection.Coverage.GenerationID)
+	require.Equal(t, CoverageCounts{Complete: 1}, *got.Collection.Coverage.Counts)
+}
+
 func TestCollectionCoverageFailedRunOnSearchableCSV(t *testing.T) {
 	t.Parallel()
 	s, run, _, profile := collectionCoverageFixture(t, 0)
