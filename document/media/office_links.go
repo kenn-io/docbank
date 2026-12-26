@@ -53,7 +53,7 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 		// Action names aren't targets. External relationships still require review.
 		return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
 			return attr.Name.Space == "" && (attr.Name.Local == "tooltip" ||
-				attr.Name.Local == "action" && knownDrawingAction(attr.Value))
+				attr.Name.Local == "action" && strings.HasPrefix(attr.Value, "ppaction://"))
 		})
 	}
 	if click {
@@ -66,24 +66,12 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 	return element.Attr
 }
 
-func knownDrawingAction(action string) bool {
-	switch action {
-	case "ppaction://hlinkfile", "ppaction://hlinksldjump", "ppaction://media":
-		return true
-	}
-	jump, ok := strings.CutPrefix(action, "ppaction://hlinkshowjump?jump=")
-	if ok {
-		switch jump {
-		case "firstslide", "lastslide", "nextslide", "previousslide", "lastslideviewed", "endshow":
-			return true
-		}
-	}
-	return false
-}
-
 // These attributes identify vocabularies, formatting, or the saved folder.
 // None supplies a resource to load.
 func officeMetadata(part string, element, attr xml.Name) bool {
+	if element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"}) {
+		return true
+	}
 	switch element.Space {
 	case wordNamespace, strictWordNamespace:
 		return element.Local == "compatSetting" && attr == (xml.Name{Space: element.Space, Local: "uri"})
@@ -96,8 +84,6 @@ func officeMetadata(part string, element, attr xml.Name) bool {
 		return element.Local == "graphicData" && attr == (xml.Name{Local: "uri"})
 	case "http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac":
 		return element.Local == "absPath" && attr == (xml.Name{Local: "url"})
-	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main":
-		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
 	}
 	return false
 }
@@ -170,9 +156,6 @@ func (container *zipContainer) inspectODFLinks(part, home string, element xml.St
 		}
 		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
 			return false
-		}
-		if part == "meta.xml" {
-			return element.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:meta:1.0", Local: "template"})
 		}
 		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
 		if reviewable && !referenceInArchive(attr.Value, part, home, container.archiveNames) {

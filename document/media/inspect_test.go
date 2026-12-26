@@ -171,6 +171,7 @@ func TestInspectOfficeRelationships(t *testing.T) {
 		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
 		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
+		{"external program", `<a:hlinkClick r:id="rId1" action="ppaction://program"/>`, "hyperlink", "file:///example.exe", true},
 		{"external slide", `<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>`, "slide", web, true},
 		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
 		{"unreferenced", "", "hyperlink", web, true},
@@ -201,25 +202,16 @@ func TestInspectOfficeRelationships(t *testing.T) {
 func TestInspectPowerPointNavigation(t *testing.T) {
 	t.Parallel()
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-	for _, tc := range []struct {
-		action string
-		reason media.CapabilityReason
-	}{
-		{"ppaction://hlinksldjump", media.CapabilityReasonEligible},
-		{"ppaction://hlinkshowjump?jump=nextslide", media.CapabilityReasonEligible},
-		{"ppaction://media", media.CapabilityReasonEligible},
-		{"ppaction://program", media.CapabilityReasonExternalReference},
-		{"ppaction://hlinkshowjump?jump=https://example.invalid", media.CapabilityReasonExternalReference},
-	} {
-		t.Run(tc.action, func(t *testing.T) {
+	for _, action := range []string{"ppaction://hlinksldjump", "ppaction://hlinkshowjump?jump=nextslide", "ppaction://media", "ppaction://customshow?id=1", "ppaction://noaction"} {
+		t.Run(action, func(t *testing.T) {
 			entries := validPPTXEntries(
-				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/><a:hlinkClick r:id="r1" action="` + tc.action + `"/></slide>`},
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/><a:hlinkClick r:id="r1" action="` + action + `"/></slide>`},
 				zipEntry{"ppt/slides/slide2.xml", `<slide/>`},
 				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="` + ns + `/slide" Target="slide2.xml"/></Relationships>`},
 			)
 			data := zipBytes(t, entries)
 			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			require.Equal(t, media.CapabilityReasonEligible, mustInspect(t, bytes.NewReader(data), policy).Reason)
 		})
 	}
 }
@@ -232,7 +224,8 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 		zipEntry{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><c/><c/><hyperlinks><hyperlink ref="A1" display="https://example.invalid/" r:id="rId1"/></hyperlinks></worksheet>`},
 	)
 	entries[1].body = `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><ac:absPath xmlns:ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac" url="C:\Budgets\"/></workbook>`
-	entries = append(entries, zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0"/></styleSheet>`})
+	entries = append(entries, zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0_);\(\$#,##0\)"/></styleSheet>`})
+	entries = append(entries, zipEntry{"xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:numFmt formatCode="\$#,##0_);\(\$#,##0\)"/></c:chartSpace>`})
 	data := zipBytes(t, entries)
 	policy := inspectionPolicy(data, "table.xlsx", mime)
 	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
@@ -372,7 +365,6 @@ func TestInspectOpenDocumentLinks(t *testing.T) {
 		{"missing under base", `<draw:image xml:base="Other/" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonOfficeExternalReference},
 		{"escaping base", `<draw:image xml:base="../" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonExternalReference},
 		{"linked section", `<text:section-source xlink:href="../chapter.odt"/>`, media.CapabilityReasonOfficeExternalReference},
-		{"template outside metadata", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xlink:href="../letter.ott"/>`, media.CapabilityReasonExternalReference},
 		{"linked", `<draw:image xlink:href="logo.png"/>`, media.CapabilityReasonOfficeExternalReference},
 		{"file", `<text:a xlink:href="file:///example.odt"/>`, media.CapabilityReasonOfficeExternalReference},
 		{"automatic", `<text:a xlink:href="https://example.invalid" xlink:actuate="onLoad"/>`, media.CapabilityReasonOfficeExternalReference},

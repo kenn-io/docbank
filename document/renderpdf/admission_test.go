@@ -58,9 +58,19 @@ func TestAdmissionAllowsOnlyClickThroughOfficeLinks(t *testing.T) {
 	}
 }
 
+func TestAdmissionLinkedSectionRequiresApproval(t *testing.T) {
+	section := `<text:section-source xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../chapter.odt"/>`
+	_, err := Scan(flatODF(FlatTextKind, section), FlatTextKind, DefaultLimits())
+	require.ErrorIs(t, err, ErrOfficeExternalReference)
+}
+
 func TestAdmissionAllowsLibreOfficeMetadata(t *testing.T) {
+	template := `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../letter.ott"/>`
+	_, err := Scan(flatODF(FlatTextKind, template), FlatTextKind, DefaultLimits())
+	require.NoError(t, err)
+
 	textMetadata := `<office:scripts xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0" xmlns:ooo="http://openoffice.org/2004/office"><office:script script:language="ooo:Basic"><ooo:libraries><ooo:library-embedded ooo:name="Standard"/></ooo:libraries></office:script></office:scripts>`
-	_, err := Scan(flatODF(FlatTextKind, textMetadata), FlatTextKind, DefaultLimits())
+	_, err = Scan(flatODF(FlatTextKind, textMetadata), FlatTextKind, DefaultLimits())
 	require.NoError(t, err)
 	emptyTextMetadata := `<office:scripts xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:script="urn:oasis:names:tc:opendocument:xmlns:script:1.0" xmlns:ooo="http://openoffice.org/2004/office"><office:script script:language="ooo:Basic"><ooo:libraries/></office:script></office:scripts>`
 	_, err = Scan(flatODF(FlatTextKind, emptyTextMetadata), FlatTextKind, DefaultLimits())
@@ -100,7 +110,6 @@ func TestAdmissionRejectsLinkedAndActiveConstructs(t *testing.T) {
 				{name: "database SQL", body: `<table:database-ranges xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><table:database-range><table:database-source-sql table:database-name="external" table:sql-statement="SELECT * FROM inventory"/></table:database-range></table:database-ranges>`},
 				{name: "database query", body: `<table:database-range xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><table:database-source-query table:database-name="external" table:query-name="inventory"/></table:database-range>`},
 				{name: "database table", body: `<table:database-range xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"><table:database-source-table table:database-name="external" table:table-name="inventory"/></table:database-range>`},
-				{name: "section", body: `<text:section-source xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"/>`},
 				{name: "ole", body: `<draw:object-ole xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"/>`},
 				{name: "chart", body: `<chart:chart xmlns:chart="urn:oasis:names:tc:opendocument:xmlns:chart:1.0"/>`},
 				{name: "presentation object", body: `<presentation:placeholder xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" presentation:object="slide"/>`},
