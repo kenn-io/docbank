@@ -401,7 +401,8 @@ func (s *Store) EnqueueRenditionJob(
  WHERE j.source_sha256=$1 AND j.rendition_request_fingerprint=$2
  AND j.evidence_lexical_fingerprint=$3 AND j.captured_artifact_policy_fingerprint=$4
  AND (EXISTS(SELECT 1 FROM rendition_heads h JOIN rendition_attachments a ON a.attachment_id=h.attachment_id
-   WHERE h.content_version_id=$5 AND a.build_id=j.job_id)
+   WHERE a.build_id=j.job_id AND (h.content_version_id=$5
+    OR (j.state='completed' AND `+s.doclingRecordingSQL()+`)))
   OR `+heldSQL+`
    AND NOT EXISTS(SELECT 1 FROM rendition_jobs WHERE job_id=$6 AND state<>'failed'))
  ORDER BY held,j.job_id`,
