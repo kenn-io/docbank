@@ -386,7 +386,10 @@ func TestCommandErrorHint(t *testing.T) {
 	// A build would process the newest input instead of the chosen one.
 	mediaInputID = "older-input"
 	t.Cleanup(func() { mediaInputID = "" })
-	selected := commandErrorHint(mediaRetryCmd, daemonconn.ErrProcessingConsent, exitGeneral, true)
-	assert.Contains(t, selected, "/api/v1/processing/consent/grants")
-	assert.NotContains(t, selected, "docbank processing build")
+	for _, cmd := range []*cobra.Command{mediaRetryCmd, mediaSubmitCmd} {
+		selected := commandErrorHint(cmd, daemonconn.ErrProcessingConsent, exitGeneral, true)
+		assert.Contains(t, selected, "/api/v1/processing/consent/grants")
+		assert.NotContains(t, selected, "docbank processing build")
+		assert.Contains(t, selected, "media retry <source-id> --processing-profile <profile> --supplied-input-id older-input --operation-id <new-uuid>")
+	}
 }

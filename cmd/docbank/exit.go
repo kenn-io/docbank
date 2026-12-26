@@ -238,13 +238,17 @@ func mediaConsentHint(cmd *cobra.Command, profile string) string {
 	if cmd == mediaSubmitCmd {
 		find = `submit without --processing-profile, then ` + find
 	}
-	plan := fmt.Sprintf(`hint: %s; run "docbank processing plan id:<node-id> --profile %s"`, find, profile)
+	consent := fmt.Sprintf(`then "docbank processing build id:<node-id> --profile %s --plan-fingerprint <fingerprint> --consent"`, profile)
+	retry := profile
 	if mediaInputID != "" {
 		// A build can't select an input: it would process the newest one instead.
-		return plan + `, grant its fingerprint through POST /api/v1/processing/consent/grants, then run this command again; "processing build" would use the newest supplied input, not the one you chose`
+		consent = `then grant its fingerprint through POST /api/v1/processing/consent/grants ("processing build" would use the newest supplied input, not the one you chose)`
+		retry += " --supplied-input-id " + mediaInputID
 	}
-	return plan + fmt.Sprintf(`, then "docbank processing build id:<node-id> --profile %s --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
-		profile, profile)
+	// The last step is a retry after a submit too: the submit without a profile
+	// already used its operation ID.
+	return fmt.Sprintf(`hint: %s; run "docbank processing plan id:<node-id> --profile %s", %s, and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
+		find, profile, consent, retry)
 }
 
 func exitCodeName(code int) string {
