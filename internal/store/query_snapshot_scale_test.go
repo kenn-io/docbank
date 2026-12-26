@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // BenchmarkQuerySnapshotScale records large synthetic projection measurements
@@ -51,7 +52,7 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 							return err
 						}
 						fact := metadataProvenance{
-							Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
+							Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 							OriginalPath: "/synthetic/" + name,
 						}
 						identity, err := provenanceIdentity(fact)

@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -903,15 +904,15 @@ type AuditAttachmentIdentity struct {
 
 // AuditAttachmentState is one typed side of a tag or provenance transition.
 type AuditAttachmentState struct {
-	Photo         *store.PhotoAuthoredSnapshot `json:"photo,omitempty"`
-	TagID         string                       `json:"tag_id,omitzero" format:"uuid"`
-	NodeID        int64                        `json:"node_id,omitzero" minimum:"1"`
-	TagName       string                       `json:"tag_name,omitzero"`
-	ProvenanceID  string                       `json:"provenance_id,omitzero" pattern:"^[0-9a-f]{64}$"`
-	IngestID      string                       `json:"ingest_id,omitzero" format:"uuid"`
-	OriginalPath  *string                      `json:"original_path,omitempty"`
-	OriginalMTime *string                      `json:"original_mtime,omitempty" format:"date-time"`
-	Supersedes    *string                      `json:"supersedes,omitempty" pattern:"^[0-9a-f]{64}$"`
+	Photo         *vaultrecord.PhotoAuthoredSnapshot `json:"photo,omitempty"`
+	TagID         string                             `json:"tag_id,omitzero" format:"uuid"`
+	NodeID        int64                              `json:"node_id,omitzero" minimum:"1"`
+	TagName       string                             `json:"tag_name,omitzero"`
+	ProvenanceID  string                             `json:"provenance_id,omitzero" pattern:"^[0-9a-f]{64}$"`
+	IngestID      string                             `json:"ingest_id,omitzero" format:"uuid"`
+	OriginalPath  *string                            `json:"original_path,omitempty"`
+	OriginalMTime *string                            `json:"original_mtime,omitempty" format:"date-time"`
+	Supersedes    *string                            `json:"supersedes,omitempty" pattern:"^[0-9a-f]{64}$"`
 }
 
 // AuditAttachmentChange provides the stable identity and complete before/after
@@ -1010,6 +1011,8 @@ type SearchTextCoverage struct {
 	PagesWithoutText           int      `json:"pages_without_text" minimum:"0"`
 	PDFPageCoverageUnavailable int      `json:"pdf_page_coverage_unavailable" minimum:"0"`
 	PDFPageCoveragePartial     bool     `json:"pdf_page_coverage_partial"`
+	TextTooLarge               int      `json:"text_too_large" minimum:"0" doc:"Text files whose text is over the 16 MiB index limit"`
+	TextUnreadable             int      `json:"text_unreadable" minimum:"0" doc:"Text files whose content could not be read as text"`
 }
 
 // SearchReport is one bounded search result page.
@@ -1649,7 +1652,7 @@ func fromStoreContentReference(ref store.ContentReference) ContentReference {
 	}
 }
 
-func fromStoreTag(tag store.Tag) Tag {
+func fromStoreTag(tag vaultrecord.Tag) Tag {
 	return Tag{
 		ID: tag.ID, Name: tag.Name, Revision: tag.Revision,
 		AssignmentCount: tag.AssignmentCount,

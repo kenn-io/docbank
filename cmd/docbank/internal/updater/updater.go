@@ -1,4 +1,5 @@
-package main
+// Package updater checks for a newer Docbank release and installs it.
+package updater
 
 import (
 	"context"
@@ -17,9 +18,9 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
-// newUpdateClient builds the selfupdate.Client for docbank's kenn-io/docbank
+// newClient builds the selfupdate.Client for docbank's kenn-io/docbank
 // releases, caching check results under cacheDir.
-func newUpdateClient(cacheDir string) selfupdate.Client {
+func newClient(cacheDir string) selfupdate.Client {
 	return selfupdate.Client{
 		Owner: "kenn-io", Repo: "docbank", BinaryName: "docbank",
 		CurrentVersion: version.Version,
@@ -33,10 +34,10 @@ func newUpdateClient(cacheDir string) selfupdate.Client {
 	}
 }
 
-// updateOptions controls runUpdate. Client, Root, and Destination are test seams; the
+// Options controls Run. Client, Root, and Destination are test seams; the
 // zero value resolves each from the environment (default cache dir, vault
 // home, and the running executable, respectively).
-type updateOptions struct {
+type Options struct {
 	CheckOnly bool
 	Yes       bool
 	Force     bool
@@ -52,7 +53,7 @@ type updateOptions struct {
 	Start          func(context.Context, string, bool) error
 }
 
-// runUpdate checks for a newer docbank release and, unless CheckOnly, installs it:
+// Run checks for a newer docbank release and, unless CheckOnly, installs it:
 // stopping a running daemon before the binary swap and restarting it after
 // (with the new binary, since Start re-execs os.Executable()).
 //
@@ -60,7 +61,7 @@ type updateOptions struct {
 // itself: installing returns an error pointing at that package manager, and
 // CheckOnly reports the latest release with the same guidance. Official
 // direct downloads ("kenn") and unstamped builds update normally.
-func runUpdate(ctx context.Context, out io.Writer, opts updateOptions) error {
+func Run(ctx context.Context, out io.Writer, opts Options) error {
 	managed := packageManaged(version.Distribution)
 	if managed && !opts.CheckOnly {
 		return fmt.Errorf("refusing to self-update: %s", managedUpdateGuidance(version.Distribution))
@@ -71,7 +72,7 @@ func runUpdate(ctx context.Context, out io.Writer, opts updateOptions) error {
 		if err != nil {
 			return err
 		}
-		built := newUpdateClient(filepath.Join(layout.Root, "cache", "update"))
+		built := newClient(filepath.Join(layout.Root, "cache", "update"))
 		c = &built
 	}
 	root := opts.Root

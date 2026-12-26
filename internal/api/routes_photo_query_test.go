@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/packstore"
 	"image"
 	"image/color"
@@ -174,7 +175,7 @@ func TestPhotoBrowseRouteContract(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := s.PreparePhotoAuthored(t.Context(), store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90), Rating: new(4), Flag: new("pick")}})
 	require.NoError(t, err)
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"filters":{"kinds":["photo"]}}`), PageSize: 1})
 	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)

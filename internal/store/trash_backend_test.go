@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkTrashRestorePostgres(t *testing.T) {
@@ -158,7 +159,7 @@ func checkPhotoTrashRestorePostgres(t *testing.T) {
 				mustMove(t, source, parent.ID, folder.ID, parent.Name, parent.Revision)
 			}
 			raw := fileByRole(asset.Files, PhotoRoleRAW)
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "retained keyword")
+			importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "retained keyword")
 			if audited {
 				plan, err := source.PreviewInitialAudit(ctx, source.RootID(), "cli", nil)
 				require.NoError(t, err)

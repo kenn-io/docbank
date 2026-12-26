@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // OriginalRetentionImplementationID is the version label exercised by format qualification fixtures.
@@ -364,7 +365,7 @@ func (ing *Ingester) prepareContent(
 	ctx context.Context, name, mimeType string, r io.Reader, expectedHash string, expectedSize int64,
 ) (*PreparedUpload, error) {
 	var result UploadResult
-	name, err := store.NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return nil, err
 	}
@@ -902,7 +903,7 @@ func (files *filesystemIngest) addOne(
 	}
 	file := pendingLocalFile{parent: parent, openPath: openPath, sourcePath: sourcePath}
 	if replace {
-		name, err := store.NormalizeName(filepath.Base(sourcePath))
+		name, err := vaultrecord.NormalizeName(filepath.Base(sourcePath))
 		if err != nil {
 			file.err = fmt.Errorf("normalizing destination name for %s: %w", sourcePath, err)
 		} else {

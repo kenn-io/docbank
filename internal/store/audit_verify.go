@@ -9,12 +9,8 @@ import (
 	"math"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
-
-// MaxAuditEvidenceScopes bounds caller-supplied prefix work independently of
-// the HTTP body limit. Enrollment enforces the same limit so every valid vault
-// can produce a terminal evidence bundle.
-const MaxAuditEvidenceScopes = 1000
 
 // AuditScopeEvidence is one verified scope-chain terminal.
 type AuditScopeEvidence struct {
@@ -131,9 +127,9 @@ func ValidateAuditEvidence(evidence AuditEvidence) error {
 	if _, err := audit.DigestHex(evidence.AllocationHead); err != nil {
 		return fmt.Errorf("allocation head: %w", err)
 	}
-	if len(evidence.Scopes) == 0 || len(evidence.Scopes) > MaxAuditEvidenceScopes {
+	if len(evidence.Scopes) == 0 || len(evidence.Scopes) > audithistory.MaxAuditEvidenceScopes {
 		return fmt.Errorf("audit evidence must contain between 1 and %d scopes",
-			MaxAuditEvidenceScopes)
+			audithistory.MaxAuditEvidenceScopes)
 	}
 	previousScopeID := ""
 	for index, scope := range evidence.Scopes {

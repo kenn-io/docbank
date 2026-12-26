@@ -8,6 +8,8 @@ import (
 	"math"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type auditAuthorityState struct {
@@ -193,7 +195,7 @@ func persistAuditedContentTransition(
 	if err != nil {
 		return err
 	}
-	mutationDigest, err := hashAuditRecord(mutation)
+	mutationDigest, err := audithistory.HashAuditRecord(mutation)
 	if err != nil {
 		return err
 	}
@@ -201,13 +203,13 @@ func persistAuditedContentTransition(
 		return err
 	}
 	if err := advanceAuditedMutationScopes(
-		ctx, tx, values, scopes, mutationDigest.value,
+		ctx, tx, values, scopes, mutationDigest.Value,
 	); err != nil {
 		return err
 	}
 	allocation, err := makeAuditAllocationEntry(
 		values, operationSequence, nodeSequence, authority.allocationHead,
-		mutationDigest.value,
+		mutationDigest.Value,
 	)
 	if err != nil {
 		return err
@@ -232,14 +234,14 @@ func advanceAuditedMutationScopes(
 		if err != nil {
 			return err
 		}
-		head, err := hashAuditRecord(entry)
+		head, err := audithistory.HashAuditRecord(entry)
 		if err != nil {
 			return err
 		}
 		if err := insertAuditRecord(ctx, tx, entry); err != nil {
 			return err
 		}
-		if err := updateAuditScopeHead(ctx, tx, scope.scopeID, entryCount, head.text); err != nil {
+		if err := updateAuditScopeHead(ctx, tx, scope.scopeID, entryCount, head.Text); err != nil {
 			return err
 		}
 	}
@@ -250,7 +252,7 @@ func advanceAuditAuthority(
 	ctx context.Context, tx *sql.Tx, authority auditAuthorityState,
 	operationSequence int64, allocation audit.Record,
 ) error {
-	allocationHead, err := hashAuditRecord(allocation)
+	allocationHead, err := audithistory.HashAuditRecord(allocation)
 	if err != nil {
 		return err
 	}
@@ -261,7 +263,7 @@ func advanceAuditAuthority(
 	if err != nil {
 		return err
 	}
-	return updateAuditAuthorityHead(ctx, tx, operationSequence, allocationCount, allocationHead.text)
+	return updateAuditAuthorityHead(ctx, tx, operationSequence, allocationCount, allocationHead.Text)
 }
 
 type auditedMutationValues struct {
@@ -283,7 +285,7 @@ func makeAuditedMutationValues(
 		{"lineage ID", lineageID, audit.UUID, &values.lineageID},
 		{"operation ID", operationID, audit.UUID, &values.operationID},
 		{"recorded time", recordedAt, audit.Timestamp, &values.recordedAt},
-		{auditOriginField, "api", audit.Text, &values.origin},
+		{audithistory.AuditOriginField, "api", audit.Text, &values.origin},
 	}
 	for _, item := range constructors {
 		value, err := item.make(item.value)
@@ -304,7 +306,7 @@ func auditRecordForContentVersion(version ContentVersion) (audit.Record, error) 
 	if version.NodeID <= 0 || version.Size < 0 || version.NodeRevision <= 0 {
 		return audit.Record{}, fmt.Errorf("content version %s has invalid audit fields", version.ID)
 	}
-	return contentVersionAuditRecord(
+	return audithistory.ContentVersionAuditRecord(
 		version.ID, version.BlobHash, version.RecordedAt,
 		version.IntroducedOperationID, version.TransitionKind,
 		uint64(version.NodeID), uint64(version.Size), uint64(version.NodeRevision),
@@ -316,15 +318,15 @@ func makeAuditedContentTransitionEvent(
 	values auditedMutationValues, scopeID string, ordinal uint64,
 	priorNode, resultingNode Node, priorVersion, resultingVersion audit.Record,
 ) (audit.Record, error) {
-	nodeID, err := positiveAuditNodeID(priorNode.ID)
+	nodeID, err := audithistory.PositiveAuditNodeID(priorNode.ID)
 	if err != nil || resultingNode.ID != priorNode.ID {
 		return audit.Record{}, errors.New("audited content transition changes node identity")
 	}
-	priorRevision, err := positiveAuditRevision(priorNode.Revision)
+	priorRevision, err := audithistory.PositiveAuditRevision(priorNode.Revision)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	resultingRevision, err := positiveAuditRevision(resultingNode.Revision)
+	resultingRevision, err := audithistory.PositiveAuditRevision(resultingNode.Revision)
 	if err != nil || resultingRevision != priorRevision+1 {
 		return audit.Record{}, errors.New("audited content operation has an invalid revision transition")
 	}
@@ -332,11 +334,11 @@ func makeAuditedContentTransitionEvent(
 	if err != nil {
 		return audit.Record{}, err
 	}
-	transitionKind, err := auditTextField(resultingVersion, "transition_kind")
+	transitionKind, err := audithistory.AuditTextField(resultingVersion, "transition_kind")
 	if err != nil {
 		return audit.Record{}, err
 	}
-	sourceVersionID, err := auditOptionalUUIDField(resultingVersion, "source_version_id")
+	sourceVersionID, err := audithistory.AuditOptionalUUIDField(resultingVersion, "source_version_id")
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -357,9 +359,9 @@ func makeAuditedContentTransitionEvent(
 			return audit.Record{}, err
 		}
 	}
-	identity, err := hashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+	identity, err := audithistory.HashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
 	}})
 	if err != nil {
 		return audit.Record{}, err
@@ -373,40 +375,40 @@ func makeAuditedContentTransitionEvent(
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "audit_event", Fields: []audit.Field{
-		{Name: "event_id", Value: identity.value},
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: metadataNodeIDField, Value: audit.Unsigned(nodeID)},
+		{Name: "event_id", Value: identity.Value},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(nodeID)},
 		{Name: "event_kind", Value: eventKind},
-		{Name: auditScopeIDField, Value: scopeValue},
+		{Name: audithistory.AuditScopeIDField, Value: scopeValue},
 		{Name: "target_node_id", Value: audit.Absent()},
 		{Name: "attachment_kind", Value: audit.Absent()},
 		{Name: "attachment_identity", Value: audit.Absent()},
 		{Name: "source_version_id", Value: sourceVersion},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
 		{Name: "prior_node_revision", Value: audit.Unsigned(priorRevision)},
 		{Name: "resulting_node_revision", Value: audit.Unsigned(resultingRevision)},
 		{Name: "prior_current_version_id", Value: priorVersionID},
 		{Name: "resulting_current_version_id", Value: resultingVersionID},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: audit.Absent()},
 		{Name: "pre", Value: audit.Nested(priorVersion)},
 		{Name: "post", Value: audit.Nested(resultingVersion)},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
 		{Name: "baseline_digest", Value: audit.Absent()},
 	}}, nil
 }
 
 func makeAuditMemberStateChange(prior, resulting Node) (audit.Record, error) {
-	nodeID, err := positiveAuditNodeID(prior.ID)
+	nodeID, err := audithistory.PositiveAuditNodeID(prior.ID)
 	if err != nil || resulting.ID != prior.ID {
 		return audit.Record{}, errors.New("audited member-state change changes node identity")
 	}
-	priorRevision, err := positiveAuditRevision(prior.Revision)
+	priorRevision, err := audithistory.PositiveAuditRevision(prior.Revision)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	resultingRevision, err := positiveAuditRevision(resulting.Revision)
+	resultingRevision, err := audithistory.PositiveAuditRevision(resulting.Revision)
 	if err != nil || resultingRevision != priorRevision+1 {
 		return audit.Record{}, errors.New("audited member-state change has an invalid revision transition")
 	}
@@ -419,7 +421,7 @@ func makeAuditMemberStateChange(prior, resulting Node) (audit.Record, error) {
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "member_state_change", Fields: []audit.Field{
-		{Name: metadataNodeIDField, Value: audit.Unsigned(nodeID)},
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(nodeID)},
 		{Name: "prior_revision", Value: audit.Unsigned(priorRevision)},
 		{Name: "resulting_revision", Value: audit.Unsigned(resultingRevision)},
 		{Name: "prior_current_version_id", Value: priorVersion},
@@ -434,10 +436,6 @@ func auditNodeCurrentVersion(node Node) (audit.Value, error) {
 	return audit.UUID(node.CurrentVersionID)
 }
 
-func positiveAuditRevision(value int64) (uint64, error) {
-	return positiveAuditInteger("content revision", value)
-}
-
 func makeAuditedMemberStateMutation(
 	values auditedMutationValues, sequence int64,
 	events []audit.Record, change audit.Record,
@@ -449,7 +447,7 @@ func makeAuditedMemberStatesMutation(
 	values auditedMutationValues, sequence int64,
 	events, changes []audit.Record,
 ) (audit.Record, error) {
-	auditSequence, err := positiveAuditInteger("operation sequence", sequence)
+	auditSequence, err := audithistory.PositiveAuditInteger("operation sequence", sequence)
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -462,22 +460,22 @@ func makeAuditedMemberStatesMutation(
 		changeValues[index] = audit.Nested(changes[index])
 	}
 	return audit.Record{Kind: "canonical_mutation", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "operation_sequence", Value: audit.Unsigned(auditSequence)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "grouping_id", Value: audit.Absent()},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: audit.Absent()},
 		{Name: "events", Value: audit.List(eventValues...)},
 		{Name: "member_state_changes", Value: audit.List(changeValues...)},
 		{Name: "baselines", Value: audit.List()},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
 		{Name: "path_effect_count", Value: audit.Unsigned(0)},
 		{Name: "path_effect_digest", Value: audit.Absent()},
-		{Name: auditWitnessChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditWitnessChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "witness_change_digest", Value: audit.Absent()},
-		{Name: auditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "attached_metadata_change_digest", Value: audit.Absent()},
 	}}, nil
 }
@@ -486,7 +484,7 @@ func makeAuditScopeChainEntry(
 	values auditedMutationValues, scopeID string, entryCount int64,
 	previousHead string, mutationHash audit.Value,
 ) (audit.Record, error) {
-	auditEntryCount, err := positiveAuditInteger("scope entry count", entryCount)
+	auditEntryCount, err := audithistory.PositiveAuditInteger("scope entry count", entryCount)
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -499,8 +497,8 @@ func makeAuditScopeChainEntry(
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "scope_chain_entry", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
-		{Name: auditScopeIDField, Value: scopeValue},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditScopeIDField, Value: scopeValue},
 		{Name: "entry_count", Value: audit.Unsigned(auditEntryCount)},
 		{Name: "previous_head", Value: previousValue},
 		{Name: "mutation_hash", Value: mutationHash},
@@ -511,11 +509,11 @@ func makeAuditAllocationEntry(
 	values auditedMutationValues, sequence, nodeSequence int64,
 	previousHead string, mutationHash audit.Value,
 ) (audit.Record, error) {
-	auditSequence, err := positiveAuditInteger("operation sequence", sequence)
+	auditSequence, err := audithistory.PositiveAuditInteger("operation sequence", sequence)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	auditNodeSequence, err := positiveAuditInteger("node ID high-water mark", nodeSequence)
+	auditNodeSequence, err := audithistory.PositiveAuditInteger("node ID high-water mark", nodeSequence)
 	if err != nil {
 		return audit.Record{}, err
 	}
@@ -524,23 +522,23 @@ func makeAuditAllocationEntry(
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "allocation_entry", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "lineage_id", Value: values.lineageID},
 		{Name: "previous_head", Value: previousValue},
 		{Name: "operation_sequence", Value: audit.Unsigned(auditSequence)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "allocated_node_ids", Value: audit.List()},
 		{Name: "node_id_high_water", Value: audit.Unsigned(auditNodeSequence)},
 		{Name: "operation_sequence_high_water", Value: audit.Unsigned(auditSequence)},
 		{Name: "has_audited_mutation", Value: audit.Bool(!mutationHash.IsAbsent())},
 		{Name: "mutation_hash", Value: mutationHash},
 		{Name: "has_topology_change", Value: audit.Bool(false)},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
 		{Name: "has_witness_change", Value: audit.Bool(false)},
-		{Name: auditWitnessChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditWitnessChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "witness_change_digest", Value: audit.Absent()},
 		{Name: "has_attached_metadata_change", Value: audit.Bool(false)},
-		{Name: auditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "attached_metadata_change_digest", Value: audit.Absent()},
 	}}, nil
 }
@@ -549,24 +547,17 @@ func addAttachedMetadataToAllocation(
 	entry audit.Record, count uint64, digest audit.Value,
 ) (audit.Record, error) {
 	var err error
-	entry, err = replaceAuditRecordField(
+	entry, err = audithistory.ReplaceAuditRecordField(
 		entry, "has_attached_metadata_change", audit.Bool(true),
 	)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	entry, err = replaceAuditRecordField(
-		entry, auditAttachedMetadataChangeCountField, audit.Unsigned(count),
+	entry, err = audithistory.ReplaceAuditRecordField(
+		entry, audithistory.AuditAttachedMetadataChangeCountField, audit.Unsigned(count),
 	)
 	if err != nil {
 		return audit.Record{}, err
 	}
-	return replaceAuditRecordField(entry, "attached_metadata_change_digest", digest)
-}
-
-func positiveAuditInteger(name string, value int64) (uint64, error) {
-	if value <= 0 {
-		return 0, fmt.Errorf("audit %s must be positive, got %d", name, value)
-	}
-	return uint64(value), nil
+	return audithistory.ReplaceAuditRecordField(entry, "attached_metadata_change_digest", digest)
 }

@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestCollectionsExposeActiveOperationalMembership(t *testing.T) {
@@ -259,7 +260,7 @@ func addCollectionMembership(
 			return err
 		}
 		fact := metadataProvenance{
-			Type: metadataProvenanceType, NodeID: nodeID, IngestID: run.ID(),
+			Type: vaultrecord.MetadataProvenanceType, NodeID: nodeID, IngestID: run.ID(),
 			OriginalPath: originalPath, Supersedes: supersedes,
 		}
 		identity, err := provenanceIdentity(fact)

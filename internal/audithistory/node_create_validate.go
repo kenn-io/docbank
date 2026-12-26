@@ -1,4 +1,4 @@
-package store
+package audithistory
 
 import (
 	"errors"
@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type replayedNodeCreation struct {
@@ -21,51 +22,51 @@ type replayedNodeCreation struct {
 	ingestID            string
 	baselineDigest      string
 	topologyDigest      string
-	baseline            storedAuditRecord
+	baseline            StoredAuditRecord
 }
 
-func (replay *auditedHistoryReplay) applyNodeCreation(
-	vaultID string, mutation, allocation, scopeEntry storedAuditRecord,
+func (replay *AuditedHistoryReplay) applyNodeCreation(
+	vaultID string, mutation, allocation, scopeEntry StoredAuditRecord,
 	baselineRecords, topologyRecords, attachmentRecords,
-	eventRecords map[string]storedAuditRecord,
+	eventRecords map[string]StoredAuditRecord,
 	usedBaselines, usedTopology, usedAttachments, usedEvents map[string]bool,
 ) error {
-	sequence := *mutation.index.operationSequence
-	auditSequence, err := positiveAuditInteger("operation sequence", sequence)
+	sequence := *mutation.Index.OperationSequence
+	auditSequence, err := PositiveAuditInteger("operation sequence", sequence)
 	if err != nil {
 		return err
 	}
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := AuditUUIDField(mutation.Record, AuditOperationIDField)
 	if err != nil {
 		return err
 	}
-	if err := requireAuditUUID(mutation.record, auditVaultIDField, vaultID); err != nil {
+	if err := requireAuditUUID(mutation.Record, AuditVaultIDField, vaultID); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(mutation.record, "operation_sequence", auditSequence); err != nil {
+	if err := requireAuditUnsigned(mutation.Record, "operation_sequence", auditSequence); err != nil {
 		return err
 	}
 	creation, err := replay.validateNodeCreationAuthority(
-		vaultID, mutation.record, operationID, baselineRecords, topologyRecords,
+		vaultID, mutation.Record, operationID, baselineRecords, topologyRecords,
 		usedBaselines, usedTopology,
 	)
 	if err != nil {
 		return err
 	}
 	if err := replay.validateNodeCreationAttachedMetadata(
-		mutation.record, operationID, &creation, attachmentRecords, usedAttachments,
+		mutation.Record, operationID, &creation, attachmentRecords, usedAttachments,
 	); err != nil {
 		return err
 	}
 	if err := replay.validateNodeCreationEvents(
-		mutation.record, operationID, creation, eventRecords, usedEvents,
+		mutation.Record, operationID, creation, eventRecords, usedEvents,
 	); err != nil {
 		return err
 	}
-	if err := replay.validateNodeCreationParentChange(mutation.record, creation.parentID); err != nil {
+	if err := replay.validateNodeCreationParentChange(mutation.Record, creation.parentID); err != nil {
 		return err
 	}
-	if err := validateNodeCreationMutationDigests(mutation.record, creation); err != nil {
+	if err := validateNodeCreationMutationDigests(mutation.Record, creation); err != nil {
 		return err
 	}
 	if err := replay.advanceScope(vaultID, mutation, scopeEntry); err != nil {
@@ -79,12 +80,12 @@ func (replay *auditedHistoryReplay) applyNodeCreation(
 	return replay.applyNodeCreationState(operationID, creation)
 }
 
-func (replay *auditedHistoryReplay) validateNodeCreationAuthority(
+func (replay *AuditedHistoryReplay) validateNodeCreationAuthority(
 	vaultID string, mutation audit.Record, operationID string,
-	baselineRecords, topologyRecords map[string]storedAuditRecord,
+	baselineRecords, topologyRecords map[string]StoredAuditRecord,
 	usedBaselines, usedTopology map[string]bool,
 ) (replayedNodeCreation, error) {
-	bindings, err := auditRecordListField(mutation, "baselines")
+	bindings, err := AuditRecordListField(mutation, "baselines")
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
@@ -92,17 +93,17 @@ func (replay *auditedHistoryReplay) validateNodeCreationAuthority(
 		return replayedNodeCreation{}, errors.New("node creation must bind one inherited baseline")
 	}
 	binding := bindings[0]
-	if err := requireAuditUUID(binding, auditScopeIDField, replay.scopeID); err != nil {
+	if err := requireAuditUUID(binding, AuditScopeIDField, replay.scopeID); err != nil {
 		return replayedNodeCreation{}, err
 	}
-	childID, err := auditUnsignedField(binding, "target_node_id")
+	childID, err := AuditUnsignedField(binding, "target_node_id")
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
 	if replay.memberSet[childID] {
 		return replayedNodeCreation{}, fmt.Errorf("node creation re-enrolls audited node %d", childID)
 	}
-	baselineDigest, err := auditDigestField(binding, "baseline_digest")
+	baselineDigest, err := AuditDigestField(binding, "baseline_digest")
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
@@ -110,7 +111,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationAuthority(
 	if !ok || usedBaselines[baselineDigest] {
 		return replayedNodeCreation{}, errors.New("node creation lacks one unique enrollment baseline")
 	}
-	topologyDigest, err := auditDigestField(mutation, auditTopologyDeltaField)
+	topologyDigest, err := AuditDigestField(mutation, AuditTopologyDeltaField)
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
@@ -119,7 +120,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationAuthority(
 		return replayedNodeCreation{}, errors.New("node creation lacks one unique topology delta")
 	}
 	creation, err := replay.validateNodeCreationTopology(
-		mutation, operationID, childID, topology.record,
+		mutation, operationID, childID, topology.Record,
 	)
 	if err != nil {
 		return replayedNodeCreation{}, err
@@ -135,13 +136,13 @@ func (replay *auditedHistoryReplay) validateNodeCreationAuthority(
 	return creation, nil
 }
 
-func (replay *auditedHistoryReplay) validateNodeCreationTopology(
+func (replay *AuditedHistoryReplay) validateNodeCreationTopology(
 	mutation audit.Record, operationID string, childID uint64, delta audit.Record,
 ) (replayedNodeCreation, error) {
-	if err := requireAuditUUID(delta, auditOperationIDField, operationID); err != nil {
+	if err := requireAuditUUID(delta, AuditOperationIDField, operationID); err != nil {
 		return replayedNodeCreation{}, err
 	}
-	changes, err := auditRecordListField(delta, "changes")
+	changes, err := AuditRecordListField(delta, "changes")
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
@@ -151,7 +152,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationTopology(
 	var childPost, parentPre, parentPost audit.Record
 	var parentID uint64
 	for _, change := range changes {
-		nodeID, err := auditUnsignedField(change, metadataNodeIDField)
+		nodeID, err := AuditUnsignedField(change, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return replayedNodeCreation{}, err
 		}
@@ -178,34 +179,34 @@ func (replay *auditedHistoryReplay) validateNodeCreationTopology(
 	if !replay.memberSet[parentID] {
 		return replayedNodeCreation{}, fmt.Errorf("created node parent %d is not audited", parentID)
 	}
-	parentIndex, ok := replay.topologyIndex[parentID]
-	if !ok || !auditRecordEqual(replay.topology[parentIndex], parentPre) {
+	parentIndex, ok := replay.TopologyIndex[parentID]
+	if !ok || !AuditRecordEqual(replay.Topology[parentIndex], parentPre) {
 		return replayedNodeCreation{}, errors.New("node creation parent pre-state does not match replayed topology")
 	}
-	modifiedAt, err := auditField(mutation, auditRecordedAtField)
+	modifiedAt, err := AuditField(mutation, AuditRecordedAtField)
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
-	expectedParentPost, err := replaceAuditRecordField(parentPre, "modified_at", modifiedAt)
+	expectedParentPost, err := ReplaceAuditRecordField(parentPre, "modified_at", modifiedAt)
 	if err != nil {
 		return replayedNodeCreation{}, err
 	}
-	if !auditRecordEqual(expectedParentPost, parentPost) {
+	if !AuditRecordEqual(expectedParentPost, parentPost) {
 		return replayedNodeCreation{}, errors.New("node creation parent post-state is not an exact timestamp touch")
 	}
-	if _, exists := replay.topologyIndex[childID]; exists {
+	if _, exists := replay.TopologyIndex[childID]; exists {
 		return replayedNodeCreation{}, fmt.Errorf("created node %d already exists in replayed topology", childID)
 	}
 	if err := validateCreatedTopologyNode(childPost, childID, parentID, modifiedAt); err != nil {
 		return replayedNodeCreation{}, err
 	}
-	postTopology := slices.Clone(replay.topology)
+	postTopology := slices.Clone(replay.Topology)
 	postTopology[parentIndex] = parentPost
 	postTopology = append(postTopology, childPost)
-	if err := sortAuditTopologyRecords(postTopology); err != nil {
+	if err := SortAuditTopologyRecords(postTopology); err != nil {
 		return replayedNodeCreation{}, err
 	}
-	if err := validateReplayedAuditTopology(postTopology); err != nil {
+	if err := ValidateReplayedAuditTopology(postTopology); err != nil {
 		return replayedNodeCreation{}, fmt.Errorf("validating node creation topology: %w", err)
 	}
 	return replayedNodeCreation{
@@ -215,7 +216,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationTopology(
 }
 
 func optionalAuditNestedField(record audit.Record, name string) (*audit.Record, error) {
-	value, err := auditField(record, name)
+	value, err := AuditField(record, name)
 	if err != nil {
 		return nil, err
 	}
@@ -233,10 +234,10 @@ func validateCreatedTopologyNode(
 	node audit.Record, childID, parentID uint64, recordedAt audit.Value,
 ) error {
 	checks := []func() error{
-		func() error { return requireAuditUnsigned(node, metadataNodeIDField, childID) },
+		func() error { return requireAuditUnsigned(node, vaultrecord.MetadataNodeIDField, childID) },
 		func() error { return requireAuditUnsigned(node, "parent_id", parentID) },
-		func() error { return requireAuditText(node, auditStateField, auditNodeStateLive) },
-		func() error { return requireAuditAbsent(node, auditOriginField) },
+		func() error { return RequireAuditText(node, AuditStateField, AuditNodeStateLive) },
+		func() error { return requireAuditAbsent(node, AuditOriginField) },
 		func() error { return requireAuditAbsent(node, "trashed_at") },
 	}
 	for _, check := range checks {
@@ -245,7 +246,7 @@ func validateCreatedTopologyNode(
 		}
 	}
 	for _, field := range []string{"created_at", "modified_at"} {
-		value, err := auditField(node, field)
+		value, err := AuditField(node, field)
 		if err != nil {
 			return err
 		}
@@ -256,16 +257,16 @@ func validateCreatedTopologyNode(
 	return nil
 }
 
-func (replay *auditedHistoryReplay) validateNodeCreationBaseline(
+func (replay *AuditedHistoryReplay) validateNodeCreationBaseline(
 	vaultID string, mutation audit.Record, operationID string, creation *replayedNodeCreation,
 ) error {
-	baseline := creation.baseline.record
+	baseline := creation.baseline.Record
 	checks := []func() error{
-		func() error { return requireAuditUUID(baseline, auditVaultIDField, vaultID) },
-		func() error { return requireAuditUUID(baseline, auditScopeIDField, replay.scopeID) },
+		func() error { return requireAuditUUID(baseline, AuditVaultIDField, vaultID) },
+		func() error { return requireAuditUUID(baseline, AuditScopeIDField, replay.scopeID) },
 		func() error { return requireAuditUnsigned(baseline, "target_node_id", creation.childID) },
-		func() error { return requireAuditUUID(baseline, auditOperationIDField, operationID) },
-		func() error { return requireAuditText(baseline, "cause", "node_create") },
+		func() error { return requireAuditUUID(baseline, AuditOperationIDField, operationID) },
+		func() error { return RequireAuditText(baseline, "cause", "node_create") },
 	}
 	for _, check := range checks {
 		if err := check(); err != nil {
@@ -279,7 +280,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationBaseline(
 	if !slices.Equal(members, []uint64{creation.childID}) {
 		return errors.New("node creation baseline has an invalid member set")
 	}
-	states, err := auditRecordListField(baseline, "member_states")
+	states, err := AuditRecordListField(baseline, "member_states")
 	if err != nil {
 		return err
 	}
@@ -287,26 +288,26 @@ func (replay *auditedHistoryReplay) validateNodeCreationBaseline(
 		return errors.New("node creation baseline must contain one member state")
 	}
 	state := states[0]
-	if err := requireAuditUnsigned(state, metadataNodeIDField, creation.childID); err != nil {
+	if err := requireAuditUnsigned(state, vaultrecord.MetadataNodeIDField, creation.childID); err != nil {
 		return err
 	}
 	if err := requireAuditUnsigned(state, "node_revision", 1); err != nil {
 		return err
 	}
-	kind, err := auditTextField(creation.childTopology, "node_kind")
+	kind, err := AuditTextField(creation.childTopology, "node_kind")
 	if err != nil {
 		return err
 	}
-	versions, err := auditRecordListField(baseline, "versions")
+	versions, err := AuditRecordListField(baseline, "versions")
 	if err != nil {
 		return err
 	}
-	current, err := auditOptionalUUIDField(state, "current_version_id")
+	current, err := AuditOptionalUUIDField(state, "current_version_id")
 	if err != nil {
 		return err
 	}
 	switch kind {
-	case nodeKindDir:
+	case vaultrecord.NodeKindDir:
 		if current != nil || len(versions) != 0 {
 			return errors.New("created directory baseline contains content")
 		}
@@ -314,7 +315,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationBaseline(
 		if current == nil || len(versions) != 1 {
 			return errors.New("created file baseline lacks its initial content")
 		}
-		if _, exists := replay.versions[*current]; exists {
+		if _, exists := replay.Versions[*current]; exists {
 			return fmt.Errorf("created file reuses protected content version %s", *current)
 		}
 		if err := validateCreatedContentVersion(
@@ -326,25 +327,25 @@ func (replay *auditedHistoryReplay) validateNodeCreationBaseline(
 	default:
 		return fmt.Errorf("created node has invalid kind %q", kind)
 	}
-	attachments, err := auditRecordListField(baseline, "attachments")
+	attachments, err := AuditRecordListField(baseline, "attachments")
 	if err != nil {
 		return err
 	}
 	creation.baselineAttachments = attachments
-	expectedNodes, expectedWitnesses, err := initialBaselineTopology(
+	expectedNodes, expectedWitnesses, err := InitialBaselineTopology(
 		creation.postTopology, []uint64{creation.childID}, operationID,
 	)
 	if err != nil {
 		return err
 	}
-	nodes, err := auditRecordListField(baseline, "nodes")
+	nodes, err := AuditRecordListField(baseline, "nodes")
 	if err != nil {
 		return err
 	}
 	if !equalAuditRecordLists(nodes, expectedNodes) {
 		return errors.New("node creation baseline topology does not match replayed post-state")
 	}
-	witnesses, err := auditRecordListField(baseline, "witnesses")
+	witnesses, err := AuditRecordListField(baseline, "witnesses")
 	if err != nil {
 		return err
 	}
@@ -360,10 +361,10 @@ func validateCreatedContentVersion(
 ) error {
 	checks := []func() error{
 		func() error { return requireAuditUUID(version, "version_id", versionID) },
-		func() error { return requireAuditUnsigned(version, metadataNodeIDField, nodeID) },
+		func() error { return requireAuditUnsigned(version, vaultrecord.MetadataNodeIDField, nodeID) },
 		func() error { return requireAuditUnsigned(version, "node_revision", 1) },
 		func() error { return requireAuditUUID(version, "introduced_operation_id", operationID) },
-		func() error { return requireAuditText(version, "transition_kind", "content_create") },
+		func() error { return RequireAuditText(version, "transition_kind", "content_create") },
 		func() error { return requireAuditAbsent(version, "source_version_id") },
 	}
 	for _, check := range checks {
@@ -371,11 +372,11 @@ func validateCreatedContentVersion(
 			return err
 		}
 	}
-	recordedAt, err := auditField(version, auditRecordedAtField)
+	recordedAt, err := AuditField(version, AuditRecordedAtField)
 	if err != nil {
 		return err
 	}
-	mutationTime, err := auditField(mutation, auditRecordedAtField)
+	mutationTime, err := AuditField(mutation, AuditRecordedAtField)
 	if err != nil {
 		return err
 	}
@@ -385,11 +386,11 @@ func validateCreatedContentVersion(
 	return nil
 }
 
-func (replay *auditedHistoryReplay) validateNodeCreationEvents(
+func (replay *AuditedHistoryReplay) validateNodeCreationEvents(
 	mutation audit.Record, operationID string, creation replayedNodeCreation,
-	eventRecords map[string]storedAuditRecord, usedEvents map[string]bool,
+	eventRecords map[string]StoredAuditRecord, usedEvents map[string]bool,
 ) error {
-	events, err := auditRecordListField(mutation, "events")
+	events, err := AuditRecordListField(mutation, "events")
 	if err != nil {
 		return err
 	}
@@ -403,11 +404,11 @@ func (replay *auditedHistoryReplay) validateNodeCreationEvents(
 	if len(events) != len(expectedKinds) {
 		return errors.New("node creation has an invalid event set")
 	}
-	current, err := auditOptionalUUIDField(creation.childState, "current_version_id")
+	current, err := AuditOptionalUUIDField(creation.childState, "current_version_id")
 	if err != nil {
 		return err
 	}
-	topologyDigest, err := auditDigestField(mutation, auditTopologyDeltaField)
+	topologyDigest, err := AuditDigestField(mutation, AuditTopologyDeltaField)
 	if err != nil {
 		return err
 	}
@@ -419,11 +420,11 @@ func (replay *auditedHistoryReplay) validateNodeCreationEvents(
 			return err
 		}
 		checks := []func() error{
-			func() error { return requireAuditUUID(event, auditOperationIDField, operationID) },
-			func() error { return requireAuditUnsigned(event, metadataNodeIDField, creation.childID) },
-			func() error { return requireAuditText(event, "event_kind", expectedKinds[index]) },
-			func() error { return requireAuditUUID(event, auditScopeIDField, replay.scopeID) },
-			func() error { return requireAuditUnsigned(event, auditEventOrdinalField, ordinal) },
+			func() error { return requireAuditUUID(event, AuditOperationIDField, operationID) },
+			func() error { return requireAuditUnsigned(event, vaultrecord.MetadataNodeIDField, creation.childID) },
+			func() error { return RequireAuditText(event, "event_kind", expectedKinds[index]) },
+			func() error { return requireAuditUUID(event, AuditScopeIDField, replay.scopeID) },
+			func() error { return requireAuditUnsigned(event, AuditEventOrdinalField, ordinal) },
 			func() error { return requireAuditUnsigned(event, "prior_node_revision", 0) },
 			func() error { return requireAuditUnsigned(event, "resulting_node_revision", 1) },
 			func() error { return requireAuditAbsent(event, "prior_current_version_id") },
@@ -449,9 +450,9 @@ func (replay *auditedHistoryReplay) validateNodeCreationEvents(
 
 func validateAuditEventWrapper(
 	operationID string, ordinal uint64, event audit.Record,
-	eventRecords map[string]storedAuditRecord, usedEvents map[string]bool,
+	eventRecords map[string]StoredAuditRecord, usedEvents map[string]bool,
 ) error {
-	eventID, err := auditDigestField(event, "event_id")
+	eventID, err := AuditDigestField(event, "event_id")
 	if err != nil {
 		return err
 	}
@@ -459,25 +460,25 @@ func validateAuditEventWrapper(
 	if !ok || usedEvents[eventID] {
 		return errors.New("audited mutation lacks one unique event wrapper")
 	}
-	wrapped, err := auditNestedField(wrapper.record, auditEventField)
+	wrapped, err := AuditNestedField(wrapper.Record, AuditEventField)
 	if err != nil {
 		return err
 	}
-	if !auditRecordEqual(wrapped, event) {
+	if !AuditRecordEqual(wrapped, event) {
 		return errors.New("audit event wrapper does not match mutation")
 	}
 	operationValue, err := audit.UUID(operationID)
 	if err != nil {
 		return err
 	}
-	identity, err := hashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: operationValue},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(ordinal)},
+	identity, err := HashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
+		{Name: AuditOperationIDField, Value: operationValue},
+		{Name: AuditEventOrdinalField, Value: audit.Unsigned(ordinal)},
 	}})
 	if err != nil {
 		return err
 	}
-	if identity.text != eventID {
+	if identity.Text != eventID {
 		return errors.New("audit event identity does not match its operation")
 	}
 	usedEvents[eventID] = true
@@ -506,25 +507,25 @@ func validateCreationEventPayload(
 		if err := requireAuditDigest(event, "baseline_digest", creation.baselineDigest); err != nil {
 			return err
 		}
-		return requireAuditAbsentFields(event, "post", auditTopologyDeltaField)
+		return requireAuditAbsentFields(event, "post", AuditTopologyDeltaField)
 	case "content_create":
-		post, err := auditNestedField(event, "post")
+		post, err := AuditNestedField(event, "post")
 		if err != nil {
 			return err
 		}
-		if creation.version == nil || !auditRecordEqual(post, *creation.version) {
+		if creation.version == nil || !AuditRecordEqual(post, *creation.version) {
 			return errors.New("content-create event does not match its inherited baseline")
 		}
-		return requireAuditAbsentFields(event, "target_node_id", auditTopologyDeltaField, "baseline_digest")
+		return requireAuditAbsentFields(event, "target_node_id", AuditTopologyDeltaField, "baseline_digest")
 	case "node_create":
-		post, err := auditNestedField(event, "post")
+		post, err := AuditNestedField(event, "post")
 		if err != nil {
 			return err
 		}
-		if !auditRecordEqual(post, creation.childTopology) {
+		if !AuditRecordEqual(post, creation.childTopology) {
 			return errors.New("node-create event does not match its inherited baseline")
 		}
-		if err := requireAuditDigest(event, auditTopologyDeltaField, topologyDigest); err != nil {
+		if err := requireAuditDigest(event, AuditTopologyDeltaField, topologyDigest); err != nil {
 			return err
 		}
 		return requireAuditAbsentFields(event, "target_node_id", "baseline_digest")
@@ -532,60 +533,60 @@ func validateCreationEventPayload(
 		if creation.provenance == nil {
 			return errors.New("provenance-add event has no replayed provenance")
 		}
-		post, err := auditNestedField(event, "post")
+		post, err := AuditNestedField(event, "post")
 		if err != nil {
 			return err
 		}
-		if !auditRecordEqual(post, *creation.provenance) {
+		if !AuditRecordEqual(post, *creation.provenance) {
 			return errors.New("provenance-add event does not match its attached-metadata delta")
 		}
-		if err := requireAuditText(event, "attachment_kind", metadataProvenanceType); err != nil {
+		if err := RequireAuditText(event, "attachment_kind", vaultrecord.MetadataProvenanceType); err != nil {
 			return err
 		}
-		identity, err := attachedAuditIdentity(*creation.provenance)
+		identity, err := AttachedAuditIdentity(*creation.provenance)
 		if err != nil {
 			return err
 		}
-		storedIdentity, err := auditNestedField(event, "attachment_identity")
+		storedIdentity, err := AuditNestedField(event, "attachment_identity")
 		if err != nil {
 			return err
 		}
-		if !auditRecordEqual(identity, storedIdentity) {
+		if !AuditRecordEqual(identity, storedIdentity) {
 			return errors.New("provenance-add event identity does not match its post record")
 		}
 		return requireAuditAbsentFields(
-			event, "target_node_id", auditTopologyDeltaField, "baseline_digest",
+			event, "target_node_id", AuditTopologyDeltaField, "baseline_digest",
 		)
 	default:
 		return fmt.Errorf("invalid node creation event kind %q", kind)
 	}
 }
 
-func (replay *auditedHistoryReplay) validateNodeCreationParentChange(
+func (replay *AuditedHistoryReplay) validateNodeCreationParentChange(
 	mutation audit.Record, parentID uint64,
 ) error {
-	changes, err := auditRecordListField(mutation, "member_state_changes")
+	changes, err := AuditRecordListField(mutation, "member_state_changes")
 	if err != nil {
 		return err
 	}
 	if len(changes) != 1 {
 		return errors.New("node creation must contain one parent member-state change")
 	}
-	state, ok := replay.states[parentID]
+	state, ok := replay.States[parentID]
 	if !ok {
 		return fmt.Errorf("node creation parent %d lacks replayed member state", parentID)
 	}
-	priorRevision, err := auditUnsignedField(state, "node_revision")
+	priorRevision, err := AuditUnsignedField(state, "node_revision")
 	if err != nil {
 		return err
 	}
-	current, err := auditOptionalUUIDField(state, "current_version_id")
+	current, err := AuditOptionalUUIDField(state, "current_version_id")
 	if err != nil {
 		return err
 	}
 	change := changes[0]
 	checks := []func() error{
-		func() error { return requireAuditUnsigned(change, metadataNodeIDField, parentID) },
+		func() error { return requireAuditUnsigned(change, vaultrecord.MetadataNodeIDField, parentID) },
 		func() error { return requireAuditUnsigned(change, "prior_revision", priorRevision) },
 		func() error { return requireAuditUnsigned(change, "resulting_revision", priorRevision+1) },
 		func() error { return requireAuditOptionalUUID(change, "prior_current_version_id", current) },
@@ -602,7 +603,7 @@ func (replay *auditedHistoryReplay) validateNodeCreationParentChange(
 func validateNodeCreationMutationDigests(
 	mutation audit.Record, creation replayedNodeCreation,
 ) error {
-	if err := requireAuditDigest(mutation, auditTopologyDeltaField, creation.topologyDigest); err != nil {
+	if err := requireAuditDigest(mutation, AuditTopologyDeltaField, creation.topologyDigest); err != nil {
 		return err
 	}
 	if err := requireAuditAbsentFields(
@@ -610,7 +611,7 @@ func validateNodeCreationMutationDigests(
 	); err != nil {
 		return err
 	}
-	for _, field := range []string{"path_effect_count", auditWitnessChangeCountField} {
+	for _, field := range []string{"path_effect_count", AuditWitnessChangeCountField} {
 		if err := requireAuditUnsigned(mutation, field, 0); err != nil {
 			return err
 		}
@@ -621,7 +622,7 @@ func validateNodeCreationMutationDigests(
 		); err != nil {
 			return err
 		}
-		return requireAuditUnsigned(mutation, auditAttachedMetadataChangeCountField, 0)
+		return requireAuditUnsigned(mutation, AuditAttachedMetadataChangeCountField, 0)
 	}
 	if err := requireAuditUUID(mutation, "grouping_id", creation.ingestID); err != nil {
 		return err
@@ -632,19 +633,19 @@ func validateNodeCreationMutationDigests(
 		return err
 	}
 	if err := requireAuditUnsigned(
-		mutation, auditAttachedMetadataChangeCountField, uint64(len(creation.attachmentChanges)),
+		mutation, AuditAttachedMetadataChangeCountField, uint64(len(creation.attachmentChanges)),
 	); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (replay *auditedHistoryReplay) advanceNodeCreationAllocation(
-	vaultID, operationID string, mutation, entry storedAuditRecord,
+func (replay *AuditedHistoryReplay) advanceNodeCreationAllocation(
+	vaultID, operationID string, mutation, entry StoredAuditRecord,
 	creation replayedNodeCreation,
 ) error {
-	nextCount := replay.allocationCount + 1
-	auditCount, err := positiveAuditInteger("allocation entry count", nextCount)
+	nextCount := replay.AllocationCount + 1
+	auditCount, err := PositiveAuditInteger("allocation entry count", nextCount)
 	if err != nil {
 		return err
 	}
@@ -653,19 +654,19 @@ func (replay *auditedHistoryReplay) advanceNodeCreationAllocation(
 			creation.childID, replay.nodeHighWater)
 	}
 	checks := []func() error{
-		func() error { return requireAuditUUID(entry.record, auditVaultIDField, vaultID) },
-		func() error { return requireAuditUUID(entry.record, "lineage_id", replay.lineageID) },
-		func() error { return requireAuditUUID(entry.record, auditOperationIDField, operationID) },
-		func() error { return requireAuditDigest(entry.record, "previous_head", replay.allocationHead) },
-		func() error { return requireAuditUnsigned(entry.record, "operation_sequence", auditCount) },
-		func() error { return requireAuditUnsigned(entry.record, "operation_sequence_high_water", auditCount) },
-		func() error { return requireAuditUnsigned(entry.record, "node_id_high_water", creation.childID) },
-		func() error { return requireAuditBool(entry.record, "has_audited_mutation", true) },
-		func() error { return requireAuditBool(entry.record, "has_topology_change", true) },
-		func() error { return requireAuditBool(entry.record, "has_witness_change", false) },
+		func() error { return requireAuditUUID(entry.Record, AuditVaultIDField, vaultID) },
+		func() error { return requireAuditUUID(entry.Record, "lineage_id", replay.lineageID) },
+		func() error { return requireAuditUUID(entry.Record, AuditOperationIDField, operationID) },
+		func() error { return requireAuditDigest(entry.Record, "previous_head", replay.AllocationHead) },
+		func() error { return requireAuditUnsigned(entry.Record, "operation_sequence", auditCount) },
+		func() error { return requireAuditUnsigned(entry.Record, "operation_sequence_high_water", auditCount) },
+		func() error { return requireAuditUnsigned(entry.Record, "node_id_high_water", creation.childID) },
+		func() error { return requireAuditBool(entry.Record, "has_audited_mutation", true) },
+		func() error { return requireAuditBool(entry.Record, "has_topology_change", true) },
+		func() error { return requireAuditBool(entry.Record, "has_witness_change", false) },
 		func() error {
 			return requireAuditBool(
-				entry.record, "has_attached_metadata_change", creation.provenance != nil,
+				entry.Record, "has_attached_metadata_change", creation.provenance != nil,
 			)
 		},
 	}
@@ -674,114 +675,114 @@ func (replay *auditedHistoryReplay) advanceNodeCreationAllocation(
 			return err
 		}
 	}
-	allocated, err := auditUnsignedListField(entry.record, "allocated_node_ids")
+	allocated, err := auditUnsignedListField(entry.Record, "allocated_node_ids")
 	if err != nil {
 		return err
 	}
 	if !slices.Equal(allocated, []uint64{creation.childID}) {
 		return errors.New("node creation allocation does not name the created node")
 	}
-	mutationDigest, err := hashAuditRecord(mutation.record)
+	mutationDigest, err := HashAuditRecord(mutation.Record)
 	if err != nil {
 		return err
 	}
-	if err := requireAuditDigest(entry.record, "mutation_hash", mutationDigest.text); err != nil {
+	if err := requireAuditDigest(entry.Record, "mutation_hash", mutationDigest.Text); err != nil {
 		return err
 	}
-	topologyDigest, err := auditDigestField(mutation.record, auditTopologyDeltaField)
+	topologyDigest, err := AuditDigestField(mutation.Record, AuditTopologyDeltaField)
 	if err != nil {
 		return err
 	}
-	if err := requireAuditDigest(entry.record, auditTopologyDeltaField, topologyDigest); err != nil {
+	if err := requireAuditDigest(entry.Record, AuditTopologyDeltaField, topologyDigest); err != nil {
 		return err
 	}
-	if err := requireAuditUnsigned(entry.record, auditWitnessChangeCountField, 0); err != nil {
+	if err := requireAuditUnsigned(entry.Record, AuditWitnessChangeCountField, 0); err != nil {
 		return err
 	}
-	if err := requireAuditAbsent(entry.record, "witness_change_digest"); err != nil {
+	if err := requireAuditAbsent(entry.Record, "witness_change_digest"); err != nil {
 		return err
 	}
 	if creation.provenance == nil {
-		if err := requireAuditUnsigned(entry.record, auditAttachedMetadataChangeCountField, 0); err != nil {
+		if err := requireAuditUnsigned(entry.Record, AuditAttachedMetadataChangeCountField, 0); err != nil {
 			return err
 		}
-		if err := requireAuditAbsent(entry.record, "attached_metadata_change_digest"); err != nil {
+		if err := requireAuditAbsent(entry.Record, "attached_metadata_change_digest"); err != nil {
 			return err
 		}
 	} else {
 		if err := requireAuditUnsigned(
-			entry.record, auditAttachedMetadataChangeCountField,
+			entry.Record, AuditAttachedMetadataChangeCountField,
 			uint64(len(creation.attachmentChanges)),
 		); err != nil {
 			return err
 		}
 		if err := requireAuditDigest(
-			entry.record, "attached_metadata_change_digest", creation.attachmentDigest,
+			entry.Record, "attached_metadata_change_digest", creation.attachmentDigest,
 		); err != nil {
 			return err
 		}
 	}
-	replay.allocationCount, replay.allocationHead = nextCount, entry.digest
+	replay.AllocationCount, replay.AllocationHead = nextCount, entry.Digest
 	return nil
 }
 
-func (replay *auditedHistoryReplay) applyNodeCreationState(
+func (replay *AuditedHistoryReplay) applyNodeCreationState(
 	operationID string, creation replayedNodeCreation,
 ) error {
-	parentState := replay.states[creation.parentID]
-	priorRevision, err := auditUnsignedField(parentState, "node_revision")
+	parentState := replay.States[creation.parentID]
+	priorRevision, err := AuditUnsignedField(parentState, "node_revision")
 	if err != nil {
 		return err
 	}
-	current, err := auditField(parentState, "current_version_id")
+	current, err := AuditField(parentState, "current_version_id")
 	if err != nil {
 		return err
 	}
-	replay.states[creation.parentID] = audit.Record{Kind: "member_state", Fields: []audit.Field{
-		{Name: metadataNodeIDField, Value: audit.Unsigned(creation.parentID)},
+	replay.States[creation.parentID] = audit.Record{Kind: "member_state", Fields: []audit.Field{
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(creation.parentID)},
 		{Name: "node_revision", Value: audit.Unsigned(priorRevision + 1)},
 		{Name: "current_version_id", Value: current},
 	}}
 	replay.members = append(replay.members, creation.childID)
 	slices.Sort(replay.members)
 	replay.memberSet[creation.childID] = true
-	replay.states[creation.childID] = creation.childState
+	replay.States[creation.childID] = creation.childState
 	replay.memberBaselines[creation.childID] = creation.baselineDigest
 	replay.baselines[creation.baselineDigest] = auditBaselineProjection{
 		scopeID: replay.scopeID, operationID: operationID, targetNodeID: creation.childID,
 	}
 	if creation.version != nil {
-		versionID, err := auditUUIDField(*creation.version, "version_id")
+		versionID, err := AuditUUIDField(*creation.version, "version_id")
 		if err != nil {
 			return err
 		}
-		if _, exists := replay.versions[versionID]; exists {
+		if _, exists := replay.Versions[versionID]; exists {
 			return fmt.Errorf("created file reuses protected content version %s", versionID)
 		}
-		replay.versions[versionID] = *creation.version
+		replay.Versions[versionID] = *creation.version
 	}
 	for _, change := range creation.attachmentChanges {
-		post, err := validateAuditedIngestAddition(change)
+		post, err := ValidateAuditedIngestAddition(change)
 		if err != nil {
 			return err
 		}
-		key, err := attachedAuditKey(post)
+		key, err := AttachedAuditKey(post)
 		if err != nil {
 			return err
 		}
-		if _, exists := replay.attachments[key]; exists {
+		if _, exists := replay.Attachments[key]; exists {
 			return fmt.Errorf("audited ingest reuses attached metadata identity %s", post.Kind)
 		}
-		replay.attachments[key] = post
+		replay.Attachments[key] = post
 	}
-	replay.topology = creation.postTopology
-	replay.topologyIndex = make(map[uint64]int, len(replay.topology))
-	for index, node := range replay.topology {
-		nodeID, err := auditUnsignedField(node, metadataNodeIDField)
+	replay.Topology = creation.postTopology
+	replay.TopologyIndex = make(map[uint64]int, len(replay.Topology))
+	for index, node := range replay.Topology {
+		nodeID, err := AuditUnsignedField(node, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return err
 		}
-		replay.topologyIndex[nodeID] = index
+		replay.TopologyIndex[nodeID] = index
 	}
 	replay.nodeHighWater = creation.childID
 	return nil

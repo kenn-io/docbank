@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkPersonFacePreviews(t *testing.T, newStore func(*testing.T) *Store) {
@@ -52,7 +53,7 @@ func checkPersonFacePreviews(t *testing.T, newStore func(*testing.T) *Store) {
 				recipe.MaxEdgePixels = 512
 				generation, err := s.PublishVisualPreviewGeneration(ctx, nodes[5].CurrentVersionID, readyVisualPreviewWithRecipe(t, nodes[5].BlobHash, fakeHash("b1"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 				require.NoError(t, err)
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{assets[5].ID}}), Patch: PhotoAuthoredPatch{Rotation: new(90)}})
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{assets[5].ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}})
 				rows, err := s.PersonFacePreviews(ctx, person.PersonID, generation.RecipeFingerprint, false)
 				require.NoError(t, err)
 				require.Equal(t, []PersonFacePreview{
@@ -656,7 +657,7 @@ func checkPhotoFaceBoxStaysStoredWhenPhotoRotationChanges(t *testing.T, newStore
 	asset := mustAssetOf(t, s, node.ID)
 	rotation := 90
 	_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{
-		FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Rotation: &rotation},
+		FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: &rotation},
 	}})
 	require.NoError(t, err)
 	asset = mustAssetOf(t, s, node.ID)

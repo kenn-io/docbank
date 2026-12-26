@@ -5,23 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"golang.org/x/text/unicode/norm"
 )
 
 const maxPageSize = 1000
-
-// Tag is one stable organization label. Name is mutable; ID is permanent and
-// never reused. AssignmentCount is the current number of tagged nodes.
-type Tag struct {
-	ID              string
-	Name            string
-	Revision        int64
-	AssignmentCount int
-}
 
 // TaggedNode is one node carrying a tag plus its resolvable live path. Trashed
 // nodes have an empty path.
@@ -35,73 +23,57 @@ type TaggedNode struct {
 type TagAssignmentChange struct {
 	Node    Node
 	Path    string
-	Tag     Tag
+	Tag     vaultrecord.Tag
 	Changed bool
-}
-
-// NormalizeTagName validates and NFC-normalizes a user-facing tag name.
-// Names are compared case-sensitively and may contain spaces or '/'.
-func NormalizeTagName(name string) (string, error) {
-	if !utf8.ValidString(name) {
-		return "", fmt.Errorf("%w: name is not valid UTF-8", ErrInvalidTag)
-	}
-	name = norm.NFC.String(name)
-	if name == "" {
-		return "", fmt.Errorf("%w: empty", ErrInvalidTag)
-	}
-	if strings.ContainsFunc(name, unicode.IsControl) {
-		return "", fmt.Errorf("%w: contains a control character", ErrInvalidTag)
-	}
-	return name, nil
 }
 
 // NormalizeNewTagName trims names on create and rename only. Older tags
 // must remain addressable by their exact stored names.
 func NormalizeNewTagName(name string) (string, error) {
-	name, err := NormalizeTagName(name)
+	name, err := vaultrecord.NormalizeTagName(name)
 	if err != nil {
 		return "", err
 	}
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return "", fmt.Errorf("%w: empty", ErrInvalidTag)
+		return "", fmt.Errorf("%w: empty", vaultrecord.ErrInvalidTag)
 	}
 	return name, nil
 }
 
-func scanTag(row interface{ Scan(args ...any) error }) (Tag, error) {
-	var tag Tag
+func scanTag(row interface{ Scan(args ...any) error }) (vaultrecord.Tag, error) {
+	var tag vaultrecord.Tag
 	if err := row.Scan(
 		&tag.ID, &tag.Name, &tag.Revision, &tag.AssignmentCount,
 	); errors.Is(err, sql.ErrNoRows) {
-		return Tag{}, ErrNotFound
+		return vaultrecord.Tag{}, ErrNotFound
 	} else if err != nil {
-		return Tag{}, fmt.Errorf("scanning tag: %w", err)
+		return vaultrecord.Tag{}, fmt.Errorf("scanning tag: %w", err)
 	}
 	return tag, nil
 }
 
 // CreateTag defines a tag with a fresh stable identity.
-func (s *Store) CreateTag(ctx context.Context, name string) (Tag, error) {
+func (s *Store) CreateTag(ctx context.Context, name string) (vaultrecord.Tag, error) {
 	name, err := NormalizeNewTagName(name)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	id, err := newDisplayUUID("tag")
 	if err != nil {
-		return Tag{}, fmt.Errorf("allocating tag ID: %w", err)
+		return vaultrecord.Tag{}, fmt.Errorf("allocating tag ID: %w", err)
 	}
-	created := Tag{ID: id, Name: name, Revision: 1}
+	created := vaultrecord.Tag{ID: id, Name: name, Revision: 1}
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.createTagTx(ctx, tx, created)
 	})
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return created, nil
 }
 
-func (s *Store) createTagTx(ctx context.Context, tx *sql.Tx, created Tag) error {
+func (s *Store) createTagTx(ctx context.Context, tx *sql.Tx, created vaultrecord.Tag) error {
 	active, err := auditAuthorityActiveTx(ctx, tx)
 	if err != nil {
 		return err
@@ -119,7 +91,7 @@ func (s *Store) createTagTx(ctx context.Context, tx *sql.Tx, created Tag) error 
 }
 
 // TagByID returns one tag by stable identity.
-func (s *Store) TagByID(ctx context.Context, id string) (Tag, error) {
+func (s *Store) TagByID(ctx context.Context, id string) (vaultrecord.Tag, error) {
 	return tagByIDQuery(ctx, s.db, id)
 }
 
@@ -128,32 +100,32 @@ const tagByIDSQL = `
 		       t.assignment_count
 		FROM tags t WHERE t.id = $1`
 
-func tagByIDQuery(ctx context.Context, queryer rowQuerier, id string) (Tag, error) {
+func tagByIDQuery(ctx context.Context, queryer rowQuerier, id string) (vaultrecord.Tag, error) {
 	if err := validateUUIDv4(id); err != nil {
-		return Tag{}, fmt.Errorf("tag %q: %w", id, ErrNotFound)
+		return vaultrecord.Tag{}, fmt.Errorf("tag %q: %w", id, ErrNotFound)
 	}
 	tag, err := scanTag(queryer.QueryRowContext(ctx, tagByIDSQL, id))
 	if err != nil {
-		return Tag{}, fmt.Errorf("tag %q: %w", id, err)
+		return vaultrecord.Tag{}, fmt.Errorf("tag %q: %w", id, err)
 	}
 	return tag, nil
 }
 
 // TagByName returns the tag whose normalized name exactly matches name.
-func (s *Store) TagByName(ctx context.Context, name string) (Tag, error) {
+func (s *Store) TagByName(ctx context.Context, name string) (vaultrecord.Tag, error) {
 	return tagByNameQuery(ctx, s.db, name)
 }
 
-func tagByNameQuery(ctx context.Context, queryer rowQuerier, name string) (Tag, error) {
-	name, err := NormalizeTagName(name)
+func tagByNameQuery(ctx context.Context, queryer rowQuerier, name string) (vaultrecord.Tag, error) {
+	name, err := vaultrecord.NormalizeTagName(name)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	tag, err := scanTag(queryer.QueryRowContext(ctx, `
 		SELECT t.id, t.name, t.revision, t.assignment_count
 		FROM tags t WHERE t.name = $1`, name))
 	if err != nil {
-		return Tag{}, fmt.Errorf("tag %q: %w", name, err)
+		return vaultrecord.Tag{}, fmt.Errorf("tag %q: %w", name, err)
 	}
 	return tag, nil
 }
@@ -165,7 +137,7 @@ type TagResolutionError struct {
 }
 
 func (e *TagResolutionError) Error() string {
-	if errors.Is(e.Err, ErrInvalidTag) {
+	if errors.Is(e.Err, vaultrecord.ErrInvalidTag) {
 		return fmt.Sprintf("tag %q is unavailable: %v", e.Name, e.Err)
 	}
 	return fmt.Sprintf("tag %q is unavailable", e.Name)
@@ -173,20 +145,20 @@ func (e *TagResolutionError) Error() string {
 func (e *TagResolutionError) Unwrap() error { return e.Err }
 
 // ResolveWatchTag resolves a configured watch tag name.
-func (s *Store) ResolveWatchTag(ctx context.Context, name string) (Tag, error) {
+func (s *Store) ResolveWatchTag(ctx context.Context, name string) (vaultrecord.Tag, error) {
 	return resolveWatchTagQuery(ctx, s.db, name)
 }
 
-func resolveWatchTagQuery(ctx context.Context, queryer rowQuerier, name string) (Tag, error) {
+func resolveWatchTagQuery(ctx context.Context, queryer rowQuerier, name string) (vaultrecord.Tag, error) {
 	tag, err := tagByNameQuery(ctx, queryer, name)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidTag) {
-		return Tag{}, &TagResolutionError{Name: name, Err: err}
+	if errors.Is(err, ErrNotFound) || errors.Is(err, vaultrecord.ErrInvalidTag) {
+		return vaultrecord.Tag{}, &TagResolutionError{Name: name, Err: err}
 	}
 	return tag, err
 }
 
 // Tags lists one name-sorted page and the total number of definitions.
-func (s *Store) Tags(ctx context.Context, limit, offset int) ([]Tag, int, error) {
+func (s *Store) Tags(ctx context.Context, limit, offset int) ([]vaultrecord.Tag, int, error) {
 	if err := validatePage(limit, offset); err != nil {
 		return nil, 0, err
 	}
@@ -203,11 +175,11 @@ func (s *Store) Tags(ctx context.Context, limit, offset int) ([]Tag, int, error)
 	}
 	defer func() { _ = rows.Close() }()
 	var (
-		tags  []Tag
+		tags  []vaultrecord.Tag
 		total int
 	)
 	for rows.Next() {
-		var tag Tag
+		var tag vaultrecord.Tag
 		if err := rows.Scan(
 			&total, &tag.ID, &tag.Name, &tag.Revision, &tag.AssignmentCount,
 		); err != nil {
@@ -226,12 +198,12 @@ func (s *Store) Tags(ctx context.Context, limit, offset int) ([]Tag, int, error)
 // RenameTag changes a tag's display name under an optimistic tag revision and
 // advances every assigned node's metadata revision. Repeating the current name
 // is an idempotent no-op only when ifRev still matches.
-func (s *Store) RenameTag(ctx context.Context, id string, ifRev int64, name string) (Tag, error) {
+func (s *Store) RenameTag(ctx context.Context, id string, ifRev int64, name string) (vaultrecord.Tag, error) {
 	name, err := NormalizeNewTagName(name)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
-	var renamed Tag
+	var renamed vaultrecord.Tag
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		current, err := tagByIDQuery(ctx, tx, id)
 		if err != nil {
@@ -256,33 +228,33 @@ func (s *Store) RenameTag(ctx context.Context, id string, ifRev int64, name stri
 		return err
 	})
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return renamed, nil
 }
 
 func (s *Store) renameTagTx(
 	ctx context.Context,
-	tx *sql.Tx, current Tag, name, recordedAt string,
-) (Tag, error) {
+	tx *sql.Tx, current vaultrecord.Tag, name, recordedAt string,
+) (vaultrecord.Tag, error) {
 	renamed, err := s.renameTagDefinitionTx(ctx, tx, current, name)
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	if err := s.touchTaggedNodesTx(ctx, tx, current.ID, recordedAt); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return renamed, nil
 }
 
-func (s *Store) renameTagDefinitionTx(ctx context.Context, tx *sql.Tx, current Tag, name string) (Tag, error) {
+func (s *Store) renameTagDefinitionTx(ctx context.Context, tx *sql.Tx, current vaultrecord.Tag, name string) (vaultrecord.Tag, error) {
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE tags SET name = $1, revision = revision + 1 WHERE id = $2`, name, current.ID,
 	); err != nil {
 		if s.isUniqueViolation(err) {
-			return Tag{}, fmt.Errorf("tag %q: %w", name, ErrExists)
+			return vaultrecord.Tag{}, fmt.Errorf("tag %q: %w", name, ErrExists)
 		}
-		return Tag{}, fmt.Errorf("renaming tag %s: %w", current.ID, err)
+		return vaultrecord.Tag{}, fmt.Errorf("renaming tag %s: %w", current.ID, err)
 	}
 	renamed := current
 	renamed.Name = name
@@ -292,8 +264,8 @@ func (s *Store) renameTagDefinitionTx(ctx context.Context, tx *sql.Tx, current T
 
 // DeleteTag removes one definition and all of its assignments, advancing each
 // formerly assigned node's metadata revision exactly once.
-func (s *Store) DeleteTag(ctx context.Context, id string, ifRev int64) (Tag, error) {
-	var deleted Tag
+func (s *Store) DeleteTag(ctx context.Context, id string, ifRev int64) (vaultrecord.Tag, error) {
+	var deleted vaultrecord.Tag
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		current, err := tagByIDQuery(ctx, tx, id)
 		if err != nil {
@@ -314,17 +286,17 @@ func (s *Store) DeleteTag(ctx context.Context, id string, ifRev int64) (Tag, err
 		return err
 	})
 	if err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return deleted, nil
 }
 
-func (s *Store) deleteTagTx(ctx context.Context, tx *sql.Tx, current Tag, recordedAt string) (Tag, error) {
+func (s *Store) deleteTagTx(ctx context.Context, tx *sql.Tx, current vaultrecord.Tag, recordedAt string) (vaultrecord.Tag, error) {
 	if err := s.touchTaggedNodesTx(ctx, tx, current.ID, recordedAt); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	if err := s.deleteTagDefinitionTx(ctx, tx, current.ID); err != nil {
-		return Tag{}, err
+		return vaultrecord.Tag{}, err
 	}
 	return current, nil
 }
@@ -525,7 +497,7 @@ func (s *Store) changeTagAssignmentTx(
 }
 
 // NodeTags lists one name-sorted page of tags assigned to a node.
-func (s *Store) NodeTags(ctx context.Context, nodeID int64, limit, offset int) ([]Tag, int, error) {
+func (s *Store) NodeTags(ctx context.Context, nodeID int64, limit, offset int) ([]vaultrecord.Tag, int, error) {
 	if err := validatePage(limit, offset); err != nil {
 		return nil, 0, err
 	}
@@ -545,12 +517,12 @@ func (s *Store) NodeTags(ctx context.Context, nodeID int64, limit, offset int) (
 		return nil, 0, fmt.Errorf("listing tags of node %d: %w", nodeID, err)
 	}
 	defer func() { _ = rows.Close() }()
-	var tags []Tag
+	var tags []vaultrecord.Tag
 	var total int
 	found := false
 	for rows.Next() {
 		found = true
-		var tag Tag
+		var tag vaultrecord.Tag
 		if err := rows.Scan(
 			&total, &tag.ID, &tag.Name, &tag.Revision, &tag.AssignmentCount,
 		); err != nil {
@@ -749,7 +721,7 @@ func (s *Store) taggedNodes(
 	return nodes, assignmentTotal, 0, nil
 }
 
-func checkTagRevision(tag Tag, expected int64) error {
+func checkTagRevision(tag vaultrecord.Tag, expected int64) error {
 	if expected != UnconditionalRev && tag.Revision != expected {
 		return fmt.Errorf("tag %s revision is %d, expected %d: %w",
 			tag.ID, tag.Revision, expected, ErrStaleRevision)

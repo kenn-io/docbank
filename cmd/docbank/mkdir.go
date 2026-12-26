@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 var mkdirJSON bool
@@ -61,7 +61,7 @@ func validateMkdirPathArgument(path string) error {
 			continue
 		}
 		segments++
-		if _, err := store.NormalizeName(segment); err != nil {
+		if _, err := vaultrecord.NormalizeName(segment); err != nil {
 			return usageError(fmt.Errorf("directory path %q: %w", path, err))
 		}
 	}

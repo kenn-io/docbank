@@ -395,6 +395,33 @@ func checkDocumentSnapshotSavedFacets(t *testing.T, open func(*testing.T) *Store
 	require.Contains(t, zero.Facets[1].Values, SnapshotFacetValue{Key: emptyTag.ID, Label: emptyTag.Name, Selected: true})
 }
 
+func checkDocumentSnapshotNativeTextCoverage(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	ctx := t.Context()
+	s, _, nodes, profile := collectionCoverageFixtureWithStore(t, open(t), 1)
+	pdf := nodes[0]
+	for _, doc := range []struct{ name, mime, text string }{
+		{"notes.txt", "text/plain", "harbor notes"},
+		{"costs.csv", "text/csv", "item,cost\ncrane,120"},
+	} {
+		node := mustFile(t, s, s.RootID(), doc.name, testSHA256([]byte(doc.name)), int64(len(doc.text)), doc.mime)
+		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
+			BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+			Status: ExtractionOK, Text: doc.text,
+		}))
+	}
+	collectionCoveragePublish(t, s, pdf, profile, "complete")
+
+	selection := CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint}
+	all, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{
+		Query: snapshotTestQuery(t, `{}`), Coverage: selection, Facets: []string{"text_coverage"},
+	})
+	require.NoError(t, err)
+	counts := facetCounts(facetByDimension(t, all, "text_coverage"))
+	require.EqualValues(t, 3, counts["complete"])
+	require.EqualValues(t, 0, counts["unprocessed"])
+}
+
 func checkDocumentSnapshotLexicalTerms(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestDirectoryChildrenPageUsesLiveChildIndex(t *testing.T) {
@@ -121,7 +122,7 @@ func TestMkdirRejectsCollisionAndBadNames(t *testing.T) {
 	_, err := s.Mkdir(ctx, s.RootID(), "docs")
 	require.ErrorIs(t, err, ErrExists)
 	_, err = s.Mkdir(ctx, s.RootID(), "a/b")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
 
 func TestMkdirPathCreatesOneExactDirectory(t *testing.T) {
@@ -146,9 +147,9 @@ func TestMkdirPathCreatesOneExactDirectory(t *testing.T) {
 	_, _, err = s.MkdirPath(ctx, "/")
 	require.ErrorIs(t, err, ErrExists)
 	_, _, err = s.MkdirPath(ctx, "Projects/Relative")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 	_, _, err = s.MkdirPath(ctx, "/Projects/../Reports")
-	require.ErrorIs(t, err, ErrInvalidName)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidName)
 }
 
 func TestMkdirPathRejectsFileParent(t *testing.T) {

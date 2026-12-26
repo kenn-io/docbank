@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 	"strings"
 )
@@ -173,7 +175,7 @@ func (s *Store) planBatchMove(
 		segments := splitPath(move.destinationPath)
 		parentPath := "/" + strings.Join(segments[:len(segments)-1], "/")
 		parent, err := resolveBatchMovePath(ctx, tx, parentPath, finalState, destinations, sources)
-		if err == nil && parent.Kind != nodeKindDir {
+		if err == nil && parent.Kind != vaultrecord.NodeKindDir {
 			err = ErrNotDir
 		}
 		if err != nil {
@@ -240,7 +242,7 @@ func resolveBatchMovePath(
 	if err != nil {
 		return Node{}, err
 	}
-	if parent.Kind != nodeKindDir {
+	if parent.Kind != vaultrecord.NodeKindDir {
 		return Node{}, ErrNotFound
 	}
 	node, err := childByName(ctx, tx, parent.ID, path[separator+1:])
@@ -312,7 +314,7 @@ func canonicalBatchMoveDestination(destination string) (string, error) {
 func canonicalBatchMovePath(value string) (string, error) {
 	segments := splitPath(value)
 	for index, segment := range segments {
-		normalized, err := NormalizeName(segment)
+		normalized, err := vaultrecord.NormalizeName(segment)
 		if err != nil {
 			return "", err
 		}
@@ -424,7 +426,7 @@ func batchMoveChangedPathIDs(
 ) ([]int64, error) {
 	var result []int64
 	for id, priorPath := range plan.priorPaths {
-		auditNodeID, err := positiveAuditNodeID(id)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(id)
 		if err != nil {
 			return nil, err
 		}

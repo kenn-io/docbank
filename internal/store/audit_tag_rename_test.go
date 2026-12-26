@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedTagRenameRoundTripsAssignedDefinition(t *testing.T) {
@@ -176,18 +178,6 @@ func TestAuditedTagDefinitionChangesAcrossScopesRollBackAtomically(t *testing.T)
 	}
 }
 
-func TestAuditedTagDefinitionReplayRejectsOmittedScopeFanout(t *testing.T) {
-	t.Parallel()
-	candidates := []replayedAuditedTagCandidate{
-		{nodeID: 10, scopeID: "11111111-1111-4111-8111-111111111111"},
-		{nodeID: 20, scopeID: "22222222-2222-4222-8222-222222222222"},
-	}
-	err := requireAuditedTagScopeFanout(
-		"rename", []string{"11111111-1111-4111-8111-111111111111"}, candidates,
-	)
-	require.ErrorContains(t, err, "scope chains do not match assigned audited nodes")
-}
-
 func sortedStringKeys(values map[string]int64) []string {
 	result := make([]string, 0, len(values))
 	for value := range values {
@@ -201,7 +191,7 @@ func auditEventScopeIDs(t *testing.T, events []audit.Record) []string {
 	t.Helper()
 	seen := make(map[string]bool)
 	for _, event := range events {
-		scopeID, err := auditUUIDField(event, auditScopeIDField)
+		scopeID, err := audithistory.AuditUUIDField(event, audithistory.AuditScopeIDField)
 		require.NoError(t, err)
 		seen[scopeID] = true
 	}
@@ -230,7 +220,7 @@ func auditScopeEntryCounts(t *testing.T, s *Store) map[string]int64 {
 	return result
 }
 
-func newMultiScopeAuditedTagStore(t *testing.T) (*Store, Tag, Node, Node) {
+func newMultiScopeAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, Node, Node) {
 	t.Helper()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
@@ -301,28 +291,28 @@ func TestAuditedTagRenameReplayRejectsOmittedMemberEffect(t *testing.T) {
 	require.NoError(t, err)
 
 	replay, records, authority, scope := loadAuditReplayFixture(t, s)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
 	entries, err := auditScopeRecordsByCount(records["scope_chain_entry"], scope)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	events, err := auditEventRecordsByID(records[auditEventField])
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	events, err := audithistory.AuditEventRecordsByID(records[audithistory.AuditEventField])
 	require.NoError(t, err)
 	usedDeltas, usedEvents := map[string]bool{}, map[string]bool{}
-	require.NoError(t, replay.applyTagAssignment(
+	require.NoError(t, replay.ApplyTagAssignment(
 		s.vaultID, mutations[2], allocations[2], entries[2],
 		deltas, events, usedDeltas, usedEvents,
 	))
 	malformed := mutations[3]
-	malformed.record = mustReplaceAuditRecordField(
-		t, malformed.record, "events", audit.List(),
+	malformed.Record = mustReplaceAuditRecordField(
+		t, malformed.Record, "events", audit.List(),
 	)
 
-	err = replay.applyTagDefinitionRename(
-		s.vaultID, malformed, allocations[3], []string{scope.scopeID},
-		map[string]storedAuditRecord{scope.scopeID: entries[3]},
+	err = replay.ApplyTagDefinitionRename(
+		s.vaultID, malformed, allocations[3], []string{scope.ScopeID},
+		map[string]audithistory.StoredAuditRecord{scope.ScopeID: entries[3]},
 		deltas, events, usedDeltas, usedEvents,
 	)
 	require.ErrorContains(t, err, "event set does not match assigned audited nodes")

@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"maps"
 	"slices"
 	"time"
@@ -223,10 +224,10 @@ func (s *Store) refreshTrashedNodeWorkTx(ctx context.Context, tx *sql.Tx, nodes 
 // nextFreeNameTx finds the smallest free suffix candidate among live
 // siblings: name, "name (2)", "name (3)", ...
 func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string) (string, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	// Keep the common original-name and first-suffix cases as point lookups.
 	for n := 1; n <= 2; n++ {
-		candidate := suffixedName(base, ext, n)
+		candidate := vaultrecord.SuffixedName(base, ext, n)
 		var one int
 		err := tx.QueryRowContext(ctx,
 			`SELECT 1 FROM nodes WHERE parent_id = $1 AND name = $2 AND trashed_at IS NULL`,
@@ -255,7 +256,7 @@ func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string
 	if err != nil {
 		return "", fmt.Errorf("finding free suffix for %q: %w", name, err)
 	}
-	return suffixedName(base, ext, ordinal), nil
+	return vaultrecord.SuffixedName(base, ext, ordinal), nil
 }
 
 // Restore returns a trash root or photo member to its original location (or the tree root if

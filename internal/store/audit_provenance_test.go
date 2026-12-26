@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
@@ -112,19 +114,19 @@ func TestAuditedProvenanceReplayRejectsOperationalPredecessor(t *testing.T) {
 
 	authority, scope, err := loadInitialAuditProjection(ctx, s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(ctx, s.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
+	replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(mutation.Record, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, map[string]bool{})
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, map[string]bool{})
 	require.NoError(t, err)
 
 	// Keep the same predecessor identity and supersession delta, but make
@@ -132,21 +134,21 @@ func TestAuditedProvenanceReplayRejectsOperationalPredecessor(t *testing.T) {
 	operationalKind, err := audit.Text("cli")
 	require.NoError(t, err)
 	changed := false
-	for key, record := range replay.attachments {
-		if record.Kind != metadataIngestType {
+	for key, record := range replay.Attachments {
+		if record.Kind != vaultrecord.MetadataIngestType {
 			continue
 		}
-		ingestID, err := auditUUIDField(record, "ingest_id")
+		ingestID, err := audithistory.AuditUUIDField(record, "ingest_id")
 		require.NoError(t, err)
 		if ingestID != run.ID() {
 			continue
 		}
-		replay.attachments[key], err = replaceAuditRecordField(record, "source_kind", operationalKind)
+		replay.Attachments[key], err = audithistory.ReplaceAuditRecordField(record, "source_kind", operationalKind)
 		require.NoError(t, err)
 		changed = true
 	}
 	require.True(t, changed)
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, map[string]bool{})
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, map[string]bool{})
 	require.ErrorContains(t, err, "operational ingest provenance cannot be superseded")
 }
 
@@ -164,50 +166,50 @@ func TestAuditedProvenanceReplayRejectsTamperedIngestIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	replay, records, authority, _ := loadAuditReplayFixture(t, s)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	digest, err := auditDigestField(mutation.record, "attached_metadata_change_digest")
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	digest, err := audithistory.AuditDigestField(mutation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
 	delta := deltas[digest]
-	changes, err := auditRecordListField(delta.record, "changes")
+	changes, err := audithistory.AuditRecordListField(delta.Record, "changes")
 	require.NoError(t, err)
 	var appendedIngest audit.Record
 	for _, change := range changes {
-		kind, kindErr := auditTextField(change, "record_kind")
+		kind, kindErr := audithistory.AuditTextField(change, "record_kind")
 		require.NoError(t, kindErr)
-		if kind == metadataIngestType {
-			appendedIngest, err = validateAuditedIngestAddition(change)
+		if kind == vaultrecord.MetadataIngestType {
+			appendedIngest, err = audithistory.ValidateAuditedIngestAddition(change)
 			require.NoError(t, err)
 		}
 	}
-	ingestKey, err := attachedAuditKey(appendedIngest)
+	ingestKey, err := audithistory.AttachedAuditKey(appendedIngest)
 	require.NoError(t, err)
-	replay.attachments[ingestKey] = appendedIngest
+	replay.Attachments[ingestKey] = appendedIngest
 	used := map[string]bool{}
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(mutation.Record, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, used)
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, used)
 	require.ErrorContains(t, err, "provenance mutation reuses ingest identity")
-	delete(replay.attachments, ingestKey)
+	delete(replay.Attachments, ingestKey)
 	for index, change := range changes {
-		kind, kindErr := auditTextField(change, "record_kind")
+		kind, kindErr := audithistory.AuditTextField(change, "record_kind")
 		require.NoError(t, kindErr)
-		if kind != metadataIngestType {
+		if kind != vaultrecord.MetadataIngestType {
 			continue
 		}
-		tampered, tamperErr := replaceAuditRecordField(change, "stable_identity", audit.Nested(audit.Record{
+		tampered, tamperErr := audithistory.ReplaceAuditRecordField(change, "stable_identity", audit.Nested(audit.Record{
 			Kind: "tampered_identity",
 		}))
 		require.NoError(t, tamperErr)
 		changes[index] = tampered
 	}
-	delta.record, err = replaceAuditRecordField(delta.record, "changes", audit.List(auditNestedValues(changes)...))
+	delta.Record, err = audithistory.ReplaceAuditRecordField(delta.Record, "changes", audit.List(auditNestedValues(changes)...))
 	require.NoError(t, err)
 	deltas[digest] = delta
 	used = map[string]bool{}
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, used)
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, used)
 	require.ErrorContains(t, err, "audited ingest attachment identity does not match its post record")
 }
 
@@ -260,7 +262,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 					return err
 				}
 				fact := metadataProvenance{
-					Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
+					Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 					OriginalPath: "report.txt",
 				}
 				var err error
@@ -305,7 +307,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 			require.NoError(t, exportIngests(ctx, s.db, write))
 			require.NoError(t, exportContentVersions(ctx, s.db, write))
 			require.NoError(t, exportProvenance(ctx, s.db, write))
-			require.NoError(t, exportWatchSources(ctx, s.db, write, currentStorageSchemaVersion))
+			require.NoError(t, exportWatchSources(ctx, s.db, write, vaultrecord.CurrentStorageSchemaVersion))
 			require.NoError(t, exportAuditMetadata(ctx, s.db, write))
 
 			restored := newTestStore(t)
@@ -347,7 +349,7 @@ func rewriteAppendedProvenancePath(t *testing.T, input []byte, nodeID int64) []b
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
-		if header.Type != metadataProvenanceType {
+		if header.Type != vaultrecord.MetadataProvenanceType {
 			continue
 		}
 		var provenance metadataProvenance
@@ -388,7 +390,7 @@ func TestAuditedProvenanceReplayRejectsDirectoryTarget(t *testing.T) {
 			return err
 		}
 		fact := metadataProvenance{
-			Type: metadataProvenanceType, NodeID: dir.ID, IngestID: run.record.ID,
+			Type: vaultrecord.MetadataProvenanceType, NodeID: dir.ID, IngestID: run.record.ID,
 			OriginalPath: "opaque://directory",
 		}
 		fact.Identity, err = provenanceIdentity(fact)
@@ -439,7 +441,7 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				const priorIngest = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 				mustExec(t, s.db, "INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,'embedded:agent','Synthetic predecessor')",
 					priorIngest, testAuditTimestamp)
-				prior := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
+				prior := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
 				var err error
 				predecessor, err = provenanceIdentity(prior)
 				require.NoError(t, err)
@@ -447,8 +449,8 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 					predecessor, prior.NodeID, prior.IngestID, prior.OriginalPath)
 			}
 			seedInitialAuditAuthority(t, s, *node.ParentID)
-			run := IngestRun{record: metadataIngest{
-				Type: metadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			run := IngestRun{record: vaultrecord.MetadataIngest{
+				Type: vaultrecord.MetadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 				StartedAt: testAuditTimestamp, SourceKind: "embedded:agent", SourceDesc: "Synthetic canonical assertion",
 			}}
 			observation := operation == "observe new" || operation == "observe existing"
@@ -464,7 +466,7 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID,
+				fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 					IngestID: run.ID(), OriginalPath: "/synthetic/assertion.txt"}
 				if predecessor != "" {
 					fact.Supersedes = &predecessor
@@ -505,11 +507,11 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				if operation == "observe existing" {
 					wantCount = 1
 				}
-				records, err := loadInitialAuditRecords(ctx, s.db)
+				records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 				require.NoError(t, err)
-				mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], 2)
+				mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], 2)
 				require.NoError(t, err)
-				count, err := auditUnsignedField(mutations[2].record, auditAttachedMetadataChangeCountField)
+				count, err := audithistory.AuditUnsignedField(mutations[2].Record, audithistory.AuditAttachedMetadataChangeCountField)
 				require.NoError(t, err)
 				assert.Equal(t, wantCount, count)
 

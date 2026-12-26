@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoXMPPlacementCleanupRetryExcludesPublication(t *testing.T) {
@@ -27,7 +28,7 @@ func testPhotoXMPPlacementCleanupRetryExcludesPublication(t *testing.T) {
 	asset, err := catalog.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	raw := asset.Files[0]
-	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: raw.ID, Revision: raw.Revision, NodeRevision: node.Revision}}, Patch: store.PhotoAuthoredPatch{Rating: new(3)}})
+	_, err = catalog.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: raw.ID, Revision: raw.Revision, NodeRevision: node.Revision}}, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}})
 	require.NoError(t, err)
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1, Fields: []document.SourceMetadataFieldV1{}})
 	require.NoError(t, err)
@@ -38,7 +39,7 @@ func testPhotoXMPPlacementCleanupRetryExcludesPublication(t *testing.T) {
 	require.True(t, run)
 	data := []byte(`<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></rdf:RDF></x:xmpmeta>`)
 	plan, _ := store.PlanPhotoXMP(work, work.Steps(), "")
-	plan.Packet, plan.Write = store.PhotoXMPPacket{PhotoAuthored: work.Original.Authored(), Present: store.PhotoConfirmedRating | store.PhotoXMPKeywordsBit, Keywords: work.Keywords}, true
+	plan.Packet, plan.Write = vaultrecord.PhotoXMPPacket{PhotoAuthored: work.Original.Authored(), Present: vaultrecord.PhotoConfirmedRating | store.PhotoXMPKeywordsBit, Keywords: work.Keywords}, true
 	ing := &Ingester{Store: catalog, Blobs: fixture.Blobs}
 	// Cleanup retries hold maintenance while retiring old blob paths.
 	// Publishing a sidecar must wait until that maintenance finishes. Fake time

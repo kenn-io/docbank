@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { APIError } from "./api-transport.js";
 import * as generated from "./generated/docbank.js";
 import { readExactBody, digestHeaderMatches } from "./download.js";
 import { parseMediaType } from "./query.js";
@@ -24,13 +25,18 @@ export interface RenditionObservation {
   buildID?: string;
 }
 
-export interface ReadyRenditionText {
-  state: "ready";
-  profile: { name: string; configuration: "configured"; fingerprint: string };
+interface Reading {
+  profile: { fingerprint: string };
   generationID: string;
   attachmentID: string;
   buildID: string;
-  artifact: { id: string; sha256: string; size: number; mediaType: string };
+  artifact: { id: string; sha256: string; size: number; mediaType: string; pages?: number[] };
+}
+
+export interface ReadyRenditionText extends Reading {
+  state: "ready";
+  profile: { name: string; configuration: "configured"; fingerprint: string };
+  scanned?: Reading;
   pagesWithoutText?: number[];
   pageCoverage?: "unavailable";
 }
@@ -181,7 +187,7 @@ export async function resolveRenditionText(
   exactKeys(
     raw,
     ["state", "source", "profile", "generation_id", "attachment_id", "build_id"],
-    ["$schema", "artifact", "pages_without_text", "page_coverage"],
+    ["$schema", "artifact", "scanned", "pages_without_text", "page_coverage"],
     "receipt",
   );
   if (raw.$schema !== undefined && string(raw.$schema, "receipt.$schema").length === 0) {
@@ -258,8 +264,29 @@ export async function resolveRenditionText(
   }
   if (configuration !== "configured" || !sha.test(fingerprint))
     malformed("ready state has no configured profile");
+  const mixed = raw.scanned !== undefined;
+  const artifact = parseArtifact(raw, mixed);
+  let scanned: Reading | undefined;
+  if (mixed) {
+    const scan = object(raw.scanned, "scanned");
+    const fields = ["profile_fingerprint", "attachment_id", "build_id", "artifact"];
+    exactKeys(scan, fields, [], "scanned");
+    scanned = {
+      profile: { fingerprint: identity(scan.profile_fingerprint, "scanned.profile_fingerprint") },
+      generationID: "",
+      attachmentID: identity(scan.attachment_id, "scanned.attachment_id"),
+      buildID: identity(scan.build_id, "scanned.build_id"),
+      artifact: parseArtifact(scan, true),
+    };
+  }
+  const details = { generationID, attachmentID, buildID, pagesWithoutText, pageCoverage };
+  return { state, profile: { name, configuration, fingerprint }, ...details, artifact, scanned };
+}
+
+function parseArtifact(raw: Record<string, unknown>, mixed: boolean) {
   const receivedArtifact = object(raw.artifact, "artifact");
-  exactKeys(receivedArtifact, ["id", "sha256", "size", "media_type"], [], "artifact");
+  const fields = ["id", "sha256", "size", "media_type"];
+  exactKeys(receivedArtifact, fields, mixed ? ["pages"] : [], "artifact");
   const id = string(receivedArtifact.id, "artifact.id");
   const artifactHash = string(receivedArtifact.sha256, "artifact.sha256");
   const size = safeInteger(receivedArtifact.size, "artifact.size", 0);
@@ -268,23 +295,18 @@ export async function resolveRenditionText(
     [...id].length < 1 ||
     [...id].length > 128 ||
     !sha.test(artifactHash) ||
-    size > maxTextBytes ||
+    (size > maxTextBytes && !raw.profile_fingerprint) ||
     mediaType !== "text/markdown; charset=utf-8" ||
-    !attachmentID ||
-    !buildID
+    !raw.attachment_id ||
+    !raw.build_id
   ) {
     malformed("artifact authority is invalid");
   }
-  return {
-    state,
-    profile: { name, configuration, fingerprint },
-    generationID,
-    attachmentID,
-    buildID,
-    artifact: { id, sha256: artifactHash, size, mediaType },
-    pagesWithoutText,
-    pageCoverage,
-  };
+  const result = { id, sha256: artifactHash, size, mediaType };
+  if (!mixed) return result;
+  const pages = receivedArtifact.pages;
+  if (!Array.isArray(pages)) malformed("missing PDF pages");
+  return { ...result, pages: pages.map((page) => safeInteger(page, "page", 1)) };
 }
 
 function identity(value: unknown, field: string): string {
@@ -299,7 +321,36 @@ export async function readVerifiedRenditionText(
   authorizationRevision: number,
   ready: ReadyRenditionText,
   signal: AbortSignal,
+  onScanFailed: () => void,
 ): Promise<string> {
+  const read = (r: Reading, readSignal = signal) =>
+    readSections(session, source, authorizationRevision, r, readSignal);
+  const typed = await read(ready);
+  if (!ready.scanned) return typed[0].text;
+  let extra: typeof typed = [];
+  try {
+    if (ready.scanned.artifact.size > maxTextBytes) throw new Error("Scanned text is too large.");
+    const scanSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+    extra = (await read(ready.scanned, scanSignal)).filter(
+      (s) => !ready.artifact.pages?.includes(s.page),
+    );
+  } catch (cause) {
+    if (signal.aborted || (cause instanceof APIError && cause.status === 401)) throw cause;
+    onScanFailed();
+  }
+  const sections = typed.concat(extra).sort((a, b) => a.page - b.page);
+  return sections.map((s) => s.text).join(separator) + "\n";
+}
+
+const separator = "\n\n---\n\n";
+
+async function readSections(
+  session: string,
+  source: SelectedSource,
+  authorizationRevision: number,
+  ready: Reading,
+  signal: AbortSignal,
+) {
   const response = await generated.readRenditionText(
     {
       node_id: source.nodeID,
@@ -349,12 +400,23 @@ export async function readVerifiedRenditionText(
   if (parsed.buildID !== ready.buildID || parsed.source.sha256 !== source.blobHash) {
     throw new Error("The received text disagreed with the selected rendition.");
   }
-  if (headers.get("X-Docbank-Rendition-Provider-ID") !== imageUnderstandingProvider)
-    return parsed.markdown.replace(
+  const pages = ready.artifact.pages;
+  const sections = pages ? parsed.markdown.replace(/\n$/, "").split(separator) : [parsed.markdown];
+  if (pages && pages.length !== sections.length) malformed("PDF page count mismatch");
+  const image = headers.get("X-Docbank-Rendition-Provider-ID") === imageUnderstandingProvider;
+  return sections.map((section, i) => ({
+    page: pages?.[i] ?? 1,
+    text: unescapeText(section, image),
+  }));
+}
+
+function unescapeText(markdown: string, image: boolean) {
+  if (!image)
+    return markdown.replace(
       codeOrEscape,
       (match, _ticks: string | undefined, punctuation: string | undefined) => punctuation ?? match,
     );
-  return parsed.markdown.replace(
+  return markdown.replace(
     imageUnderstanding,
     (_match, fence: string | undefined, text: string, punctuation: string) =>
       fence === undefined ? punctuation : text,

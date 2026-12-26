@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type PhotoKeywordEdit struct {
@@ -33,14 +34,14 @@ type PhotoKeywordNode struct {
 }
 
 type photoKeywordState struct {
-	tag     Tag
+	tag     vaultrecord.Tag
 	targets []batchTagTargetState
 }
 
 const maxPhotoKeywordEdits = 100
 
 var ErrPhotoEditFileLimit = errors.New("edit at most 1,000 files at once; RAW/JPEG pairs count as two files. Select fewer photos")
-var ErrPhotoStackFileLimit = fmt.Errorf("decide at most 2,000 files in one stack: %w", ErrInvalidPhotoAsset)
+var ErrPhotoStackFileLimit = fmt.Errorf("decide at most 2,000 files in one stack: %w", vaultrecord.ErrInvalidPhotoAsset)
 var ErrPhotoEditReceiptLimit = errors.New("photo metadata receipt exceeds its size limit")
 
 type PhotoAuthoredTargetRevision struct {
@@ -66,13 +67,13 @@ type photoAuthoredLoaded struct {
 type PhotoPreparedTarget struct {
 	PhotoAuthoredTargetRevision
 
-	XMP                     *PhotoXMPState `json:"xmp,omitzero"`
-	CurrentContentVersionID string         `json:"current_content_version_id,omitempty" format:"uuid"`
-	DisplayFileID           string         `json:"display_file_id" format:"uuid"`
-	FileName                string         `json:"file_name"`
-	NodeID                  int64          `json:"node_id"`
-	Values                  PhotoAuthored  `json:"values"`
-	Tags                    []string       `json:"tags"`
+	XMP                     *PhotoXMPState            `json:"xmp,omitzero"`
+	CurrentContentVersionID string                    `json:"current_content_version_id,omitempty" format:"uuid"`
+	DisplayFileID           string                    `json:"display_file_id" format:"uuid"`
+	FileName                string                    `json:"file_name"`
+	NodeID                  int64                     `json:"node_id"`
+	Values                  vaultrecord.PhotoAuthored `json:"values"`
+	Tags                    []string                  `json:"tags"`
 }
 
 type PhotoAuthoredPreparation struct {
@@ -84,7 +85,7 @@ type PhotoAuthoredPreparation struct {
 
 type PhotoAuthoredBatch struct {
 	Targets       []PhotoAuthoredEditTarget
-	Patch         PhotoAuthoredPatch
+	Patch         vaultrecord.PhotoAuthoredPatch
 	RotationDelta *int
 	Keywords      []PhotoKeywordEdit
 }
@@ -151,14 +152,14 @@ func (s *Store) photoAuthoredSelectionIDs(ctx context.Context, tx *sql.Tx, selec
 	case errors.Is(err, errPhotoSetTooManyAssets):
 		return nil, ErrPhotoEditFileLimit
 	case errors.Is(err, errPhotoSetSelector):
-		return nil, fmt.Errorf("provide either asset_ids or query: %w", ErrInvalidPhotoAsset)
+		return nil, fmt.Errorf("provide either asset_ids or query: %w", vaultrecord.ErrInvalidPhotoAsset)
 	case selection.Query == nil && !selection.Hidden && errors.Is(err, ErrHiddenLocked):
 		return nil, ErrNotFound
 	case err != nil:
 		return nil, err
 	}
 	if len(ids) == 0 && !selection.SkipUnavailable {
-		return nil, ErrInvalidPhotoAsset
+		return nil, vaultrecord.ErrInvalidPhotoAsset
 	}
 	return ids, nil
 }
@@ -314,10 +315,10 @@ func (p photoAuthoredPreparer) appendAsset(ctx context.Context, id string, asset
 
 func (s *Store) EditPhotoAuthoredBatch(ctx context.Context, request PhotoAuthoredBatch) (PhotoAuthoredReceipt, error) {
 	var result PhotoAuthoredReceipt
-	if request.Patch == (PhotoAuthoredPatch{}) && request.RotationDelta == nil && len(request.Keywords) == 0 ||
+	if request.Patch == (vaultrecord.PhotoAuthoredPatch{}) && request.RotationDelta == nil && len(request.Keywords) == 0 ||
 		request.RotationDelta != nil && (*request.RotationDelta != 90 || request.Patch.Rotation != nil) ||
 		len(request.Keywords) > maxPhotoKeywordEdits || len(request.Targets) == 0 {
-		return result, ErrInvalidPhotoAsset
+		return result, vaultrecord.ErrInvalidPhotoAsset
 	}
 	if len(request.Targets) > maxBatchTagTargets {
 		return result, ErrPhotoEditFileLimit
@@ -359,7 +360,7 @@ func loadPhotoAuthoredBatchRowsTx(ctx context.Context, tx *sql.Tx, targets []Pho
 		assetIDs = append(assetIDs, target.AssetID)
 		fileIDs = append(fileIDs, target.FileID)
 	}
-	err := queryInChunks(ctx, tx, `SELECT a.asset_id, a.revision, a.hidden_at IS NOT NULL, n.current_version_id FROM photo_assets a LEFT JOIN photo_files f ON f.file_id = a.display_file_id LEFT JOIN nodes n ON n.id = f.node_id WHERE a.asset_id IN (`, uniqueSorted(assetIDs), func(rows *sql.Rows) error {
+	err := queryInChunks(ctx, tx, `SELECT a.asset_id, a.revision, a.hidden_at IS NOT NULL, n.current_version_id FROM photo_assets a LEFT JOIN photo_files f ON f.file_id = a.display_file_id LEFT JOIN nodes n ON n.id = f.node_id WHERE a.asset_id IN (`, vaultrecord.UniqueSorted(assetIDs), func(rows *sql.Rows) error {
 		var id string
 		var access photoAuthoredAssetAccess
 		if err := rows.Scan(&id, &access.revision, &access.hidden, &access.displayVersionID); err != nil {
@@ -372,7 +373,7 @@ func loadPhotoAuthoredBatchRowsTx(ctx context.Context, tx *sql.Tx, targets []Pho
 		return loaded, err
 	}
 	nodeIDs := make([]int64, 0, len(targets))
-	err = queryInChunks(ctx, tx, `SELECT `+photoFileLookupColumns+` FROM photo_files WHERE file_id IN (`, uniqueSorted(fileIDs), func(rows *sql.Rows) error {
+	err = queryInChunks(ctx, tx, `SELECT `+photoFileLookupColumns+` FROM photo_files WHERE file_id IN (`, vaultrecord.UniqueSorted(fileIDs), func(rows *sql.Rows) error {
 		file, err := scanPhotoFile(rows)
 		if err != nil {
 			return err
@@ -384,7 +385,7 @@ func loadPhotoAuthoredBatchRowsTx(ctx context.Context, tx *sql.Tx, targets []Pho
 	if err != nil {
 		return loaded, err
 	}
-	err = queryInChunks(ctx, tx, `SELECT `+nodeCols+` FROM `+nodeFrom+` WHERE n.id IN (`, uniqueSorted(nodeIDs), func(rows *sql.Rows) error {
+	err = queryInChunks(ctx, tx, `SELECT `+nodeCols+` FROM `+nodeFrom+` WHERE n.id IN (`, vaultrecord.UniqueSorted(nodeIDs), func(rows *sql.Rows) error {
 		node, err := scanNode(rows)
 		if err != nil {
 			return err
@@ -418,7 +419,7 @@ func (s *Store) photoAuthoredBatchTargetsTx(ctx context.Context, tx *sql.Tx, req
 		asset, checked := assets[expected.AssetID]
 		if !checked {
 			if validateUUIDv4(expected.AssetID) != nil {
-				return nil, nil, ErrInvalidPhotoAsset
+				return nil, nil, vaultrecord.ErrInvalidPhotoAsset
 			}
 			var exists bool
 			if asset, exists = rows.assets[expected.AssetID]; !exists {
@@ -433,7 +434,7 @@ func (s *Store) photoAuthoredBatchTargetsTx(ctx context.Context, tx *sql.Tx, req
 			assets[expected.AssetID] = asset
 		}
 		if expected.NodeRevision < 1 || expected.AssetRevision < 1 {
-			return nil, nil, ErrInvalidPhotoAsset
+			return nil, nil, vaultrecord.ErrInvalidPhotoAsset
 		}
 		file, exists := rows.files[expected.FileID]
 		if !exists {
@@ -531,10 +532,10 @@ func planPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, keywords []PhotoKeywor
 	plan := photoKeywordPlan{states: map[string]photoKeywordState{}}
 	for _, keyword := range keywords {
 		if validateUUIDv4(keyword.TagID) != nil {
-			return plan, ErrInvalidPhotoAsset
+			return plan, vaultrecord.ErrInvalidPhotoAsset
 		}
 		if _, duplicate := plan.states[keyword.TagID]; duplicate {
-			return plan, ErrInvalidPhotoAsset
+			return plan, vaultrecord.ErrInvalidPhotoAsset
 		}
 		tag, err := tagByIDQuery(ctx, tx, keyword.TagID)
 		if err != nil {
@@ -579,7 +580,7 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 		keywordNodes[change.NodeID] = true
 	}
 	before, after := receipt.Before, receipt.After
-	receipt.Before, receipt.After = []PhotoAuthoredSnapshot{}, []PhotoAuthoredSnapshot{}
+	receipt.Before, receipt.After = []vaultrecord.PhotoAuthoredSnapshot{}, []vaultrecord.PhotoAuthoredSnapshot{}
 	for i, snapshot := range after {
 		if snapshot.Revision != before[i].Revision || keywordNodes[snapshot.NodeID] {
 			receipt.Before = append(receipt.Before, before[i])
@@ -588,7 +589,7 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 	}
 	if len(changes) == 0 {
 		if !photoAuthoredChanged(*receipt) {
-			*receipt = PhotoAuthoredReceipt{Before: []PhotoAuthoredSnapshot{}, After: []PhotoAuthoredSnapshot{}}
+			*receipt = PhotoAuthoredReceipt{Before: []vaultrecord.PhotoAuthoredSnapshot{}, After: []vaultrecord.PhotoAuthoredSnapshot{}}
 			return nil
 		}
 		if err := s.checkPhotoAuthoredReceiptSize(*receipt); err != nil {
@@ -606,14 +607,14 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 	for _, change := range changes {
 		node, ok := nodes[change.NodeID]
 		if !ok {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		fence, ok := fences[node.ID]
 		if !ok {
 			fence = PhotoKeywordNode{NodeID: node.ID, AfterRevision: node.Revision}
 		}
 		if fence.AfterRevision == math.MaxInt64 {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		fence.AfterRevision++
 		fences[node.ID] = fence
@@ -630,7 +631,7 @@ func (s *Store) applyPhotoKeywordsTx(ctx context.Context, tx *sql.Tx, receipt *P
 		prepared := plan.states[group[0].TagID]
 		tag, states := prepared.tag, prepared.targets
 		if len(states) != len(group) {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		for i, change := range group {
 			if states[i].node.ID != change.NodeID || states[i].assigned != change.Before {
@@ -658,11 +659,6 @@ func anyArgs[T any](values []T) []any {
 		args[i] = value
 	}
 	return args
-}
-
-// uniqueSorted returns the distinct values in ascending order.
-func uniqueSorted[T cmp.Ordered](values []T) []T {
-	return slices.Compact(slices.Sorted(slices.Values(values)))
 }
 
 // queryRows runs query and calls scan once per result row.
@@ -693,7 +689,7 @@ func queryInChunks[T any](ctx context.Context, q metadataQuerier, prefix string,
 
 func validatePhotoKeywords(r PhotoAuthoredReceipt) error {
 	if len(r.Keywords) > maxBatchTagTargets*100 || len(r.KeywordNodes) > len(r.After) {
-		return ErrInvalidPhotoAsset
+		return vaultrecord.ErrInvalidPhotoAsset
 	}
 	nodes := map[int64]int{}
 	for _, file := range r.After {
@@ -701,15 +697,15 @@ func validatePhotoKeywords(r PhotoAuthoredReceipt) error {
 	}
 	for i, change := range r.Keywords {
 		if _, exists := nodes[change.NodeID]; !exists {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		if validateUUIDv4(change.TagID) != nil || change.Before == change.After {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		if i > 0 {
 			prior := r.Keywords[i-1]
 			if prior.TagID > change.TagID || prior.TagID == change.TagID && (prior.NodeID >= change.NodeID || prior.After != change.After) {
-				return ErrInvalidPhotoAsset
+				return vaultrecord.ErrInvalidPhotoAsset
 			}
 		}
 		nodes[change.NodeID]++
@@ -717,13 +713,13 @@ func validatePhotoKeywords(r PhotoAuthoredReceipt) error {
 	for i, fence := range r.KeywordNodes {
 		count := nodes[fence.NodeID]
 		if count < 1 || fence.AfterRevision < 1 || i > 0 && r.KeywordNodes[i-1].NodeID >= fence.NodeID {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 		delete(nodes, fence.NodeID)
 	}
 	for _, count := range nodes {
 		if count != 0 {
-			return ErrInvalidPhotoAsset
+			return vaultrecord.ErrInvalidPhotoAsset
 		}
 	}
 	return nil

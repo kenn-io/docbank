@@ -252,6 +252,10 @@ func (s *Store) SeedTextExtractionQueue(
 	return s.SeedTextExtractionQueueBatched(ctx, extractor, version, 256, nil)
 }
 
+// TextLimitFailure is the recorded error for text over MaxExtractTextBytes,
+// whether the original or only its UTF-8 conversion is too large.
+var TextLimitFailure = fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes)
+
 const legacyUTF8Failure = "content is not UTF-8 plain text"
 
 // textExtractionSeedDiscoveryQuery scans current versions in version_id keyset

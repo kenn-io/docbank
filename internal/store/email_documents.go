@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 var ErrEmailDocumentConflict = errors.New("email attachment document authority is retained or conflicts")
@@ -189,7 +190,7 @@ func emailDocumentFilename(p document.EmailPartV1, operation string, order int) 
 			stem = stem[:len(stem)-1]
 		}
 	}
-	return NormalizeName(stem + suffix + ext)
+	return vaultrecord.NormalizeName(stem + suffix + ext)
 }
 
 type emailDocumentPublicationRecord struct {
