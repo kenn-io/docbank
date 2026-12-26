@@ -486,6 +486,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 	}
 	var archiveNames map[string]bool
 	if ext == ".epub" || isODFExtension(ext) {
+		policy.MaxNestingDepth = 0
 		archiveNames = make(map[string]bool, len(zr.File))
 	}
 	if reason := boundZIPEntries(zr.File, policy, archiveNames, &record.Measurements); reason != "" {
@@ -518,7 +519,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 		container.links = make(officeLinks)
 	}
 	for _, file := range zr.File {
-		reason := container.inspectEntry(file, policy.MaxEntryBytes, &record.Measurements)
+		reason := container.inspectEntry(file, policy, &record.Measurements)
 		if reason == "" {
 			continue
 		}
@@ -589,7 +590,7 @@ func boundZIPEntries(
 			return CapabilityReasonExpandedBytes
 		}
 		measurements.ExpandedBytes += size
-		if looksNestedContainer(file.Name) {
+		if looksNestedContainer(file.Name) && !embeddedOfficeFile(file.Name, policy) {
 			measurements.NestingDepth = 2
 			return CapabilityReasonNestedContainer
 		}
@@ -612,13 +613,17 @@ type zipContainer struct {
 // counts it toward its semantic limit. It returns the reason the entry
 // disqualifies the container, or an empty reason.
 func (container *zipContainer) inspectEntry(
-	file *zip.File, limit int64, measurements *CapabilityMeasurements,
+	file *zip.File, policy InspectionPolicy, measurements *CapabilityMeasurements,
 ) CapabilityReason {
-	body, err := readZIPEntry(file, limit)
+	body, err := readZIPEntry(file, policy.MaxEntryBytes)
 	if err != nil {
 		return CapabilityReasonMalformed
 	}
-	if hasZIPSignature(body) {
+	if embeddedOfficeFile(file.Name, policy) {
+		if reason := container.inspectEmbedding(file.Name, body, policy, measurements); reason != "" {
+			return reason
+		}
+	} else if hasZIPSignature(body) {
 		return CapabilityReasonNestedContainer
 	}
 	isWorksheet, isSlide := container.countsAs(file.Name)
@@ -646,6 +651,43 @@ func (container *zipContainer) inspectEntry(
 	}
 	if isWorksheet {
 		measurements.Sheets++
+	}
+	return ""
+}
+
+func embeddedOfficeFile(name string, policy InspectionPolicy) bool {
+	if policy.MaxNestingDepth <= 0 {
+		return false
+	}
+	switch path.Dir(name) {
+	case "word/embeddings", "ppt/embeddings", "xl/embeddings":
+		return slices.Contains([]string{".docx", ".pptx", ".xlsx"}, strings.ToLower(path.Ext(name)))
+	}
+	return false
+}
+
+func (container *zipContainer) inspectEmbedding(
+	name string, body []byte, policy InspectionPolicy, measurements *CapabilityMeasurements,
+) CapabilityReason {
+	ext := strings.ToLower(path.Ext(name))
+	format, ok := formatdetect.CandidateFormatByID(strings.TrimPrefix(ext, "."))
+	if !ok {
+		return CapabilityReasonMalformed
+	}
+	policy.MaxNestingDepth = 0
+	policy.MaxExpandedBytes -= measurements.ExpandedBytes
+	measurements.NestingDepth = max(measurements.NestingDepth, 1)
+	inner := inspectZIP(body, ext, format.MediaType, policy)
+	measurements.ExpandedBytes += inner.Measurements.ExpandedBytes
+	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
+		return inner.Reason
+	}
+	detected, err := formatdetect.DetectFormat(bytes.NewReader(body), int64(len(body)), format.MediaType)
+	if err != nil || detected.ID != format.ID {
+		return CapabilityReasonMalformed
+	}
+	if inner.Reason == CapabilityReasonOfficeExternalReference {
+		container.links[officeLinkID{part: name}] = officeLink{external: true}
 	}
 	return ""
 }
