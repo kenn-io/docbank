@@ -353,7 +353,8 @@ func containsWords(text, words string) bool {
 		start += at
 		before, _ := utf8.DecodeLastRuneInString(text[:start])
 		after, _ := utf8.DecodeRuneInString(text[start+len(words):])
-		if !(inWord(before) && inWord(first)) && !(inWord(last) && inWord(after)) {
+		continues := inWord(before) && inWord(first) || inWord(last) && inWord(after)
+		if !continues {
 			return true
 		}
 		_, size := utf8.DecodeRuneInString(text[start:])
