@@ -463,7 +463,7 @@ func inspectZIP(data []byte, ext, mediaType string, policy InspectionPolicy) Cap
 	switch ext {
 	case ".docx", ".odt":
 		record.MediaFamily = "word"
-	case ".pptx":
+	case ".pptx", ".odp":
 		record.MediaFamily = "presentation"
 	case ".xlsx", ".ods":
 		record.MediaFamily = "spreadsheet"
@@ -551,6 +551,7 @@ const (
 	xmlMeasureOOXMLSheet
 	xmlMeasureWord
 	xmlMeasureODSSheet
+	xmlMeasureODPSlides
 	xmlMeasureEPUBPackage
 )
 
@@ -665,6 +666,10 @@ func referenceOrigin(name string) string {
 // declared part counts on its declaration alone and an undeclared one falls
 // back to its name.
 func (container *zipContainer) countsAs(name string) (worksheet, slide bool) {
+	if container.ext == ".odp" {
+		// Impress stores slides together in content.xml, never in OOXML parts.
+		return false, false
+	}
 	lowered := strings.ToLower(name)
 	worksheet = container.declaredTypes.decides(name, ooxmlWorksheetType,
 		strings.HasPrefix(lowered, "xl/worksheets/") && strings.HasSuffix(lowered, ".xml"))
@@ -699,6 +704,8 @@ func (container *zipContainer) measurement(name string, isWorksheet bool) xmlMea
 		return xmlMeasureWord
 	case container.ext == ".odt" && (name == "content.xml" || name == "styles.xml"):
 		return xmlMeasureWord
+	case container.ext == ".odp" && name == "content.xml":
+		return xmlMeasureODPSlides
 	case isWorksheet:
 		return xmlMeasureOOXMLSheet
 	case strings.ToLower(name) == "content.xml" && container.ext == ".ods":
@@ -726,6 +733,7 @@ func inspectXML(
 	home = documentBaseOrigin(data, home)
 	decoder := xml.NewDecoder(bytes.NewReader(data))
 	depth, roots := 0, 0
+	var odpBody, odpPresentation bool
 	styleDepth := 0
 	var styleText []byte
 	bases := make([]xmlScope, 0, 8)
@@ -737,6 +745,9 @@ func inspectXML(
 		token, err := decoder.Token()
 		if err != nil {
 			if errors.Is(err, io.EOF) {
+				if mode == xmlMeasureODPSlides && measurements.Slides == 0 {
+					return false, errors.New("OpenDocument presentation has no slides")
+				}
 				if roots != 1 || depth != 0 {
 					return false, errors.New("XML document must contain exactly one root element")
 				}
@@ -781,7 +792,7 @@ func inspectXML(
 					value.Name.Space != wordNamespace && value.Name.Space != strictWordNamespace) {
 					return false, errors.New("invalid Word document root")
 				}
-				if odf && name == "content.xml" && value.Name != (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:office:1.0", Local: "document-content"}) {
+				if odf && name == "content.xml" && value.Name != (xml.Name{Space: odfOfficeNamespace, Local: "document-content"}) {
 					return false, errors.New("invalid OpenDocument content root")
 				}
 				roots++
@@ -841,6 +852,18 @@ func inspectXML(
 				measurements.Characters = saturatingAdd(measurements.Characters, repeat)
 			case mode == xmlMeasureWord && (name == "p" || name == "h"):
 				measurements.TextLines = saturatingAdd(measurements.TextLines, 1)
+			case mode == xmlMeasureODPSlides:
+				switch {
+				case value.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0", Local: "page"}):
+					if depth != 4 || !odpPresentation {
+						return false, errors.New("misplaced OpenDocument slide")
+					}
+					measurements.Slides++
+				case depth == 2:
+					odpBody = value.Name == (xml.Name{Space: odfOfficeNamespace, Local: "body"})
+				case depth == 3:
+					odpPresentation = odpBody && value.Name == (xml.Name{Space: odfOfficeNamespace, Local: "presentation"})
+				}
 			case mode == xmlMeasureOOXMLSheet && name == "c":
 				measurements.Cells = saturatingAdd(measurements.Cells, 1)
 			case mode == xmlMeasureODSSheet && name == "table":
@@ -1311,6 +1334,8 @@ func dereferenceableScheme(scheme string) bool {
 	}
 	return false
 }
+
+const odfOfficeNamespace = "urn:oasis:names:tc:opendocument:xmlns:office:1.0"
 
 // odfTableNamespace is where ODF states how many times a row or cell repeats.
 const odfTableNamespace = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
@@ -2316,7 +2341,7 @@ func isTextFamily(ext, mediaType string) bool {
 func isZIPFamily(ext, mediaType string, data []byte) bool {
 	return len(data) >= 4 && bytes.Equal(data[:4], []byte("PK\x03\x04")) ||
 		strings.Contains(mediaType, "officedocument") || mediaType == "application/epub+zip" ||
-		slices.Contains([]string{".docx", ".pptx", ".xlsx", ".odt", ".ods", ".epub"}, ext)
+		slices.Contains([]string{".docx", ".pptx", ".xlsx", ".odt", ".ods", ".odp", ".epub"}, ext)
 }
 
 // isODFExtension reports whether a container states its part types in
@@ -2336,7 +2361,7 @@ func requiresDocumentFormatDetection(family string) bool {
 
 func filenameAllowsFormat(extension, format string) bool {
 	allowed := map[string][]string{
-		"pdf": {".pdf"}, "docx": {".docx"}, "odt": {".odt"}, "pptx": {".pptx"}, "xlsx": {".xlsx"}, "ods": {".ods"},
+		"pdf": {".pdf"}, "docx": {".docx"}, "odt": {".odt"}, "pptx": {".pptx"}, "odp": {".odp"}, "xlsx": {".xlsx"}, "ods": {".ods"},
 		"epub": {".epub"}, "csv": {".csv"}, "txt": {".txt"},
 		"markdown": {".md", ".markdown"}, "rst": {".rst"}, "latex": {".tex", ".latex"},
 		"json": {".json"}, "jsonl": {".jsonl", ".ndjson"}, "xml": {".xml"},

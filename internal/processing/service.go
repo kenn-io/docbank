@@ -3423,6 +3423,7 @@ func extensionForMediaType(value string) string {
 		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
 		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+		"application/vnd.oasis.opendocument.presentation":                         ".odp",
 		"application/vnd.oasis.opendocument.text":                                 ".odt",
 		"application/epub+zip":                                                    ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
 		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",

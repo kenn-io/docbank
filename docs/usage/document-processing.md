@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-23
+last_edited: 2026-12-24
 title: Document processing
 description: Preview, consent to, and run document processing. The original version is never changed.
 ---
@@ -208,8 +208,8 @@ with `rendition_source_ineligible`. The web app doesn't offer that profile for
 the file.
 
 Ordinary web and email links that require a click need no extra approval in
-Word (DOCX), PowerPoint (PPTX), Excel (XLSX), LibreOffice Writer (ODT), or
-Calc (ODS). A linked image, workbook, or other external
+Word (DOCX), PowerPoint (PPTX), Excel (XLSX), LibreOffice Writer (ODT),
+Calc (ODS), or Impress (ODP). A linked image, workbook, or other external
 resource can cause a converter to contact a website or read a file it can
 access. For these files, the plan reports `office_external_reference`.
 
@@ -1059,8 +1059,10 @@ To convert documents through your Docling Serve deployment, configure a
 [Docling document rendition profile](../configuration.md#document-conversion-with-docling)
 with the `docbank-docling-document/v1` adapter and select it from a processing
 profile. The daemon can convert PDFs, DOCX, PPTX, XLSX, plain text, Markdown,
-PNG, and JPEG. For ODT and ODS, choose the OpenDocument descriptor with a
-Docling deployment that supports those formats. This profile excludes HTML,
+PNG, and JPEG. The OpenDocument descriptor adds Writer and Calc. The Impress
+descriptor adds all three formats (ODT, ODS, and ODP). Choose a descriptor
+that matches your deployment. Docbank counts slides before sending an ODP
+file and rejects decks over `max_units`. This profile excludes HTML,
 TIFF, legacy Office, audio, and video. When local
 inspection refuses a file, its plan prints the reason on an `ineligible:` line
 and `processing build` fails with `rendition_source_ineligible`. A locked PDF

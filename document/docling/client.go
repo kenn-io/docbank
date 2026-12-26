@@ -424,6 +424,8 @@ func (client *Client) submit(run *rendering, fields [][2]string) (taskResponse, 
 			filename += ".odt"
 		case "application/vnd.oasis.opendocument.spreadsheet":
 			filename += ".ods"
+		case impressMediaType:
+			filename += ".odp"
 		default:
 			if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
 				filename += extensions[0]

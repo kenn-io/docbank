@@ -48,6 +48,20 @@ func OpenDocumentDescriptor(boundary document.RenditionTrustBoundary) (document.
 	return document.NewRenditionDescriptor(descriptor)
 }
 
+const impressMediaType = "application/vnd.oasis.opendocument.presentation"
+
+// ImpressDescriptor adds Impress to the Writer and Calc capabilities.
+func ImpressDescriptor(boundary document.RenditionTrustBoundary) (document.RenditionDescriptor, error) {
+	descriptor, err := OpenDocumentDescriptor(boundary)
+	if err != nil {
+		return document.RenditionDescriptor{}, err
+	}
+	descriptor.SupportedFormats = append(descriptor.SupportedFormats,
+		document.RenditionFormatCapability{MediaFamily: "presentation", MediaType: impressMediaType, InputKind: document.RenditionInputOriginalFile},
+	)
+	return document.NewRenditionDescriptor(descriptor)
+}
+
 // DocumentDisclosureFingerprint binds the descriptor to its exact endpoint and
 // deployment, using the same NUL-separated identity as the ASR runtime.
 func DocumentDisclosureFingerprint(descriptor document.RenditionDescriptor, endpoint, deployment string) string {
