@@ -132,10 +132,10 @@ func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) 
 }
 
 // applyLocalText acquires a fresh proven connection after any download.
-func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result api.LocalTextResult, retErr error) {
+func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result *api.LocalTextResult, retErr error) {
 	c, err := daemonconn.Ensure(ctx)
 	if err != nil {
-		return result, err
+		return nil, err
 	}
 	defer func() { retErr = errors.Join(retErr, c.Close()) }()
 	body := &api.LocalTextApplyRequest{Server: plan.Server, PlanFingerprint: plan.Fingerprint, Consent: true}
@@ -143,11 +143,7 @@ func applyLocalText(ctx context.Context, plan api.LocalTextPlan) (result api.Loc
 		body.EmbeddingAPIKeyFile = plan.Target.EmbeddingAPIKeyFile
 		body.EmbeddingServer, body.EmbeddingModel, body.EmbeddingDimensions = plan.Target.EmbeddingServer, plan.Target.EmbeddingModel, plan.Target.EmbeddingDimensions
 	}
-	applied, err := c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
-	if err != nil {
-		return result, err
-	}
-	return *applied, nil
+	return c.API().ApplyLocalText(ctx, &apiclient.ApplyLocalTextRequestOptions{Body: body})
 }
 
 func writeLocalTextPlan(cmd *cobra.Command, p api.LocalTextPlan) error {
