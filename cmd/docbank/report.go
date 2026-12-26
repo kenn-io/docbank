@@ -83,7 +83,17 @@ func verifyReportFile(ctx context.Context, path string) (report.Verification, er
 	}
 	budget := report.NewBudget(report.DefaultBudgetBytes)
 	defer func() { _ = budget.Close() }()
-	return report.VerifyBundle(ctx, budget, file, info.Size())
+	result, err := report.VerifyBundle(ctx, budget, file, info.Size())
+	return result, reportPacketError(err)
+}
+
+// reportPacketError classifies a saved packet whose content fails verification.
+func reportPacketError(err error) error {
+	if errors.Is(err, report.ErrInvalidPacket) {
+		return withHint(integrityError(err),
+			`do not use this packet; save it again with "docbank report download <report-id>"`)
+	}
+	return err
 }
 
 func publishReportOutput(rawOutput string, overwrite bool, write func(*os.File) error) (retErr error) {
@@ -238,7 +248,7 @@ history lists recorded runs; download saves a retained report.`,
 			defer func() { _ = budget.Close() }()
 			content, err := report.ExtractVerifiedCSV(cmd.Context(), budget, packet, info.Size())
 			if err != nil {
-				return err
+				return reportPacketError(err)
 			}
 			_, err = file.Write(content)
 			return err

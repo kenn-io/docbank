@@ -506,7 +506,7 @@ func checkExportVersionsRetained(ctx context.Context, q metadataQuerier, version
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("%w until %s; cancel the export or wait for retention cleanup", bundle.ErrRetained, expiry)
+		return fmt.Errorf("%w until %s; try again after that time (releasing a finished export brings it forward)", bundle.ErrRetained, expiry)
 	}
 	return nil
 }

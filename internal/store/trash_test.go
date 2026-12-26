@@ -5,9 +5,11 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	"uuid"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/bundle"
 )
 
 func TestTrashDeleteUsesParentIndexSQLite(t *testing.T) {
@@ -390,46 +392,61 @@ func TestTrashEmpty(t *testing.T) {
 	assert.Equal(t, 1, blobCount)
 }
 
-func TestTrashEmptyRetainsMediaAuthorityAndDeletesUnrelatedRoots(t *testing.T) {
+// Each hold keeps its own trash root without failing the run for the others.
+func checkTrashEmptyRetainsHeldVersions(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
 	t.Parallel()
-	for _, authority := range []string{"source version", "input artifact"} {
-		t.Run(authority, func(t *testing.T) {
-			s := newTestStore(t)
+	for name, hold := range map[string]func(*testing.T, *Store, Node){
+		"recording": func(t *testing.T, s *Store, n Node) {
+			t.Helper()
+			version, err := s.ContentVersionByID(t.Context(), n.CurrentVersionID)
+			require.NoError(t, err)
+			source := testSHA256([]byte("held-recording"))
+			request := MediaPublicationRequest{Operation: testMediaOperation("submit_supplied_media", "operator"),
+				SourceID: source, ContentVersion: version, CaptureJSON: "{}",
+				Occurrence: MediaOccurrenceInput{SourceID: source, Principal: "operator", Ref: "ref", Revision: "1", MessageJSON: "{}"}}
+			request.Operation.SourceID = source
+			_, err = s.RetainSuppliedMedia(t.Context(), request)
+			require.NoError(t, err)
+		},
+		"package": func(t *testing.T, s *Store, n Node) {
+			t.Helper()
+			const occurrence = "11111111-1111-4111-8111-111111111111"
+			_, err := s.SealCollectionSnapshot(t.Context(), SnapshotSealRequest{SnapshotID: uuid.New().String(),
+				Members: []CollectionSnapshotMember{{Ordinal: 1, OccurrenceID: occurrence, NodeID: n.ID,
+					ContentVersionID: n.CurrentVersionID, BlobSHA256: n.BlobHash, Size: n.Size, FamilyID: occurrence,
+					FamilyOrder: 1, DisplayName: n.Name, FrozenFieldsJSON: "{}", DocumentKind: "other"}}})
+			require.NoError(t, err)
+		},
+		"export": func(t *testing.T, s *Store, n Node) {
+			t.Helper()
+			_, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(),
+				Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
+			require.NoError(t, err)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
 			ctx := t.Context()
-			protected, err := s.CreateFile(
-				ctx, s.RootID(), "protected.bin", fakeHash("a1"), 10, "application/octet-stream")
+			folder, err := s.Mkdir(ctx, s.RootID(), "folder")
 			require.NoError(t, err)
-			unrelated, err := s.CreateFile(
-				ctx, s.RootID(), "unrelated.bin", fakeHash("b2"), 20, "application/octet-stream")
+			protected, err := s.CreateFile(ctx, folder.ID, "protected.bin", fakeHash("a1"), 10, "application/octet-stream")
 			require.NoError(t, err)
-			stamp := nowRFC3339()
-			_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
-				fakeHash("a1"), stamp)
+			unrelated, err := s.CreateFile(ctx, s.RootID(), "unrelated.bin", fakeHash("b2"), 20, "application/octet-stream")
 			require.NoError(t, err)
-			switch authority {
-			case "source version":
-				_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_source_versions VALUES(
-					'source-version','source',1,?,?,?)`, protected.CurrentVersionID, `{}`, stamp)
-			case "input artifact":
-				_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_occurrences VALUES(
-					'occurrence','source',NULL,'operator','ref','1','','','','{}',1,?,NULL)`, stamp)
+			hold(t, s, protected)
+			for _, id := range []int64{folder.ID, unrelated.ID} {
+				_, _, err = s.Trash(ctx, id, UnconditionalRev)
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_input_artifacts VALUES(
-					'input','occurrence','source',NULL,?,'recording','supplied','','',?,?)`,
-					protected.CurrentVersionID, protected.BlobHash, stamp)
 			}
-			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, protected.ID, protected.Revision)
-			require.NoError(t, err)
-			_, _, err = s.Trash(ctx, unrelated.ID, unrelated.Revision)
-			require.NoError(t, err)
 
 			preview, err := s.TrashEmpty(ctx, 0, false)
 			require.NoError(t, err)
 			require.Equal(t, int64(1), preview.Candidates)
+			require.Equal(t, int64(1), preview.Retained)
 			run, err := s.TrashEmpty(ctx, 0, true)
 			require.NoError(t, err)
-			require.Equal(t, preview.Candidates, run.Candidates)
+			require.Equal(t, int64(1), run.Retained)
 			require.Equal(t, int64(1), run.Deleted)
 			_, err = s.NodeByID(ctx, protected.ID)
 			require.NoError(t, err)

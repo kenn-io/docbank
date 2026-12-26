@@ -2,12 +2,14 @@ package api_test
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/store"
 )
 
 func TestMediaM4AHTTPPublicationAndReuse(t *testing.T) {
@@ -33,4 +35,25 @@ func TestMediaM4AHTTPPublicationAndReuse(t *testing.T) {
 	require.Equal(t, first.SourceID, second.SourceID)
 	require.Equal(t, first.ContentVersionID, second.ContentVersionID)
 	require.NotEqual(t, first.OccurrenceID, second.OccurrenceID)
+
+	// Refusals say why: a cut-off file, then a recording that is in the trash.
+	damaged := data[:len(data)-8]
+	refused := metadata
+	refused.OperationID, refused.SHA256 = "00000000-0000-4000-8000-000000000803", processingTestHash(string(damaged))
+	refused.ByteLength = int64(len(damaged))
+	_, err = client.SubmitSuppliedMedia(t.Context(), refused, bytes.NewReader(damaged))
+	require.ErrorContains(t, err, "422 validation")
+	require.ErrorContains(t, err, "malformed_input")
+
+	folder, err := catalog.NodeByPath(t.Context(), "/media")
+	require.NoError(t, err)
+	_, _, err = catalog.Trash(t.Context(), folder.ID, store.UnconditionalRev)
+	require.NoError(t, err)
+	refused = metadata
+	refused.OperationID, refused.Occurrence.Ref = "00000000-0000-4000-8000-000000000804", "third"
+	_, err = client.SubmitSuppliedMedia(t.Context(), refused, bytes.NewReader(data))
+	require.ErrorContains(t, err, fmt.Sprintf("docbank document restore id:%d", folder.ID))
+	replayed, err := client.SubmitSuppliedMedia(t.Context(), metadata, bytes.NewReader(data))
+	require.NoError(t, err, "a successful operation still replays")
+	require.Equal(t, second, replayed)
 }

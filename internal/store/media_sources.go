@@ -16,6 +16,10 @@ import (
 // source-version identity with different authority.
 var ErrMediaSourceConflict = errors.New("media source revision conflict")
 
+// ErrMediaRecordingTrashed refuses a resubmission of a trashed recording;
+// accepting it would report success for a document the user cannot see.
+var ErrMediaRecordingTrashed = errors.New("this recording is already stored but is in the trash")
+
 // MediaSourceVersionInput publishes one exact retained recording revision.
 // ExpectedHeadRevision is zero when the source has no published head.
 type MediaSourceVersionInput struct {

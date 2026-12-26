@@ -215,7 +215,7 @@ func (service *Service) importRemoteRecordingMedia(
 		return MediaReceipt{}, err
 	}
 	if !remoteRecordingFormatAdmitted(record, video) {
-		return MediaReceipt{}, fmt.Errorf("unqualified_codec: %s", record.Reason)
+		return MediaReceipt{}, refusedMediaFile(record.Reason)
 	}
 	if err := staged.rewind(); err != nil {
 		return MediaReceipt{}, err
