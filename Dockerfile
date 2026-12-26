@@ -48,6 +48,9 @@ ENV DOCBANK_HOME=/data \
     DOCBANK_LOCK_DIR=/var/lib/docbank-locks \
     DOCBANK_BIND_ADDR=0.0.0.0 \
     DOCBANK_API_PORT=8485
+# The base image starts in a folder that only its own user can open, so relative
+# paths in "docker exec" would fail.
+WORKDIR /
 USER 1000:1000
 EXPOSE 8485
 HEALTHCHECK --interval=10s --timeout=10s --start-period=10m --retries=3 CMD ["docbank", "daemon", "status", "--ready"]
