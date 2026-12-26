@@ -640,41 +640,42 @@ func TestPutAutomaticMIMEUsesTheHashedSourceBytes(t *testing.T) {
 
 func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 	_ = setupVaultHome(t)
-	initial := writeSourceFile(t, "document.txt", "initial content")
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
+	initial := writeSourceFile(t, "document.bin", "\x00initial content")
 	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
 	require.NoError(t, err)
 
-	second := writeSourceFile(t, "second.txt", "second content")
-	_, err = runCLI(t, "put", second, "/inbox/document.txt", "--progress", "plain")
+	second := writeSourceFile(t, "second.bin", "\x00second content")
+	_, err = runCLI(t, "put", second, "/inbox/document.bin", "--progress", "plain")
 	require.NoError(t, err)
-	third := writeSourceFile(t, "third.txt", "current content")
-	_, err = runCLI(t, "put", third, "/inbox/document.txt", "--progress", "plain")
+	third := writeSourceFile(t, "third.bin", "\x00current content")
+	_, err = runCLI(t, "put", third, "/inbox/document.bin", "--progress", "plain")
 	require.NoError(t, err)
 
-	out, err := runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err := runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var before api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &before))
 	require.Len(t, before.Items, 3)
 	c, err := daemonconn.Ensure(context.Background())
 	require.NoError(t, err)
-	document, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/document.txt"}})
+	document, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/document.bin"}})
 
 	require.NoError(t, err)
 	documentSelector := formatNodeSelector(document.ID)
-	_, err = runCLI(t, "versions", "prune", "/inbox/document.txt",
+	_, err = runCLI(t, "versions", "prune", "/inbox/document.bin",
 		"--version", before.Items[1].ID+","+before.Items[2].ID)
 	require.ErrorContains(t, err, "canonical UUIDv4",
 		"repeatable --version values must treat commas literally")
-	_, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--keep-newest", "0")
+	_, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--keep-newest", "0")
 	require.ErrorContains(t, err, "--keep-newest must be at least 1")
 
-	out, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--keep-newest", "1")
+	out, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--keep-newest", "1")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "2 version(s) selected")
 	assert.Contains(t, out, "dry run")
 	assert.Contains(t, out, "pending gc")
-	out, err = runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err = runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var afterPreview api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &afterPreview))
@@ -684,18 +685,18 @@ func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 		"--keep-newest", "1", "--run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "pruned 2 version(s)")
-	out, err = runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err = runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var afterRun api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &afterRun))
 	require.Len(t, afterRun.Items, 1)
 	assert.Equal(t, before.Items[0].ID, afterRun.Items[0].ID)
-	out, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--all-prior", "--run")
+	out, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--all-prior", "--run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "pruned 0 version(s); nothing to do")
-	out, err = runCLI(t, "cat", "/inbox/document.txt")
+	out, err = runCLI(t, "cat", "/inbox/document.bin")
 	require.NoError(t, err)
-	assert.Equal(t, "current content", out)
+	assert.Equal(t, "\x00current content", out)
 }
 
 func TestTagCLIOrganizesNodesByNameOrStableID(t *testing.T) {
@@ -1560,7 +1561,8 @@ func TestTrashEmptyRejectsNegativeAge(t *testing.T) {
 
 func TestGcReclaimsUnreachableBlobs(t *testing.T) {
 	home := setupVaultHome(t)
-	src := writeSourceFile(t, "a.txt", "alpha")
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
+	src := writeSourceFile(t, "a.bin", "\x00alpha")
 	_, err := runCLI(t, "add", src, "--dest", "/inbox")
 	require.NoError(t, err)
 
@@ -1569,7 +1571,7 @@ func TestGcReclaimsUnreachableBlobs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "0 candidate")
 
-	_, err = runCLI(t, "rm", "/inbox/a.txt")
+	_, err = runCLI(t, "rm", "/inbox/a.bin")
 	require.NoError(t, err)
 	_, err = runCLI(t, "trash", "empty", "--run")
 	require.NoError(t, err)
@@ -1989,8 +1991,9 @@ func measureRepackAgesAhead(t *testing.T) {
 func TestStorageRepackJSON(t *testing.T) {
 	_ = setupVaultHome(t)
 	measureRepackAgesAhead(t)
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
 	for name, content := range map[string]string{
-		"keep.txt": "keep", "drop-a.txt": "drop a", "drop-b.txt": "drop b",
+		"keep.bin": "\x00keep", "drop-a.bin": "\x00drop a", "drop-b.bin": "\x00drop b",
 	} {
 		src := writeSourceFile(t, name, content)
 		_, err := runCLI(t, "add", src, "--dest", "/inbox")
@@ -1998,7 +2001,7 @@ func TestStorageRepackJSON(t *testing.T) {
 	}
 	_, err := runCLI(t, "storage", "pack")
 	require.NoError(t, err)
-	for _, path := range []string{"/inbox/drop-a.txt", "/inbox/drop-b.txt"} {
+	for _, path := range []string{"/inbox/drop-a.bin", "/inbox/drop-b.bin"} {
 		_, err = runCLI(t, "rm", path)
 		require.NoError(t, err)
 	}
