@@ -1131,6 +1131,9 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return err
 	}
 	defer func() { err = errors.Join(err, staged.Discard()) }()
+	if written, ok := staged.InPlace(); ok {
+		f.written = written // also when it is refused; see shareCreatedWrites
+	}
 	if hash, size := staged.Identity(); hash != ref.SHA256 || size != ref.Size {
 		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 	}

@@ -260,12 +260,12 @@ func checkPackageImportWorkerCommitsOneVerifiedRootRecord(t *testing.T, openCata
 	require.Equal(t, "Doe, Jane", custodians[0].RawLabel)
 }
 
-// useObjectStore moves env's content into an object store kept in folder.
-func (env *packageImportTestEnv) useObjectStore(t *testing.T) (stored *blob.Store, folder string) {
+// useObjectStore moves e's content into an object store kept in folder.
+func (e *packageImportTestEnv) useObjectStore(t *testing.T) (stored *blob.Store, folder string) {
 	t.Helper()
 	ctx := t.Context()
 	folder = t.TempDir()
-	catalog := store.NewPackCatalog(env.Catalog)
+	catalog := store.NewPackCatalog(e.Catalog)
 	objects, err := local.New(folder)
 	require.NoError(t, err)
 	require.NoError(t, blob.ClaimObjects(ctx, objects, catalog.PrimaryOwnership()))
@@ -274,13 +274,13 @@ func (env *packageImportTestEnv) useObjectStore(t *testing.T) (stored *blob.Stor
 	stored, err = blob.NewWithObjects(ctx, catalog, scratch, objects, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, stored.Close()) })
-	pkg, err := env.Catalog.Package(ctx, env.PackageID)
+	pkg, err := e.Catalog.Package(ctx, e.PackageID)
 	require.NoError(t, err)
-	manifest, err := env.Blobs.OpenContext(ctx, pkg.ManifestBlobSHA256)
+	manifest, err := e.Blobs.OpenContext(ctx, pkg.ManifestBlobSHA256)
 	require.NoError(t, err)
 	_, err = stored.WriteDetailedContext(ctx, manifest)
 	require.NoError(t, errors.Join(err, manifest.Close()))
-	env.Blobs = stored
+	e.Blobs = stored
 	return stored, folder
 }
 

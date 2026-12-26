@@ -221,6 +221,10 @@ func (s *Store) Stage(ctx context.Context, r io.Reader) (*Staged, error) {
 // Identity returns the SHA-256 and size of the staged content.
 func (st *Staged) Identity() (hash string, size int64) { return st.receipt.Hash, st.receipt.Size }
 
+// InPlace returns the receipt of content that staging already stored, as on the
+// local disk. Such content stays after a refusal, so its receipt still counts.
+func (st *Staged) InPlace() (WriteReceipt, bool) { return st.receipt, st.objects == nil }
+
 // Publish makes the content durable under its hash. Record it only after
 // Publish succeeds.
 func (st *Staged) Publish(ctx context.Context) (WriteReceipt, error) {
