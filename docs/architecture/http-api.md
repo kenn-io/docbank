@@ -361,8 +361,8 @@ before answering. If inspection refuses the source,
 `rendition_source_ineligible`.
 
 For `office_external_reference`, a client can ask the user to approve
-processing a PPTX or XLSX file whose converter may contact external sites or
-read linked files. Send `allow_office_external_references: true` in the start
+processing a DOCX, PPTX, XLSX, ODT, or ODS file whose converter may contact
+external sites or read linked files. Send `allow_office_external_references: true` in the start
 request only for that run. A background worker verifies the approved
 inspection against the queued job's checksum. Later runs still require their
 own approval. Provider consent alone leaves this check in place.

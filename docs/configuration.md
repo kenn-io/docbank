@@ -533,8 +533,8 @@ DOCX, DOC, ODT, and RTF. Keys use search `media_family` values: `email`,
 `source_code`, `web`, `calendar`, `archive`, `cad`, `unknown`. Each value names
 a profile with an original-file rendition. Only the matching family's rendition
 is queued, and unmapped families get baseline extraction only. The Docbank
-Docling document adapter accepts PDF, PPTX, XLSX, plain text, Markdown, PNG, and
-JPEG; other files in those families are ineligible. Docbank's Docling ASR v1
+Docling document adapter accepts PDF, DOCX, PPTX, XLSX, plain text, Markdown,
+PNG, and JPEG. The OpenDocument descriptor adds ODT and ODS. Docbank's Docling ASR v1
 adapter accepts MP3 and WAV, v2 adds M4A, v3 adds MP4 sound tracks, and v4 adds
 QuickTime (`.mov`) movies; other files in `audio_video` remain ineligible. Photo descriptions and image embeddings continue to use vault-wide
 consent, independently of watches.
@@ -915,7 +915,7 @@ see [Run a bounded conversion worker](usage/conversion-worker.md). Its
 `docbank-worker-document/v1` and `docbank-worker-asr/v1` profiles use a
 stable-key protocol that is separate from a native Docling endpoint.
 
-The daemon can send an original PDF, PPTX, XLSX, plain text, Markdown, PNG, or
+The daemon can send an original PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, or
 JPEG to your Docling Serve deployment and retain searchable Markdown. Add a
 rendition profile with `adapter_contract = "docbank-docling-document/v1"`,
 `descriptor_id = "docling.serve-v1"`, and
@@ -953,29 +953,37 @@ channels needs more.
 [OCR](usage/document-processing.md#ocr) lists the other image limits.
 
 Set `max_units` to cap the PDF pages, presentation slides, or workbook sheets
-found during local inspection; the daemon rejects any source above that limit
-before upload. The `provider_markdown` artifact role is required for bounded
+found during local inspection. DOCX and ODT text can reflow when rendered.
+For these files, the daemon limits expanded bytes with `max_document_bytes`
+and counts XML text characters against the processing profile's
+`max_document_chars`. This count includes headers and footers, even when
+they are stored separately from the body. It does not rely on a saved page count.
+The `provider_markdown` artifact role is required for bounded
 provider text, and `structured_evidence` is optional for retained PDF page
 JSON. Document conversion has no transcript limit; omit `max_transcript_chars`.
 Request, total, poll, and transport timeouts use the ASR bounds below.
 
-The document adapter and trust boundary fix the descriptor. In Go, you can
-obtain it with `docling.DocumentDescriptor(boundary)`. The document policy
+In Go, obtain the standard document descriptor with `docling.DocumentDescriptor(boundary)`. The document policy
 fingerprint is the SHA-256 of the UTF-8 contract string
 `docbank-docling-document/v1`. The descriptor declares Markdown and structured
 results, the structured evidence artifact role, and original-file capabilities
 for PDF, DOCX, PPTX, XLSX, plain text, Markdown, PNG, and JPEG, and its
-fingerprint includes those capabilities and the trust boundary. DOCX remains
-ineligible because the current local inspector cannot bound it. HTML, TIFF,
+fingerprint includes those capabilities and the trust boundary. HTML, TIFF,
 legacy Office formats, audio, and video are outside this daemon document
 profile. Docling's own format support cannot override local inspection.
 
-Set `descriptor_fingerprint` to the value for your trust boundary:
+If your Docling deployment can convert LibreOffice Writer (ODT) and Calc
+(ODS) files, use `docling.OpenDocumentDescriptor(boundary)` to add both
+formats. Select the matching `descriptor_fingerprint` below and recalculate
+`disclosure_fingerprint` when you change descriptors. Existing profiles can
+process DOCX without a configuration change.
 
-| Trust boundary | Descriptor fingerprint |
-| --- | --- |
-| `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
-| `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+| Formats | Trust boundary | Descriptor fingerprint |
+| --- | --- | --- |
+| Standard | `operator_network` | `21bcb9a189ebd0c285637a3d0b7bb1f29310080b997a0c043ae5dce05c908b4f` |
+| Standard | `hosted_provider` | `f5603a0b0cf6ea91a65a141323a025eb205bfb3278f2baffa46e893ebdff0357` |
+| With ODT and ODS | `operator_network` | `7819019bc53eb3133389203a8dcfb38818f5ec19d85c0af22b5c69ea9961ea21` |
+| With ODT and ODS | `hosted_provider` | `d002dbec478b08025125959b206ac8703af302b9de8429f04dd12cf47ffe456a` |
 
 `disclosure_fingerprint` uses the same NUL-separated formula and Python command
 as ASR below, substituting the document adapter contract and descriptor. In Go,

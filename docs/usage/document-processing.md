@@ -207,8 +207,9 @@ format, the plan reports `unsupported_media_type`, and starting that plan fails
 with `rendition_source_ineligible`. The web app doesn't offer that profile for
 the file.
 
-Ordinary web and email hyperlinks in PowerPoint and Excel files (PPTX and
-XLSX) need no extra approval. A linked image, workbook, or other external
+Ordinary web and email links that require a click need no extra approval in
+Word (DOCX), PowerPoint (PPTX), Excel (XLSX), LibreOffice Writer (ODT), or
+Calc (ODS). A linked image, workbook, or other external
 resource can cause a converter to contact a website or read a file it can
 access. For these files, the plan reports `office_external_reference`.
 
@@ -1057,9 +1058,10 @@ measures a PDF; it does not decide whether the PDF is a scan.
 To convert documents through your Docling Serve deployment, configure a
 [Docling document rendition profile](../configuration.md#document-conversion-with-docling)
 with the `docbank-docling-document/v1` adapter and select it from a processing
-profile. The daemon can convert locally admitted PDFs, PPTX/XLSX files, plain
-text/Markdown, and PNG/JPEG images. Local inspection still blocks DOCX, and this
-profile does not admit HTML, TIFF, legacy Office, audio, or video. When local
+profile. The daemon can convert PDFs, DOCX, PPTX, XLSX, plain text, Markdown,
+PNG, and JPEG. For ODT and ODS, choose the OpenDocument descriptor with a
+Docling deployment that supports those formats. This profile excludes HTML,
+TIFF, legacy Office, audio, and video. When local
 inspection refuses a file, its plan prints the reason on an `ineligible:` line
 and `processing build` fails with `rendition_source_ineligible`. A locked PDF
 instead ends with `pdf_password_required` when no configured password opens it
