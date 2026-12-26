@@ -162,8 +162,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.Equal(t, http.StatusPreconditionRequired, response.StatusCode, body)
 	request.Consent = true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
-	require.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
-	require.NotContains(t, body, "synthetic startup failure")
+	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
+	require.Contains(t, body, "synthetic startup failure")
 	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)

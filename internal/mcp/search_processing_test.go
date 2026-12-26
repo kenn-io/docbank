@@ -31,7 +31,7 @@ func TestSearchDocumentsModeGuidance(t *testing.T) {
 	require.Contains(t, output["skipped_reasons"], "keyword_only_across_profiles")
 	require.Equal(t, "auto", output["requested_mode"])
 	require.Equal(t, "lexical", output["actual_mode"])
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing local")
+	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "Search by meaning is off.")
 	hits, ok := output["results"].([]any)
 	require.True(t, ok)
 	require.Len(t, hits, 1)
@@ -156,8 +156,8 @@ func TestSearchDocumentsRequiresQueryConsent(t *testing.T) {
 	require.Equal(t, "lexical", output["actual_mode"])
 	require.Contains(t, output["skipped_reasons"], "processing_consent_required")
 	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "prior operator consent")
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing plan <path-or-id> --profile <profile>")
-	require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing build <path-or-id> --profile <profile> --plan-fingerprint <reviewed-sha256> --consent")
+	require.NotContains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing plan <path-or-id> --profile <profile>")
+	require.NotContains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing build <path-or-id> --profile <profile> --plan-fingerprint <reviewed-sha256> --consent")
 	hits, ok := output["results"].([]any)
 	require.True(t, ok)
 	require.Len(t, hits, 1)
@@ -224,18 +224,18 @@ func TestSearchDocumentsValidatesBeforeSemanticGuidance(t *testing.T) {
 		if tc.code != "" {
 			require.Equal(t, tc.code, output["code"])
 			if tc.code == "semantic_unavailable" {
-				require.Contains(t, output["message"], "docbank processing local")
+				require.Contains(t, output["message"], "Search by meaning is off.")
 			}
 		} else {
 			require.Equal(t, "lexical", output["actual_mode"])
-			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Run docbank processing local to add it.")
+			require.Contains(t, output["skipped_reasons"], "Profile \"images\" has no available search by meaning. Search by meaning is off.")
 		}
 	}
 }
 
 func TestSearchFailureGuidanceForMissingPgvector(t *testing.T) {
 	t.Parallel()
-	guidance := searchFailureGuidance("vector_backend_unavailable")
+	guidance := searchFailureGuidance("", "vector_backend_unavailable")
 	require.Contains(t, guidance, "pgvector")
 	require.Contains(t, guidance, "USAGE")
 	require.Contains(t, guidance, "extension schema")

@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -31,6 +32,18 @@ const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
 type localTextSkip struct{ seen bool }
+
+// ModelNotReadyError retains the cause of a failed local model download or startup.
+type ModelNotReadyError struct{ Cause error }
+
+func (e *ModelNotReadyError) Error() string {
+	message := "The search by meaning model isn't ready"
+	if e.Cause != nil {
+		return message + ": " + e.Cause.Error()
+	}
+	return message + "."
+}
+func (e *ModelNotReadyError) Unwrap() error { return e.Cause }
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -120,12 +133,9 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
-	// StartupFailed reports that the helper failed to start after consent was renewed.
-	StartupFailed func()
 	// skippedStartup holds InitializeInherited's managed argument while the
 	// helper still waits for consent.
 	skippedStartup *bool
-	startupErr     error
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -591,7 +601,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 		return LocalTextPlan{}, ErrPlanChanged
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
-		return LocalTextPlan{}, err
+		return LocalTextPlan{}, &ModelNotReadyError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
@@ -728,25 +738,25 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// startedTargets lists targets once any skipped helper has started. A failed
-// start is not retried and holds the lane until the daemon restarts.
+// Recheck consent after each wait before retrying a skipped startup.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-	if setup.skippedStartup != nil {
+	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
 		}
-		if active {
-			managed := *setup.skippedStartup
-			setup.skippedStartup = nil
-			setup.startupErr = setup.inheritedStartup(ctx, managed)
-			if setup.startupErr != nil && setup.StartupFailed != nil {
-				setup.StartupFailed()
-			}
+		if !active {
+			break
 		}
-	}
-	if setup.startupErr != nil {
-		return nil, setup.startupErr
+		err = setup.inheritedStartup(ctx, *setup.skippedStartup)
+		jobs.ReportError(ctx, err)
+		if err == nil {
+			setup.skippedStartup = nil
+			break
+		}
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return nil, err
+		}
 	}
 	return setup.targets(ctx, after, limit)
 }

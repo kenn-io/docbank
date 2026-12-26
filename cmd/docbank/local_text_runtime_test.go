@@ -32,7 +32,9 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	kitdaemon "go.kenn.io/kit/daemon"
@@ -837,7 +839,7 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		require.Equal(t, 123, stopped)
 		return "http://127.0.0.1", nil
 	}
-	start := localTextStartupWith(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
+	start := (&localTextRuntime{service: &processing.Service{}, origin: origin, stop: func(_ context.Context, pid int) error { stopped = pid; return nil }}).startup
 	require.NoError(t, start(t.Context(), false, embedlocal.Granite30MModel))
 	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
@@ -995,7 +997,7 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 		wantRestart           bool
 	}{
 		{"no choice", false, "", false, "off", "", false},
-		{"shared choice", false, "shared", false, "awaiting_restart", "", true},
+		{"shared choice", false, "shared", false, "off", "", false},
 		{"configured ignores shared", true, "shared", false, "off", "", false},
 		{"saved overrides shared", false, "saved", false, "off", "", false},
 		{"unreadable shared", false, "bad shared", false, "unreadable", "", false},
@@ -1155,7 +1157,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 }
 
 func TestRunLocalTextPhase(t *testing.T) {
-	for _, outcome := range []string{"ready", "failed", "declined"} {
+	for _, outcome := range []string{"ready", "failed", "declined", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
@@ -1180,10 +1182,14 @@ func TestRunLocalTextPhase(t *testing.T) {
 				defer cancel()
 				release := make(chan struct{})
 				entered := make(chan struct{})
+				var starts int
 				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error {
-					close(entered)
-					<-release
-					if outcome == "failed" {
+					starts++
+					if starts == 1 {
+						close(entered)
+						<-release
+					}
+					if (outcome == "failed" || outcome == "revoked") && starts <= 2 {
 						return errors.New("startup failed")
 					}
 					return nil
@@ -1191,9 +1197,8 @@ func TestRunLocalTextPhase(t *testing.T) {
 				var phase atomic.Int32
 				phase.Store(int32(phaseStarting))
 				done := make(chan error, 1)
-				var restartPending atomic.Bool
 				go func() {
-					done <- runLocalText(ctx, setup, true, false, true, &phase, &restartPending, slog.New(slog.DiscardHandler))
+					done <- runLocalText(ctx, setup, true, false, true, &phase, slog.New(slog.DiscardHandler))
 				}()
 				synctest.Wait()
 				if outcome == "declined" {
@@ -1205,11 +1210,19 @@ func TestRunLocalTextPhase(t *testing.T) {
 				require.Equal(t, phaseStarting, inheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
-				if outcome == "failed" {
-					require.Error(t, <-done)
-					require.Equal(t, phaseFailed, inheritedPhase(phase.Load()))
-					require.True(t, restartPending.Load())
+				if outcome == "revoked" {
+					_, err := service.RevokeConsent(ctx)
+					require.NoError(t, err)
+					time.Sleep(time.Minute)
+					require.NoError(t, <-done)
+					require.Equal(t, 1, starts)
 					return
+				}
+				if outcome == "failed" {
+					require.Equal(t, phaseStarting, inheritedPhase(phase.Load()))
+					time.Sleep(2 * time.Minute)
+					synctest.Wait()
+					require.Equal(t, 3, starts)
 				}
 				require.Equal(t, phaseReady, inheritedPhase(phase.Load()))
 			})
@@ -1382,4 +1395,107 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 		require.Equal(t, "on", status.State)
 		require.Equal(t, "configured", status.Provider)
 	})
+}
+
+func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
+	ctx := t.Context()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { serveLocalTextVectors(t, w, r) }))
+	defer server.Close()
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(ctx, layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	node := storeFile(t, catalog, blobs, catalog.RootID(), "needle.txt", "synthetic needle document", "text/plain")
+	var missing atomic.Bool
+	var downloads atomic.Int32
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	runtime := &localTextRuntime{jobs: jobs.New(ctx, slog.New(slog.DiscardHandler)), origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+		if missing.Load() {
+			ok, err := confirm(ctx, 63)
+			if !ok {
+				return "", err
+			}
+			downloads.Add(1)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			missing.Store(false)
+		}
+		return server.URL, nil
+	}}
+	cfg, err := config.Default().WithLocalText(embedlocal.Granite30MModel)
+	require.NoError(t, err)
+	bundle, err := configureEmbeddingRuntime(cfg, runtime)
+	require.NoError(t, err)
+	runtime.profiles, err = executableProcessingProfiles(cfg, bundle)
+	require.NoError(t, err)
+	service, err := processing.NewService(ctx, processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: runtime.profiles, SpoolDirectory: layout.BlobTmpDir()})
+	require.NoError(t, err)
+	runtime.service = service
+	defer service.Stop()
+	defer func() { require.NoError(t, runtime.jobs.Shutdown(context.WithoutCancel(ctx))) }()
+	defer resume()
+	setup := processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: runtime.startup}
+	active, err := setup.InitializeInherited(ctx, true)
+	require.NoError(t, err)
+	require.True(t, active)
+	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+	plan, err := service.Plan(ctx, selector)
+	require.NoError(t, err)
+	_, err = service.Start(ctx, processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "hybrid", AllLive: &store.SearchOptions{}}
+	missing.Store(true)
+	for range 2 {
+		report, err := service.Search(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+		require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. These are keyword results."))
+		require.Len(t, report.Results, 1)
+	}
+	require.Eventually(t, func() bool { return downloads.Load() == 1 }, time.Second, 10*time.Millisecond)
+	request.Mode = "semantic"
+	_, err = service.Search(ctx, request)
+	require.ErrorAs(t, err, new(*processing.ModelNotReadyError))
+	resume()
+	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
+	report, err := service.Search(ctx, request)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeSemantic, report.ActualMode)
+	require.Len(t, report.Results, 1)
+	require.Equal(t, int32(1), downloads.Load())
+
+	synctest.Test(t, func(t *testing.T) {
+		retry := *runtime
+		var attempts int
+		offline := errors.New("offline")
+		retry.origin = func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
+			attempts++
+			return "", offline
+		}
+		done := make(chan error, 1)
+		go func() { done <- retry.download(t.Context(), embedlocal.Granite30MModel) }()
+		synctest.Wait()
+		require.ErrorIs(t, service.ValidateSearch(t.Context(), request), offline)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, 2, attempts)
+		_, err := service.RevokeConsent(t.Context())
+		require.NoError(t, err)
+		time.Sleep(time.Minute)
+		require.NoError(t, <-done)
+		require.Equal(t, 2, attempts)
+	})
+	missing.Store(true)
+	_, err = runtime.resolve(ctx, embedlocal.Granite30MModel)
+	require.ErrorAs(t, err, new(*processing.ModelNotReadyError))
+	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
+	require.Equal(t, int32(1), downloads.Load())
 }

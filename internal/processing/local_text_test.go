@@ -348,15 +348,14 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 				}
 				_, err := setup.Service.RevokeConsent(t.Context())
 				require.NoError(t, err)
-				var startups, failures atomic.Int64
+				var startups atomic.Int64
 				setup.Startup = func(context.Context, bool, string) error {
-					startups.Add(1)
-					if fail {
+					if startups.Add(1) <= 2 && fail {
 						return errors.New("helper needs replacement")
 					}
 					return nil
 				}
-				setup.StartupFailed = func() { failures.Add(1) }
+
 				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.False(t, active)
@@ -377,16 +376,15 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 					}
 					time.Sleep(time.Second)
 				}
-				if fail {
-					time.Sleep(time.Minute)
-					synctest.Wait()
-				}
 				require.Equal(t, int64(1), startups.Load())
 				if fail {
-					require.Equal(t, int64(1), failures.Load())
 					pending, err := setup.Pending(t.Context())
 					require.NoError(t, err)
 					require.True(t, pending, "no document may be processed without the helper")
+					time.Sleep(2 * time.Minute)
+					synctest.Wait()
+					require.Equal(t, int64(3), startups.Load())
+					require.Nil(t, setup.skippedStartup)
 				} else {
 					require.False(t, setup.Service.Building())
 				}
@@ -1386,6 +1384,17 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	}
 	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
 	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
+	cause := errors.New("download interrupted")
+	service.SetLocalTextError(&ModelNotReadyError{Cause: cause})
+	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), cause)
+	for _, mode := range []string{"hybrid", "auto"} {
+		request.Mode = mode
+		report, err := service.Search(t.Context(), request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+		require.Contains(t, report.Degradations, modelFallback)
+	}
+	service.SetLocalTextError(nil)
 	service.SetBuilding(false)
 	request.Mode = "hybrid"
 	prepared, err := service.prepareSearch(request, profile)

@@ -300,7 +300,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
-	embeddingRuntimes, err := configureEmbeddingRuntimeBundle(cfg)
+	localRuntime := &localTextRuntime{origin: localEmbeddingOrigin, stop: stopOldEmbeddingServer}
+	embeddingRuntimes, err := configureEmbeddingRuntime(cfg, localRuntime)
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
@@ -366,12 +367,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	saved := !inherited && err == nil && choice.Profile == config.LocalTextProfile && choice.Targets == nil
 	inherited = inherited || saved
 	baseConfig := cfg
-	candidateProfiles := func(mode, name, model string) (map[string]processing.ProfileConfig, config.Config, error) {
+	candidateProfiles := func(mode, name, model string, runtime *localTextRuntime) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localTextCandidate(baseConfig, mode, name, model)
 		if err != nil {
 			return nil, candidate, err
 		}
-		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		bundle, err := configureEmbeddingRuntime(candidate, runtime)
 		if err != nil {
 			return nil, candidate, err
 		}
@@ -401,7 +402,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 	} else if choice.Profile != "" {
-		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.Granite30MModel)
+		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.Granite30MModel, localRuntime)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
 			err = processing.ErrProfileNotConfigured
 		}
@@ -517,6 +518,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 
+	localRuntime.service, localRuntime.jobs = processingService, jobSupervisor
+	localRuntime.profiles = processingProfiles
 	var restartPending atomic.Bool
 	var phase atomic.Int32
 	if saved {
@@ -527,7 +530,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
-		Startup: localTextStartupWith(localEmbeddingOrigin, stopOldEmbeddingServer),
+		Startup: localRuntime.startup,
 		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
 		CheckLocal: func() error {
 			current, err := readLocalText(layout.Root)
@@ -541,7 +544,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		},
 	}
 	if inherited && !inheritedServer && choice.Profile == config.LocalTextProfile {
-		previousProfiles, _, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.TextModel)
+		previousProfiles, _, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.TextModel, nil)
 		if err != nil {
 			return nil, fmt.Errorf("configuring previous local text profile: %w", err)
 		}
@@ -555,7 +558,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		addCleanup(func(context.Context) { previous.Stop() })
 	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
-		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
+		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -916,7 +919,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			phase.Store(int32(phaseStarting))
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
+			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &phase, logger)
 		}); err != nil {
 			return nil, err
 		}

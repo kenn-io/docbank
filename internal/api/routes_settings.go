@@ -65,6 +65,12 @@ func loadSavedForRestart(root string) (config.Config, error) {
 	return saved, nil
 }
 
+type settingsRestartOutput struct {
+	Body struct {
+		OpenWindow bool `json:"open_window"`
+	}
+}
+
 func registerSettingsRoutes(api huma.API, d Deps) {
 	registerSettingsWatches(api, d)
 	huma.Register(api, huma.Operation{OperationID: "restartForSettings", Method: http.MethodPost, Path: "/api/v1/settings/restart", Summary: "Restart Docbank after changing search by meaning, watched folders, or the photo map", DefaultStatus: http.StatusAccepted}, func(ctx context.Context, in *struct {
@@ -74,17 +80,19 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			OpenWindow *bool `json:"open_window,omitzero"`
 		} `required:"false"`
 	},
-	) (*struct{}, error) {
-		if err := requireLoopbackPeer(ctx, "Run docbank daemon restart on the computer running Docbank, then sign in again."); err != nil {
-			return nil, err
-		}
+	) (*settingsRestartOutput, error) {
+		local := isLoopbackContext(ctx)
 		saved, err := loadSavedForRestart(d.VaultRoot)
 		if err != nil {
 			return nil, err
 		}
 		// Search by meaning status is only needed when the file shows no change,
 		// so its failure cannot block a restart for one.
-		if !watchSettingsResult(saved, d.Cfg).RestartRequired && !mapRestartRequired(saved.Web.MapTiles, d.Cfg.Web.MapTiles) {
+		if watchSettingsResult(saved, d.Cfg).RestartRequired || mapRestartRequired(saved.Web.MapTiles, d.Cfg.Web.MapTiles) {
+			if !local {
+				return nil, requireLoopbackPeer(ctx, "Restart Docbank on the computer running it to apply folder or map changes.")
+			}
+		} else {
 			var status LocalTextStatus
 			if d.LocalTextStatus != nil {
 				if status, err = d.LocalTextStatus(ctx); err != nil {
@@ -98,12 +106,14 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
 		}
-		openWindow := in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow
+		openWindow := local && (in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow)
 		_, err = d.RestartForSettings(ctx, openWindow)
 		if err != nil {
 			return nil, NewError(http.StatusBadGateway, "restart_launch_failed", err.Error())
 		}
-		return &struct{}{}, nil
+		out := &settingsRestartOutput{}
+		out.Body.OpenWindow = openWindow
+		return out, nil
 	})
 	type output struct{ Body windowSettings }
 	read := func() *output {

@@ -100,6 +100,10 @@ type embeddingRuntimeBundle struct {
 }
 
 func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle, error) {
+	return configureEmbeddingRuntime(cfg, nil)
+}
+
+func configureEmbeddingRuntime(cfg config.Config, local *localTextRuntime) (embeddingRuntimeBundle, error) {
 	bundle := embeddingRuntimeBundle{
 		providers:   make(map[string]document.EmbeddingProvider),
 		classifiers: make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration))}
@@ -144,7 +148,7 @@ func configureEmbeddingRuntimeBundle(cfg config.Config) (embeddingRuntimeBundle,
 			classify = classifyBridgeEmbeddingError
 		case openAIEmbeddingAdapter:
 			if config.ManagedEmbedding(configured) {
-				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, configured.Model, nil) })
+				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return local.resolve(ctx, configured.Model) })
 				if profileErr != nil {
 					return bundle, profileErr
 				}

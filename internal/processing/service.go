@@ -56,7 +56,7 @@ const (
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
-	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; set up local text search first with "docbank processing local --server local"`)
+	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; turn on Search by meaning first`)
 	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
@@ -153,6 +153,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	modelError          atomic.Pointer[ModelNotReadyError]
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
@@ -780,6 +781,10 @@ func (service *Service) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+func (service *Service) SetLocalTextError(err *ModelNotReadyError) {
+	service.modelError.Store(err)
 }
 
 func (service *Service) SetBuilding(building bool) {
@@ -1992,13 +1997,22 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	query := retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
-		Authorization: prepared.authorization})
+		Authorization: prepared.authorization}
+	report, err := prepared.searcher.Search(ctx, query)
+	if _, missing := errors.AsType[*ModelNotReadyError](err); missing && (prepared.requestedMode == retrieval.ModeHybrid || prepared.requestedMode == retrieval.ModeAuto) {
+		query.Mode = retrieval.ModeLexical
+		report, err = prepared.searcher.Search(ctx, query)
+		prepared.modelUnavailable = true
+	}
 	if err != nil {
 		return retrieval.Report{}, err
+	}
+	if prepared.modelUnavailable {
+		report.Degradations = append(report.Degradations, modelFallback)
 	}
 	err = service.applyValidity(ctx, &report, searchScope, asOf)
 	if err != nil {
@@ -2057,7 +2071,10 @@ func (service *Service) beginSearchEgress(ctx context.Context, profile configure
 	return fence.Close, nil
 }
 
+const modelFallback retrieval.Degradation = "The search by meaning model isn't ready. These are keyword results."
+
 type preparedSearch struct {
+	modelUnavailable    bool
 	searcher            *retrieval.Searcher
 	mode                retrieval.Mode
 	requestedMode       retrieval.Mode
@@ -2081,8 +2098,10 @@ func (service *Service) prepareSearch(
 		mode = retrieval.ModeAuto
 	}
 	requestedMode := mode
-	building := request.Profile == "local-text" && service.building.Load()
-	if building && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
+	building := request.Profile == config.LocalTextProfile && service.building.Load()
+	modelErr := service.modelError.Load()
+	unavailable := request.Profile == config.LocalTextProfile && modelErr != nil && mode != retrieval.ModeLexical
+	if (building || unavailable) && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
 		mode = retrieval.ModeLexical
 	}
 	if request.MediaSources != nil && request.Rerank {
@@ -2112,6 +2131,9 @@ func (service *Service) prepareSearch(
 			binding, bindingErr = selectSelectedMediaSearchBinding(profile.portable, request.BindingID)
 		} else {
 			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
+		}
+		if unavailable && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
+			return preparedSearch{}, modelErr
 		}
 		if building && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
 			return preparedSearch{}, ErrSemanticUnavailable
@@ -2171,7 +2193,7 @@ func (service *Service) prepareSearch(
 	if err != nil {
 		return preparedSearch{}, err
 	}
-	return preparedSearch{searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
+	return preparedSearch{modelUnavailable: unavailable, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
 		bindingID: request.BindingID, authorization: authorization,
 		rerankingAuthorizer: rerankingAuth}, nil
 }

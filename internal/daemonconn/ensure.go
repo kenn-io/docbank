@@ -585,7 +585,9 @@ func ensureDaemonWithOptions(
 // Restart serializes stop and start with automatic launches. A persistent request
 // or the stopped daemon's explicit intent keeps the replacement running.
 func Restart(ctx context.Context, root string, persistent bool) (kitdaemon.RuntimeRecord, bool, error) {
-	return restart(ctx, root, persistent, Stop, Start)
+	return restart(ctx, root, persistent, func(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+		return stop(ctx, root, true)
+	}, Start)
 }
 
 func restart(ctx context.Context, root string, persistent bool,
@@ -598,6 +600,10 @@ func restart(ctx context.Context, root string, persistent bool,
 			return err
 		}
 		wasRunning = stopped != nil
+		if wasRunning && stopped.Metadata[MetaRestartInPlace] == "true" {
+			rec, err = restartInPlace(ctx, root, *stopped)
+			return err
+		}
 		rec, err = startFn(ctx, root, persistent || (stopped != nil && Explicit(*stopped)))
 		return err
 	})
@@ -873,6 +879,10 @@ func proveOwnershipWithClient(
 // nil when no daemon was running. A pingless owner's record carries no explicit
 // intent for a replacement.
 func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
+	return stop(ctx, root, false)
+}
+
+func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.RuntimeRecord, error) {
 	root, err := home.CanonicalRoot(root)
 	if err != nil {
 		return nil, err
@@ -890,6 +900,9 @@ func Stop(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) {
 	}
 	if err != nil || !ok {
 		return nil, err
+	}
+	if restarting && rec.Metadata[MetaRestartInPlace] == "true" {
+		return &rec, nil
 	}
 	return &rec, stopFn(ctx, rec)
 }

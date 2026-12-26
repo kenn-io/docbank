@@ -9311,6 +9311,12 @@ export interface SetSettingsRequest {
   map_provider?: string | null;
 }
 
+export interface SettingsRestartOutputBody {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  open_window: boolean;
+}
+
 export interface SourceRequest {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -23040,7 +23046,7 @@ export const getRestartForSettingsUrl = () => {
 /**
  * @summary Restart Docbank after changing search by meaning, watched folders, or the photo map
  */
-export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const restartForSettings = async (restartForSettingsRequest?: RestartForSettingsRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<SettingsRestartOutputBody> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -23056,7 +23062,7 @@ export const restartForSettings = async (restartForSettingsRequest?: RestartForS
     }
     return headers;
   };
-return sessionEmpty<void>(getRestartForSettingsUrl(),
+return sessionJSON<SettingsRestartOutputBody>(getRestartForSettingsUrl(),
   {
     ...options,
     method: 'POST',

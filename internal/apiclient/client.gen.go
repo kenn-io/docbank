@@ -15760,7 +15760,7 @@ func (c *Client) SetSettings(ctx context.Context, options *SetSettingsRequestOpt
 }
 
 // RestartForSettings Restart Docbank after changing search by meaning, watched folders, or the photo map
-func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*struct{}, error) {
+func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSettingsRequestOptions, reqEditors ...runtime.RequestEditorFn) (*RestartForSettingsResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{
 		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/settings/restart",
@@ -15774,12 +15774,18 @@ func (c *Client) RestartForSettings(ctx context.Context, options *RestartForSett
 		return nil, fmt.Errorf("error creating request: %w", err)
 	}
 
-	responseParser := func(_ context.Context, resp *runtime.Response) (*struct{}, error) {
+	responseParser := func(_ context.Context, resp *runtime.Response) (*RestartForSettingsResponse, error) {
 		switch resp.StatusCode {
 
 		case 202:
 
-			target := new(struct{})
+			target := new(RestartForSettingsResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "RestartForSettingsResponse", Body: resp.Content, Err: err,
+				}
+			}
 
 			return target, nil
 
@@ -33471,6 +33477,8 @@ type SetSettingsResponse = WindowSettings
 
 type SetSettingsErrorResponse = Error
 
+type RestartForSettingsResponse = SettingsRestartOutputBody
+
 type RestartForSettingsErrorResponse = Error
 
 type RemoveSettingsWatchResponse = SavedWatches
@@ -35439,6 +35447,12 @@ type SetSettingsRequest struct {
 
 	// MapProvider Photo map to save: off, geoapify, or usgs
 	MapProvider *string `json:"map_provider,omitempty"`
+}
+
+type SettingsRestartOutputBody struct {
+	// Schema A URL to the JSON Schema for this object.
+	Schema     *string `json:"$schema,omitempty"`
+	OpenWindow bool    `json:"open_window"`
 }
 
 type Sort = query.Sort

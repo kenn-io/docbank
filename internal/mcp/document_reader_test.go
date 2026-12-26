@@ -135,7 +135,7 @@ func TestSearchDocumentsProfileDiscovery(t *testing.T) {
 		require.True(t, ok)
 		require.Len(t, hits, 1)
 		require.Equal(t, "/refund-policy.txt", schemaMap(t, hits[0])["path"])
-		require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing local")
+		require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "Search by meaning is off.")
 	})
 	for _, embedded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("embedded=%t/hybrid supplied captions", embedded), func(t *testing.T) {
@@ -147,7 +147,7 @@ func TestSearchDocumentsProfileDiscovery(t *testing.T) {
 			require.True(t, ok)
 			require.Len(t, hits, 1)
 			require.Equal(t, "/refund-policy.txt", schemaMap(t, hits[0])["path"])
-			require.Contains(t, output["skipped_reasons"], "Profile \"supplied-captions\" has no available search by meaning. Run docbank processing local to add it.")
+			require.Contains(t, output["skipped_reasons"], "Profile \"supplied-captions\" has no available search by meaning. Search by meaning is off.")
 		})
 	}
 	for _, tc := range []struct {
@@ -169,7 +169,7 @@ func TestSearchDocumentsProfileDiscovery(t *testing.T) {
 				require.Contains(t, output["message"], profile)
 			}
 			if tc.code == "semantic_unavailable" {
-				require.Contains(t, output["message"], "docbank processing local")
+				require.Contains(t, output["message"], "Search by meaning is off.")
 			}
 		})
 	}

@@ -89,23 +89,39 @@ func TestBrowserRestart(t *testing.T) {
 			}
 		})
 	}
-	t.Run("remote", func(t *testing.T) {
-		ts, live := newTestServer(t, nil)
-		request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
-		request.Header.Set("X-Api-Key", testAPIKey)
-		request.RemoteAddr = "192.0.2.47:12345"
-
-		response := httptest.NewRecorder()
-		live.Server.Handler().ServeHTTP(response, request)
-		require.Equal(t, http.StatusForbidden, response.Code, response.Body.String())
-		var result struct {
-			Code   string `json:"code"`
-			Detail string `json:"detail"`
-		}
-		require.NoError(t, json.Unmarshal(response.Body.Bytes(), &result))
-		require.Equal(t, "loopback_only", result.Code)
-		require.Equal(t, "Run docbank daemon restart on the computer running Docbank, then sign in again.", result.Detail)
-	})
+	for _, tc := range []struct {
+		name, config string
+		status       int
+	}{
+		{"remote text", "", http.StatusAccepted},
+		{"remote map", customTiles + "attribution = \"Example\"\n", http.StatusForbidden},
+		{"remote watch", "[[watch]]\nname = \"inbox\"\nsource = " + strconv.Quote(filepath.ToSlash(t.TempDir())) + "\ndestination = \"/Inbox\"\n", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []bool
+			ts, live := newTestServer(t, func(d *api.Deps) {
+				d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+					return api.LocalTextStatus{RestartRequired: true}, nil
+				}
+				d.RestartForSettings = func(_ context.Context, window bool) (string, error) { got = append(got, window); return "", nil }
+				if tc.config != "" {
+					require.NoError(t, os.WriteFile(filepath.Join(d.VaultRoot, "config.toml"), []byte(tc.config), 0600))
+				}
+			})
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/api/v1/settings/restart", nil)
+			request.Header.Set("X-Api-Key", testAPIKey)
+			request.RemoteAddr = "192.0.2.47:12345"
+			response := httptest.NewRecorder()
+			live.Server.Handler().ServeHTTP(response, request)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			if tc.status == http.StatusAccepted {
+				require.Equal(t, []bool{false}, got)
+				require.Contains(t, response.Body.String(), `"open_window":false`)
+			} else {
+				require.Empty(t, got)
+			}
+		})
+	}
 }
 
 func TestSettingsMapProvider(t *testing.T) {

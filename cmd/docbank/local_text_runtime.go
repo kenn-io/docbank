@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
@@ -481,13 +482,83 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	return p, nil
 }
 
-func localTextStartupWith(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, string) error {
-	return func(ctx context.Context, managed bool, model string) error {
-		if !managed || model == "" {
+type localTextRuntime struct {
+	origin   func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error)
+	stop     func(context.Context, int) error
+	service  *processing.Service
+	profiles map[string]processing.ProfileConfig
+	jobs     *jobs.Supervisor
+}
+
+func (r *localTextRuntime) startup(ctx context.Context, managed bool, model string) error {
+	if !managed || model == "" {
+		return nil
+	}
+	err := startWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
+		r.service.SetLocalTextError(&processing.ModelNotReadyError{})
+		return true, nil
+	})
+	if err != nil {
+		r.service.SetLocalTextError(&processing.ModelNotReadyError{Cause: err})
+	} else {
+		r.service.SetLocalTextError(nil)
+	}
+	return err
+}
+
+func (r *localTextRuntime) resolve(ctx context.Context, model string) (string, error) {
+	if r == nil || r.service == nil {
+		return localEmbeddingOrigin(ctx, model, nil)
+	}
+	return r.origin(ctx, model, func(context.Context, int64) (bool, error) {
+		// Confirm runs under the installer lock. Let the request release it before downloading.
+		err := r.jobs.StartTransient("embed:download", func(ctx context.Context) error {
+			return r.download(ctx, model)
+		})
+		if errors.Is(err, jobs.ErrDuplicate) {
+			err = nil
+		}
+		return false, &processing.ModelNotReadyError{Cause: err}
+	})
+}
+
+func (r *localTextRuntime) download(ctx context.Context, model string) error {
+	for {
+		active, err := r.active(ctx, model)
+		if err == nil && !active {
+			r.service.SetLocalTextError(nil)
 			return nil
 		}
-		return startWithRestart(ctx, origin, stop, model, func(context.Context, int64) (bool, error) { return true, nil })
+		if err == nil {
+			err = r.startup(ctx, true, model)
+		}
+		if err == nil {
+			return nil
+		}
+		jobs.ReportError(ctx, err)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return err
+		}
 	}
+}
+
+func (r *localTextRuntime) active(ctx context.Context, model string) (bool, error) {
+	for name, profile := range r.profiles {
+		for _, binding := range profile.Profile.Embeddings {
+			if binding.Model != model || !strings.HasPrefix(profile.EmbeddingDisclosures[binding.Name].Endpoint, "managed:") {
+				continue
+			}
+			active, err := r.service.ProfileQueryConsentActive(ctx, name, binding.Name)
+			if err != nil || active {
+				return active, err
+			}
+			active, err = r.service.ProfileConsentActive(ctx, name)
+			if err != nil || active {
+				return active, err
+			}
+		}
+	}
+	return false, nil
 }
 
 func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.ProfileConfig, candidate config.Config, name string, selected processing.ProfileConfig) (config.Config, error) {
@@ -549,9 +620,9 @@ const (
 	phaseFailed
 )
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, restartPending *atomic.Bool, logger *slog.Logger) error {
+func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, logger *slog.Logger) error {
 	if inherited {
-		active, err := initializeLocalText(ctx, setup, managed, restartPending)
+		active, err := initializeLocalText(ctx, setup, managed)
 		if err != nil {
 			phase.Store(int32(phaseFailed))
 			return err
@@ -565,16 +636,18 @@ func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherit
 	return setup.Backfill(ctx, logger)
 }
 
-// initializeLocalText asks for a daemon restart if the helper fails to start,
-// either now or after consent is renewed.
-func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, restartPending *atomic.Bool) (bool, error) {
-	setup.StartupFailed = func() { restartPending.Store(true) }
-	active, err := setup.InitializeInherited(ctx, managed)
-	if err != nil {
-		// The worker exits here, so only a restart can try again.
-		setup.StartupFailed()
+func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool) (bool, error) {
+	for {
+		active, err := setup.InitializeInherited(ctx, managed)
+		if err == nil || !managed {
+			jobs.ReportError(ctx, err)
+			return active, err
+		}
+		jobs.ReportError(ctx, err)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return false, err
+		}
 	}
-	return active, err
 }
 
 type meaningFacts struct {
@@ -708,7 +781,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 	if !facts.own && !followed && !facts.unreadable {
 		shared, readErr = sharedLocalText()
 		facts.unreadable = readErr != nil && !facts.fence
-		facts.shared = shared.Profile != "" || shared.Targets != nil
+		facts.shared = shared.Targets != nil
 	}
 	if !facts.consentActive && facts.fence && !facts.unreadable {
 		if savedPresent && !reflect.DeepEqual(saved, startupChoice) {

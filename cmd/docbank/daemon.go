@@ -152,7 +152,7 @@ func removeWebBootstrap(root string) {
 }
 
 func runServe(ctx context.Context) error {
-	return serveDaemon(ctx, nil)
+	return runForeground(ctx, os.Getenv(daemonconn.EnvBackgroundDaemon) != "1" && (os.Getpid() == 1 || os.Getppid() == 1))
 }
 
 // serveReady describes a daemon that is ready to serve. In-process tests use
@@ -166,7 +166,11 @@ type serveReady struct {
 // serveDaemon runs the daemon until ctx ends or a shutdown request arrives.
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
-func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
+func serveDaemon(ctx context.Context, ready func(serveReady)) error {
+	return serveDaemonWithRestart(ctx, ready, false)
+}
+
+func serveDaemonWithRestart(ctx context.Context, ready func(serveReady), inPlace bool) (retErr error) {
 	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
@@ -520,6 +524,9 @@ func serveDaemon(ctx context.Context, ready func(serveReady)) (retErr error) {
 		webAddress = webListener.Addr().String()
 	}
 	record := daemonconn.NewRecord(addr, apiKey, shutdownToken, webAddress)
+	if inPlace {
+		record.Metadata[daemonconn.MetaRestartInPlace] = "true"
+	}
 	if background {
 		record.Metadata[daemonconn.MetaIdleTimeout] = idleTimeout.String()
 		if !persistent && len(reasons) > 0 {
