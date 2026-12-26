@@ -832,7 +832,7 @@ func processingDetail(err error, detail string) string {
 	}
 	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
 		return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; "+
-			"%s; then plan and try again", failed.Characters, failed.CharacterLimit, processing.RaiseCharacterLimit)
+			"%s; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first", failed.Characters, failed.CharacterLimit, processing.RaiseCharacterLimit)
 	}
 	return detail
 }
