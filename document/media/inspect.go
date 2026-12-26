@@ -1008,7 +1008,7 @@ func inspectXMLAttributes(element xml.StartElement, scope xmlScope, container *z
 	}
 	// Resolve embedded images against both inherited and element-local XML Base.
 	if container != nil && isODFExtension(container.ext) && (part == "content.xml" || part == "styles.xml" || part == "meta.xml") {
-		element.Attr = container.inspectODFLinks(part, scope.home, element)
+		element.Attr = container.inspectODFLinks(part, scope, element)
 	}
 	for _, attribute := range element.Attr {
 		value := strings.TrimSpace(attribute.Value)

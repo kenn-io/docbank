@@ -147,22 +147,22 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	return true
 }
 
-// Calc repeats the source URL in cached sheet names and named expressions.
-// Check the actual link on table-source and keep XML Base in the generic scan.
-func (container *zipContainer) inspectODFLinks(part, home string, element xml.StartElement) []xml.Attr {
+// Calc can save a named expression without a linked sheet. Check the
+// expression itself, but ignore the source URL in a cached sheet's name.
+func (container *zipContainer) inspectODFLinks(part string, scope xmlScope, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
-		if attr.Name.Space == odfTableNamespace {
-			return element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name.Local == "name" ||
-				element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name.Local == "expression"
-		}
-		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
+		switch {
+		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"}):
+			return true
+		case element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "expression"}):
+			container.odfReview = container.odfReview || isExternalXMLURI(attr.Value, scope.url, scope.home)
+			return true
+		case attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href":
 			return false
 		}
 		passive, reviewable := formatdetect.ODFLink(element, attr.Value)
-		if reviewable && !referenceInArchive(attr.Value, part, home, container.archiveNames) {
-			container.odfReview = true
-			return true
-		}
-		return passive
+		review := reviewable && !referenceInArchive(attr.Value, part, scope.home, container.archiveNames)
+		container.odfReview = container.odfReview || review
+		return passive || review
 	})
 }

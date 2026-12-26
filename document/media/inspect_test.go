@@ -339,15 +339,29 @@ func TestInspectOpenDocumentPresentation(t *testing.T) {
 func TestInspectLinkedSheet(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.spreadsheet"
-	data := zipBytes(t, []zipEntry{
-		{"mimetype", mime},
-		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
-		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table><table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table><table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions></office:spreadsheet></office:body></office:document-content>`},
-	})
-	policy := inspectionPolicy(data, "budget.ods", mime)
-	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
-	policy.AllowOfficeExternalReferences = true
-	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+	const sheet = `<table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table>`
+	const expression = `<table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions>`
+	for _, tc := range []struct {
+		name, source string
+		reason       media.CapabilityReason
+	}{
+		{"linked sheet", sheet, media.CapabilityReasonOfficeExternalReference},
+		{"named expression", expression, media.CapabilityReasonOfficeExternalReference},
+		{"cached named expression", sheet + expression, media.CapabilityReasonOfficeExternalReference},
+		{"local expression", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]", "[.B1]", 1), media.CapabilityReasonEligible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table>` + tc.source + `</office:spreadsheet></office:body></office:document-content>`},
+			})
+			policy := inspectionPolicy(data, "budget.ods", mime)
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+		})
+	}
 }
 
 func TestInspectRemoteTemplate(t *testing.T) {
