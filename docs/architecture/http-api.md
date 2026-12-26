@@ -358,7 +358,16 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
+`rendition_source_ineligible`.
+
+For `office_external_reference`, a client can ask the user to approve
+processing a DOCX, PPTX, XLSX, ODT, or ODS file whose converter may contact
+external sites or read linked files. Send `allow_office_external_references: true` in the start
+request only for that run. A background worker verifies the approved
+inspection against the queued job's checksum. Later runs still require their
+own approval. Provider consent alone leaves this check in place.
+
+For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
@@ -2111,11 +2120,11 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
 and the asset ETag. The default display order is RAW, image, then video. The
-vault `image` preference puts image before RAW. If Docbank can't
+vault `image` preference puts image before RAW. Trashed members are skipped
+while the asset has a live RAW or image, previewable or not. If Docbank can't
 preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
 TIFF, the asset displays its first previewable RAW or image in the same order,
-when it has one. That fallback skips trashed members while the asset has a live
-RAW or image. An asset override wins over all of these. A sidecar must point
+when it has one. An asset override wins over all of these. A sidecar must point
 to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,

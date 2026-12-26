@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"github.com/spf13/cobra"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -79,7 +78,7 @@ message. Output: JSON durable transfer receipt.`,
 			if err != nil {
 				return err
 			}
-			return json.MarshalWrite(cmd.OutOrStdout(), receipt)
+			return writeCLIJSON(cmd.OutOrStdout(), receipt)
 		}}
 	command.Flags().StringVar(&archive, "archive", "", "registered source archive identity")
 	command.Flags().StringVar(&reference, "reference", "", "stable occurrence reference within the archive")

@@ -216,7 +216,7 @@ func TestEmbeddedProcessingReportsIneligibleSource(t *testing.T) {
 		path, mediaType, body, reason string
 	}{
 		{"/report.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-			"synthetic document", "unbounded_media_family"},
+			"synthetic document", "malformed_input"},
 		{"/oversized.txt", "text/plain", strings.Repeat("a", 1<<20+1), "source_bytes_exceeded"},
 		{"/empty.txt", "text/plain", "", "empty_source"},
 	} {

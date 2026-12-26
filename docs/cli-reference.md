@@ -1760,6 +1760,13 @@ status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
 
+Not in the latest release yet
+
+When the plan reports `office_external_reference`, add
+`--allow-office-external-references` to `build` to approve linked resources
+for this run only. The converter may contact external sites or read linked
+files. You still need `--consent`.
+
 `consent-watch-embeddings` grants permission to embed text chunks from
 published renditions of files routed to the profile by a watch. Use the watch
 embedding fingerprint from `processing plan`. See

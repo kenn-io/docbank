@@ -34,6 +34,7 @@ var (
 	ErrPageLimit               = errors.New("render PDF page limit exceeded")
 	ErrRendererChanged         = errors.New("render PDF renderer changed")
 	ErrXMLLimit                = errors.New("render PDF XML limit exceeded")
+	ErrOfficeExternalReference = errors.New("normalized ODF contains an external or relative link requiring approval")
 	ErrSourceRejected          = errors.New("render PDF source rejected")
 	ErrSourceTooLarge          = errors.New("render PDF source too large")
 )
@@ -69,11 +70,12 @@ func DefaultLimits() Limits {
 }
 
 type Policy struct {
-	renderer    Renderer
-	limits      Limits
-	runner      Runner
-	runnerID    string
-	fingerprint string
+	externalSourceSHA256 string
+	renderer             Renderer
+	limits               Limits
+	runner               Runner
+	runnerID             string
+	fingerprint          string
 }
 
 func NewPolicy(renderer Renderer, limits Limits) (Policy, error) {
@@ -213,6 +215,20 @@ func validateLimits(limits Limits) error {
 		return errors.New("render PDF limits must be positive and within DefaultLimits")
 	}
 	return nil
+}
+
+// WithOfficeExternalReferences returns a policy permitting linked images and
+// non-passive hyperlinks only for the reviewed source. The sandbox is unchanged.
+func (policy Policy) WithOfficeExternalReferences(sourceSHA256 string) (Policy, error) {
+	if err := validateSHA256(sourceSHA256, "reviewed source"); err != nil {
+		return Policy{}, err
+	}
+	if policy.fingerprint == "" || policy.externalSourceSHA256 != "" {
+		return Policy{}, errors.New("expected an unmodified render PDF policy")
+	}
+	policy.externalSourceSHA256 = sourceSHA256
+	policy.fingerprint = digest([]byte(policy.fingerprint + "\x00office-external-references\x00" + sourceSHA256))
+	return policy, nil
 }
 
 func (policy Policy) Fingerprint() string    { return policy.fingerprint }

@@ -35,6 +35,19 @@ func DocumentDescriptor(boundary document.RenditionTrustBoundary) (document.Rend
 	})
 }
 
+// OpenDocumentDescriptor adds Writer and Calc for deployments that accept both.
+func OpenDocumentDescriptor(boundary document.RenditionTrustBoundary) (document.RenditionDescriptor, error) {
+	descriptor, err := DocumentDescriptor(boundary)
+	if err != nil {
+		return document.RenditionDescriptor{}, err
+	}
+	descriptor.SupportedFormats = append(descriptor.SupportedFormats,
+		document.RenditionFormatCapability{MediaFamily: "word", MediaType: "application/vnd.oasis.opendocument.text", InputKind: document.RenditionInputOriginalFile},
+		document.RenditionFormatCapability{MediaFamily: "spreadsheet", MediaType: "application/vnd.oasis.opendocument.spreadsheet", InputKind: document.RenditionInputOriginalFile},
+	)
+	return document.NewRenditionDescriptor(descriptor)
+}
+
 // DocumentDisclosureFingerprint binds the descriptor to its exact endpoint and
 // deployment, using the same NUL-separated identity as the ASR runtime.
 func DocumentDisclosureFingerprint(descriptor document.RenditionDescriptor, endpoint, deployment string) string {

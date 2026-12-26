@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"go.kenn.io/docbank/cmd/docbank/internal/processingplan"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
@@ -208,75 +209,7 @@ func runProcessingPlan(cmd *cobra.Command, c *daemonconn.Connection, rawSelector
 	if jsonOutput {
 		return writeCLIJSON(cmd.OutOrStdout(), plan)
 	}
-	return writeProcessingPlan(cmd, *plan)
-}
-
-func writeProcessingPlan(cmd *cobra.Command, plan api.ProcessingPlan) error {
-	w := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "plan:\t%s\n", plan.Fingerprint)
-	_, _ = fmt.Fprintf(w, "vault:\t%s\n", plan.VaultUID)
-	_, _ = fmt.Fprintf(w, "document:\t%s version %s\n",
-		formatNodeSelector(plan.Selector.NodeID), plan.Selector.ContentVersionID)
-	_, _ = fmt.Fprintf(w, "profile:\t%s (%s)\n", plan.Selector.Profile, plan.ProfileFingerprint)
-	_, _ = fmt.Fprintf(w, "discloses:\t%s\n", displayList(plan.DisclosedClasses))
-	_, _ = fmt.Fprintf(w, "retains:\t%s\n", displayList(plan.RetainedClasses))
-	_, _ = fmt.Fprintf(w, "estimate:\t%d provider call(s), %d vector space(s), %d source byte(s)\n",
-		plan.Estimate.ProviderCalls, plan.Estimate.VectorSpaces, plan.Estimate.SourceBytes)
-	if plan.Estimate.Scope != "" {
-		_, _ = fmt.Fprintf(w, "scope:\t%s\n", plan.Estimate.Scope)
-	}
-	_, _ = fmt.Fprintf(w, "consent required:\t%t\n", plan.ConsentRequired)
-	if watch := plan.WatchEmbeddingConsent; watch != nil {
-		_, _ = fmt.Fprintf(w, "watch embedding consent:\t%s\n", watch.State)
-		_, _ = fmt.Fprintf(w, "watch embedding scope:\t%s\n", watch.Scope)
-		_, _ = fmt.Fprintf(w, "watch embedding fingerprint:\t%s\n", watch.Fingerprint)
-	}
-	_, _ = fmt.Fprintf(w, "backup:\t%s\n", plan.BackupConsequence)
-	if plan.RenditionIneligibleReason != "" {
-		_, _ = fmt.Fprintf(w, "ineligible:\t%s\n", plan.RenditionIneligibleReason)
-	}
-	if err := w.Flush(); err != nil {
-		return fmt.Errorf("writing processing plan: %w", err)
-	}
-	return writeProcessingFlow(cmd, plan.Flow)
-}
-
-func writeProcessingFlow(cmd *cobra.Command, hops []api.ProcessingFlowHop) error {
-	if len(hops) == 0 {
-		return nil
-	}
-	flow := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-	_, _ = fmt.Fprintln(flow, "CAPABILITY\tPROVIDER\tBOUNDARY\tINPUTS\tFILENAME")
-	for _, hop := range hops {
-		_, _ = fmt.Fprintf(flow, "%s\t%s\t%s\t%s\t%s\n", hop.Capability, hop.ProviderID,
-			hop.TrustBoundary, displayList(hop.InputClasses), hop.Filename)
-		runtime := hop.RuntimeDisclosure
-		_, _ = fmt.Fprintf(flow, "  processors\t%s -> %s\n", runtime.ImmediateProcessor, runtime.UltimateProcessor)
-		_, _ = fmt.Fprintf(flow, "  endpoint\t%s\n", runtime.Endpoint)
-		_, _ = fmt.Fprintf(flow, "  deployment\t%s\n", runtime.Deployment)
-		if runtime.Model != "" || runtime.ModelRevision != "" {
-			_, _ = fmt.Fprintf(flow, "  model\t%s\n", processingModelIdentity(runtime.Model, runtime.ModelRevision))
-		}
-		if runtime.VectorSpace != "" {
-			_, _ = fmt.Fprintf(flow, "  vector space\t%s\n", runtime.VectorSpace)
-		}
-		_, _ = fmt.Fprintf(flow, "  provider metadata\t%s\n", displayList(runtime.MetadataClasses))
-		_, _ = fmt.Fprintf(flow, "  retained artifacts\t%s\n", displayList(runtime.RetainedArtifactRoles))
-	}
-	if err := flow.Flush(); err != nil {
-		return fmt.Errorf("writing processing flow: %w", err)
-	}
-	return nil
-}
-
-func processingModelIdentity(model, revision string) string {
-	if model == "" {
-		return revision
-	}
-	if revision == "" {
-		return model
-	}
-	return model + "@" + revision
+	return processingplan.Write(cmd.OutOrStdout(), *plan, formatNodeSelector(plan.Selector.NodeID))
 }
 
 func runProcessingBuild(cmd *cobra.Command, c *daemonconn.Connection, rawSelector, profile, fingerprint string,
@@ -297,8 +230,16 @@ func runProcessingBuild(cmd *cobra.Command, c *daemonconn.Connection, rawSelecto
 	if plan.Selector != selector || plan.Fingerprint != fingerprint {
 		return daemonconn.ErrProcessingPlanChanged
 	}
+	allowOfficeReferences := false
+	if plan.RenditionIneligibleReason == "office_external_reference" {
+		allowOfficeReferences, err = cmd.Flags().GetBool("allow-office-external-references")
+		if err != nil || !allowOfficeReferences {
+			return errors.New(processingplan.OfficeReferenceWarning)
+		}
+	}
 	stream, err := c.StartProcessingStream(cmd.Context(), api.StartProcessingRequest{
-		Selector: selector, PlanFingerprint: fingerprint, Consent: true,
+		AllowOfficeExternalReferences: allowOfficeReferences,
+		Selector:                      selector, PlanFingerprint: fingerprint, Consent: true,
 	}, plan.ProfileFingerprint)
 	if err != nil {
 		return err
@@ -395,13 +336,6 @@ func resolveProcessingSelector(cmd *cobra.Command, c *daemonconn.Connection, raw
 	return api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profile}, nil
 }
 
-func displayList(values []string) string {
-	if len(values) == 0 {
-		return "-"
-	}
-	return strings.Join(values, ",")
-}
-
 func canonicalSHA256(value string) bool {
 	if len(value) != 64 || value != strings.ToLower(value) {
 		return false
@@ -417,6 +351,7 @@ func init() {
 	processingPlanCmd.Flags().BoolVar(&processingPlanJSON, "json", false, "print JSON to stdout")
 	processingBuildCmd.Flags().StringVar(&processingBuildProfile, "profile", "", "named executable processing profile")
 	processingBuildCmd.Flags().StringVar(&processingBuildFingerprint, "plan-fingerprint", "", "exact reviewed plan fingerprint")
+	processingBuildCmd.Flags().Bool("allow-office-external-references", false, "process this version once even if the converter may contact external sites or read linked files")
 	processingBuildCmd.Flags().BoolVar(&processingBuildConsent, "consent", false, "consent to the exact reviewed provider flow")
 	processingBuildCmd.Flags().BoolVar(&processingBuildJSON, "json", false, "print JSON to stdout")
 	processingBuildCmd.Flags().BoolVar(&processingBuildNDJSON, "ndjson", false,

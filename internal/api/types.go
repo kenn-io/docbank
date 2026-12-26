@@ -120,10 +120,11 @@ type WatchEmbeddingConsentPlan struct {
 }
 
 type StartProcessingRequest struct {
-	Selector        ProcessingSelector `json:"selector"`
-	PlanFingerprint string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
-	Consent         bool               `json:"consent"`
-	PDFPassword     string             `json:"pdf_password,omitempty" maxLength:"1024"`
+	AllowOfficeExternalReferences bool               `json:"allow_office_external_references,omitzero" doc:"Process this version with external Office relationships that the converter may follow. Requires separate provider consent."`
+	Selector                      ProcessingSelector `json:"selector"`
+	PlanFingerprint               string             `json:"plan_fingerprint" pattern:"^[0-9a-f]{64}$"`
+	Consent                       bool               `json:"consent"`
+	PDFPassword                   string             `json:"pdf_password,omitempty" maxLength:"1024"`
 }
 
 type ProcessingConsentGrantRequest struct {

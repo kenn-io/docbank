@@ -562,6 +562,201 @@ func checkPhotoImportEditedSourceLeavesSharedNodeAlone(t *testing.T, open func(*
 	assert.Equal(t, fakeHash("raw-v1"), kept.BlobHash)
 }
 
+// editImportedNode saves a Docbank edit over an imported file.
+func editImportedNode(t *testing.T, s *Store, nodeID int64, hash string) {
+	t.Helper()
+	node, err := s.NodeByID(t.Context(), nodeID)
+	require.NoError(t, err)
+	_, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision, fakeHash(hash), 4, node.MimeType)
+	require.NoError(t, err)
+}
+
+// importPhotoJob imports group as its own import job, as every real import is.
+func importPhotoJob(t *testing.T, s *Store, group PhotoImportGroup) PhotoImportResult {
+	t.Helper()
+	run, err := s.BeginIngest(t.Context(), "photo-import", t.TempDir())
+	require.NoError(t, err)
+	result, err := s.IngestPhotoGroup(t.Context(), run, group)
+	require.NoError(t, err)
+	return result
+}
+
+// assertImportKeeps imports group again and requires it to report every file
+// as already there, leaving each node on the given bytes and adding no file.
+func assertImportKeeps(t *testing.T, s *Store, group PhotoImportGroup, nodes []Node, hashes ...string) {
+	t.Helper()
+	count := func() (files, photos int) {
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM nodes WHERE kind='file'`).Scan(&files))
+		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM photo_assets`).Scan(&photos))
+		return files, photos
+	}
+	files, photos := count()
+	result := importPhotoJob(t, s, group)
+	assert.True(t, result.Skipped)
+	require.Len(t, result.Nodes, len(nodes))
+	var want, got []string
+	for _, hash := range hashes {
+		want = append(want, fakeHash(hash))
+	}
+	for i, node := range nodes {
+		assert.Equal(t, node.ID, result.Nodes[i].ID)
+		current, err := s.NodeByID(t.Context(), node.ID)
+		require.NoError(t, err)
+		got = append(got, current.BlobHash)
+	}
+	assert.Equal(t, want, got)
+	filesAfter, photosAfter := count()
+	assert.Equal(t, files, filesAfter)
+	assert.Equal(t, photos, photosAfter)
+}
+
+func checkPhotoImportUnchangedSourceKeepsEdit(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	type again struct {
+		folder     string
+		createOnly bool
+	}
+	for _, test := range []struct {
+		name        string
+		files       []string
+		createOnly  bool
+		trashedCopy bool
+		again       []again
+	}{
+		{name: "JPEG", files: []string{"IMG.JPG"}, again: []again{{folder: "first"}, {folder: "second"}}},
+		{name: "web JPEG", files: []string{"IMG.JPG"}, createOnly: true,
+			again: []again{{folder: "first", createOnly: true}, {folder: "second", createOnly: true}}},
+		{name: "RAW", files: []string{"IMG.ARW"}, again: []again{{folder: "first"}, {folder: "second"}}},
+		{name: "JPEG and XMP", files: []string{"IMG.JPG", "IMG.XMP"},
+			again: []again{{folder: "second"}, {folder: "third", createOnly: true}}},
+		{name: "lone XMP", files: []string{"IMG.XMP"}, again: []again{{folder: "first"}}},
+		{name: "trashed copy", files: []string{"IMG.JPG"}, trashedCopy: true, again: []again{{folder: "first"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := open(t)
+			source := func(folder string, createOnly bool) PhotoImportGroup {
+				group := photoImportTestGroup()
+				group.CreateOnly = createOnly
+				for _, file := range test.files {
+					kind := ClassifyPhotoSource(file)
+					group.Members = append(group.Members,
+						photoImportTestMember("browser:"+folder+"/"+file, kind.Role, fakeHash(file), kind.MediaType))
+				}
+				return group
+			}
+			first := importPhotoJob(t, s, source("first", test.createOnly))
+			var edits []string
+			for _, node := range first.Nodes {
+				edits = append(edits, "edit-"+node.Name)
+				editImportedNode(t, s, node.ID, "edit-"+node.Name)
+			}
+			if test.trashedCopy {
+				run, err := s.BeginIngest(t.Context(), "cli", t.TempDir())
+				require.NoError(t, err)
+				duplicate, _, err := s.IngestFile(t.Context(), run, s.RootID(), "added.JPG",
+					fakeHash("IMG.JPG"), 4, "image/jpeg", "browser:first/IMG.JPG", "")
+				require.NoError(t, err)
+				require.NotEqual(t, first.Nodes[0].ID, duplicate.ID)
+				_, _, err = s.Trash(t.Context(), duplicate.ID, duplicate.Revision)
+				require.NoError(t, err)
+			}
+
+			for _, next := range test.again {
+				assertImportKeeps(t, s, source(next.folder, next.createOnly), first.Nodes, edits...)
+			}
+		})
+	}
+	t.Run("edited JPEG sidecar after RAW joins", func(t *testing.T) {
+		s := open(t)
+		root := t.TempDir()
+		jpg := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg")
+		xmp := photoImportTestMember(filepath.Join(root, "IMG.XMP"), PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml")
+		raw := photoImportTestMember(filepath.Join(root, "IMG.ARW"), PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw")
+		first := importPhotoJob(t, s, photoImportTestGroup(jpg, xmp))
+		joined := importPhotoJob(t, s, photoImportTestGroup(jpg, raw))
+		require.Equal(t, first.Asset.ID, joined.Asset.ID)
+		jpegFile := fileByRole(joined.Asset.Files, PhotoRoleImage)
+		editImportedNode(t, s, first.Nodes[1].ID, "sidecar-xmp-edit")
+
+		browser := photoImportTestGroup(
+			photoImportTestMember("browser:card/IMG.ARW", PhotoRoleRAW, fakeHash("sidecar-raw"), "image/x-sony-arw"),
+			photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("sidecar-jpg"), "image/jpeg"),
+			photoImportTestMember("browser:card/IMG.XMP", PhotoRoleSidecar, fakeHash("sidecar-xmp"), "application/rdf+xml"),
+		)
+		browser.CreateOnly = true
+		assertImportKeeps(t, s, browser, []Node{joined.Nodes[1], first.Nodes[0], first.Nodes[1]}, "sidecar-raw", "sidecar-jpg", "sidecar-xmp-edit")
+		asset := mustPhotoAsset(t, s, first.Nodes[0].ID)
+		sidecar := fileByRole(asset.Files, PhotoRoleSidecar)
+		require.NotNil(t, sidecar.SidecarOfID)
+		assert.Equal(t, jpegFile.ID, *sidecar.SidecarOfID)
+	})
+	t.Run("pruned imported version retained", func(t *testing.T) {
+		s := open(t)
+		root := t.TempDir()
+		cliMember := photoImportTestMember(filepath.Join(root, "IMG.JPG"), PhotoRoleImage, fakeHash("prune-img"), "image/jpeg")
+		first := importPhotoJob(t, s, photoImportTestGroup(cliMember))
+		editImportedNode(t, s, first.Nodes[0].ID, "prune-img-edit")
+		current, err := s.NodeByID(t.Context(), first.Nodes[0].ID)
+		require.NoError(t, err)
+		pruned, err := s.PruneContentVersions(t.Context(), current.ID, current.Revision, VersionPruneSelector{KeepNewest: 1}, true)
+		require.NoError(t, err)
+		require.Empty(t, pruned.Candidates)
+		require.Len(t, pruned.DependencyRetained, 1)
+		require.Equal(t, first.Nodes[0].CurrentVersionID, pruned.DependencyRetained[0].ID)
+
+		assertImportKeeps(t, s, photoImportTestGroup(cliMember), first.Nodes, "prune-img-edit")
+		browser := photoImportTestGroup(photoImportTestMember("browser:card/IMG.JPG", PhotoRoleImage, fakeHash("prune-img"), "image/jpeg"))
+		browser.CreateOnly = true
+		assertImportKeeps(t, s, browser, first.Nodes, "prune-img-edit")
+	})
+}
+
+func checkPhotoImportSourceChangedBackInstalls(t *testing.T, open func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := open(t)
+	root := t.TempDir()
+	source := func(folder, hash string) PhotoImportGroup {
+		return photoImportTestGroup(photoImportTestMember(filepath.Join(root, folder, "IMG.JPG"), PhotoRoleImage, fakeHash(hash), "image/jpeg"))
+	}
+	first := importPhotoJob(t, s, source("one", "a"))
+	importPhotoJob(t, s, source("two", "a"))
+	editImportedNode(t, s, first.Nodes[0].ID, "crop")
+
+	var changed Node
+	for _, hash := range []string{"b", "a"} {
+		result := importPhotoJob(t, s, source("one", hash))
+		assert.True(t, result.Added)
+		if changed.ID != 0 {
+			assert.Equal(t, changed.ID, result.Nodes[0].ID)
+		}
+		changed = result.Nodes[0]
+		assert.Equal(t, fakeHash(hash), changed.BlobHash)
+	}
+	assertImportKeeps(t, s, source("two", "a"), first.Nodes, "crop")
+
+	// Pruning keeps the latest version read from an outside path, so an older
+	// read cannot be promoted back to latest when the file changes back.
+	pruned := importPhotoJob(t, s, source("three", "pruned-a"))
+	updated := importPhotoJob(t, s, source("three", "pruned-b"))
+	require.Equal(t, pruned.Nodes[0].ID, updated.Nodes[0].ID)
+	editImportedNode(t, s, pruned.Nodes[0].ID, "pruned-c")
+	current, err := s.NodeByID(t.Context(), pruned.Nodes[0].ID)
+	require.NoError(t, err)
+	receipt, err := s.PruneContentVersions(t.Context(), current.ID, current.Revision,
+		VersionPruneSelector{VersionIDs: []string{updated.Nodes[0].CurrentVersionID}}, true)
+	require.NoError(t, err)
+	require.False(t, receipt.Changed)
+	require.Len(t, receipt.DependencyRetained, 1)
+	require.Equal(t, updated.Nodes[0].CurrentVersionID, receipt.DependencyRetained[0].ID)
+	reverted := importPhotoJob(t, s, source("three", "pruned-a"))
+	assert.True(t, reverted.Added)
+	assert.False(t, reverted.Skipped)
+	assert.Equal(t, current.ID, reverted.Nodes[0].ID)
+	assert.Equal(t, fakeHash("pruned-a"), reverted.Nodes[0].BlobHash)
+}
+
 func checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
@@ -1055,6 +1250,64 @@ func checkBrowserPhotoDirectoryContinuation(t *testing.T, open func(*testing.T) 
 	resolved, err = s.ResolveBrowserPhotoPaths(ctx, members)
 	require.NoError(t, err)
 	require.Equal(t, []string{"browser:new/Card/renamed.JPG", "browser:new/Card/sibling.JPG", "browser:new/Other/independent.JPG", "browser:new/Card/unhashed.JPG", "browser:new/Card/another.JPG", "browser:first/preview.JPG"}, resolved)
+	// A photo edited in Docbank still lends its folder to new pictures.
+	run, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	edited, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:third/preview.JPG", PhotoRoleImage, fakeHash("third"), "image/jpeg")))
+	require.NoError(t, err)
+	editImportedNode(t, s, edited.Nodes[0].ID, "third-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/Edited/preview.JPG", BlobHash: fakeHash("third")},
+		{OriginalPath: "browser:new/Edited/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:third/preview.JPG", "browser:third/sibling.JPG"}, resolved)
+	// A photo edited through a photo checkout still lends its browser folder to new pictures.
+	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	checkedOut, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:checkout/preview.JPG", PhotoRoleImage, fakeHash("checkout"), "image/jpeg")))
+	require.NoError(t, err)
+	checkoutEditAsset(t, s, checkedOut.Asset.ID, "checkout-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/Checkout/preview.JPG", BlobHash: fakeHash("checkout")},
+		{OriginalPath: "browser:new/Checkout/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:checkout/preview.JPG", "browser:checkout/sibling.JPG"}, resolved)
+	// A genuine filesystem claim on the current version still takes priority over earlier browser history.
+	run, err = s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	takenOver, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(photoImportTestMember("browser:taken-over/preview.JPG", PhotoRoleImage, fakeHash("taken-over-v1"), "image/jpeg")))
+	require.NoError(t, err)
+	editImportedNode(t, s, takenOver.Nodes[0].ID, "taken-over-v2")
+	fsRun, err := s.BeginIngest(ctx, "photo-import", "/card")
+	require.NoError(t, err)
+	fsMatch, err := s.IngestPhotoGroup(ctx, fsRun, photoImportTestGroup(photoImportTestMember("/card/taken-over.JPG", PhotoRoleImage, fakeHash("taken-over-v2"), "image/jpeg")))
+	require.NoError(t, err)
+	require.Equal(t, takenOver.Nodes[0].ID, fsMatch.Nodes[0].ID)
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/FS/preview.JPG", BlobHash: fakeHash("taken-over-v1")},
+		{OriginalPath: "browser:new/FS/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:new/FS/preview.JPG", "browser:new/FS/sibling.JPG"}, resolved)
+	// An earlier URL origin must not hide the browser folder after a Docbank edit.
+	urlRun, err := s.BeginIngest(ctx, "url", "https://example.com/photo.jpg")
+	require.NoError(t, err)
+	urlNode, _, err := s.IngestFile(ctx, urlRun, s.RootID(), "from-url.JPG", fakeHash("from-url"), 4, "image/jpeg", "https://example.com/photo.jpg", "")
+	require.NoError(t, err)
+	browserRun, err := s.BeginIngest(ctx, "photo-import", "browser: selection")
+	require.NoError(t, err)
+	matched, err := s.IngestPhotoGroup(ctx, browserRun, photoImportTestGroup(photoImportTestMember("browser:from-url/preview.JPG", PhotoRoleImage, fakeHash("from-url"), "image/jpeg")))
+	require.NoError(t, err)
+	require.Equal(t, urlNode.ID, matched.Nodes[0].ID)
+	editImportedNode(t, s, urlNode.ID, "from-url-edit")
+	resolved, err = s.ResolveBrowserPhotoPaths(ctx, []PhotoImportMember{
+		{OriginalPath: "browser:new/URL/preview.JPG", BlobHash: fakeHash("from-url")},
+		{OriginalPath: "browser:new/URL/sibling.JPG", BlobHash: fakeHash("new")},
+	})
+	require.NoError(t, err)
+	require.Equal(t, []string{"browser:from-url/preview.JPG", "browser:from-url/sibling.JPG"}, resolved)
 	// Hidden and excluded photos never lend their source to a continuation.
 	for _, state := range []string{"hidden", "excluded"} {
 		run, err := s.BeginIngest(ctx, "photo-import", "browser: "+state)
@@ -1092,7 +1345,10 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 		require.NoError(t, err)
 		return result
 	}
-	ingest("browser:prior", "eligible.JPG", 11)
+	eligible := ingest("browser:prior", "eligible.JPG", 11)
+	editImportedNode(t, s, eligible.Nodes[0].ID, "eligible-edit")
+	checkedOut := ingest("browser:prior", "checkout.JPG", 19)
+	checkoutEditAsset(t, s, checkedOut.Asset.ID, "checkout-size-edit")
 	hidden := ingest("browser:prior", "hidden.JPG", 12)
 	_, err := s.SetPhotoAssetHidden(ctx, hidden.Asset.ID, hidden.Asset.Revision, true)
 	require.NoError(t, err)
@@ -1112,12 +1368,30 @@ func checkBrowserPhotoSizeCandidates(t *testing.T, open func(*testing.T) *Store)
 	_, err = s.IngestPhotoGroup(ctx, run, photoImportTestGroup(image, sidecar))
 	require.NoError(t, err)
 
-	candidates, err := s.BrowserPhotoSizeCandidates(ctx, []int64{11, 12, 13, 14, 15, 16, 17, 18})
+	candidates, err := s.BrowserPhotoSizeCandidates(ctx, []int64{11, 12, 13, 14, 15, 16, 17, 18, 19})
 	require.NoError(t, err)
-	require.Equal(t, map[int64]bool{11: true, 16: true}, candidates)
+	require.Equal(t, map[int64]bool{11: true, 16: true, 19: true}, candidates)
 	candidates, err = s.BrowserPhotoSizeCandidates(ctx, []int64{18})
 	require.NoError(t, err)
 	require.Empty(t, candidates)
+}
+
+func checkoutEditAsset(t *testing.T, s *Store, assetID, hash string) {
+	t.Helper()
+	ctx := t.Context()
+	c, op, _, err := s.CreatePhotoCheckout(ctx, PhotoCheckoutSelection{AssetIDs: []string{assetID}}, t.TempDir(), "directory-identity", 0)
+	require.NoError(t, err)
+	require.NoError(t, s.ClaimPhotoCheckout(ctx, c.ID, op.ID))
+	entries := mustCheckoutEntries(t, s, c.ID)
+	require.Len(t, entries, 1)
+	require.NoError(t, s.PublishPhotoCheckoutEntry(ctx, entries[0], func() (bool, error) { return true, nil }))
+	require.NoError(t, s.FinishPhotoCheckout(ctx, c.ID, op.ID, StorageOperationCompleted, "{}", "", time.Now().Add(time.Hour)))
+	c, op, err = s.PreparePhotoCheckoutOperation(ctx, PhotoCheckoutInspection{CheckoutID: c.ID}, StorageOperationKindPhotoCheckoutCommit)
+	require.NoError(t, err)
+	_, err = s.ClaimStorageOperation(ctx, op.ID)
+	require.NoError(t, err)
+	require.NoError(t, s.CommitPhotoCheckoutEntry(ctx, c, entries[0], fakeHash(hash), 23, "image/jpeg", BlobPhysical{Encoding: "raw", StoredBytes: 23}))
+	require.NoError(t, s.FinishPhotoCheckoutOperation(ctx, c, StorageOperationCompleted, `{"files":1}`, ""))
 }
 
 func importDisplayPhoto(t *testing.T, s *Store, stem string, extensions ...string) PhotoAsset {
@@ -1158,6 +1432,11 @@ func TestPhotoPreviewDisplayOrder(t *testing.T) {
 	require.Equal(t, "1", *selectPhotoDisplay(files[:2], nil, nil).FileID)
 	files = append(files, PhotoFile{ID: "4", Role: PhotoRoleRAW, previewable: true})
 	require.Equal(t, "4", *selectPhotoDisplay(files, nil, nil).FileID)
+	trashedRAW := []PhotoFile{
+		{ID: "1", Role: PhotoRoleRAW, previewable: true, trashed: true},
+		{ID: "2", Role: PhotoRoleImage, previewable: photoPreviewable("image/tiff")},
+	}
+	require.Equal(t, "2", *selectPhotoDisplay(trashedRAW, nil, nil).FileID)
 }
 
 // checkPhotoJoiningFileFillsOnlyMissingDecisions joins a RAW to a rated JPEG by

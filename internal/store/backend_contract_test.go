@@ -1917,6 +1917,14 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportEditedSourceLeavesSharedNodeAlone(t, newPostgresQueryStore)
 		}},
+		{"PhotoImportUnchangedSourceKeepsEdit", func(t *testing.T) { t.Helper(); checkPhotoImportUnchangedSourceKeepsEdit(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportUnchangedSourceKeepsEdit(t, newPostgresQueryStore)
+		}},
+		{"PhotoImportSourceChangedBackInstalls", func(t *testing.T) { t.Helper(); checkPhotoImportSourceChangedBackInstalls(t, newTestStore) }, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportSourceChangedBackInstalls(t, newPostgresQueryStore)
+		}},
 		{"PhotoImportDuplicateRawNextToSeparateJPEGIsReported", func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportDuplicateRawNextToSeparateJPEGIsReported(t, newTestStore)

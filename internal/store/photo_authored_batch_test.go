@@ -37,6 +37,9 @@ func TestPhotoPreparedSkipsTrashedMembersAndRefusesStaleSelection(t *testing.T) 
 			if (member.ID == *asset.DisplayFileID) != tc.displayTrashed {
 				member = fileByRole(asset.Files, PhotoRoleImage)
 			}
+			if tc.displayTrashed {
+				asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &member.ID)
+			}
 			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: member.ID, Revision: member.Revision, Patch: PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
 			node := mustNode(t, s, member.NodeID)
 			mustTrash(t, s, node.ID, node.Revision)

@@ -155,7 +155,9 @@ it("keeps a stale assignment decision visible for refresh", async () => {
   });
   await fireEvent.click(screen.getByRole("option", { name: "matter/acme/reviewed (2)" }));
 
-  expect(await screen.findByText("node changed; refresh before assigning tags")).toBeTruthy();
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Could not add matter/acme/reviewed. The file changed. Close this dialog, refresh, and try again.",
+  );
   await waitFor(() =>
     expect(
       screen.getByRole("dialog", { name: "Manage tags for quarterly-report.txt" }),
