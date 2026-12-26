@@ -275,6 +275,8 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				saved := "previous-profile"
 				setup := newLocalTextMoveSetup(t, source, &saved)
 				if server {
+					// Both profiles move to the new server and share one conversion.
+					source.profiles["other"] = source.profiles["pdf"]
 					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 						profile := source.profiles[name]
 						portable := profile.portable
@@ -292,6 +294,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 						target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 						plan, err := setup.PlanTarget(t.Context(), target)
 						require.NoError(t, err)
+						require.Len(t, plan.Profiles, 2)
 						applied, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
 						require.NoError(t, err)
 					} else {
