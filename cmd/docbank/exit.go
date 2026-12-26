@@ -230,22 +230,21 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 }
 
 // mediaConsentHint names the commands that grant consent and then use it. Media
-// receipts carry no document ID, and stored recordings are named by checksum,
-// so it says how to find the right one. The retry reuses the finished build; it
-// is what makes media status show the transcript.
+// receipts carry no document ID, so it says how to look it up. The retry reuses
+// the finished build; it is what makes media status show the transcript.
 func mediaConsentHint(cmd *cobra.Command, profile string) string {
 	// A refused submit retains nothing, so there may be no document yet.
-	find := `find the recording with "docbank document tree /media --json", where its current_version_id is the receipt's content_version_id`
+	find := `get the recording's node ID with "docbank document versions show <content-version-id>", using content_version_id from "docbank media status <source-id>"`
 	if cmd == mediaSubmitCmd {
 		find = `submit without --processing-profile, then ` + find
 	}
-	retry := profile
+	plan := fmt.Sprintf(`hint: %s; run "docbank processing plan id:<node-id> --profile %s"`, find, profile)
 	if mediaInputID != "" {
-		// Without it the retry would use the newest supplied input.
-		retry += " --supplied-input-id " + mediaInputID
+		// A build can't select an input: it would process the newest one instead.
+		return plan + `, grant its fingerprint through POST /api/v1/processing/consent/grants, then run this command again; "processing build" would use the newest supplied input, not the one you chose`
 	}
-	return fmt.Sprintf(`hint: %s; run "docbank processing plan <path-or-id> --profile %s", then "docbank processing build <path-or-id> --profile %s --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
-		find, profile, profile, retry)
+	return plan + fmt.Sprintf(`, then "docbank processing build id:<node-id> --profile %s --plan-fingerprint <fingerprint> --consent", and last "docbank media retry <source-id> --processing-profile %s --operation-id <new-uuid>"`,
+		profile, profile)
 }
 
 func exitCodeName(code int) string {

@@ -2494,13 +2494,17 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. To grant that consent, find the recording with
-`docbank document tree /media --json`: its `current_version_id` is the
-`content_version_id` in the media receipt. Run
-`docbank processing plan <path-or-id> --profile <profile>`, then
+restart. To grant that consent, get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Run
+`docbank processing plan id:<node-id> --profile <profile>`, then
 `docbank processing build` with its `--plan-fingerprint` and `--consent`, and
 last `media retry` with a new `--operation-id`. The retry uses the finished
-build; without it, `media status` keeps saying `unprocessed`. In
+build; without it, `media status` keeps saying `unprocessed`. A build always
+takes the newest transcript or caption file. To process an older one with
+`--supplied-input-id`, grant the plan's fingerprint through
+[`POST /api/v1/processing/consent/grants`](architecture/http-api.md#processing-consent)
+instead of building, and then run `media retry` with that ID. In
 `media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
