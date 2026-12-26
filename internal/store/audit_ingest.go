@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // auditedCreationMetadata is the attached authority introduced by an audited
@@ -18,7 +20,7 @@ type auditedCreationMetadata struct {
 	baselineRecords []audit.Record
 	changes         []audit.Record
 	delta           audit.Record
-	deltaDigest     auditRecordHash
+	deltaDigest     audithistory.AuditRecordHash
 	provenance      audit.Record
 }
 
@@ -30,14 +32,14 @@ func auditedCreationBaselineAttachments(metadata *auditedCreationMetadata) []aud
 }
 
 func makeAuditedIngestCreationMetadata(
-	ingest metadataIngest, provenance metadataProvenance, ingestAdded bool,
-	binding ProvenanceVersionBinding, operationID string,
+	ingest vaultrecord.MetadataIngest, provenance metadataProvenance, ingestAdded bool,
+	binding vaultrecord.ProvenanceVersionBinding, operationID string,
 ) (auditedCreationMetadata, error) {
-	ingestRecord, err := ingestAuditRecord(ingest)
+	ingestRecord, err := audithistory.IngestAuditRecord(ingest)
 	if err != nil {
 		return auditedCreationMetadata{}, err
 	}
-	provenanceRecord, err := provenanceAuditRecord(
+	provenanceRecord, err := audithistory.ProvenanceAuditRecord(
 		provenance.Identity, provenance.NodeID, provenance.IngestID,
 		provenance.OriginalPath,
 		nullString(provenance.OriginalMTime), nullString(provenance.Supersedes),
@@ -45,12 +47,12 @@ func makeAuditedIngestCreationMetadata(
 	if err != nil {
 		return auditedCreationMetadata{}, err
 	}
-	bindingRecord, err := provenanceVersionBindingAuditRecord(binding)
+	bindingRecord, err := audithistory.ProvenanceVersionBindingAuditRecord(binding)
 	if err != nil {
 		return auditedCreationMetadata{}, err
 	}
 	baseline := []audit.Record{ingestRecord, provenanceRecord, bindingRecord}
-	if err := sortAuditRecordsByCanonicalIdentity(baseline, attachedAuditIdentity); err != nil {
+	if err := audithistory.SortAuditRecordsByCanonicalIdentity(baseline, audithistory.AttachedAuditIdentity); err != nil {
 		return auditedCreationMetadata{}, fmt.Errorf("sorting audited ingest baseline metadata: %w", err)
 	}
 	changes := make([]audit.Record, 0, 3)
@@ -91,7 +93,7 @@ func makeAuditedIngestCreationMetadata(
 
 func makeAttachedMetadataDelta(
 	operationID audit.Value, changes []audit.Record,
-) (audit.Record, auditRecordHash, error) {
+) (audit.Record, audithistory.AuditRecordHash, error) {
 	type keyedChange struct {
 		record   audit.Record
 		kind     string
@@ -99,17 +101,17 @@ func makeAttachedMetadataDelta(
 	}
 	items := make([]keyedChange, len(changes))
 	for index, change := range changes {
-		kind, err := auditTextField(change, "record_kind")
+		kind, err := audithistory.AuditTextField(change, "record_kind")
 		if err != nil {
-			return audit.Record{}, auditRecordHash{}, err
+			return audit.Record{}, audithistory.AuditRecordHash{}, err
 		}
-		identity, err := auditNestedField(change, "stable_identity")
+		identity, err := audithistory.AuditNestedField(change, "stable_identity")
 		if err != nil {
-			return audit.Record{}, auditRecordHash{}, err
+			return audit.Record{}, audithistory.AuditRecordHash{}, err
 		}
 		encoded, err := audit.Encode(identity)
 		if err != nil {
-			return audit.Record{}, auditRecordHash{}, err
+			return audit.Record{}, audithistory.AuditRecordHash{}, err
 		}
 		items[index] = keyedChange{record: change, kind: kind, identity: encoded}
 	}
@@ -127,32 +129,11 @@ func makeAttachedMetadataDelta(
 		changes[index] = items[index].record
 	}
 	delta := audit.Record{Kind: "attached_metadata_delta", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: operationID},
+		{Name: audithistory.AuditOperationIDField, Value: operationID},
 		{Name: "changes", Value: audit.List(auditNestedValues(changes)...)},
 	}}
-	digest, err := hashAuditRecord(delta)
+	digest, err := audithistory.HashAuditRecord(delta)
 	return delta, digest, err
-}
-
-func ingestAuditRecord(ingest metadataIngest) (audit.Record, error) {
-	id, err := audit.UUID(ingest.ID)
-	if err != nil {
-		return audit.Record{}, err
-	}
-	startedAt, err := audit.Timestamp(ingest.StartedAt)
-	if err != nil {
-		return audit.Record{}, err
-	}
-	sourceKind, err := audit.Text(ingest.SourceKind)
-	if err != nil {
-		return audit.Record{}, err
-	}
-	return audit.Record{Kind: metadataIngestType, Fields: []audit.Field{
-		{Name: "ingest_id", Value: id},
-		{Name: "started_at", Value: startedAt},
-		{Name: "source_kind", Value: sourceKind},
-		{Name: "source_desc", Value: audit.Bytes([]byte(ingest.SourceDesc))},
-	}}, nil
 }
 
 func makeAttachedMetadataAddition(record audit.Record) (audit.Record, error) {
@@ -181,27 +162,27 @@ func makeAttachedMetadataChange(pre, post audit.Record) (audit.Record, error) {
 	if err != nil {
 		return audit.Record{}, err
 	}
-	identity, err := attachedAuditIdentity(record)
+	identity, err := audithistory.AttachedAuditIdentity(record)
 	if err != nil {
 		return audit.Record{}, err
 	}
 	preValue, postValue := audit.Absent(), audit.Absent()
 	if pre.Kind != "" {
-		preIdentity, err := attachedAuditIdentity(pre)
+		preIdentity, err := audithistory.AttachedAuditIdentity(pre)
 		if err != nil {
 			return audit.Record{}, err
 		}
-		if !auditRecordEqual(preIdentity, identity) {
+		if !audithistory.AuditRecordEqual(preIdentity, identity) {
 			return audit.Record{}, errors.New("attached metadata change alters stable identity")
 		}
 		preValue = audit.Nested(pre)
 	}
 	if post.Kind != "" {
-		postIdentity, err := attachedAuditIdentity(post)
+		postIdentity, err := audithistory.AttachedAuditIdentity(post)
 		if err != nil {
 			return audit.Record{}, err
 		}
-		if !auditRecordEqual(postIdentity, identity) {
+		if !audithistory.AuditRecordEqual(postIdentity, identity) {
 			return audit.Record{}, errors.New("attached metadata change alters stable identity")
 		}
 		postValue = audit.Nested(post)
@@ -209,8 +190,8 @@ func makeAttachedMetadataChange(pre, post audit.Record) (audit.Record, error) {
 	return audit.Record{Kind: "attached_metadata_change", Fields: []audit.Field{
 		{Name: "record_kind", Value: kind},
 		{Name: "stable_identity", Value: audit.Nested(identity)},
-		{Name: auditPreField, Value: preValue},
-		{Name: auditPostField, Value: postValue},
+		{Name: audithistory.AuditPreField, Value: preValue},
+		{Name: audithistory.AuditPostField, Value: postValue},
 	}}, nil
 }
 

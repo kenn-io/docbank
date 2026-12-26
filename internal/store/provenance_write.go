@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // ProvenanceAppendInput describes one post-ingest origin assertion. A positive
@@ -85,7 +86,7 @@ func (s *Store) AppendNodeProvenance(
 			return err
 		}
 		provenance := metadataProvenance{
-			Type: metadataProvenanceType, NodeID: input.NodeID, IngestID: run.record.ID,
+			Type: vaultrecord.MetadataProvenanceType, NodeID: input.NodeID, IngestID: run.record.ID,
 			OriginalPath: input.OriginalPath, OriginalMTime: input.OriginalMTime,
 			Supersedes: input.Supersedes,
 		}

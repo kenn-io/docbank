@@ -107,6 +107,8 @@ Debuggers need a source mapping for trimmed binaries:
 | Area | Owns | Must not own |
 |------|------|--------------|
 | `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
+| `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
 | `internal/backupapp` | frozen logical enumeration, fidelity stats, restore paths, mixed backup reads, packed restore policy | repository orchestration or CLI policy |
 | `internal/ingest` | source traversal and bytes-before-reference pipeline | daemon discovery or UI behavior |
@@ -247,7 +249,7 @@ JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-Every `currentStorageSchemaVersion` needs a record. Its layout hash
+Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -260,11 +262,11 @@ or digits, with words separated by single hyphens. The test also prints sorted
 need another record with their lines. If you change or remove an index in your
 own unmerged record, remove the record, rerun the test, and add its replacement.
 If `main` already records the index, preserve its record and bump
-`currentStorageSchemaVersion`.
+`vaultrecord.CurrentStorageSchemaVersion`.
 If you change your own unmerged layout, replace its record with the newly named
 file. If `main` already records that version, preserve its record, remove your
-old record, bump `currentStorageSchemaVersion`, rerun the test against the
-combined layout, and add the new record.
+old record, bump `vaultrecord.CurrentStorageSchemaVersion`, rerun the test
+against the combined layout, and add the new record.
 
 Keep the record after release. Registering a version does not lift its freeze.
 Before bumping past a version recorded on main from 51 onward, register it and
@@ -293,8 +295,10 @@ enforce the rules:
   before a bump.
 - `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
   match every record for its version, so a second record cannot approve a
-  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
-  database and does not need the old ones.
+  changed layout. After the bump, a `schema-nightly-v<version>.sql` file must
+  also have exactly the non-unique indexes recorded for its version, so it
+  cannot be a copy from before `main` added one. A file named for a release is
+  exempt, because its tag can predate an index recorded later for that version.
 - `bash scripts/check-released-schemas.sh` requires each fixture named for a
   release to match that tag's `schema.sql` byte for byte. It reads only the tags
   that fixtures name and needs them in the local clone.
@@ -1090,11 +1094,13 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1102,8 +1108,19 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
+before indexing it. The query builders fold search terms the same way. Excerpts
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
+
+Both databases store folded text in their indexes. If a dependency update
+changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1289,9 +1306,16 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
+the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
+matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
+
+A `person:` filter looks for the exact case-folded name first. If nobody has it,
+the filter compares whole names after `match_text` on PostgreSQL or
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 

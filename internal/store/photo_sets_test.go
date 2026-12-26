@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func albumAsset(t *testing.T, s *Store, name string) PhotoAsset {
@@ -66,7 +67,7 @@ func checkPhotoSetLifecycle(t *testing.T, newStore func(*testing.T) *Store) {
 		actual := mustAsset(t, s, asset.ID)
 		require.Equal(t, asset, actual)
 	}
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != ""))
 }
 
 func TestPhotoSetSelectionRollback(t *testing.T) {
@@ -169,7 +170,7 @@ func TestPhotoSetQueryReceiptsCoverCompleteLargeScope(t *testing.T) {
 	require.Equal(t, int64(3), set.Revision)
 	summary = mustPhotoSet(t, s, set.ID, "")
 	require.Zero(t, summary.MemberCount)
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 }
 
 func TestPhotoSetBrowseFiltersVisibilityAndCursor(t *testing.T) {
@@ -289,7 +290,7 @@ func photoSetCoverScenario(t *testing.T, newStore func(*testing.T) *Store) (*Sto
 		require.NoError(t, err)
 		recipe = g.RecipeFingerprint
 	}
-	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: b.Files[0].ID, Revision: b.Files[0].Revision, Patch: PhotoAuthoredPatch{Rotation: new(90)}}})
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: b.Files[0].ID, Revision: b.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}}})
 	set := mustCreatePhotoSet(t, s, "Covers")
 	require.NoError(t, s.withLogicalTx(ctx, func(tx *sql.Tx) error {
 		var err error
@@ -367,7 +368,8 @@ func checkPhotoSetSelectionMatchesGroupedAndCollapsedBrowse(t *testing.T, open f
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	raw := browsePhotoNode(t, s, "capture.raw", browseHash("raw-member"), "application/octet-stream")
+	raw := browsePhotoNode(t, s, "capture.raw", browseHash("raw-member"), "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "capture.jpg", browseHash("jpeg-member"), "image/jpeg")
 	jpegAsset := mustAssetOf(t, s, jpeg.ID)
 	mustDetach(t, s, jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})

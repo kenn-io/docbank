@@ -215,8 +215,10 @@ removing its archive. It then deletes the job row and recomputes source and plan
 retention from their admission deadlines and other jobs. Filesystem deletion
 and database commit are not atomic: a rollback can leave a retained job whose
 archive is already gone. Retrying release therefore tolerates a missing file.
-Release stays explicit so callers can download again or recover after a local
-save error. See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
+Release stays explicit for CLI and API jobs so callers can download again or
+recover after a local save error. Finished browser jobs are also
+[released automatically](export-bundles.md#admission-retention-and-release).
+See the [export guide](../usage/export-bundles.md#free-a-finished-job-slot)
 for caller-visible errors and recovery.
 
 ### Frozen report capture
@@ -321,7 +323,7 @@ Lexical relevance returns one bounded page without a continuation cursor. Semant
 
 With `stacks: true`, capture-time pages include whole bursts and may exceed the page size by 499 frames. Relevance groups returned matches at each burst's best-ranked member. Ranked snapshot pages hydrate every live display row of each intersecting captured stack, with its chosen representative first at that position. Continuations can repeat member IDs; the browser deduplicates them. Map ignores stacks.
 
-`GET /api/v1/photos/assets/{asset_id}/previews/{generation_id}` checks included live display membership and the exact retained generation in one read transaction, then either returns `304` for a matching generation validator or reads and verifies the complete bounded JPEG bytes. Both success responses use the generation ETag. Visible previews use `private, no-cache`; hidden previews require a current unlock before ETag handling and use `no-store`. Responses vary by Cookie and credential headers. A byte response also includes Content-Digest, exact length and `nosniff`. Recipe discovery reads recorded outcomes without generating derivatives. Missing is absence; ready, unsupported and failed remain separate states.
+`GET /api/v1/photos/assets/{asset_id}/previews/{generation_id}` checks included live display membership and the exact retained generation in one read transaction, then either returns `304` for a matching generation validator or reads and verifies the complete bounded JPEG bytes. Both success responses use the generation ETag. Visible previews use `private, no-cache`; hidden previews require a current unlock before ETag handling and use `no-store`. Responses vary by Cookie and credential headers. A byte response also includes Content-Digest, exact length and `nosniff`. Recipe discovery reads recorded outcomes without generating derivatives. Missing is absence, except a video with no stored result reports `unsupported` without a generation ID for `grid`, and also for `fit` and `large` when its current file has no preview decoder; ready, unsupported and failed remain separate states.
 
 Browser sessions additionally allow hidden-state GET, setup/change/disable/unlock/lock POSTs and asset hide/unhide POSTs, with empty query strings. Reset requires the API key.
 

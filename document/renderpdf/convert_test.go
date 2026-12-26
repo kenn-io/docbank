@@ -170,6 +170,32 @@ func TestConvertRejectsUnsafeNormalizedOutputBeforePDFStage(t *testing.T) {
 	}
 }
 
+func TestConvertExternalReferencesRequireReviewedSource(t *testing.T) {
+	const image = `<draw:image xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.invalid/logo.png"/>`
+	runner := &recordingRunner{identity: testRunnerIdentity, output: flatODF(FlatTextKind, image)}
+	policy := testPolicy(t, runner)
+	original := zipDocument(t, "docx")
+	other, err := policy.WithOfficeExternalReferences(digest([]byte("another source")))
+	require.NoError(t, err)
+	for _, p := range []Policy{policy, other} {
+		_, err := Convert(t.Context(), testSource(t, original, docxMediaType), "docx", p)
+		require.ErrorIs(t, err, ErrOfficeExternalReference)
+	}
+	require.Len(t, runner.calls, 2)
+	approved, err := policy.WithOfficeExternalReferences(digest(original))
+	require.NoError(t, err)
+	require.NotEqual(t, policy.Fingerprint(), approved.Fingerprint())
+	result, err := Convert(t.Context(), testSource(t, original, docxMediaType), "docx", approved)
+	require.NoError(t, err)
+	require.Equal(t, approved.Fingerprint(), result.Receipt().PolicyFingerprint)
+	require.Equal(t, runner.output, runner.calls[3].Input)
+	runner.output = flatODF(FlatTextKind, image+`<office:event-listeners/>`)
+	_, err = Convert(t.Context(), testSource(t, original, docxMediaType), "docx", approved)
+	require.ErrorIs(t, err, ErrSourceRejected)
+	require.NotErrorIs(t, err, ErrOfficeExternalReference)
+	require.Len(t, runner.calls, 5)
+}
+
 func TestConvertRejectsSourceIdentityAndExtensionBeforeRunner(t *testing.T) {
 	runner := &recordingRunner{identity: testRunnerIdentity, output: flatODF(FlatTextKind, "<text:p/>")}
 	policy := testPolicy(t, runner)

@@ -24,6 +24,8 @@
     onpublished,
     onproductions,
     redactionAvailable = false,
+    navigation,
+    onstep,
   }: {
     session: string;
     hosted?: HostedVaultTarget;
@@ -38,6 +40,16 @@
     redactionAvailable?: boolean;
     onpublished?: () => void;
     onproductions?: () => void;
+    navigation?: {
+      position: number;
+      total: number;
+      canPrevious: boolean;
+      canNext: boolean;
+      expired: boolean;
+      stepping: boolean;
+      error: string;
+    };
+    onstep?: (direction: "previous" | "next") => void | Promise<void>;
   } = $props();
   let redacting = $state(untrack(() => (hosted ? false : startReview)));
   let review = $state<ReturnType<typeof RedactionReview>>();
@@ -63,62 +75,125 @@
       else onclose();
     }}
   >
-    <div class="reader-content" class:pdf {@attach overlayScrollbars({ axis: "both" })}>
-      {#if pdf && !hosted}
-        <RedactionReview
-          bind:this={review}
-          active={redacting}
-          {session}
-          {source}
-          bind:authorizationRevision
-          {onauthfailure}
-          {onpublished}
-          {onproductions}
-          onworkspaceclose={onclose}
-          onclose={() => {
-            redacting = false;
-            void tick().then(() => reviewTrigger?.querySelector("button")?.focus());
-          }}
-        />
-      {:else}<OriginalPreview
-          {session}
-          {hosted}
-          {source}
-          {authorizationRevision}
-          {onauthfailure}
-          {onhostederror}
-          expanded
-        />{/if}
-    </div>
+    {#key source.key}
+      <div class="reader-content" class:pdf {@attach overlayScrollbars({ axis: "both" })}>
+        {#if pdf && !hosted}
+          <RedactionReview
+            bind:this={review}
+            active={redacting}
+            {session}
+            {source}
+            bind:authorizationRevision
+            {onauthfailure}
+            {onpublished}
+            {onproductions}
+            onworkspaceclose={onclose}
+            onclose={() => {
+              redacting = false;
+              void tick().then(() => reviewTrigger?.querySelector("button")?.focus());
+            }}
+          />
+        {:else}<OriginalPreview
+            {session}
+            {hosted}
+            {source}
+            {authorizationRevision}
+            {onauthfailure}
+            {onhostederror}
+            expanded
+          />{/if}
+      </div>
+    {/key}
   </Modal>
 </div>
 
 {#snippet readingActions()}
   <div class="reading-actions">
-    <DownloadButton
-      {session}
-      {hosted}
-      {source}
-      {authorizationRevision}
-      {onauthfailure}
-      {onhostederror}
-    />
-    {#if redactionAction}
-      <span bind:this={reviewTrigger}>
-        <AppTooltip text={redactionDisabled}>
-          <Button disabled={!!redactionDisabled} onclick={() => (redacting = true)}
-            >Redact PDF</Button
+    {#if navigation}
+      <div class="navigation-group">
+        <nav class="document-navigation" aria-label="Reader navigation">
+          <Button
+            size="sm"
+            surface="soft"
+            disabled={!navigation.canPrevious || navigation.expired}
+            onclick={() => void onstep?.("previous")}>Previous</Button
           >
-        </AppTooltip>
-      </span>
+          <span aria-live="polite">Document {navigation.position + 1} of {navigation.total}</span>
+          <Button
+            size="sm"
+            surface="soft"
+            disabled={!navigation.canNext || navigation.expired}
+            onclick={() => void onstep?.("next")}>Next</Button
+          >
+        </nav>
+        {#if navigation.expired}<p class="expired" role="status">
+            These results expired. Run the query again to continue.
+          </p>{/if}
+        {#if navigation.error}<p class="expired" role="alert">{navigation.error}</p>{/if}
+      </div>
     {/if}
+    <div class="reading-tools">
+      <DownloadButton
+        {session}
+        {hosted}
+        {source}
+        {authorizationRevision}
+        {onauthfailure}
+        {onhostederror}
+      />
+      {#if redactionAction}
+        <span bind:this={reviewTrigger}>
+          <AppTooltip text={redactionDisabled}>
+            <Button
+              disabled={!!redactionDisabled || navigation?.stepping}
+              onclick={() => (redacting = true)}>Redact PDF</Button
+            >
+          </AppTooltip>
+        </span>
+      {/if}
+    </div>
   </div>
 {/snippet}
 
 <style>
   .reading-actions {
     display: flex;
+    width: 100%;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
     gap: var(--space-2);
+  }
+  .navigation-group {
+    display: grid;
+    flex: 1 1 18rem;
+    max-width: 24rem;
+    min-width: 0;
+    gap: var(--space-1);
+  }
+  .reading-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .document-navigation {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .document-navigation > span {
+    flex: 1;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .document-navigation,
+  .expired {
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+  }
+  .expired {
+    margin: 0;
   }
   .reader-shell > :global(.kit-modal-overlay > .kit-modal-panel) {
     height: calc(100svh - 32px);

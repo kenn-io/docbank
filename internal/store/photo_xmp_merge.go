@@ -1,8 +1,8 @@
 package store
 
 import (
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
-	"strings"
 )
 
 type photoXMPComparison struct {
@@ -35,17 +35,17 @@ func mergePhotoXMPValue(input photoXMPComparison) (int, bool) {
 type PhotoXMPHead struct {
 	Path, Digest, VersionID string
 	Size                    int64
-	Base                    *PhotoXMPSnapshot
+	Base                    *vaultrecord.PhotoXMPSnapshot
 }
 
 // PhotoXMPStep is one sidecar version compared with the ancestor of its own
 // lineage: a source's head, or, with no Head, a version Docbank wrote or committed.
 type PhotoXMPStep struct {
-	Packet PhotoXMPPacket
+	Packet vaultrecord.PhotoXMPPacket
 	Head   *PhotoXMPHead
 
-	base     *PhotoXMPSnapshot
-	baseline PhotoXMPSnapshot
+	base     *vaultrecord.PhotoXMPSnapshot
+	baseline vaultrecord.PhotoXMPSnapshot
 }
 
 // Steps lists the versions to compare, in observation order, ending with the
@@ -65,7 +65,7 @@ func (w PhotoXMPWork) Steps() []PhotoXMPStep {
 }
 
 func (w PhotoXMPWork) step(h *PhotoXMPHead) PhotoXMPStep {
-	s := PhotoXMPStep{Head: h, baseline: PhotoXMPSnapshot{SourceOrientation: w.Orientation}}
+	s := PhotoXMPStep{Head: h, baseline: vaultrecord.PhotoXMPSnapshot{SourceOrientation: w.Orientation}}
 	if h != nil {
 		s.base = h.Base
 	}
@@ -82,18 +82,18 @@ func (w PhotoXMPWork) step(h *PhotoXMPHead) PhotoXMPStep {
 // baselineFor is the snapshot a step's rotation is read against. Bytes Docbank settled
 // keep the orientation they were written against, wherever they were copied. A copy with
 // no packet of its own is read against the current source, from an empty baseline.
-func (w PhotoXMPWork) baselineFor(h *PhotoXMPHead, base *PhotoXMPSnapshot) PhotoXMPSnapshot {
+func (w PhotoXMPWork) baselineFor(h *PhotoXMPHead, base *vaultrecord.PhotoXMPSnapshot) vaultrecord.PhotoXMPSnapshot {
 	switch {
 	case h == nil || h.Digest == w.History.Settled.Digest:
 		return w.History.Settled
 	case base != nil:
 		return *base
 	}
-	return PhotoXMPSnapshot{SourceOrientation: w.Orientation}
+	return vaultrecord.PhotoXMPSnapshot{SourceOrientation: w.Orientation}
 }
 
 // Baseline is the packet and source orientation the step's rotation is read against.
-func (s PhotoXMPStep) Baseline() (PhotoXMPPacket, int) {
+func (s PhotoXMPStep) Baseline() (vaultrecord.PhotoXMPPacket, int) {
 	return s.baseline.Packet, s.baseline.SourceOrientation
 }
 
@@ -102,11 +102,11 @@ func (s PhotoXMPStep) Baseline() (PhotoXMPPacket, int) {
 // The first conflict ends the plan, so a sync packet stays atomic, and a
 // conflict or choice binds to the source that caused it. A conflict keeps what
 // the steps before it left, so its choice shows and acts on that catalog.
-func PlanPhotoXMP(w PhotoXMPWork, steps []PhotoXMPStep, choice string) (PhotoXMPPlan, PhotoAuthoredFields) {
+func PlanPhotoXMP(w PhotoXMPWork, steps []PhotoXMPStep, choice string) (PhotoXMPPlan, vaultrecord.PhotoAuthoredFields) {
 	plan := newPhotoXMPPlan(w, choice)
-	var write PhotoAuthoredFields
+	var write vaultrecord.PhotoAuthoredFields
 	for i, s := range steps {
-		path, conflicts, chosen := s.Path(), PhotoAuthoredFields(0), ""
+		path, conflicts, chosen := s.Path(), vaultrecord.PhotoAuthoredFields(0), ""
 		if path == w.ConflictPath {
 			conflicts, chosen = w.Conflicts, choice
 		}
@@ -125,7 +125,7 @@ func PlanPhotoXMP(w PhotoXMPWork, steps []PhotoXMPStep, choice string) (PhotoXMP
 // newPhotoXMPPlan starts from the catalog the compared copies left, if a conflict kept it.
 func newPhotoXMPPlan(w PhotoXMPWork, choice string) PhotoXMPPlan {
 	values, keywords := w.catalog()
-	plan := PhotoXMPPlan{Work: w, Choice: choice, Values: values, Keywords: PhotoXMPKeywords(keywords), Outside: slices.Clone(w.outside())}
+	plan := PhotoXMPPlan{Work: w, Choice: choice, Values: values, Keywords: vaultrecord.PhotoXMPKeywords(keywords), Outside: slices.Clone(w.outside())}
 	if w.fold != nil {
 		plan.Suppliers, plan.Import = slices.Clone(w.fold.Suppliers), len(w.fold.Suppliers) > 0
 	}
@@ -166,53 +166,56 @@ func (s PhotoXMPStep) Path() string {
 // is a first encounter: a divergent present value is a conflict, and absent
 // properties keep catalog decisions. The mask it returns is what the step's
 // packet needs written; only the last step's packet is the sidecar's.
-func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuthoredFields, choice string) PhotoAuthoredFields {
-	w, incoming, catalog, keywords := p.Work, s.Packet.withBlankKeywords(p.Keywords), p.Values, p.Keywords
-	base := PhotoXMPSnapshot{Packet: PhotoXMPPacket{Keywords: []string{}}, Keywords: []string{}}
+func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts vaultrecord.PhotoAuthoredFields, choice string) vaultrecord.PhotoAuthoredFields {
+	w, incoming, catalog, keywords := p.Work, s.Packet.WithBlankKeywords(p.Keywords), p.Values, p.Keywords
+	original := w.Original.Authored()
+	base := vaultrecord.PhotoXMPSnapshot{Packet: vaultrecord.PhotoXMPPacket{Keywords: []string{}}, Keywords: []string{}}
 	known := s.base != nil
 	if known {
-		base = s.base.withBlankKeywords(keywords)
+		base = s.base.WithBlankKeywords(keywords)
 	}
 	outside := base
 	outside.Packet.Keywords = slices.Clone(base.Packet.Keywords)
-	var write PhotoAuthoredFields
-	for _, field := range photoAuthoredFields {
-		if incoming.Ignored&field.bit != 0 {
-			if choice == "catalog" && conflicts&field.bit != 0 || w.History != nil && !field.sameState(&catalog, &w.History.Settled.Catalog) || w.History == nil && catalog.Confirmed&field.bit != 0 {
-				write |= field.bit
+	var write vaultrecord.PhotoAuthoredFields
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		if incoming.Ignored&field.Bit != 0 {
+			if choice == "catalog" && conflicts&field.Bit != 0 || w.History != nil && !field.SameState(&catalog, &w.History.Settled.Catalog) || w.History == nil && catalog.Confirmed&field.Bit != 0 {
+				write |= field.Bit
 			}
 			continue
 		}
-		first := !known || base.Packet.Ignored&field.bit != 0
+		first := !known || base.Packet.Ignored&field.Bit != 0
+		// A copied value gives way to the first XMP, even a default; cameras always write orientation.
+		inherited := first && len(p.Outside) == 0 && w.inherited&field.Bit != 0 && field.SameState(&catalog, &original)
 		chosen := 0
 		var accounted bool
 		if managed {
-			accounted = !first && field.equal(&catalog, &base.Packet.PhotoAuthored)
+			accounted = !first && field.Equal(&catalog, &base.Packet.PhotoAuthored)
 		} else {
 			chosen, accounted = mergePhotoXMPValue(photoXMPComparison{
-				equal:       field.equal(&catalog, &incoming.PhotoAuthored),
-				samePacket:  !first && field.samePacket(incoming, base.Packet),
-				sameCatalog: (known || catalog.Confirmed&field.bit == 0) && field.sameState(&catalog, &base.Catalog),
-				absent:      first && (incoming.Present&field.bit == 0 || !field.nonDefault(&incoming.PhotoAuthored)),
-				sticky:      conflicts&field.bit != 0,
+				equal:       field.Equal(&catalog, &incoming.PhotoAuthored),
+				samePacket:  !first && field.SamePacket(incoming, base.Packet),
+				sameCatalog: inherited || (known || catalog.Confirmed&field.Bit == 0) && field.SameState(&catalog, &base.Catalog),
+				absent:      first && (incoming.Present&field.Bit == 0 || !field.NonDefault(&incoming.PhotoAuthored) && (!inherited || field.Bit == vaultrecord.PhotoConfirmedRotation && incoming.Rotation == nil)),
+				sticky:      conflicts&field.Bit != 0,
 				choice:      choice,
 			})
 		}
 		selected := catalog
 		if chosen == 1 {
 			selected = incoming.PhotoAuthored
-			p.Values = supplied(p, s, PhotoXMPOverlay(p.Values, selected, field.bit))
+			p.Values = supplied(p, s, vaultrecord.PhotoXMPOverlay(p.Values, selected, field.Bit))
 			selected = p.Values
 		}
 		if chosen == 2 {
-			p.Conflicts |= field.bit
+			p.Conflicts |= field.Bit
 		}
-		if !field.equal(&selected, &incoming.PhotoAuthored) || first && catalog.Confirmed&field.bit != 0 && incoming.Present&field.bit == 0 {
-			write |= field.bit
+		if !field.Equal(&selected, &incoming.PhotoAuthored) || first && catalog.Confirmed&field.Bit != 0 && incoming.Present&field.Bit == 0 {
+			write |= field.Bit
 		}
 		if accounted {
-			outside.Catalog = PhotoXMPOverlay(outside.Catalog, selected, field.bit)
-			outside.Catalog.Confirmed = outside.Catalog.Confirmed&^field.bit | selected.Confirmed&field.bit
+			outside.Catalog = vaultrecord.PhotoXMPOverlay(outside.Catalog, selected, field.Bit)
+			outside.Catalog.Confirmed = outside.Catalog.Confirmed&^field.Bit | selected.Confirmed&field.Bit
 		}
 	}
 	first := !known
@@ -242,7 +245,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 	if !managed {
 		outside.Packet = incoming
 		if known {
-			outside.Packet = incoming.keepUnreadable(base.Packet)
+			outside.Packet = incoming.KeepUnreadable(base.Packet)
 		}
 	}
 	if accounted {
@@ -250,35 +253,7 @@ func (p *PhotoXMPPlan) compare(s PhotoXMPStep, managed bool, conflicts PhotoAuth
 	}
 	if h := s.Head; h != nil {
 		outside.Digest, outside.VersionID, outside.SourceOrientation = h.Digest, h.VersionID, s.baseline.SourceOrientation
-		p.Outside = append(slices.DeleteFunc(p.Outside, func(e PhotoXMPSource) bool { return e.Path == h.Path }), PhotoXMPSource{Path: h.Path, PhotoXMPSnapshot: outside})
+		p.Outside = append(slices.DeleteFunc(p.Outside, func(e vaultrecord.PhotoXMPSource) bool { return e.Path == h.Path }), vaultrecord.PhotoXMPSource{Path: h.Path, PhotoXMPSnapshot: outside})
 	}
 	return write
-}
-
-// withBlankKeywords swaps a packet's blank keywords for the catalog's. Sidecar
-// reads skip blank keywords, so a sidecar can neither add nor remove a blank tag.
-func (p PhotoXMPPacket) withBlankKeywords(catalog []string) PhotoXMPPacket {
-	blank := func(name string) bool { return strings.TrimSpace(name) == "" }
-	names := slices.DeleteFunc(slices.Clone(p.Keywords), blank)
-	for _, name := range catalog {
-		if blank(name) {
-			names = append(names, name)
-		}
-	}
-	p.Keywords = PhotoXMPKeywords(names)
-	return p
-}
-
-func (s PhotoXMPSnapshot) withBlankKeywords(catalog []string) PhotoXMPSnapshot {
-	s.Packet = s.Packet.withBlankKeywords(catalog)
-	return s
-}
-
-// A legacy -1 carries the catalog rating in memory, but restoring that numeric
-// rating in the packet is still an outside edit.
-func (f photoAuthoredField) samePacket(incoming, base PhotoXMPPacket) bool {
-	if f.bit == PhotoConfirmedRating && base.LegacyReject && !incoming.LegacyReject {
-		return false
-	}
-	return f.equal(&incoming.PhotoAuthored, &base.PhotoAuthored)
 }

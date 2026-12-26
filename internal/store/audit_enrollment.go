@@ -3,11 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type initialAuditEnrollmentInput struct {
@@ -72,7 +73,7 @@ func (s *Store) initializeAuditAuthorityWithInput(
 ) (initialAuditEnrollmentResult, error) {
 	var result initialAuditEnrollmentResult
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		counts, err := auditAuthorityCounts(ctx, tx)
+		counts, err := audithistory.AuditAuthorityCounts(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -127,7 +128,7 @@ func (s *Store) buildInitialAuditEnrollment(
 	// The positivity checks above make these conversions lossless.
 	auditTargetNodeID := uint64(input.targetNodeID)
 	auditNodeSequence := uint64(nodeSequence)
-	topology, err := currentAuditTopology(ctx, tx)
+	topology, err := audithistory.CurrentAuditTopology(ctx, tx)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
@@ -136,27 +137,27 @@ func (s *Store) buildInitialAuditEnrollment(
 		return initialAuditEnrollmentSet{}, err
 	}
 	topologyGenesis := audit.Record{Kind: "topology_genesis", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "lineage_id", Value: values.lineageID},
 		{Name: "nodes", Value: audit.List(auditNestedValues(topology)...)},
 	}}
 	attachmentGenesis := audit.Record{Kind: "attached_metadata_genesis", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "lineage_id", Value: values.lineageID},
 		{Name: "records", Value: audit.List(auditNestedValues(attachments)...)},
 	}}
-	topologyDigest, err := hashAuditRecord(topologyGenesis)
+	topologyDigest, err := audithistory.HashAuditRecord(topologyGenesis)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
-	attachmentDigest, err := hashAuditRecord(attachmentGenesis)
+	attachmentDigest, err := audithistory.HashAuditRecord(attachmentGenesis)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
 	allocationGenesis := makeInitialAllocationGenesis(
 		values, auditNodeSequence, topology, topologyDigest, attachments, attachmentDigest,
 	)
-	allocationGenesisDigest, err := hashAuditRecord(allocationGenesis)
+	allocationGenesisDigest, err := audithistory.HashAuditRecord(allocationGenesis)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
@@ -165,25 +166,25 @@ func (s *Store) buildInitialAuditEnrollment(
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
-	states, err := currentAuditMemberStates(ctx, tx, members)
+	states, err := audithistory.CurrentAuditMemberStates(ctx, tx, members)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
-	versions, err := currentAuditVersions(ctx, tx, members)
+	versions, err := audithistory.CurrentAuditVersions(ctx, tx, members)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
-	baselineAttachments, err := auditRecordsForNodes(attachments, auditMemberSet(members))
+	baselineAttachments, err := audithistory.AuditRecordsForNodes(attachments, audithistory.AuditMemberSet(members))
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
-	baselineNodes, witnesses, err := initialBaselineTopology(topology, members, input.operationID)
+	baselineNodes, witnesses, err := audithistory.InitialBaselineTopology(topology, members, input.operationID)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
 	baseline := makeInitialAuditBaseline(values, auditTargetNodeID, members,
 		states, versions, baselineAttachments, baselineNodes, witnesses)
-	baselineDigest, err := hashAuditRecord(baseline)
+	baselineDigest, err := audithistory.HashAuditRecord(baseline)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
@@ -192,25 +193,25 @@ func (s *Store) buildInitialAuditEnrollment(
 		return initialAuditEnrollmentSet{}, err
 	}
 	mutation := makeAuditEnrollmentMutation(values, 1, auditTargetNodeID, baselineDigest, event)
-	mutationDigest, err := hashAuditRecord(mutation)
+	mutationDigest, err := audithistory.HashAuditRecord(mutation)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
 	scopeEntry := audit.Record{Kind: "scope_chain_entry", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
-		{Name: auditScopeIDField, Value: values.scopeID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditScopeIDField, Value: values.scopeID},
 		{Name: "entry_count", Value: audit.Unsigned(1)},
 		{Name: "previous_head", Value: audit.Absent()},
-		{Name: "mutation_hash", Value: mutationDigest.value},
+		{Name: "mutation_hash", Value: mutationDigest.Value},
 	}}
-	scopeHead, err := hashAuditRecord(scopeEntry)
+	scopeHead, err := audithistory.HashAuditRecord(scopeEntry)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
 	allocationEntry := makeInitialAllocationEntry(
-		values, auditNodeSequence, allocationGenesisDigest.value, mutationDigest.value,
+		values, auditNodeSequence, allocationGenesisDigest.Value, mutationDigest.Value,
 	)
-	allocationHead, err := hashAuditRecord(allocationEntry)
+	allocationHead, err := audithistory.HashAuditRecord(allocationEntry)
 	if err != nil {
 		return initialAuditEnrollmentSet{}, err
 	}
@@ -222,10 +223,10 @@ func (s *Store) buildInitialAuditEnrollment(
 			topologyGenesis, attachmentGenesis, allocationGenesis, baseline,
 			mutation, scopeEntry, allocationEntry,
 		},
-		allocationGenesisDigest: allocationGenesisDigest.text,
-		baselineDigest:          baselineDigest.text,
-		scopeHead:               scopeHead.text,
-		allocationHead:          allocationHead.text,
+		allocationGenesisDigest: allocationGenesisDigest.Text,
+		baselineDigest:          baselineDigest.Text,
+		scopeHead:               scopeHead.Text,
+		allocationHead:          allocationHead.Text,
 	}, nil
 }
 
@@ -249,7 +250,7 @@ func (s *Store) buildAdditionalAuditEnrollment(
 		)
 	}
 	targetNodeID := uint64(input.targetNodeID)
-	topology, err := currentAuditTopology(ctx, tx)
+	topology, err := audithistory.CurrentAuditTopology(ctx, tx)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
@@ -264,25 +265,25 @@ func (s *Store) buildAdditionalAuditEnrollment(
 	if err := requireDisjointAuditMembers(ctx, tx, members); err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	states, err := currentAuditMemberStates(ctx, tx, members)
+	states, err := audithistory.CurrentAuditMemberStates(ctx, tx, members)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	versions, err := currentAuditVersions(ctx, tx, members)
+	versions, err := audithistory.CurrentAuditVersions(ctx, tx, members)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	baselineAttachments, err := auditRecordsForNodes(attachments, auditMemberSet(members))
+	baselineAttachments, err := audithistory.AuditRecordsForNodes(attachments, audithistory.AuditMemberSet(members))
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	baselineNodes, witnesses, err := initialBaselineTopology(topology, members, input.operationID)
+	baselineNodes, witnesses, err := audithistory.InitialBaselineTopology(topology, members, input.operationID)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
 	baseline := makeInitialAuditBaseline(values, targetNodeID, members,
 		states, versions, baselineAttachments, baselineNodes, witnesses)
-	baselineDigest, err := hashAuditRecord(baseline)
+	baselineDigest, err := audithistory.HashAuditRecord(baseline)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
@@ -294,25 +295,25 @@ func (s *Store) buildAdditionalAuditEnrollment(
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	auditOperationSequence, err := positiveAuditInteger("operation sequence", operationSequence)
+	auditOperationSequence, err := audithistory.PositiveAuditInteger("operation sequence", operationSequence)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
 	mutation := makeAuditEnrollmentMutation(
 		values, auditOperationSequence, targetNodeID, baselineDigest, event,
 	)
-	mutationDigest, err := hashAuditRecord(mutation)
+	mutationDigest, err := audithistory.HashAuditRecord(mutation)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
 	scopeEntry := audit.Record{Kind: "scope_chain_entry", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
-		{Name: auditScopeIDField, Value: values.scopeID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditScopeIDField, Value: values.scopeID},
 		{Name: "entry_count", Value: audit.Unsigned(1)},
 		{Name: "previous_head", Value: audit.Absent()},
-		{Name: "mutation_hash", Value: mutationDigest.value},
+		{Name: "mutation_hash", Value: mutationDigest.Value},
 	}}
-	scopeHead, err := hashAuditRecord(scopeEntry)
+	scopeHead, err := audithistory.HashAuditRecord(scopeEntry)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
@@ -323,27 +324,27 @@ func (s *Store) buildAdditionalAuditEnrollment(
 	}
 	allocation, err := makeAuditAllocationEntry(
 		mutationValues, operationSequence, nodeSequence,
-		authority.allocationHead, mutationDigest.value,
+		authority.allocationHead, mutationDigest.Value,
 	)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
-	allocationHead, err := hashAuditRecord(allocation)
+	allocationHead, err := audithistory.HashAuditRecord(allocation)
 	if err != nil {
 		return additionalAuditEnrollmentSet{}, err
 	}
 	return additionalAuditEnrollmentSet{
 		input: input, authority: authority, nodeSequence: nodeSequence, members: members,
 		records:        []audit.Record{baseline, mutation, scopeEntry, allocation},
-		baselineDigest: baselineDigest.text, scopeHead: scopeHead.text,
-		allocationHead: allocationHead.text,
+		baselineDigest: baselineDigest.Text, scopeHead: scopeHead.Text,
+		allocationHead: allocationHead.Text,
 	}, nil
 }
 
 func requireDisjointAuditMembers(
 	ctx context.Context, tx metadataQuerier, members []uint64,
 ) error {
-	wanted := auditMemberSet(members)
+	wanted := audithistory.AuditMemberSet(members)
 	rows, err := tx.QueryContext(ctx,
 		`SELECT scope_id,node_id FROM audit_memberships ORDER BY scope_id,node_id`)
 	if err != nil {
@@ -369,19 +370,6 @@ func requireDisjointAuditMembers(
 	return nil
 }
 
-type auditRecordHash struct {
-	text  string
-	value audit.Value
-}
-
-func hashAuditRecord(record audit.Record) (auditRecordHash, error) {
-	digest, err := audit.Hash(record)
-	if err != nil {
-		return auditRecordHash{}, fmt.Errorf("hashing %s audit record: %w", record.Kind, err)
-	}
-	return auditRecordHash{text: hex.EncodeToString(digest[:]), value: audit.Digest(digest)}, nil
-}
-
 func makeInitialAuditValues(vaultID string, input initialAuditEnrollmentInput) (initialAuditValues, error) {
 	values := initialAuditValues{}
 	constructors := []struct {
@@ -395,7 +383,7 @@ func makeInitialAuditValues(vaultID string, input initialAuditEnrollmentInput) (
 		{"operation ID", input.operationID, audit.UUID, &values.operationID},
 		{"lineage ID", input.lineageID, audit.UUID, &values.lineageID},
 		{"recorded time", input.recordedAt, audit.Timestamp, &values.recordedAt},
-		{auditOriginField, input.origin, audit.Text, &values.origin},
+		{audithistory.AuditOriginField, input.origin, audit.Text, &values.origin},
 		{"enrollment cause", "explicit", audit.Text, &values.cause},
 		{"enrollment event kind", "audit_enroll", audit.Text, &values.eventKind},
 	}
@@ -419,19 +407,19 @@ func makeInitialAuditValues(vaultID string, input initialAuditEnrollmentInput) (
 
 func makeInitialAllocationGenesis(
 	values initialAuditValues, nodeSequence uint64,
-	topology []audit.Record, topologyDigest auditRecordHash,
-	attachments []audit.Record, attachmentDigest auditRecordHash,
+	topology []audit.Record, topologyDigest audithistory.AuditRecordHash,
+	attachments []audit.Record, attachmentDigest audithistory.AuditRecordHash,
 ) audit.Record {
 	return audit.Record{Kind: "allocation_genesis", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "lineage_id", Value: values.lineageID},
 		{Name: "previous_head", Value: audit.Absent()},
 		{Name: "node_id_high_water", Value: audit.Unsigned(nodeSequence)},
 		{Name: "operation_sequence_high_water", Value: audit.Unsigned(0)},
 		{Name: "topology_count", Value: audit.Unsigned(uint64(len(topology)))},
-		{Name: "topology_digest", Value: topologyDigest.value},
+		{Name: "topology_digest", Value: topologyDigest.Value},
 		{Name: "attached_metadata_count", Value: audit.Unsigned(uint64(len(attachments)))},
-		{Name: "attached_metadata_digest", Value: attachmentDigest.value},
+		{Name: "attached_metadata_digest", Value: attachmentDigest.Value},
 	}}
 }
 
@@ -444,10 +432,10 @@ func makeInitialAuditBaseline(
 		memberValues[index] = audit.Unsigned(member)
 	}
 	return audit.Record{Kind: "enrollment_baseline", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
-		{Name: auditScopeIDField, Value: values.scopeID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditScopeIDField, Value: values.scopeID},
 		{Name: "target_node_id", Value: audit.Unsigned(targetNodeID)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "cause", Value: values.cause},
 		{Name: "members", Value: audit.List(memberValues...)},
 		{Name: "member_states", Value: audit.List(auditNestedValues(states)...)},
@@ -459,19 +447,19 @@ func makeInitialAuditBaseline(
 }
 
 func makeInitialAuditEnrollmentEvent(
-	values initialAuditValues, targetNodeID uint64, baselineDigest auditRecordHash,
+	values initialAuditValues, targetNodeID uint64, baselineDigest audithistory.AuditRecordHash,
 	states []audit.Record,
 ) (audit.Record, error) {
-	identityDigest, err := hashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(0)},
+	identityDigest, err := audithistory.HashAuditRecord(audit.Record{Kind: "event_identity", Fields: []audit.Field{
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(0)},
 	}})
 	if err != nil {
 		return audit.Record{}, err
 	}
 	var targetState audit.Record
 	for _, state := range states {
-		id, err := auditUnsignedField(state, metadataNodeIDField)
+		id, err := audithistory.AuditUnsignedField(state, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return audit.Record{}, err
 		}
@@ -483,65 +471,65 @@ func makeInitialAuditEnrollmentEvent(
 	if targetState.Kind == "" {
 		return audit.Record{}, fmt.Errorf("audit enrollment target %d lacks member state", targetNodeID)
 	}
-	revision, err := auditUnsignedField(targetState, "node_revision")
+	revision, err := audithistory.AuditUnsignedField(targetState, "node_revision")
 	if err != nil {
 		return audit.Record{}, err
 	}
-	current, err := auditField(targetState, "current_version_id")
+	current, err := audithistory.AuditField(targetState, "current_version_id")
 	if err != nil {
 		return audit.Record{}, err
 	}
 	return audit.Record{Kind: "audit_event", Fields: []audit.Field{
-		{Name: "event_id", Value: identityDigest.value},
-		{Name: auditOperationIDField, Value: values.operationID},
-		{Name: metadataNodeIDField, Value: audit.Unsigned(targetNodeID)},
+		{Name: "event_id", Value: identityDigest.Value},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
+		{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(targetNodeID)},
 		{Name: "event_kind", Value: values.eventKind},
-		{Name: auditScopeIDField, Value: values.scopeID},
+		{Name: audithistory.AuditScopeIDField, Value: values.scopeID},
 		{Name: "target_node_id", Value: audit.Unsigned(targetNodeID)},
 		{Name: "attachment_kind", Value: audit.Absent()},
 		{Name: "attachment_identity", Value: audit.Absent()},
 		{Name: "source_version_id", Value: audit.Absent()},
-		{Name: auditEventOrdinalField, Value: audit.Unsigned(0)},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
 		{Name: "prior_node_revision", Value: audit.Unsigned(revision)},
 		{Name: "resulting_node_revision", Value: audit.Unsigned(revision)},
 		{Name: "prior_current_version_id", Value: current},
 		{Name: "resulting_current_version_id", Value: current},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: values.agentLabel},
 		{Name: "pre", Value: audit.Absent()},
 		{Name: "post", Value: audit.Absent()},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
-		{Name: "baseline_digest", Value: baselineDigest.value},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
+		{Name: "baseline_digest", Value: baselineDigest.Value},
 	}}, nil
 }
 
 func makeAuditEnrollmentMutation(
 	values initialAuditValues, operationSequence uint64, targetNodeID uint64,
-	baselineDigest auditRecordHash, event audit.Record,
+	baselineDigest audithistory.AuditRecordHash, event audit.Record,
 ) audit.Record {
 	binding := audit.Record{Kind: "baseline_binding", Fields: []audit.Field{
-		{Name: auditScopeIDField, Value: values.scopeID},
+		{Name: audithistory.AuditScopeIDField, Value: values.scopeID},
 		{Name: "target_node_id", Value: audit.Unsigned(targetNodeID)},
-		{Name: "baseline_digest", Value: baselineDigest.value},
+		{Name: "baseline_digest", Value: baselineDigest.Value},
 	}}
 	return audit.Record{Kind: "canonical_mutation", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "operation_sequence", Value: audit.Unsigned(operationSequence)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "grouping_id", Value: audit.Absent()},
-		{Name: auditRecordedAtField, Value: values.recordedAt},
-		{Name: auditOriginField, Value: values.origin},
+		{Name: audithistory.AuditRecordedAtField, Value: values.recordedAt},
+		{Name: audithistory.AuditOriginField, Value: values.origin},
 		{Name: "agent_label", Value: values.agentLabel},
 		{Name: "events", Value: audit.List(audit.Nested(event))},
 		{Name: "member_state_changes", Value: audit.List()},
 		{Name: "baselines", Value: audit.List(audit.Nested(binding))},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
 		{Name: "path_effect_count", Value: audit.Unsigned(0)},
 		{Name: "path_effect_digest", Value: audit.Absent()},
-		{Name: auditWitnessChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditWitnessChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "witness_change_digest", Value: audit.Absent()},
-		{Name: auditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "attached_metadata_change_digest", Value: audit.Absent()},
 	}}
 }
@@ -551,23 +539,23 @@ func makeInitialAllocationEntry(
 	genesisDigest, mutationDigest audit.Value,
 ) audit.Record {
 	return audit.Record{Kind: "allocation_entry", Fields: []audit.Field{
-		{Name: auditVaultIDField, Value: values.vaultID},
+		{Name: audithistory.AuditVaultIDField, Value: values.vaultID},
 		{Name: "lineage_id", Value: values.lineageID},
 		{Name: "previous_head", Value: genesisDigest},
 		{Name: "operation_sequence", Value: audit.Unsigned(1)},
-		{Name: auditOperationIDField, Value: values.operationID},
+		{Name: audithistory.AuditOperationIDField, Value: values.operationID},
 		{Name: "allocated_node_ids", Value: audit.List()},
 		{Name: "node_id_high_water", Value: audit.Unsigned(nodeSequence)},
 		{Name: "operation_sequence_high_water", Value: audit.Unsigned(1)},
 		{Name: "has_audited_mutation", Value: audit.Bool(true)},
 		{Name: "mutation_hash", Value: mutationDigest},
 		{Name: "has_topology_change", Value: audit.Bool(false)},
-		{Name: auditTopologyDeltaField, Value: audit.Absent()},
+		{Name: audithistory.AuditTopologyDeltaField, Value: audit.Absent()},
 		{Name: "has_witness_change", Value: audit.Bool(false)},
-		{Name: auditWitnessChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditWitnessChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "witness_change_digest", Value: audit.Absent()},
 		{Name: "has_attached_metadata_change", Value: audit.Bool(false)},
-		{Name: auditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
+		{Name: audithistory.AuditAttachedMetadataChangeCountField, Value: audit.Unsigned(0)},
 		{Name: "attached_metadata_change_digest", Value: audit.Absent()},
 	}}
 }
@@ -643,7 +631,7 @@ func (s *Store) persistAdditionalAuditEnrollment(
 }
 
 func insertAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Record) error {
-	index, err := indexAuditRecord(record)
+	index, err := audithistory.IndexAuditRecord(record)
 	if err != nil {
 		return err
 	}
@@ -651,17 +639,17 @@ func insertAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Record) err
 		return err
 	}
 	if record.Kind == "canonical_mutation" {
-		events, err := auditRecordListField(record, "events")
+		events, err := audithistory.AuditRecordListField(record, "events")
 		if err != nil {
 			return err
 		}
 		for _, event := range events {
 			wrapper := auditEventWrapper(event)
-			eventIndex, err := indexAuditRecord(wrapper)
+			eventIndex, err := audithistory.IndexAuditRecord(wrapper)
 			if err != nil {
 				return err
 			}
-			eventIndex.operationSequence = index.operationSequence
+			eventIndex.OperationSequence = index.OperationSequence
 			if err := insertIndexedAuditRecord(ctx, tx, wrapper, eventIndex); err != nil {
 				return err
 			}
@@ -671,13 +659,13 @@ func insertAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Record) err
 }
 
 func auditEventWrapper(event audit.Record) audit.Record {
-	return audit.Record{Kind: auditEventField, Fields: []audit.Field{
-		{Name: auditEventField, Value: audit.Nested(event)},
+	return audit.Record{Kind: audithistory.AuditEventField, Fields: []audit.Field{
+		{Name: audithistory.AuditEventField, Value: audit.Nested(event)},
 	}}
 }
 
-func insertIndexedAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Record, index auditRecordIndex) error {
-	digest, err := hashAuditRecord(record)
+func insertIndexedAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Record, index audithistory.AuditRecordIndex) error {
+	digest, err := audithistory.HashAuditRecord(record)
 	if err != nil {
 		return err
 	}
@@ -688,9 +676,9 @@ func insertIndexedAuditRecord(ctx context.Context, tx *sql.Tx, record audit.Reco
 	_, err = tx.ExecContext(ctx, `INSERT INTO audit_records(
 		digest,kind,operation_id,operation_sequence,scope_id,entry_count,
 		event_id,event_ordinal,node_id,record_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-		digest.text, record.Kind, index.operationID, index.operationSequence,
-		index.scopeID, index.entryCount, index.eventID, index.eventOrdinal,
-		index.nodeID, string(recordJSON))
+		digest.Text, record.Kind, index.OperationID, index.OperationSequence,
+		index.ScopeID, index.EntryCount, index.EventID, index.EventOrdinal,
+		index.NodeID, string(recordJSON))
 	if err != nil {
 		return fmt.Errorf("storing %s audit record: %w", record.Kind, err)
 	}

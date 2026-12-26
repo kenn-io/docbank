@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoTrashFolderXMPQueue(t *testing.T) {
@@ -38,10 +39,15 @@ func photoTrashFixture(t *testing.T, s *Store) (PhotoAsset, []Node) {
 	for _, name := range []string{"capture.raw", "capture.jpg", "capture.xmp"} {
 		dir, err := s.Mkdir(t.Context(), s.RootID(), name+"-folder")
 		require.NoError(t, err)
-		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, "application/octet-stream")
+		mime := "application/octet-stream"
+		if name == "capture.raw" {
+			mime = "image/x-canon-cr2"
+		}
+		n, err := s.CreateFile(t.Context(), dir.ID, name, fakeHash("a1"), 1, mime)
 		require.NoError(t, err)
 		nodes = append(nodes, n)
 	}
+	detachEnrolledImage(t, s, nodes[0])
 	jpegAsset, err := s.PhotoAssetForNode(t.Context(), nodes[1].ID)
 	require.NoError(t, err)
 	_, err = s.DetachPhotoFile(t.Context(), jpegAsset.ID, jpegAsset.Revision, jpegAsset.Files[0].ID, PhotoDetachOptions{})
@@ -111,7 +117,7 @@ func TestPhotoMutationRevisionDrift(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.EditPhotoAuthoredBatch(t.Context(), PhotoAuthoredBatch{
 				Targets: []PhotoAuthoredEditTarget{{AssetID: a.ID, AssetRevision: rev, FileID: raw.ID, Revision: raw.Revision, NodeRevision: node.Revision}},
-				Patch:   PhotoAuthoredPatch{Rating: new(4)},
+				Patch:   vaultrecord.PhotoAuthoredPatch{Rating: new(4)},
 			})
 			return err
 		}},
@@ -171,7 +177,7 @@ func TestPhotoTrashFolderKeepsSyncReceipts(t *testing.T) {
 			require.NoError(t, err)
 		}
 		raw := fileByRole(asset.Files, PhotoRoleRAW)
-		importXMP(t, s, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+		importXMP(t, s, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 		raws = append(raws, raw)
 		_, _, err = s.Move(ctx, dir.ID, shoot.ID, dir.Name, UnconditionalRev)
 		require.NoError(t, err)
@@ -220,10 +226,13 @@ func TestPhotoTrashAndRestoreMember(t *testing.T) {
 			trashed, err := s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
 			require.NoError(t, err)
 			assert.Equal(t, asset.Revision+1, trashed.Revision)
+			for i := range asset.Files {
+				asset.Files[i].trashed = true
+			}
 			assert.Equal(t, asset.Files, trashed.Files)
 			receipts := photoReceiptRows(t, s, asset.ID)
 			_, err = s.TrashPhotoAsset(t.Context(), asset.ID, trashed.Revision)
-			require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+			require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 			assert.Contains(t, err.Error(), "photo has no live files to trash")
 			unchanged, err := s.PhotoAssetByID(t.Context(), asset.ID)
 			require.NoError(t, err)
@@ -378,6 +387,7 @@ func TestPhotoTrashPageUsesLatestMemberTime(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=? WHERE id=?`, time.Now().UTC().Add(-24*time.Hour).Format(timestampLayout), doc.ID)
 	require.NoError(t, err)
+	asset = mustAsset(t, s, asset.ID)
 	_, err = s.TrashPhotoAsset(t.Context(), asset.ID, asset.Revision)
 	require.NoError(t, err)
 	newest, err := s.NodeByID(t.Context(), nodes[1].ID)

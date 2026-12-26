@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
@@ -39,7 +41,7 @@ func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 	assert.Equal(t, "ingest_observe", auditEventKindForSequence(t, s, 2))
 	firstBinding := bindingForIngest(t, s, observedFirst.CurrentVersionID, run.ID())
 	assert.Equal(t, auditMutationRecordedAt(t, s, 2), firstBinding.ObservedAt)
-	assert.Equal(t, provenanceVersionBindingBasis, firstBinding.BasisRef)
+	assert.Equal(t, vaultrecord.ProvenanceVersionBindingBasis, firstBinding.BasisRef)
 
 	second, added, err := s.IngestFileWithMembership(
 		t.Context(), run, scope.ID, "second.txt", fakeHash("c3"), 9,
@@ -89,9 +91,9 @@ func TestAuditedOperationalObservationsReplayOneOrTwoAttachments(t *testing.T) {
 	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
 }
 
-func bindingForIngest(t *testing.T, s *Store, versionID, ingestID string) ProvenanceVersionBinding {
+func bindingForIngest(t *testing.T, s *Store, versionID, ingestID string) vaultrecord.ProvenanceVersionBinding {
 	t.Helper()
-	var binding ProvenanceVersionBinding
+	var binding vaultrecord.ProvenanceVersionBinding
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT b.provenance_identity,b.content_version_id,
 		b.observed_at,b.basis_ref FROM provenance_version_bindings b
 		JOIN provenance p ON p.identity=b.provenance_identity
@@ -109,7 +111,7 @@ func auditMutationRecordedAt(t *testing.T, s *Store, sequence int64) string {
 		WHERE kind='canonical_mutation' AND operation_sequence=?`, sequence).Scan(&raw))
 	record, err := audit.UnmarshalJSONRecord(raw)
 	require.NoError(t, err)
-	value, err := auditTimestampField(record, auditRecordedAtField)
+	value, err := audithistory.AuditTimestampField(record, audithistory.AuditRecordedAtField)
 	require.NoError(t, err)
 	return value
 }
@@ -123,14 +125,14 @@ func mustAuditTimestamp(t *testing.T, value string) audit.Value {
 
 func auditAttachmentCountsAfterEnrollment(t *testing.T, s *Store, sequence int64) []uint64 {
 	t.Helper()
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)
 	result := make([]uint64, 0, sequence-1)
 	for current := int64(2); current <= sequence; current++ {
-		count, err := auditUnsignedField(
-			mutations[current].record, auditAttachedMetadataChangeCountField,
+		count, err := audithistory.AuditUnsignedField(
+			mutations[current].Record, audithistory.AuditAttachedMetadataChangeCountField,
 		)
 		require.NoError(t, err)
 		result = append(result, count)
@@ -202,16 +204,16 @@ func TestAuditedReplacementForIngestRecordsBothTransitions(t *testing.T) {
 
 func auditEventKindsAfterEnrollment(t *testing.T, s *Store, sequence int64) []string {
 	t.Helper()
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)
 	result := make([]string, 0, sequence-1)
 	for current := int64(2); current <= sequence; current++ {
-		events, err := auditRecordListField(mutations[current].record, "events")
+		events, err := audithistory.AuditRecordListField(mutations[current].Record, "events")
 		require.NoError(t, err)
 		require.Len(t, events, 1)
-		kind, err := auditTextField(events[0], "event_kind")
+		kind, err := audithistory.AuditTextField(events[0], "event_kind")
 		require.NoError(t, err)
 		result = append(result, kind)
 	}
@@ -316,69 +318,69 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 
 	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(mutation.Record, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	digest, err := auditDigestField(mutation.record, "attached_metadata_change_digest")
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	digest, err := audithistory.AuditDigestField(mutation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
 	delta := deltas[digest]
-	changes, err := auditRecordListField(delta.record, "changes")
+	changes, err := audithistory.AuditRecordListField(delta.Record, "changes")
 	require.NoError(t, err)
 
 	t.Run("trashed target", func(t *testing.T) {
-		allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+		allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 		require.NoError(t, err)
-		entries, err := auditScopeRecordsByScope(
-			records["scope_chain_entry"], []initialAuditScope{scope},
+		entries, err := audithistory.AuditScopeRecordsByScope(
+			records["scope_chain_entry"], []audithistory.InitialAuditScope{scope},
 		)
 		require.NoError(t, err)
-		events := mustAuditEventRecordsByID(t, records[auditEventField])
+		events := mustAuditEventRecordsByID(t, records[audithistory.AuditEventField])
 
-		liveReplay, err := newAuditedHistoryReplay(authority, scope, initial)
+		liveReplay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 		require.NoError(t, err)
-		require.NoError(t, liveReplay.applyProvenanceMutation(
-			s.VaultID(), mutation, allocations[2], entries[scope.scopeID][2],
+		require.NoError(t, liveReplay.ApplyProvenanceMutation(
+			s.VaultID(), mutation, allocations[2], entries[scope.ScopeID][2],
 			deltas, events, map[string]bool{}, map[string]bool{},
 		))
 
-		trashReplay, err := newAuditedHistoryReplay(authority, scope, initial)
+		trashReplay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 		require.NoError(t, err)
 		nodeID := uint64(observedNode.ID)
-		index, ok := trashReplay.topologyIndex[nodeID]
+		index, ok := trashReplay.TopologyIndex[nodeID]
 		require.True(t, ok)
-		trashState, err := audit.Text(auditNodeStateTrash)
+		trashState, err := audit.Text(audithistory.AuditNodeStateTrash)
 		require.NoError(t, err)
-		trashReplay.topology[index] = mustReplaceAuditRecordField(
-			t, trashReplay.topology[index], auditStateField, trashState,
+		trashReplay.Topology[index] = mustReplaceAuditRecordField(
+			t, trashReplay.Topology[index], audithistory.AuditStateField, trashState,
 		)
-		priorState := trashReplay.states[nodeID]
-		priorTopology := trashReplay.topology[index]
-		priorScopeHead := trashReplay.scopeHead
-		priorAllocationHead := trashReplay.allocationHead
-		priorScopeCount := trashReplay.scopeEntryCount
-		priorAllocationCount := trashReplay.allocationCount
-		priorAttachmentCount := len(trashReplay.attachments)
+		priorState := trashReplay.States[nodeID]
+		priorTopology := trashReplay.Topology[index]
+		priorScopeHead := trashReplay.ScopeHead
+		priorAllocationHead := trashReplay.AllocationHead
+		priorScopeCount := trashReplay.ScopeEntryCount
+		priorAllocationCount := trashReplay.AllocationCount
+		priorAttachmentCount := len(trashReplay.Attachments)
 		usedDeltas, usedEvents := map[string]bool{}, map[string]bool{}
 
-		err = trashReplay.applyProvenanceMutation(
-			s.VaultID(), mutation, allocations[2], entries[scope.scopeID][2],
+		err = trashReplay.ApplyProvenanceMutation(
+			s.VaultID(), mutation, allocations[2], entries[scope.ScopeID][2],
 			deltas, events, usedDeltas, usedEvents,
 		)
 		require.ErrorContains(t, err, "targets non-live node")
-		assert.Equal(t, priorState, trashReplay.states[nodeID])
-		assert.Equal(t, priorTopology, trashReplay.topology[index])
-		assert.Equal(t, priorScopeHead, trashReplay.scopeHead)
-		assert.Equal(t, priorAllocationHead, trashReplay.allocationHead)
-		assert.Equal(t, priorScopeCount, trashReplay.scopeEntryCount)
-		assert.Equal(t, priorAllocationCount, trashReplay.allocationCount)
-		assert.Len(t, trashReplay.attachments, priorAttachmentCount)
+		assert.Equal(t, priorState, trashReplay.States[nodeID])
+		assert.Equal(t, priorTopology, trashReplay.Topology[index])
+		assert.Equal(t, priorScopeHead, trashReplay.ScopeHead)
+		assert.Equal(t, priorAllocationHead, trashReplay.AllocationHead)
+		assert.Equal(t, priorScopeCount, trashReplay.ScopeEntryCount)
+		assert.Equal(t, priorAllocationCount, trashReplay.AllocationCount)
+		assert.Len(t, trashReplay.Attachments, priorAttachmentCount)
 		assert.False(t, usedDeltas[digest])
 		assert.Empty(t, usedEvents)
 	})
@@ -386,25 +388,25 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 	t.Run("source kind", func(t *testing.T) {
 		tampered := append([]audit.Record(nil), changes...)
 		for index, change := range tampered {
-			kind, err := auditTextField(change, "record_kind")
+			kind, err := audithistory.AuditTextField(change, "record_kind")
 			require.NoError(t, err)
-			if kind != metadataIngestType {
+			if kind != vaultrecord.MetadataIngestType {
 				continue
 			}
-			post, err := auditNestedField(change, auditPostField)
+			post, err := audithistory.AuditNestedField(change, audithistory.AuditPostField)
 			require.NoError(t, err)
 			post = mustReplaceAuditRecordField(t, post, "source_kind", mustAuditText(t, "embedded:filesystem"))
-			tampered[index] = mustReplaceAuditRecordField(t, change, auditPostField, audit.Nested(post))
+			tampered[index] = mustReplaceAuditRecordField(t, change, audithistory.AuditPostField, audit.Nested(post))
 		}
 		tamperedDelta := delta
-		tamperedDelta.record = mustReplaceAuditRecordField(
-			t, delta.record, "changes", audit.List(auditNestedValues(tampered)...),
+		tamperedDelta.Record = mustReplaceAuditRecordField(
+			t, delta.Record, "changes", audit.List(auditNestedValues(tampered)...),
 		)
-		replay, err := newAuditedHistoryReplay(authority, scope, initial)
+		replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 		require.NoError(t, err)
-		_, err = replay.validateIngestObservationDelta(
-			mutation.record, operationID,
-			map[string]storedAuditRecord{digest: tamperedDelta}, map[string]bool{},
+		_, err = replay.ValidateIngestObservationDelta(
+			mutation.Record, operationID,
+			map[string]audithistory.StoredAuditRecord{digest: tamperedDelta}, map[string]bool{},
 		)
 		require.ErrorContains(t, err, "requires an operational source kind")
 	})
@@ -414,31 +416,31 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 		field string
 		value audit.Value
 	}{
-		{name: "node identity", field: metadataNodeIDField, value: audit.Unsigned(999)},
+		{name: "node identity", field: vaultrecord.MetadataNodeIDField, value: audit.Unsigned(999)},
 		{name: "supersedes", field: "supersedes", value: mustAuditDigest(t, fakeHash("abcd"))},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			tampered := append([]audit.Record(nil), changes...)
 			for index, change := range tampered {
-				kind, err := auditTextField(change, "record_kind")
+				kind, err := audithistory.AuditTextField(change, "record_kind")
 				require.NoError(t, err)
-				if kind != metadataProvenanceType {
+				if kind != vaultrecord.MetadataProvenanceType {
 					continue
 				}
-				post, err := auditNestedField(change, auditPostField)
+				post, err := audithistory.AuditNestedField(change, audithistory.AuditPostField)
 				require.NoError(t, err)
 				post = mustReplaceAuditRecordField(t, post, testCase.field, testCase.value)
-				tampered[index] = mustReplaceAuditRecordField(t, change, auditPostField, audit.Nested(post))
+				tampered[index] = mustReplaceAuditRecordField(t, change, audithistory.AuditPostField, audit.Nested(post))
 			}
 			tamperedDelta := delta
-			tamperedDelta.record = mustReplaceAuditRecordField(
-				t, delta.record, "changes", audit.List(auditNestedValues(tampered)...),
+			tamperedDelta.Record = mustReplaceAuditRecordField(
+				t, delta.Record, "changes", audit.List(auditNestedValues(tampered)...),
 			)
-			replay, err := newAuditedHistoryReplay(authority, scope, initial)
+			replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 			require.NoError(t, err)
-			_, err = replay.validateIngestObservationDelta(
-				mutation.record, operationID,
-				map[string]storedAuditRecord{digest: tamperedDelta}, map[string]bool{},
+			_, err = replay.ValidateIngestObservationDelta(
+				mutation.Record, operationID,
+				map[string]audithistory.StoredAuditRecord{digest: tamperedDelta}, map[string]bool{},
 			)
 			require.Error(t, err)
 		})
@@ -460,26 +462,26 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			tampered := append([]audit.Record(nil), changes...)
 			for index, change := range tampered {
-				kind, err := auditTextField(change, "record_kind")
+				kind, err := audithistory.AuditTextField(change, "record_kind")
 				require.NoError(t, err)
-				if kind != metadataProvenanceVersionBindingType {
+				if kind != vaultrecord.MetadataProvenanceVersionBindingType {
 					continue
 				}
-				post, err := auditNestedField(change, auditPostField)
+				post, err := audithistory.AuditNestedField(change, audithistory.AuditPostField)
 				require.NoError(t, err)
 				post = mustReplaceAuditRecordField(t, post, testCase.field, testCase.value)
 				tampered[index], err = makeAttachedMetadataAddition(post)
 				require.NoError(t, err)
 			}
 			tamperedDelta := delta
-			tamperedDelta.record = mustReplaceAuditRecordField(
-				t, delta.record, "changes", audit.List(auditNestedValues(tampered)...),
+			tamperedDelta.Record = mustReplaceAuditRecordField(
+				t, delta.Record, "changes", audit.List(auditNestedValues(tampered)...),
 			)
-			replay, err := newAuditedHistoryReplay(authority, scope, initial)
+			replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 			require.NoError(t, err)
-			_, err = replay.validateIngestObservationDelta(
-				mutation.record, operationID,
-				map[string]storedAuditRecord{digest: tamperedDelta}, map[string]bool{},
+			_, err = replay.ValidateIngestObservationDelta(
+				mutation.Record, operationID,
+				map[string]audithistory.StoredAuditRecord{digest: tamperedDelta}, map[string]bool{},
 			)
 			require.ErrorContains(t, err, testCase.want)
 		})
@@ -495,25 +497,25 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 			{name: "version", field: "resulting_current_version_id", value: mustAuditUUID(t, "99999999-9999-4999-8999-999999999999")},
 		} {
 			t.Run(testCase.name, func(t *testing.T) {
-				replay, err := newAuditedHistoryReplay(authority, scope, initial)
+				replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 				require.NoError(t, err)
-				transition, err := replay.validateIngestObservationDelta(
-					mutation.record, operationID, deltas, map[string]bool{},
+				transition, err := replay.ValidateIngestObservationDelta(
+					mutation.Record, operationID, deltas, map[string]bool{},
 				)
 				require.NoError(t, err)
-				events, err := auditRecordListField(mutation.record, "events")
+				events, err := audithistory.AuditRecordListField(mutation.Record, "events")
 				require.NoError(t, err)
 				tamperedEvent := mustReplaceAuditRecordField(t, events[0], testCase.field, testCase.value)
 				tamperedMutation := mustReplaceAuditRecordField(
-					t, mutation.record, "events", audit.List(audit.Nested(tamperedEvent)),
+					t, mutation.Record, "events", audit.List(audit.Nested(tamperedEvent)),
 				)
-				eventID, err := auditDigestField(tamperedEvent, "event_id")
+				eventID, err := audithistory.AuditDigestField(tamperedEvent, "event_id")
 				require.NoError(t, err)
-				wrappers := map[string]storedAuditRecord{eventID: {record: audit.Record{
-					Kind:   auditEventField,
-					Fields: []audit.Field{{Name: auditEventField, Value: audit.Nested(tamperedEvent)}},
+				wrappers := map[string]audithistory.StoredAuditRecord{eventID: {Record: audit.Record{
+					Kind:   audithistory.AuditEventField,
+					Fields: []audit.Field{{Name: audithistory.AuditEventField, Value: audit.Nested(tamperedEvent)}},
 				}}}
-				err = replay.validateProvenanceMutationEvent(
+				err = replay.ValidateProvenanceMutationEvent(
 					operationID, tamperedMutation, transition, wrappers, map[string]bool{},
 				)
 				require.Error(t, err)
@@ -522,27 +524,27 @@ func TestIngestObservationReplayRejectsTampering(t *testing.T) {
 	})
 
 	t.Run("attached record count", func(t *testing.T) {
-		replay, err := newAuditedHistoryReplay(authority, scope, initial)
+		replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 		require.NoError(t, err)
-		allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+		allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 		require.NoError(t, err)
-		entries, err := auditScopeRecordsByScope(records["scope_chain_entry"], []initialAuditScope{scope})
+		entries, err := audithistory.AuditScopeRecordsByScope(records["scope_chain_entry"], []audithistory.InitialAuditScope{scope})
 		require.NoError(t, err)
 		tampered := mutation
-		tampered.record = mustReplaceAuditRecordField(
-			t, mutation.record, auditAttachedMetadataChangeCountField, audit.Unsigned(1),
+		tampered.Record = mustReplaceAuditRecordField(
+			t, mutation.Record, audithistory.AuditAttachedMetadataChangeCountField, audit.Unsigned(1),
 		)
-		err = replay.applyProvenanceMutation(
-			s.VaultID(), tampered, allocations[2], entries[scope.scopeID][2],
-			deltas, mustAuditEventRecordsByID(t, records[auditEventField]), map[string]bool{}, map[string]bool{},
+		err = replay.ApplyProvenanceMutation(
+			s.VaultID(), tampered, allocations[2], entries[scope.ScopeID][2],
+			deltas, mustAuditEventRecordsByID(t, records[audithistory.AuditEventField]), map[string]bool{}, map[string]bool{},
 		)
 		require.Error(t, err)
 	})
 }
 
-func mustAuditEventRecordsByID(t *testing.T, records []storedAuditRecord) map[string]storedAuditRecord {
+func mustAuditEventRecordsByID(t *testing.T, records []audithistory.StoredAuditRecord) map[string]audithistory.StoredAuditRecord {
 	t.Helper()
-	result, err := auditEventRecordsByID(records)
+	result, err := audithistory.AuditEventRecordsByID(records)
 	require.NoError(t, err)
 	return result
 }

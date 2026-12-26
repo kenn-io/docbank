@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestWorkspaceQueryRoutesCreateAndPageFrozenResults(t *testing.T) {
@@ -322,7 +323,7 @@ func TestSavedPhotoRunRouteOptions(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Flag: new("pick")}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}})
 	require.NoError(t, err)
 
 	saved, _ := createSavedQuery(t, ts.URL, "Photo run profile", `{"filters":{"kinds":["photo"]}}`)

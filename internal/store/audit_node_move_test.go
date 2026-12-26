@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedInScopeMoveRecordsDescendantPathsAndRoundTrips(t *testing.T) {
@@ -48,7 +50,7 @@ func TestAuditedInScopeMoveRecordsDescendantPathsAndRoundTrips(t *testing.T) {
 	).Scan(&raw))
 	effectList, err := audit.UnmarshalJSONRecord(raw)
 	require.NoError(t, err)
-	effects, err := auditRecordListField(effectList, "effects")
+	effects, err := audithistory.AuditRecordListField(effectList, "effects")
 	require.NoError(t, err)
 	require.Len(t, effects, 2)
 	assert.Equal(t, uint64(work.ID), mustAuditUnsignedField(t, effects[0], "member_node_id"))
@@ -145,7 +147,7 @@ func TestAuditedMoveRejectsRetainedTrashOriginPathChange(t *testing.T) {
 func TestReplayedAuditTopologyRejectsImpossibleIntermediateState(t *testing.T) {
 	t.Parallel()
 	s := newAuditedMoveStore(t)
-	topology, err := currentAuditTopology(t.Context(), s.db)
+	topology, err := audithistory.CurrentAuditTopology(t.Context(), s.db)
 	require.NoError(t, err)
 	report := mustNodeAt(t, s, "/Projects/report.txt")
 
@@ -160,14 +162,14 @@ func TestReplayedAuditTopologyRejectsImpossibleIntermediateState(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			candidate := append([]audit.Record(nil), topology...)
 			for index, record := range candidate {
-				if mustAuditUnsignedField(t, record, metadataNodeIDField) != uint64(report.ID) {
+				if mustAuditUnsignedField(t, record, vaultrecord.MetadataNodeIDField) != uint64(report.ID) {
 					continue
 				}
 				candidate[index] = mustReplaceAuditRecordField(
 					t, record, "name", audit.Bytes([]byte(test.name)),
 				)
 			}
-			err := validateReplayedAuditTopology(candidate)
+			err := audithistory.ValidateReplayedAuditTopology(candidate)
 			require.ErrorContains(t, err, test.message)
 		})
 	}
@@ -238,7 +240,7 @@ func newAuditedMoveStoreAt(t *testing.T, scopePath string) *Store {
 
 func mustAuditUnsignedField(t *testing.T, record audit.Record, name string) uint64 {
 	t.Helper()
-	value, err := auditUnsignedField(record, name)
+	value, err := audithistory.AuditUnsignedField(record, name)
 	require.NoError(t, err)
 	return value
 }
@@ -265,19 +267,19 @@ func TestAuditedBatchMoveRecordsDescendantPaths(t *testing.T) {
 				`SELECT record_json FROM audit_records WHERE kind='path_effect_list'`).Scan(&raw))
 			effectList, err := audit.UnmarshalJSONRecord(raw)
 			require.NoError(t, err)
-			effects, err := auditRecordListField(effectList, "effects")
+			effects, err := audithistory.AuditRecordListField(effectList, "effects")
 			require.NoError(t, err)
 			require.Len(t, effects, 2)
 			assert.Equal(t, uint64(work.ID), mustAuditUnsignedField(t, effects[0], "member_node_id"))
 			assert.Equal(t, uint64(child.ID), mustAuditUnsignedField(t, effects[1], "member_node_id"))
-			oldPath, err := auditNestedField(effects[1], "old")
+			oldPath, err := audithistory.AuditNestedField(effects[1], "old")
 			require.NoError(t, err)
-			newPath, err := auditNestedField(effects[1], "new")
+			newPath, err := audithistory.AuditNestedField(effects[1], "new")
 			require.NoError(t, err)
-			oldBytes, ok := auditFieldBytes(oldPath, auditPathField)
+			oldBytes, ok := audithistory.AuditFieldBytes(oldPath, audithistory.AuditPathField)
 			require.True(t, ok)
 			assert.Equal(t, []byte("/Projects/Work/child.txt"), oldBytes)
-			newBytes, ok := auditFieldBytes(newPath, auditPathField)
+			newBytes, ok := audithistory.AuditFieldBytes(newPath, audithistory.AuditPathField)
 			require.True(t, ok)
 			assert.Equal(t, []byte(childPath), newBytes)
 			require.NoError(t, s.ValidateMetadata(t.Context()))
@@ -364,13 +366,13 @@ func TestAuditTrashOriginTopologyMatchesFullReplay(t *testing.T) {
 					_, err = tx.ExecContext(ctx, `UPDATE nodes SET trash_parent=NULL WHERE id=$1`, work.ID)
 				}
 				require.NoError(t, err)
-				full, err := currentAuditTopology(ctx, tx)
+				full, err := audithistory.CurrentAuditTopology(ctx, tx)
 				require.NoError(t, err)
 				members, err := auditScopeMemberSetTx(ctx, tx, testAuditScopeID)
 				require.NoError(t, err)
 				for _, record := range full {
-					id := mustAuditUnsignedField(t, record, metadataNodeIDField)
-					oldAffected, oldErr := auditMoveAffectsTrashOrigin(full, members, map[uint64]bool{id: true})
+					id := mustAuditUnsignedField(t, record, vaultrecord.MetadataNodeIDField)
+					oldAffected, oldErr := audithistory.AuditMoveAffectsTrashOrigin(full, members, map[uint64]bool{id: true})
 					answer, err := auditMoveAffectsTrashOriginTx(ctx, tx, testAuditScopeID, int64(id))
 					assert.Equal(t, oldAffected != 0, answer, "node %d", id)
 					require.NoError(t, oldErr, "node %d", id)
@@ -421,7 +423,7 @@ func checkAuditTrashOriginMove(t *testing.T, openStore func(*testing.T) *Store) 
 	}
 	beforeStatus, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
-	beforeRecords, err := loadInitialAuditRecords(ctx, s.db)
+	beforeRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 	require.NoError(t, err)
 	var beforeTrashParent, afterTrashParent int64
 	var beforeTrashName, afterTrashName string
@@ -441,7 +443,7 @@ func checkAuditTrashOriginMove(t *testing.T, openStore func(*testing.T) *Store) 
 	afterStatus, err := s.AuditStatus(ctx, nil)
 	require.NoError(t, err)
 	assert.Equal(t, beforeStatus, afterStatus)
-	afterRecords, err := loadInitialAuditRecords(ctx, s.db)
+	afterRecords, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 	require.NoError(t, err)
 	require.Len(t, afterRecords, len(beforeRecords))
 	for kind, group := range beforeRecords {

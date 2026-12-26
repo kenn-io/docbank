@@ -21,6 +21,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
@@ -45,6 +46,12 @@ var schemaNightlyV51SQL string
 //go:embed testdata/schema-v0.22.0.sql
 var schemaV0220SQL string
 
+//go:embed testdata/schema-nightly-v53.sql
+var schemaNightlyV53SQL string
+
+//go:embed testdata/schema-nightly-v54.sql
+var schemaNightlyV54SQL string
+
 // releasedSchemaFixtures holds exact schemas for releases from v0.15.0 on and
 // supported nightly schemas, keyed by storage schema version.
 var releasedSchemaFixtures = map[int]string{
@@ -55,6 +62,8 @@ var releasedSchemaFixtures = map[int]string{
 	50: schemaV0200SQL,
 	51: schemaNightlyV51SQL,
 	52: schemaV0220SQL,
+	53: schemaNightlyV53SQL,
+	54: schemaNightlyV54SQL,
 }
 
 // firstFixtureStorageSchemaVersion is the oldest schema in
@@ -353,7 +362,7 @@ func seedV0150PendingWork(t *testing.T, db *sql.DB, legacy *Store) (photoNodeID 
 	job, waiter, err := legacy.EnqueueRenditionJob(ctx, request)
 	require.NoError(t, err)
 	now := time.Now().UTC()
-	claim, err := legacy.ClaimRenditionJob(ctx, job.ID, "worker:released", now, time.Minute)
+	claim, err := legacy.ClaimRenditionJob(ctx, job.ID, "worker:released", now, time.Minute, nil)
 	require.NoError(t, err)
 	_, err = legacy.BeginRenditionProvider(ctx, claim, waiter.ID, now.Add(time.Second), renditionJobTestSnapshot(request))
 	require.NoError(t, err)
@@ -416,7 +425,7 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 
 			var version int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata`).Scan(&version))
-			assert.Equal(t, currentStorageSchemaVersion, version)
+			assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, version)
 			var upgraded bytes.Buffer
 			require.NoError(t, s.ExportMetadata(t.Context(), &upgraded))
 			assert.Equal(t, normalizeReleasedUpgradeSnapshot(t, released.Bytes()), normalizeReleasedUpgradeSnapshot(t, upgraded.Bytes()))
@@ -426,7 +435,7 @@ func TestUpgradeReleasedV0150PreservesAuthorityAndPendingWork(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, incarnation, current, "processing consent survives the upgrade")
 			resumedAt := time.Now().UTC().Add(10 * time.Second)
-			claim, err := s.ClaimRenditionJob(t.Context(), jobID, "worker:upgraded", resumedAt, time.Minute)
+			claim, err := s.ClaimRenditionJob(t.Context(), jobID, "worker:upgraded", resumedAt, time.Minute, nil)
 			require.NoError(t, err)
 			_, err = s.RenditionJobWorkByClaim(t.Context(), claim, resumedAt)
 			require.NoError(t, err, "a pending rendition job keeps its authorization")
@@ -492,7 +501,7 @@ func TestEveryReleasedSchemaFixtureUpgrades(t *testing.T) {
 				assert.False(t, secondRun.Photos)
 				var current int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT schema_version FROM vault_metadata`).Scan(&current))
-				assert.Equal(t, currentStorageSchemaVersion, current)
+				assert.Equal(t, vaultrecord.CurrentStorageSchemaVersion, current)
 				asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 				require.NoError(t, err)
 				require.Nil(t, asset.HiddenAt)
@@ -529,13 +538,13 @@ func TestReleasedSchemaFixturesMatchVersions(t *testing.T) {
 		}
 		fixture, ok := releasedSchemaFixtures[version]
 		require.Truef(t, ok, "released storage schema %d needs an exact fixture in releasedSchemaFixtures", version)
-		if version == currentStorageSchemaVersion {
+		if version == vaultrecord.CurrentStorageSchemaVersion {
 			for _, driver := range v090UpgradeDrivers() {
 				t.Run(driver.name, func(t *testing.T) {
 					path := t.TempDir()
 					released, _ := newReleasedFixtureStore(t, filepath.Join(path, "released.db"), driver.driver, fixture, version)
 					current, _ := newReleasedFixtureStore(t, filepath.Join(path, "current.db"), driver.driver, schemaSQL, version)
-					message := fmt.Sprintf("schema.sql differs from released schema %d; bump currentStorageSchemaVersion and add a cutover adapter", version)
+					message := fmt.Sprintf("schema.sql differs from released schema %d; bump vaultrecord.CurrentStorageSchemaVersion and add a cutover adapter", version)
 					changes, after := releasedSchemaChanges(t, released, current)
 					assert.Empty(t, changes)
 					beforeOpen, err := os.Stat(filepath.Join(path, "released.db"))
@@ -1086,7 +1095,7 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 	var versionID, ingestID string
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT current_version_id FROM nodes WHERE id=?", nodeID).Scan(&versionID))
 	ingestID = "40000000-0000-4000-8000-000000000010"
-	fact := metadataProvenance{Type: metadataProvenanceType, NodeID: nodeID, IngestID: ingestID, OriginalPath: "/shots/released.jpg", OriginalMTime: &mtime}
+	fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: nodeID, IngestID: ingestID, OriginalPath: "/shots/released.jpg", OriginalMTime: &mtime}
 	identity, err := provenanceIdentity(fact)
 	require.NoError(t, err)
 	for _, statement := range []struct {
@@ -1095,9 +1104,34 @@ func seedReleasedMtime(t *testing.T, db *sql.DB, nodeID int64, mtime string) {
 	}{
 		{"INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,?,?)", []any{ingestID, at, "cli", "released"}},
 		{"INSERT INTO provenance(identity,node_id,ingest_id,original_path,original_mtime) VALUES(?,?,?,?,?)", []any{identity, nodeID, ingestID, "/shots/released.jpg", mtime}},
-		{"INSERT INTO provenance_version_bindings(provenance_identity,content_version_id,observed_at,basis_ref) VALUES(?,?,?,?)", []any{identity, versionID, at, provenanceVersionBindingBasis}},
+		{"INSERT INTO provenance_version_bindings(provenance_identity,content_version_id,observed_at,basis_ref) VALUES(?,?,?,?)", []any{identity, versionID, at, vaultrecord.ProvenanceVersionBindingBasis}},
 	} {
 		_, err := db.ExecContext(t.Context(), statement.query, statement.args...)
 		require.NoError(t, err)
+	}
+}
+
+func TestUpgradePhotoPreviewDisplay(t *testing.T) {
+	t.Parallel()
+	for _, driver := range v090UpgradeDrivers() {
+		t.Run(driver.name, func(t *testing.T) {
+			ctx := t.Context()
+			path := filepath.Join(t.TempDir(), "docbank.db")
+			db, legacy := newReleasedFixtureStore(t, path, driver.driver, schemaV0220SQL, 52)
+			raw := createReleasedFixtureFile(t, legacy, "capture.CR3", fakeHash("a1"), 4, "image/x-canon-cr3")
+			jpeg := createReleasedFixtureFile(t, legacy, "capture.jpg", fakeHash("b2"), 4, "image/jpeg")
+			seedReleasedPhotoAsset(t, db, jpeg.ID)
+			rawID := uuid.New().String()
+			_, err := db.ExecContext(ctx, `INSERT INTO photo_files(file_id,asset_id,node_id,role,created_at) SELECT ?,asset_id,?,'raw',? FROM photo_files WHERE node_id=?`, rawID, raw.ID, raw.CreatedAt, jpeg.ID)
+			require.NoError(t, err)
+			_, err = db.ExecContext(ctx, `UPDATE photo_assets SET display_file_id=?`, rawID)
+			require.NoError(t, err)
+			require.NoError(t, db.Close())
+			s, err := Open(ctx, path, driver.driver)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := mustAssetOf(t, s, raw.ID)
+			require.Equal(t, jpeg.ID, fileByID(asset.Files, *asset.DisplayFileID).NodeID)
+		})
 	}
 }

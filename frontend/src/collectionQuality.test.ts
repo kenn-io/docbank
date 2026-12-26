@@ -125,6 +125,9 @@ describe("collection quality receipts", () => {
       filters: { collection_ids: [id] },
       sort: { field: "name", direction: "asc" },
     });
+    // The panel offers up to 50 values per field, and all of them can be selected.
+    const offered = Array.from({ length: 50 }, (_, index) => `x${index}`);
+    expect(qualitySuggestion(id, "extension", offered).text).toContain('extension:"x49"');
     expect(() => qualitySuggestion(id, "extension", [])).toThrow();
     expect(() => qualitySuggestion(id, "modified_month", ["2026-09"])).toThrow();
     expect(() => qualitySuggestion(id, "duplicates", ["duplicate"])).toThrow();

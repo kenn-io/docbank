@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json/v2"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkPersonFacePreviews(t *testing.T, newStore func(*testing.T) *Store) {
@@ -51,7 +53,7 @@ func checkPersonFacePreviews(t *testing.T, newStore func(*testing.T) *Store) {
 				recipe.MaxEdgePixels = 512
 				generation, err := s.PublishVisualPreviewGeneration(ctx, nodes[5].CurrentVersionID, readyVisualPreviewWithRecipe(t, nodes[5].BlobHash, fakeHash("b1"), 9, recipe), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 				require.NoError(t, err)
-				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{assets[5].ID}}), Patch: PhotoAuthoredPatch{Rotation: new(90)}})
+				mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{assets[5].ID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rotation: new(90)}})
 				rows, err := s.PersonFacePreviews(ctx, person.PersonID, generation.RecipeFingerprint, false)
 				require.NoError(t, err)
 				require.Equal(t, []PersonFacePreview{
@@ -269,6 +271,96 @@ func checkPhotoFaceManualNamesAndBoxValidation(t *testing.T, newStore func(*test
 		require.Equal(t, []PhotoFacePerson{{PersonID: person.PersonID, DisplayName: "Ada", State: "retired"}}, people)
 	})
 	checkRetentionMetadata(t, s)
+}
+
+func checkPhotoFaceEarlierPeopleOnPairedFiles(t *testing.T, newStore func(*testing.T) *Store) {
+	t.Helper()
+	t.Parallel()
+	s := newStore(t)
+	run := mustIngestRun(t, s, "photo-import", t.TempDir())
+	root := filepath.Join(t.TempDir(), "cam")
+	raw := photoImportTestMember(filepath.Join(root, "IMG_0001.ARW"), PhotoRoleRAW, fakeHash("raw-v1"), "image/x-sony-arw")
+	jpeg := photoImportTestMember(filepath.Join(root, "IMG_0001.JPG"), PhotoRoleImage, fakeHash("jpg"), "image/jpeg")
+	// The RAW joins a JPEG that is already marked.
+	alone := mustIngestGroup(t, s, run, photoImportTestGroup(jpeg)).Nodes[0]
+	eve := mustPerson(t, s, "Eve", "operator")
+	mustMarkPerson(t, s, alone.CurrentVersionID, eve.PersonID, "")
+	first := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	rawNode, shown := first.Nodes[0], first.Nodes[1].CurrentVersionID
+	faces, _, _, joined, err := s.PhotoFacePeople(t.Context(), rawNode.CurrentVersionID)
+	require.NoError(t, err)
+	require.Empty(t, faces)
+	require.Equal(t, []PhotoFacePerson{{PersonID: eve.PersonID, DisplayName: "Eve", State: "curated", CreatedAt: eve.CreatedAt}}, joined)
+	mustRetirePerson(t, s, eve.PersonID, eve.Revision)
+	ada := mustPerson(t, s, "Ada", "operator")
+	grace := mustPerson(t, s, "Grace", "operator")
+	mustMarkPerson(t, s, rawNode.CurrentVersionID, ada.PersonID, "")
+	mustPhotoFace(t, s, rawNode.CurrentVersionID, uuid.NewString(), document.FaceBox{Width: 0.2, Height: 0.2}, grace.PersonID)
+	offeredAda := PhotoFacePerson{PersonID: ada.PersonID, DisplayName: "Ada", State: "curated", CreatedAt: ada.CreatedAt}
+	offeredGrace := PhotoFacePerson{PersonID: grace.PersonID, DisplayName: "Grace", State: "curated", CreatedAt: grace.CreatedAt}
+	earlier := func() []PhotoFacePerson {
+		faces, _, _, people, err := s.PhotoFacePeople(t.Context(), shown)
+		require.NoError(t, err)
+		require.Empty(t, faces)
+		return people
+	}
+	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
+
+	raw.BlobHash = fakeHash("raw-v2")
+	edited := mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	require.Equal(t, rawNode.ID, edited.Nodes[0].ID)
+	require.Equal(t, []PhotoFacePerson{offeredAda, offeredGrace}, earlier())
+
+	mustMarkPerson(t, s, shown, grace.PersonID, "")
+	require.Equal(t, []PhotoFacePerson{offeredAda}, earlier())
+
+	current := edited.Nodes[0].CurrentVersionID
+	marked := mustMarkPerson(t, s, current, ada.PersonID, "")
+	require.Equal(t, []PhotoFacePerson{offeredAda}, earlier())
+	mustDecideFace(t, s, current, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+	require.Empty(t, earlier())
+
+	// Lin, marked on the RAW, is added on the JPEG from the offer and cleared there, so
+	// the RAW mark is offered again once the JPEG is replaced.
+	lin := mustPerson(t, s, "Lin", "operator")
+	offeredLin := PhotoFacePerson{PersonID: lin.PersonID, DisplayName: "Lin", State: "curated", CreatedAt: lin.CreatedAt}
+	mustMarkPerson(t, s, current, lin.PersonID, "")
+	raw.BlobHash = fakeHash("raw-v3")
+	edited = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	require.Equal(t, []PhotoFacePerson{offeredLin}, earlier())
+	marked = mustMarkPerson(t, s, shown, lin.PersonID, "")
+	mustDecideFace(t, s, shown, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+	superseded := shown
+	jpeg.BlobHash = fakeHash("jpg-v2")
+	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin}, earlier())
+
+	// A person cleared on both files and marked again on one is offered after both are replaced.
+	maria := mustPerson(t, s, "Maria", "operator")
+	noa := mustPerson(t, s, "Noa", "operator")
+	offeredMaria := PhotoFacePerson{PersonID: maria.PersonID, DisplayName: "Maria", State: "curated", CreatedAt: maria.CreatedAt}
+	offeredNoa := PhotoFacePerson{PersonID: noa.PersonID, DisplayName: "Noa", State: "curated", CreatedAt: noa.CreatedAt}
+	current = edited.Nodes[0].CurrentVersionID
+	for _, order := range []struct{ personID, first, second string }{{maria.PersonID, current, shown}, {noa.PersonID, shown, current}} {
+		for _, versionID := range []string{order.first, order.second} {
+			marked = mustMarkPerson(t, s, versionID, order.personID, "")
+			mustDecideFace(t, s, versionID, PhotoFaceDecisionRequest{AssertionID: marked.AssertionID, Action: "retract", Revision: marked.Revision})
+		}
+		mustMarkPerson(t, s, order.first, order.personID, "")
+	}
+	raw.BlobHash, jpeg.BlobHash = fakeHash("raw-v4"), fakeHash("jpg-v3")
+	shown = mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg)).Nodes[1].CurrentVersionID
+	require.Equal(t, []PhotoFacePerson{offeredGrace, offeredLin, offeredMaria, offeredNoa}, earlier())
+	mustRetirePerson(t, s, grace.PersonID, grace.Revision)
+	require.Equal(t, []PhotoFacePerson{offeredLin, offeredMaria, offeredNoa}, earlier())
+
+	// A superseded version cannot take a mark, so it offers nobody.
+	mia := mustPerson(t, s, "Mia", "operator")
+	raw.BlobHash = fakeHash("raw-v5")
+	mustMarkPerson(t, s, mustNode(t, s, rawNode.ID).CurrentVersionID, mia.PersonID, "")
+	mustIngestGroup(t, s, run, photoImportTestGroup(raw, jpeg))
+	shown = superseded
+	require.Empty(t, earlier())
 }
 
 func checkPhotoFaceMergeRetargetsDuplicateAssertions(t *testing.T, newStore func(*testing.T) *Store) {
@@ -565,7 +657,7 @@ func checkPhotoFaceBoxStaysStoredWhenPhotoRotationChanges(t *testing.T, newStore
 	asset := mustAssetOf(t, s, node.ID)
 	rotation := 90
 	_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{
-		FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Rotation: &rotation},
+		FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rotation: &rotation},
 	}})
 	require.NoError(t, err)
 	asset = mustAssetOf(t, s, node.ID)

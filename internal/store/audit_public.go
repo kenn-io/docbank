@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // AuditEnrollmentPreview is the exact retention boundary a caller reviews
@@ -128,7 +130,7 @@ func (s *Store) previewInitialAudit(
 		if err != nil {
 			return err
 		}
-		counts, err := auditAuthorityCounts(ctx, tx)
+		counts, err := audithistory.AuditAuthorityCounts(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -161,7 +163,7 @@ func (s *Store) previewInitialAudit(
 		if err != nil {
 			return err
 		}
-		if err := validateAuditAuthority(ctx, tx, s.vaultID, nodeSequence); err != nil {
+		if err := audithistory.ValidateAuditAuthority(ctx, tx, s.vaultID, nodeSequence); err != nil {
 			return fmt.Errorf("validating existing audit authority: %w", err)
 		}
 		input, err := newAdditionalAuditEnrollmentInput(
@@ -190,10 +192,10 @@ func requireAdditionalAuditScopeCapacity(scopeCount int64) error {
 	if scopeCount < 0 {
 		return errors.New("audit authority has an invalid scope count")
 	}
-	if scopeCount >= int64(MaxAuditEvidenceScopes) {
+	if scopeCount >= int64(audithistory.MaxAuditEvidenceScopes) {
 		return fmt.Errorf(
 			"vault already has %d permanent audit scopes (maximum %d): %w",
-			scopeCount, MaxAuditEvidenceScopes, ErrAuditScopeLimit,
+			scopeCount, audithistory.MaxAuditEvidenceScopes, vaultrecord.ErrAuditScopeLimit,
 		)
 	}
 	return nil
@@ -354,7 +356,7 @@ func newAdditionalAuditEnrollmentInput(
 }
 
 func requireDormantAuditAuthority(ctx context.Context, tx metadataQuerier) error {
-	counts, err := auditAuthorityCounts(ctx, tx)
+	counts, err := audithistory.AuditAuthorityCounts(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -373,11 +375,11 @@ func summarizeInitialAuditEnrollment(
 	if len(set.records) != 7 {
 		return AuditEnrollmentPreview{}, errors.New("initial audit enrollment has an invalid record set")
 	}
-	topology, err := auditRecordListField(set.records[0], "nodes")
+	topology, err := audithistory.AuditRecordListField(set.records[0], "nodes")
 	if err != nil {
 		return AuditEnrollmentPreview{}, err
 	}
-	attachments, err := auditRecordListField(set.records[1], "records")
+	attachments, err := audithistory.AuditRecordListField(set.records[1], "records")
 	if err != nil {
 		return AuditEnrollmentPreview{}, err
 	}
@@ -412,11 +414,11 @@ func summarizeAuditEnrollment(
 	baseline audit.Record, targetPath string, initial bool,
 	topologyCount, attachmentCount int, jsonBytes int64,
 ) (AuditEnrollmentPreview, error) {
-	baselineNodes, err := auditRecordListField(baseline, "nodes")
+	baselineNodes, err := audithistory.AuditRecordListField(baseline, "nodes")
 	if err != nil {
 		return AuditEnrollmentPreview{}, err
 	}
-	versions, err := auditRecordListField(baseline, "versions")
+	versions, err := audithistory.AuditRecordListField(baseline, "versions")
 	if err != nil {
 		return AuditEnrollmentPreview{}, err
 	}
@@ -428,33 +430,33 @@ func summarizeAuditEnrollment(
 		VaultTopologyNodes: topologyCount, VaultAttachmentRecords: attachmentCount,
 		AuthorityJSONBytes: jsonBytes,
 	}
-	digest, err := hashAuditRecord(baseline)
+	digest, err := audithistory.HashAuditRecord(baseline)
 	if err != nil {
 		return AuditEnrollmentPreview{}, err
 	}
-	preview.BaselineDigest = digest.text
-	memberSet := auditMemberSet(members)
+	preview.BaselineDigest = digest.Text
+	memberSet := audithistory.AuditMemberSet(members)
 	for _, node := range baselineNodes {
-		nodeID, err := auditUnsignedField(node, metadataNodeIDField)
+		nodeID, err := audithistory.AuditUnsignedField(node, vaultrecord.MetadataNodeIDField)
 		if err != nil {
 			return AuditEnrollmentPreview{}, err
 		}
 		if !memberSet[nodeID] {
 			continue
 		}
-		kind, err := auditTextField(node, "node_kind")
+		kind, err := audithistory.AuditTextField(node, "node_kind")
 		if err != nil {
 			return AuditEnrollmentPreview{}, err
 		}
 		switch kind {
-		case nodeKindDir:
+		case vaultrecord.NodeKindDir:
 			preview.DirectoryCount++
 		case "file":
 			preview.FileCount++
 		default:
 			return AuditEnrollmentPreview{}, fmt.Errorf("audit preview contains node kind %q", kind)
 		}
-		origin, ok := audit.FieldValue(node, auditOriginField)
+		origin, ok := audit.FieldValue(node, audithistory.AuditOriginField)
 		if ok && !origin.IsAbsent() {
 			record, nested := origin.RecordValue()
 			if !nested {
@@ -467,7 +469,7 @@ func summarizeAuditEnrollment(
 	}
 	unique := make(map[string]int64)
 	for _, version := range versions {
-		size, err := auditUnsignedField(version, metadataSizeField)
+		size, err := audithistory.AuditUnsignedField(version, vaultrecord.MetadataSizeField)
 		if err != nil || size > math.MaxInt64 {
 			return AuditEnrollmentPreview{}, errors.New("audit preview contains invalid version size")
 		}
@@ -475,7 +477,7 @@ func summarizeAuditEnrollment(
 			return AuditEnrollmentPreview{}, errors.New("audit preview logical size overflows int64")
 		}
 		preview.LogicalVersionBytes += int64(size)
-		hash, err := auditDigestField(version, columnBlobHash)
+		hash, err := audithistory.AuditDigestField(version, vaultrecord.ColumnBlobHash)
 		if err != nil {
 			return AuditEnrollmentPreview{}, err
 		}
@@ -512,7 +514,7 @@ func initialAuditMetadataJSONBytes(set initialAuditEnrollmentSet) (int64, error)
 	counter := new(metadataByteCounter)
 	write := newMetadataJSONWriter(counter)
 	input := set.input
-	targetNodeID, err := positiveAuditNodeID(input.targetNodeID)
+	targetNodeID, err := audithistory.PositiveAuditNodeID(input.targetNodeID)
 	if err != nil {
 		return 0, err
 	}
@@ -549,7 +551,7 @@ func initialAuditMetadataJSONBytes(set initialAuditEnrollmentSet) (int64, error)
 
 func additionalAuditMetadataJSONBytes(set additionalAuditEnrollmentSet) (int64, error) {
 	input := set.input
-	targetNodeID, err := positiveAuditNodeID(input.targetNodeID)
+	targetNodeID, err := audithistory.PositiveAuditNodeID(input.targetNodeID)
 	if err != nil {
 		return 0, err
 	}
@@ -561,11 +563,11 @@ func additionalAuditMetadataJSONBytes(set additionalAuditEnrollmentSet) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	auditNextSequence, err := positiveAuditInteger("operation sequence", nextSequence)
+	auditNextSequence, err := audithistory.PositiveAuditInteger("operation sequence", nextSequence)
 	if err != nil {
 		return 0, err
 	}
-	auditNextCount, err := positiveAuditInteger("allocation entry count", nextCount)
+	auditNextCount, err := audithistory.PositiveAuditInteger("allocation entry count", nextCount)
 	if err != nil {
 		return 0, err
 	}
@@ -741,7 +743,7 @@ func auditMembershipStatusTx(
 }
 
 func writeProjectedAuditRecord(write metadataWrite, record audit.Record) error {
-	digest, err := hashAuditRecord(record)
+	digest, err := audithistory.HashAuditRecord(record)
 	if err != nil {
 		return err
 	}
@@ -749,13 +751,13 @@ func writeProjectedAuditRecord(write metadataWrite, record audit.Record) error {
 	if err != nil {
 		return fmt.Errorf("encoding projected %s audit record: %w", record.Kind, err)
 	}
-	if err := write(metadataAuditRecord{
-		Type: metadataAuditRecordType, Digest: digest.text, Record: recordJSON,
+	if err := write(audithistory.MetadataAuditRecord{
+		Type: vaultrecord.MetadataAuditRecordType, Digest: digest.Text, Record: recordJSON,
 	}); err != nil {
 		return err
 	}
 	if record.Kind == "canonical_mutation" {
-		events, err := auditRecordListField(record, "events")
+		events, err := audithistory.AuditRecordListField(record, "events")
 		if err != nil {
 			return err
 		}

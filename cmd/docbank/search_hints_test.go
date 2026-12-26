@@ -226,6 +226,10 @@ func TestEmptySearchHintsCoverageGuidance(t *testing.T) {
 			{"pdf_page_coverage_unavailable", "PDF page coverage is unavailable; some pages may lack searchable text."},
 			{"no_searchable_text", "1 file (PDF) has no searchable text, only its name; use or set up a profile that can extract these files; build it; choose another profile if a build returns no text; list profiles with docbank processing profiles"},
 		}},
+		{"text files not indexed", api.SearchTextCoverage{TextTooLarge: 1, TextUnreadable: 2}, []searchHint{
+			{"text_too_large", "1 text file is too large to index (over 16 MiB), so only its name can match; split a file to search its text"},
+			{"text_unreadable", "2 text files could not be read as text, so only their names can match; add a copy saved as plain UTF-8 text"},
+		}},
 		{"partial pdf", api.SearchTextCoverage{PDFsWithoutText: 2, PagesWithoutText: 3, PDFPageCoveragePartial: true}, []searchHint{
 			{"pdf_page_coverage_partial", "PDF page coverage is incomplete; narrow the search scope to inspect more PDFs."},
 			{"needs_ocr", "at least 2 PDFs have at least 3 pages with no text layer; if they are scans, OCR can read them. See https://docbank.ai/docs/usage/document-processing/#ocr"},

@@ -9,6 +9,7 @@ import (
 	"uuid"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // BenchmarkNodeTags measures a node's tag pages as its assignments grow.
@@ -78,7 +79,7 @@ func BenchmarkTags(b *testing.B) {
 			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
-			tags := make([]Tag, definitions)
+			tags := make([]vaultrecord.Tag, definitions)
 			for i := range tags {
 				tags[i] = mustTag(b, s, fmt.Sprintf("tag-%04d", i))
 			}
@@ -160,7 +161,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 				b.Run(mode, func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						var got Tag
+						var got vaultrecord.Tag
 						var err error
 						switch mode {
 						case "lookup_id":
@@ -183,7 +184,7 @@ func BenchmarkTaggedNodes(b *testing.B) {
 							if err == nil && receipt.Nodes[0].Changed {
 								b.Fatal("changed existing assignment")
 							}
-							got = Tag{ID: receipt.TagID, AssignmentCount: receipt.AssignmentCount}
+							got = vaultrecord.Tag{ID: receipt.TagID, AssignmentCount: receipt.AssignmentCount}
 						}
 						if err != nil || got.ID != tag.ID || got.AssignmentCount != files {
 							b.Fatalf("tag=%+v err=%v", got, err)

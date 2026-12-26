@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedTagDeleteRoundTripsCompleteFanout(t *testing.T) {
@@ -62,12 +64,12 @@ func TestAuditedTagDeleteOutsideScopeAdvancesOnlyAllocation(t *testing.T) {
 	assert.Equal(t, int64(2), sequence)
 	assert.Equal(t, int64(1), scopeEntries)
 	assert.Equal(t, int64(1), mutations)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], sequence)
 	require.NoError(t, err)
-	changes, err := auditUnsignedField(
-		allocations[2].record, auditAttachedMetadataChangeCountField,
+	changes, err := audithistory.AuditUnsignedField(
+		allocations[2].Record, audithistory.AuditAttachedMetadataChangeCountField,
 	)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2), changes)
@@ -124,43 +126,43 @@ func TestAuditedTagDeleteReplayRejectsOmittedAssignmentTombstone(t *testing.T) {
 	_, err := s.DeleteTag(t.Context(), tag.ID, assigned.Tag.Revision)
 	require.NoError(t, err)
 	replay, records, authority, scope := loadAuditReplayFixture(t, s)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
 	entries, err := auditScopeRecordsByCount(records["scope_chain_entry"], scope)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	events, err := auditEventRecordsByID(records[auditEventField])
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	events, err := audithistory.AuditEventRecordsByID(records[audithistory.AuditEventField])
 	require.NoError(t, err)
 	usedDeltas, usedEvents := map[string]bool{}, map[string]bool{}
-	require.NoError(t, replay.applyTagAssignment(
+	require.NoError(t, replay.ApplyTagAssignment(
 		s.vaultID, mutations[2], allocations[2], entries[2],
 		deltas, events, usedDeltas, usedEvents,
 	))
-	deleteDigest, err := auditDigestField(
-		mutations[3].record, "attached_metadata_change_digest",
+	deleteDigest, err := audithistory.AuditDigestField(
+		mutations[3].Record, "attached_metadata_change_digest",
 	)
 	require.NoError(t, err)
 	malformed := deltas[deleteDigest]
-	changes, err := auditRecordListField(malformed.record, "changes")
+	changes, err := audithistory.AuditRecordListField(malformed.Record, "changes")
 	require.NoError(t, err)
 	filtered := changes[:0]
 	for _, change := range changes {
-		kind, err := auditTextField(change, "record_kind")
+		kind, err := audithistory.AuditTextField(change, "record_kind")
 		require.NoError(t, err)
 		if kind != "tag_assignment" {
 			filtered = append(filtered, change)
 		}
 	}
-	malformed.record = mustReplaceAuditRecordField(
-		t, malformed.record, "changes", audit.List(auditNestedValues(filtered)...),
+	malformed.Record = mustReplaceAuditRecordField(
+		t, malformed.Record, "changes", audit.List(auditNestedValues(filtered)...),
 	)
 	deltas[deleteDigest] = malformed
 
-	err = replay.applyTagDefinitionDelete(
-		s.vaultID, mutations[3], allocations[3], []string{scope.scopeID},
-		map[string]storedAuditRecord{scope.scopeID: entries[3]},
+	err = replay.ApplyTagDefinitionDelete(
+		s.vaultID, mutations[3], allocations[3], []string{scope.ScopeID},
+		map[string]audithistory.StoredAuditRecord{scope.ScopeID: entries[3]},
 		deltas, events, usedDeltas, usedEvents,
 	)
 	require.ErrorContains(t, err, "complete assignment set")
@@ -172,15 +174,15 @@ func TestAuditedTagDeleteReplayRetainsUsedDefinitionIdentity(t *testing.T) {
 	_, err := s.DeleteTag(t.Context(), tag.ID, tag.Revision)
 	require.NoError(t, err)
 	replay, records, authority, _ := loadAuditReplayFixture(t, s)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	require.NoError(t, replay.applyUnscopedTagDefinitionChange(
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	require.NoError(t, replay.ApplyUnscopedTagDefinitionChange(
 		s.vaultID, allocations[2], deltas, map[string]bool{},
 	))
 	reused := tag
 	reused.Name = "reused"
-	definition, err := tagDefinitionAuditRecord(reused)
+	definition, err := audithistory.TagDefinitionAuditRecord(reused)
 	require.NoError(t, err)
 	change, err := makeAttachedMetadataPresenceChange(definition, true)
 	require.NoError(t, err)
@@ -190,9 +192,9 @@ func TestAuditedTagDeleteReplayRetainsUsedDefinitionIdentity(t *testing.T) {
 	delta, digest, err := makeAttachedMetadataDelta(operationValue, []audit.Record{change})
 	require.NoError(t, err)
 
-	_, err = replay.validateTagDefinitionDelta(
-		operationID, digest.text,
-		map[string]storedAuditRecord{digest.text: {digest: digest.text, record: delta}},
+	_, err = replay.ValidateTagDefinitionDelta(
+		operationID, digest.Text,
+		map[string]audithistory.StoredAuditRecord{digest.Text: {Digest: digest.Text, Record: delta}},
 		map[string]bool{},
 	)
 	require.ErrorContains(t, err, "reuses definition identity")
@@ -200,26 +202,26 @@ func TestAuditedTagDeleteReplayRetainsUsedDefinitionIdentity(t *testing.T) {
 
 func loadAuditReplayFixture(
 	t *testing.T, s *Store,
-) (*auditedHistoryReplay, map[string][]storedAuditRecord, initialAuditAuthority, initialAuditScope) {
+) (*audithistory.AuditedHistoryReplay, map[string][]audithistory.StoredAuditRecord, audithistory.InitialAuditAuthority, audithistory.InitialAuditScope) {
 	t.Helper()
 	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
+	replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 	require.NoError(t, err)
 	return replay, records, authority, scope
 }
 
 func auditEventsForSequence(t *testing.T, s *Store, sequence int64) []audit.Record {
 	t.Helper()
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)
-	events, err := auditRecordListField(mutations[sequence].record, "events")
+	events, err := audithistory.AuditRecordListField(mutations[sequence].Record, "events")
 	require.NoError(t, err)
 	return events
 }
@@ -229,7 +231,7 @@ func auditEventKinds(t *testing.T, events []audit.Record) []string {
 	result := make([]string, len(events))
 	for index, event := range events {
 		var err error
-		result[index], err = auditTextField(event, "event_kind")
+		result[index], err = audithistory.AuditTextField(event, "event_kind")
 		require.NoError(t, err)
 	}
 	return result
@@ -240,13 +242,13 @@ func auditEventNodeIDs(t *testing.T, events []audit.Record) []uint64 {
 	result := make([]uint64, len(events))
 	for index, event := range events {
 		var err error
-		result[index], err = auditUnsignedField(event, metadataNodeIDField)
+		result[index], err = audithistory.AuditUnsignedField(event, vaultrecord.MetadataNodeIDField)
 		require.NoError(t, err)
 	}
 	return result
 }
 
-func appendMetadataTag(t *testing.T, input []byte, tag Tag) []byte {
+func appendMetadataTag(t *testing.T, input []byte, tag vaultrecord.Tag) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(metadataTag{
 		Type: metadataTagRecordType, ID: tag.ID, Name: tag.Name, Revision: tag.Revision,

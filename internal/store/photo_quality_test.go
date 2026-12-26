@@ -166,7 +166,7 @@ func TestPhotoQualityGroupRejectionThenDismissInvalidatesFaces(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	pair := faceCandidatePair(t, s)
+	pair := faceCandidateGroup(t, s)
 	require.NoError(t, s.ReplaceFaceSuggestions(ctx, faceMatchingSnapshot(t, s), []PersonMatchCandidate{pair.group}))
 	groups, _, err := s.FaceCandidates(ctx, nil, 24, 0)
 	require.NoError(t, err)

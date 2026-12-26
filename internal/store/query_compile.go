@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kit/search/textmatch"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -883,7 +884,7 @@ func photoAssetTextPredicate(fts string) compiledQueryFragment {
 }
 
 func quoteFTSOperand(value string, prefix bool) string {
-	quoted := `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+	quoted := `"` + strings.ReplaceAll(textmatch.Fold(value), `"`, `""`) + `"`
 	if prefix {
 		quoted += `*`
 	}

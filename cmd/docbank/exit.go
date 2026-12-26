@@ -14,6 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -99,13 +100,13 @@ func commandExitCode(err error, started bool) int {
 		errors.Is(err, daemonconn.ErrMaintenanceBusy) {
 		return exitBusy
 	}
-	if errors.Is(err, store.ErrInvalidName) || errors.Is(err, store.ErrInvalidTag) ||
+	if errors.Is(err, vaultrecord.ErrInvalidName) || errors.Is(err, vaultrecord.ErrInvalidTag) ||
 		errors.Is(err, store.ErrInvalidPerson) ||
 		errors.Is(err, store.ErrSearchQueryRequired) ||
 		errors.Is(err, store.ErrInvalidBatchMove) ||
 		errors.Is(err, store.ErrInvalidVersionPrune) ||
 		errors.Is(err, store.ErrInvalidSupersession) ||
-		errors.Is(err, store.ErrInvalidAuditCursor) || errors.Is(err, store.ErrInvalidPhotoAsset) ||
+		errors.Is(err, store.ErrInvalidAuditCursor) || errors.Is(err, vaultrecord.ErrInvalidPhotoAsset) ||
 		errors.Is(err, store.ErrPhotoNodeNotEligible) ||
 		errors.Is(err, backupapp.ErrRepositoryOwnerConflict) || missingBackupRepository(err) {
 		return exitUsage
@@ -153,6 +154,8 @@ func commandErrorHint(cmd *cobra.Command, err error, code int, started bool) str
 	path := canonicalCommandPath(cmd)
 	help := fmt.Sprintf("run %q for flags and examples", path+" --help")
 	switch problem, _ := daemonconn.ProblemCode(err); problem {
+	case "bates_source_unstampable":
+		return ""
 	case "unknown_query_reference":
 		return "hint: check names with docbank tag list and paths in the document tree"
 	case "backup_repository":

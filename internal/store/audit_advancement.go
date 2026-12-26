@@ -5,15 +5,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 // Audit projection updates share validation with both metadata backends.
 // Their callers own the records and the storage transaction that publishes them.
 func updateAuditAuthorityHead(ctx context.Context, tx *sql.Tx, sequence, count int64, head string) error {
-	if _, err := positiveAuditInteger("operation sequence", sequence); err != nil {
+	if _, err := audithistory.PositiveAuditInteger("operation sequence", sequence); err != nil {
 		return err
 	}
-	if _, err := positiveAuditInteger("allocation entry count", count); err != nil {
+	if _, err := audithistory.PositiveAuditInteger("allocation entry count", count); err != nil {
 		return err
 	}
 	if sequence != count {
@@ -28,7 +29,7 @@ func updateAuditAuthorityHead(ctx context.Context, tx *sql.Tx, sequence, count i
 }
 
 func updateAuditScopeHead(ctx context.Context, tx *sql.Tx, scopeID string, count int64, head string) error {
-	if _, err := positiveAuditInteger("scope entry count", count); err != nil {
+	if _, err := audithistory.PositiveAuditInteger("scope entry count", count); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE audit_scopes

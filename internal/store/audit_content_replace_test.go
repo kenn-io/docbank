@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedContentReplacementAdvancesPortableAuthority(t *testing.T) {
@@ -66,27 +68,27 @@ func TestAuditedContentRevertAdvancesPortableAuthority(t *testing.T) {
 	assertAuditMetadataRoundTrip(t, source)
 
 	replay, records, authority, _ := loadAuditReplayFixture(t, source)
-	mutations, err := auditRecordsBySequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsBySequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
-	events, err := auditRecordListField(mutations[2].record, "events")
+	events, err := audithistory.AuditRecordListField(mutations[2].Record, "events")
 	require.NoError(t, err)
 	require.Len(t, events, 1)
-	post, err := auditNestedField(events[0], "post")
+	post, err := audithistory.AuditNestedField(events[0], "post")
 	require.NoError(t, err)
-	nodeID, err := auditUnsignedField(events[0], metadataNodeIDField)
+	nodeID, err := audithistory.AuditUnsignedField(events[0], vaultrecord.MetadataNodeIDField)
 	require.NoError(t, err)
-	priorRevision, err := auditUnsignedField(replay.states[nodeID], "node_revision")
+	priorRevision, err := audithistory.AuditUnsignedField(replay.States[nodeID], "node_revision")
 	require.NoError(t, err)
-	priorVersionID, err := auditUUIDField(replay.versions[metadataVersionCurrent], "version_id")
+	priorVersionID, err := audithistory.AuditUUIDField(replay.Versions[metadataVersionCurrent], "version_id")
 	require.NoError(t, err)
-	require.NoError(t, replay.validateContentTransitionSource(
+	require.NoError(t, replay.ValidateContentTransitionSource(
 		events[0], post, "content_revert", nodeID, priorVersionID, priorRevision,
 	))
-	tamperedPost, err := replaceAuditRecordField(
+	tamperedPost, err := audithistory.ReplaceAuditRecordField(
 		post, "blob_hash", mustAuditDigest(t, fakeHash("deadbeef")),
 	)
 	require.NoError(t, err)
-	require.ErrorContains(t, replay.validateContentTransitionSource(
+	require.ErrorContains(t, replay.ValidateContentTransitionSource(
 		events[0], tamperedPost, "content_revert", nodeID, priorVersionID, priorRevision,
 	), "bytes do not match")
 }

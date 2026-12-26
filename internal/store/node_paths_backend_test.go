@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Run through the same canonical catalog fixture on SQLite and PostgreSQL.
@@ -26,12 +27,12 @@ func checkPathQueries(t *testing.T, s *Store, directory, file Node) {
 		{"/Café/report.pdf", ErrNotFound},
 		{"/café/missing/report.pdf", ErrNotFound},
 		{"/café/report.pdf/child", ErrNotFound},
-		{"/café/report.pdf/..", ErrInvalidName},
+		{"/café/report.pdf/..", vaultrecord.ErrInvalidName},
 		{"/café/missing/..", ErrNotFound},
-		{"/café/\x00", ErrInvalidName},
-		{"/café/\xff", ErrInvalidName},
-		{"/café/../report.pdf", ErrInvalidName},
-		{"/./missing", ErrInvalidName},
+		{"/café/\x00", vaultrecord.ErrInvalidName},
+		{"/café/\xff", vaultrecord.ErrInvalidName},
+		{"/café/../report.pdf", vaultrecord.ErrInvalidName},
+		{"/./missing", vaultrecord.ErrInvalidName},
 	} {
 		_, err := s.NodeByPath(ctx, tc.path)
 		require.ErrorIs(t, err, tc.want, tc.path)
@@ -42,9 +43,9 @@ func checkPathQueries(t *testing.T, s *Store, directory, file Node) {
 	defer func() { _ = tx.Rollback() }()
 	const recordedAt = "2026-01-01T00:00:00.000000000Z"
 	const name = `資料 "notes"`
-	nestedID, err := s.insertNodeTx(ctx, tx, directory.ID, name, nodeKindDir, nil, recordedAt)
+	nestedID, err := s.insertNodeTx(ctx, tx, directory.ID, name, vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
-	leafID, err := s.insertNodeTx(ctx, tx, nestedID, "leaf", nodeKindDir, nil, recordedAt)
+	leafID, err := s.insertNodeTx(ctx, tx, nestedID, "leaf", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 	view, err := s.NodeViewByPath(ctx, `/café/資料 "notes"/leaf`)
