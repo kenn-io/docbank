@@ -29,7 +29,7 @@
   ul {
     max-height: 18rem;
     overflow: auto;
-    padding-left: var(--space-6);
+    padding-left: var(--space-7);
   }
 
   li + li {
