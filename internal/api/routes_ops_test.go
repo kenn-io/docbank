@@ -931,6 +931,89 @@ func TestGCDryRunAndRun(t *testing.T) {
 	assert.Equal(t, int64(len("gc-me")), rep.ReclaimableBytes)
 }
 
+// Extracted text names its document's bytes. Without this the bytes stay on disk
+// and in every new backup after the document is permanently deleted.
+func TestGCRemovesDeletedDocumentWithItsText(t *testing.T) {
+	t.Parallel()
+	for _, packed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("packed=%t", packed), func(t *testing.T) { checkGCRemovesDeletedDocument(t, packed) })
+	}
+}
+
+func checkGCRemovesDeletedDocument(t *testing.T, packed bool) {
+	t.Helper()
+	t.Parallel()
+	var cfg config.Config
+	ts, s := newTestServer(t, func(d *api.Deps) { renditionTextConfig(d); cfg = d.Cfg })
+	kept := publishRenditionTextFixture(t, s, cfg, createFileWithContent(t, ts, s, "/kept.pdf", "kept bytes"))
+	deleted := publishRenditionTextSourceFixture(t, s, cfg,
+		createFileWithContent(t, ts, s, "/deleted.pdf", "deleted bytes"), "text of the deleted document")
+	staged, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("staged by a running job"))
+	require.NoError(t, err)
+	require.NoError(t, s.RecordRenditionBlob(t.Context(), staged, size,
+		store.BlobPhysical{Encoding: "raw", StoredBytes: size, Created: true}))
+
+	packs := func() []packstore.PackRecord {
+		t.Helper()
+		records, err := store.NewPackCatalog(s.Store).ListPackRecords(t.Context())
+		require.NoError(t, err)
+		return records
+	}
+	if packed {
+		_, err = s.Blobs.Maintainer().Pack(t.Context(), packstore.PackOptions{})
+		require.NoError(t, err)
+		require.Len(t, packs(), 1)
+	}
+	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, "/api/v1/workspace/queries", map[string]string{"X-Api-Key": testAPIKey},
+		`{"query":{"syntax":"advanced","text":"deleted"},"page_size":50}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	require.NotEmpty(t, s.LeasedLexicalGenerationRoots(), "the search holds the index with the text")
+	_, etag := etagOf(t, ts, deleted.node.ID)
+	resp, body = do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/trash", deleted.node.ID),
+		map[string]string{"If-Match": etag}, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	gc := func(run bool) api.GCReport {
+		t.Helper()
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/gc", nil, map[string]any{"run": run})
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		var report api.GCReport
+		require.NoError(t, json.Unmarshal([]byte(body), &report))
+		return report
+	}
+	require.Zero(t, gc(true).UnattachedTexts, "a trashed document keeps its text")
+	resp, body = do(t, ts, http.MethodPost, "/api/v1/trash/empty", nil, map[string]any{"run": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+
+	require.Equal(t, 1, gc(false).UnattachedTexts)
+	exists, err := s.HasBlob(t.Context(), deleted.node.BlobHash)
+	require.NoError(t, err)
+	require.True(t, exists, "a dry run removes nothing")
+	before := packs()
+	removed := gc(true)
+	require.Equal(t, 1, removed.UnattachedTexts, "a search made before the deletion must not keep the text")
+	require.Equal(t, packed, removed.PendingPackedBlobs > 0)
+	require.Equal(t, before, packs(), "rewriting packs is left to storage repack")
+
+	markdown := func(f renditionTextFixture) string { return testHash(string(f.markdown)) }
+	for _, blob := range []struct {
+		name, hash string
+		stays      bool
+	}{
+		{"deleted original", deleted.node.BlobHash, false}, {"deleted text", markdown(deleted), false},
+		{"kept original", kept.node.BlobHash, true}, {"kept text", markdown(kept), true},
+		{"staged bytes", staged, true},
+	} {
+		reader, err := s.Blobs.OpenContext(t.Context(), blob.hash)
+		if !blob.stays {
+			require.ErrorIs(t, err, os.ErrNotExist, blob.name)
+			continue
+		}
+		require.NoError(t, err, blob.name)
+		require.NoError(t, reader.Close())
+	}
+	require.Zero(t, gc(true).UnattachedTexts)
+}
+
 func TestGCEndpointAdvancesPastLiveOnlyRawPage(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
