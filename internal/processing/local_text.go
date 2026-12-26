@@ -81,7 +81,7 @@ func (s LocalTextSkipped) Reason() string {
 	case "provider_task_failed":
 		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":
-		return "the text is longer than this profile's max_document_chars (max_transcript_chars for audio and video); raise it, restart Docbank, then run `docbank processing build` on this file with that profile and `--consent`"
+		return "the text is longer than this profile's max_document_chars (max_transcript_chars for audio and video); raise it, restart Docbank, then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
 	}
 	return strings.ReplaceAll(s.Code, "_", " ")
 }
