@@ -325,7 +325,7 @@ func registerWebDownload(
 
 		stream, streamSize, err := d.Blobs.OpenStreamContext(r.Context(), contentHash)
 		if err != nil {
-			writeError(w, NewError(http.StatusInternalServerError, "internal",
+			writeError(w, blobOpenError(err, "internal",
 				"opening document content failed; run docbank verify"))
 			return
 		}

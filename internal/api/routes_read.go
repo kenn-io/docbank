@@ -133,7 +133,7 @@ func streamContentVersion(
 func streamContentVersionWithFailure(ctx context.Context, d Deps, version store.ContentVersion, abort bool) (*huma.StreamResponse, error) {
 	f, _, err := d.Blobs.OpenStreamContext(ctx, version.BlobHash)
 	if err != nil {
-		return nil, NewError(http.StatusInternalServerError, "internal",
+		return nil, blobOpenError(err, "internal",
 			fmt.Sprintf("opening blob %s: %v (run docbank verify)", version.BlobHash, err))
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
@@ -164,7 +164,7 @@ func streamContentVersionRange(ctx context.Context, d Deps, version store.Conten
 		if reader != nil {
 			_ = reader.Close()
 		}
-		return nil, NewError(http.StatusInternalServerError, "internal", "opening content byte range failed (run docbank verify)")
+		return nil, blobOpenError(err, "internal", "opening content byte range failed (run docbank verify)")
 	}
 	return &huma.StreamResponse{Body: func(hctx huma.Context) {
 		defer func() { _ = reader.Close() }()
@@ -417,6 +417,10 @@ func registerReadRoutes(api huma.API, d Deps) {
 		}
 		f, _, openErr := d.Blobs.OpenStreamContext(ctx, n.BlobHash)
 		if openErr != nil {
+			// A store that cannot be reached says nothing about the content.
+			if errors.Is(openErr, packstore.ErrStoreUnavailable) || errors.Is(openErr, packstore.ErrStoreFenced) {
+				return nil, FromStoreError(openErr)
+			}
 			if errors.Is(openErr, fs.ErrNotExist) {
 				report.Problem = "missing"
 			} else {

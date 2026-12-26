@@ -593,6 +593,8 @@ func TestAddProgressReportsBytesAndFinalOutcome(t *testing.T) {
 	src := writeTree(t, map[string]string{"a.txt": "alpha", "b.txt": "beta"})
 	paths := []string{filepath.Join(src, "a.txt"), filepath.Join(src, "b.txt")}
 	var events []ProgressEvent
+	// A failure that is not a scanned file must not count as a finished file.
+	paths = append(paths, filepath.Join(src, "missing.txt"))
 
 	rep, err := ing.AddPathsWithOptions(t.Context(), paths, "/inbox", Options{
 		Progress: func(event ProgressEvent) { events = append(events, event) },
@@ -607,7 +609,7 @@ func TestAddProgressReportsBytesAndFinalOutcome(t *testing.T) {
 	assert.Equal(t, int64(2), last.FilesDone)
 	assert.Equal(t, int64(len("alpha")+len("beta")), last.BytesRead)
 	assert.Equal(t, 2, last.Added)
-	assert.Zero(t, last.Failed)
+	assert.Equal(t, 1, last.Failed)
 }
 
 func TestAddCancellationDoesNotAuthorizeIncompleteFile(t *testing.T) {
