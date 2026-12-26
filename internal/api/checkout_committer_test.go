@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -1616,4 +1618,28 @@ func TestCheckoutReimportAfterEditKeepsAsset(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestCheckoutScanIgnoresDriveLeftovers(t *testing.T) {
+	t.Parallel()
+	s := checkoutService(t)
+	asset := checkoutPhoto(t, s, "photo.jpg", "original")
+	c, entries := completedCheckout(t, s, store.PhotoCheckoutSelection{AssetIDs: []string{asset.ID}})
+	tracked := filepath.Join(c.Destination, filepath.FromSlash(entries[0].Path))
+	// An interrupted publication leaves the empty file; macOS adds the "._" one.
+	require.NoError(t, os.Truncate(tracked, 0))
+	companion := filepath.Join(filepath.Dir(tracked), "._"+filepath.Base(tracked))
+	require.NoError(t, os.WriteFile(companion, []byte("attributes"), 0o600))
+	orphan := path.Join(path.Dir(entries[0].Path), "._new.jpg")
+	require.NoError(t, os.WriteFile(filepath.Join(c.Destination, filepath.FromSlash(orphan)), []byte("kept"), 0o600))
+
+	_, err := s.scanWorking(t.Context(), c, nil, nil, scanHooks{})
+	require.NoError(t, err)
+	ageCheckoutObservations(t, s, c.ID)
+	result, err := s.scanWorking(t.Context(), c, func(context.Context, ingest.FolderFile, store.PhotoCheckoutEntry) error {
+		return errors.New("an empty file must not be committed")
+	}, nil, scanHooks{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, result.Results["pending"])
+	require.Equal(t, []string{orphan}, result.Untracked)
 }
