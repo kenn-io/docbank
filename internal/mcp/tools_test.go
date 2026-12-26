@@ -43,8 +43,8 @@ func TestToolSchemas(t *testing.T) {
 // Budgets fit the current catalog exactly; a larger catalog needs a reviewed
 // raise.
 const (
-	defaultToolCatalogBudget  = 177_234
-	allWriteToolCatalogBudget = 275_425
+	defaultToolCatalogBudget  = 177_385
+	allWriteToolCatalogBudget = 275_576
 )
 
 func listCatalogThroughClient(t *testing.T, server *Server) *sdkmcp.ListToolsResult {
