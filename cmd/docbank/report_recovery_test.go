@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
@@ -60,22 +61,22 @@ func TestReportCLIDownloadAfterRestart(t *testing.T) {
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
 
-	stop := startServe(t)
-	waitForDaemon(t, vault)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
 	source := writeSourceFile(t, "synthetic-report.txt", "synthetic alpha")
 	mustCLI(t, "add", source, "--dest", "/")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	stop()
 
 	// Restarting runs startup legacy plain-text migration before the report is created.
-	startServe(t)
-	waitForDaemon(t, vault)
-	settleDaemon(t)
+	daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, vault)
+	daemonservertest.Settle(t)
 
 	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/synthetic-report.txt")
-	connection := daemonClient(t)
-	node := resolveNode(t, connection, "/synthetic-report.txt")
+	connection := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, connection, "/synthetic-report.txt")
 	summary, err := connection.CreateTermReport(t.Context(), report.Request{
 		Version: 1, Timezone: "UTC", CoverageMode: "available_only",
 		SelectedDocuments: &report.SelectedDocuments{Documents: []report.Identity{{
@@ -161,7 +162,7 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 	}
 	source := writeSourceFile(t, "dated.txt", text)
 	mustCLI(t, "add", source, "--dest", "/")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out := mustCLI(t, "search", "alpha")
 	require.Contains(t, out, "/dated.txt", "synthetic text was not searchable")
 	request := report.Request{Version: 1, AllDocuments: true, Timezone: "UTC",
@@ -173,7 +174,7 @@ func reportRecoveryArgs(t *testing.T, revise bool) ([]string, string) {
 	if !revise {
 		return []string{"create", "--input", input}, ""
 	}
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	parent, err := connection.CreateTermReport(t.Context(), request)
 	require.NoError(t, err)
 	page, err := connection.TermReportDates(t.Context(), parent.ID, report.DatePageRequest{})

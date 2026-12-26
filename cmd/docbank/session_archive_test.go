@@ -11,6 +11,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
@@ -44,7 +45,7 @@ func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	startTestDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 
 	virtualPath := "/archives/agents/codex/project-alpha/2026-07/session-01.jsonl"
 	out := mustCLI(t, "cat", virtualPath)
@@ -55,7 +56,7 @@ func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
 	firstVersionID := firstVersions.Items[0].ID
 
 	writeClosedSession(final)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out = mustCLI(t, "cat", virtualPath)
 	require.Equal(t, string(final), out)
 
@@ -83,7 +84,7 @@ func TestAgentSessionArchiveSurvivesPackedBackupRestore(t *testing.T) {
 	mustCLI(t, "backup", "init")
 	// Settled workers hold no maintenance work, so the backup does not meet
 	// a busy vault.
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	snapshot := cliJSON[api.BackupSnapshot](t, "backup", "create", "--tag", "agent-sessions", "--json")
 	require.NotEmpty(t, snapshot.ID)
 

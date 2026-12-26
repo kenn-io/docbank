@@ -27,8 +27,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/packagetest"
 )
 
 func doclingTestPDFPages(pageCount int) []byte {
@@ -260,14 +262,14 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 			root := t.TempDir()
 			require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 			t.Setenv("DOCBANK_HOME", root)
-			startServe(t)
-			runtime := waitForDaemon(t, root)
+			daemonservertest.Start(t)
+			runtime := daemonservertest.WaitFor(t, root)
 			daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 			t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 			path := filepath.Join(t.TempDir(), filename)
 			require.NoError(t, os.WriteFile(path, source, 0o600))
 			mustCLI(t, "add", path, "--dest", "/documents")
-			node := resolveNode(t, daemon, "/documents/"+filename)
+			node := daemonservertest.ResolveNode(t, daemon, "/documents/"+filename)
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
@@ -344,11 +346,11 @@ func TestDaemonDoclingDocumentProcessing(t *testing.T) {
 func TestDaemonResumesDoclingTask(t *testing.T) {
 	const child = "DOCBANK_TEST_DOCLING_CHILD"
 	if os.Getenv(child) == "1" {
-		startServe(t)
-		settleDaemon(t)
+		daemonservertest.Start(t)
+		daemonservertest.Settle(t)
 		t.Fatal("expected interruption during polling")
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), packagetest.DaemonStartTimeout)
 	defer cancel()
 	var uploads, polls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -378,12 +380,12 @@ func TestDaemonResumesDoclingTask(t *testing.T) {
 	t.Setenv("DOCBANK_TEST_DOCLING_KEY", "synthetic-document-key")
 	t.Setenv("DOCBANK_HOME", root)
 	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
-	stop := startServe(t)
-	daemon := daemonClient(t)
+	stop := daemonservertest.Start(t)
+	daemon := daemonservertest.Client(t)
 	path := filepath.Join(t.TempDir(), "consent.pdf")
 	require.NoError(t, os.WriteFile(path, mediatest.PDF(), 0600))
 	mustCLI(t, "add", path, "--dest", "/documents")
-	node := resolveNode(t, daemon, "/documents/consent.pdf")
+	node := daemonservertest.ResolveNode(t, daemon, "/documents/consent.pdf")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
@@ -398,10 +400,10 @@ func TestDaemonResumesDoclingTask(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.Error(t, err)
 	require.EqualValues(t, 1, polls.Load(), "%s", output)
-	startServe(t)
-	settleDaemon(t)
-	daemon = daemonClient(t)
-	watched := resolveNode(t, daemon, "/inbox/scan.pdf")
+	daemonservertest.Start(t)
+	daemonservertest.Settle(t)
+	daemon = daemonservertest.Client(t)
+	watched := daemonservertest.ResolveNode(t, daemon, "/inbox/scan.pdf")
 	search, err := daemon.SearchDocuments(t.Context(), api.DocumentSearchRequest{Query: "needle", Mode: "lexical", Profile: "documents", Limit: 10, Fence: api.DocumentSourceFence{VaultUID: plan.VaultUID, ContentVersionIDs: []string{watched.CurrentVersionID}}})
 	require.NoError(t, err)
 	require.Len(t, search.Results, 1)

@@ -19,8 +19,11 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/sqlite"
 )
@@ -49,14 +52,14 @@ func startMistralOCRDaemon(t *testing.T, watches []config.WatchConfig, terminalF
 	t.Cleanup(func() { modelruntime.MistralMaxRetryDelay = previousRetryDelay })
 	// Match the authorization clock until the provider is reached. Then hold
 	// time still so the recorded retry cannot become due during assertions.
-	previousClock := renditionWorkerClock
-	renditionWorkerClock = func() time.Time {
+	previousClock := daemonserver.RenditionWorkerClock
+	daemonserver.RenditionWorkerClock = func() time.Time {
 		if held := heldClock.Load(); held != 0 {
 			return time.Unix(0, held).UTC()
 		}
 		return time.Now().UTC()
 	}
-	t.Cleanup(func() { renditionWorkerClock = previousClock })
+	t.Cleanup(func() { daemonserver.RenditionWorkerClock = previousClock })
 	cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 	providerRuntime := cfg.RenditionProfiles["documents"].Runtime
 	providerRuntime.AllowedCIDRs = []string{"192.0.2.0/32"}
@@ -71,8 +74,8 @@ func startMistralOCRDaemon(t *testing.T, watches []config.WatchConfig, terminalF
 	cfg.Watches = watches
 	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
 	t.Setenv("DOCBANK_HOME", root)
-	stop := startServe(t)
-	runtime := waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	runtime := daemonservertest.WaitFor(t, root)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	return daemon, &attempts, stop
@@ -90,7 +93,7 @@ func TestDaemonMistralOCRProcessing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "report.pdf")
 	require.NoError(t, os.WriteFile(path, source, 0600))
 	mustCLI(t, "add", path, "--dest", "/documents")
-	node := resolveNode(t, daemon, "/documents/report.pdf")
+	node := daemonservertest.ResolveNode(t, daemon, "/documents/report.pdf")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
@@ -119,8 +122,8 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 			})
 			return client
 		}
-		startServe(t)
-		settleDaemon(t)
+		daemonservertest.Start(t)
+		daemonservertest.Settle(t)
 		t.Fatal("daemon never sent the OCR request")
 	}
 
@@ -129,7 +132,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "consent.pdf")
 	require.NoError(t, os.WriteFile(path, mistraltest.MinimalPDF("consent source"), 0600))
 	mustCLI(t, "add", path, "--dest", "/documents")
-	node := resolveNode(t, daemon, "/documents/consent.pdf")
+	node := daemonservertest.ResolveNode(t, daemon, "/documents/consent.pdf")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "documents"}
 	plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 	require.NoError(t, err)
@@ -139,7 +142,7 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.pdf"), mistraltest.MinimalPDF("interrupted OCR"), 0600))
 	executable, err := os.Executable()
 	require.NoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), daemonStartTimeout)
+	ctx, cancel := context.WithTimeout(t.Context(), packagetest.DaemonStartTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, executable, "-test.run=^TestDaemonWatchProfileAdmitsImports$")
 	cmd.Env = append(os.Environ(), child+"=1")
@@ -148,9 +151,9 @@ func TestDaemonWatchProfileAdmitsImports(t *testing.T) {
 	require.ErrorAs(t, err, &exit, "%s", output)
 	require.Equal(t, interrupted, exit.ExitCode(), "%s", output)
 
-	stop = startServe(t)
-	settleDaemon(t)
-	watched := resolveNode(t, daemonClient(t), "/inbox/watched.pdf")
+	stop = daemonservertest.Start(t)
+	daemonservertest.Settle(t)
+	watched := daemonservertest.ResolveNode(t, daemonservertest.Client(t), "/inbox/watched.pdf")
 	stop()
 	db, err := store.DefaultSQLiteDriver().Open(filepath.Join(os.Getenv("DOCBANK_HOME"), "docbank.db"),
 		sqlite.OpenOptions{Access: sqlite.ReadOnlyImmutable, TransactionMode: sqlite.Deferred})

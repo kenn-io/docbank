@@ -6,10 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/kit/tui/termtext"
 )
 
@@ -44,21 +40,4 @@ func displayColumn(t *testing.T, out, value string) int {
 	}
 	require.Fail(t, "missing column value", value)
 	return 0
-}
-
-// daemonClient returns a client for the test vault's daemon, starting one if needed.
-func daemonClient(t *testing.T) *daemonconn.Connection {
-	t.Helper()
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	return connection
-}
-
-func resolveNode(t *testing.T, connection *daemonconn.Connection, path string) api.Node {
-	t.Helper()
-	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: path},
-	})
-	require.NoError(t, err)
-	return *node
 }

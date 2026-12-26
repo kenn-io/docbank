@@ -24,10 +24,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/modelruntimetest"
@@ -36,32 +37,6 @@ import (
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
-
-func serveLocalTextVectors(t *testing.T, w http.ResponseWriter, r *http.Request) {
-	t.Helper()
-	var req struct {
-		Model string   `json:"model"`
-		Input []string `json:"input"`
-	}
-	if assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
-		writeLocalTextVectors(t, w, req.Model, len(req.Input))
-	}
-}
-
-func writeLocalTextVectors(t *testing.T, w http.ResponseWriter, model string, count int) {
-	t.Helper()
-	vector := make([]float32, 768)
-	if model == embedlocal.Granite30MModel {
-		vector = vector[:384]
-	}
-	vector[0] = 1
-	data := make([]map[string]any, count)
-	for i := range data {
-		data[i] = map[string]any{"index": i, "object": "embedding", "embedding": vector}
-	}
-	w.Header().Set("Content-Type", "application/json")
-	assert.NoError(t, json.MarshalWrite(w, map[string]any{"object": "list", "model": model, "data": data}))
-}
 
 func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)
@@ -126,45 +101,6 @@ func TestLocalTextInstallWithoutPrompt(t *testing.T) {
 	}
 }
 
-func TestLocalTextStaleSelectionLeavesDaemonAvailable(t *testing.T) {
-	for _, tc := range []struct{ name, data string }{
-		{"malformed", `{"version":1`},
-		{"missing_profile", `{"version":1,"profile":"missing-profile","server":"auto"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			root := t.TempDir()
-			t.Setenv("DOCBANK_HOME", root)
-			modelruntimetest.IsolateUserHome(t)
-			t.Setenv("DO_NOT_TRACK", "1")
-			data := []byte(tc.data)
-			require.NoError(t, os.WriteFile(filepath.Join(root, "local-text.json"), data, 0600))
-			stop := startServe(t)
-			defer stop()
-			record := waitForDaemon(t, root)
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+record.Address+"/api/v1/jobs", nil)
-			require.NoError(t, err)
-			req.Header.Set("X-Api-Key", record.Metadata["api_key"])
-			response, err := http.DefaultClient.Do(req)
-			require.NoError(t, err)
-			defer func() { require.NoError(t, response.Body.Close()) }()
-			var jobs bytes.Buffer
-			_, err = jobs.ReadFrom(response.Body)
-			require.NoError(t, err)
-			require.Equal(t, http.StatusOK, response.StatusCode, jobs.String())
-			require.NotContains(t, jobs.String(), "embed:local-text")
-			saved, err := os.ReadFile(filepath.Join(root, "local-text.json"))
-			require.NoError(t, err)
-			require.Equal(t, data, saved)
-			connection := daemonClient(t)
-			defer func() { require.NoError(t, connection.Close()) }()
-			status, err := connection.API().GetLocalTextStatus(t.Context())
-			require.NoError(t, err)
-			require.False(t, status.Active)
-			require.False(t, status.RestartRequired)
-		})
-	}
-}
-
 func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 	bin := buildDocbank(t)
 	for _, result := range []struct {
@@ -194,7 +130,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				case <-r.Context().Done():
 					return
 				}
-				serveLocalTextVectors(t, w, r)
+				modelruntimetest.ServeLocalTextVectors(t, w, r)
 			}))
 			defer server.Close()
 			defer releaseRequest()
@@ -235,10 +171,10 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 						tracker := api.NewActivityTracker()
 						time.Sleep(time.Second)
 						logger := slog.New(slog.DiscardHandler)
-						require.True(t, localTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "the initial scan has no pending work")
+						require.True(t, daemonserver.LocalTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "the initial scan has no pending work")
 						imported, err := catalog.CreateFile(t.Context(), catalog.RootID(), "between-scans.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 						require.NoError(t, err)
-						require.False(t, localTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "an import after the empty scan prevents idle shutdown")
+						require.False(t, daemonserver.LocalTextIdle(t.Context(), tracker, time.Second, setup.Pending, logger), "an import after the empty scan prevents idle shutdown")
 						require.Zero(t, tracker.IdleFor(), "pending work resets the idle window")
 						_, _, err = catalog.Trash(t.Context(), imported.ID, imported.Revision)
 						require.NoError(t, err)
@@ -246,10 +182,10 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				}
 			}()
 			require.NoError(t, localmodels.SaveTextChoice(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-			stop, daemon := startServeReady(t)
+			stop, daemon := daemonservertest.StartReady(t)
 			defer stop()
 			if result.lateImport {
-				waitForDaemon(t, root)
+				daemonservertest.WaitFor(t, root)
 				source := filepath.Join(t.TempDir(), "new.txt")
 				require.NoError(t, os.WriteFile(source, []byte("new synthetic local text"), 0600))
 				command := exec.CommandContext(t.Context(), bin, "add", source)
@@ -261,7 +197,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 				require.NoError(t, err)
 				version = imported.CurrentVersionID
 				require.NoError(t, catalog.Close())
-				wakeDaemon(t)
+				daemonservertest.Wake(t)
 			}
 			select {
 			case <-started:
@@ -270,12 +206,12 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 			}
 			// The idle watcher stops the daemon only once the tracker is quiet,
 			// and the backfill holds it for the whole request.
-			require.Zero(t, daemon.tracker.IdleFor(), "an embedding request holds the daemon open")
+			require.Zero(t, daemon.Tracker.IdleFor(), "an embedding request holds the daemon open")
 			_, _, found, err := daemonconn.Find(t.Context(), root)
 			require.NoError(t, err)
 			require.True(t, found, "the daemon remains discoverable during an embedding request")
 			releaseRequest()
-			settleDaemon(t)
+			daemonservertest.Settle(t)
 			catalog, err := store.Open(t.Context(), layout.DBPath())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, catalog.Close()) }()
@@ -290,7 +226,7 @@ func TestLocalTextBackfillHoldsDaemonUntilDrained(t *testing.T) {
 			require.Equal(t, source.ManifestChecksum, generation.SourceManifestChecksum, "completed embeddings become search-visible")
 			require.Positive(t, generation.RowCount)
 			stop()
-			waitForDaemonStop(t, root)
+			daemonservertest.WaitForStop(t, root)
 			jobs, err := catalog.EmbeddingJobsForVersionProfile(t.Context(), version, profileFingerprint)
 			require.NoError(t, err)
 			require.Len(t, jobs, 1)
@@ -315,7 +251,7 @@ func runLocalProcessingNoninteractive(t *testing.T, model string, args ...string
 	t.Cleanup(func() { _, _ = daemonconn.Stop(context.Background(), root) })
 	data, err := exec.CommandContext(ctx, bin, "daemon", "start").CombinedOutput()
 	require.NoError(t, err, string(data))
-	before := waitForDaemon(t, root)
+	before := daemonservertest.WaitFor(t, root)
 	command := exec.CommandContext(ctx, bin, args...)
 	command.Stdin = nil
 	data, err = command.CombinedOutput()
@@ -329,7 +265,7 @@ func TestLocalProcessingEnablesNoninteractivelyAndRestartsExplicitDaemon(t *test
 	choice, err := localmodels.ReadTextChoice(root)
 	require.NoError(t, err)
 	require.Equal(t, config.LocalTextProfile, choice.Profile)
-	after := waitForDaemon(t, root)
+	after := daemonservertest.WaitFor(t, root)
 	require.NotEqual(t, before.PID, after.PID)
 	require.True(t, daemonconn.Explicit(after))
 }
@@ -343,7 +279,7 @@ func TestDaemonStatusConsentWithdrawal(t *testing.T) {
 	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("DOCBANK_HOME", t.TempDir())
 	t.Setenv("DO_NOT_TRACK", "1")
-	stop, _ := startServeReady(t)
+	stop, _ := daemonservertest.StartReady(t)
 	defer stop()
 	connection, found, err := daemonconn.Running(t.Context())
 	require.NoError(t, err)
@@ -352,84 +288,6 @@ func TestDaemonStatusConsentWithdrawal(t *testing.T) {
 	_, err = connection.API().RevokeDocumentProcessingConsent(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, meaningStatus{State: "off", Reason: "consent_withdrawn"}, readDaemonMeaning(t))
-}
-
-func TestLocalTextStartupActivatesAfterRestart(t *testing.T) {
-	for _, shared := range []bool{false, true} {
-		name := "explicit"
-		if shared {
-			name = "shared"
-		}
-		t.Run(name, func(t *testing.T) {
-			modelruntimetest.IsolateUserHome(t)
-			root := t.TempDir()
-			t.Setenv("DOCBANK_HOME", root)
-			t.Setenv("DO_NOT_TRACK", "1")
-			if shared {
-				require.NoError(t, embedlocal.RecordChoice())
-			}
-			var held atomic.Bool
-			release := make(chan struct{})
-			discovery := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.Granite30MModel)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if held.Load() {
-					select {
-					case <-release:
-					case <-r.Context().Done():
-						return
-					}
-				}
-				discovery.ServeHTTP(w, r)
-			}))
-			defer server.Close()
-			modelruntimetest.RegisterLocalRuntime(t, server.URL)
-			stop, _ := startServeReady(t)
-			defer stop()
-			if shared {
-				settleDaemon(t)
-			}
-			connection := daemonClient(t)
-			defer func() { require.NoError(t, connection.Close()) }()
-			if !shared {
-				plan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto"}})
-				require.NoError(t, err)
-				_, err = connection.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: "auto", PlanFingerprint: plan.Fingerprint, Consent: true}})
-				require.NoError(t, err)
-				require.NoError(t, connection.Close())
-				stop()
-				waitForDaemonStop(t, root)
-				stop, _ = startServeReady(t)
-				defer stop()
-				settleDaemon(t)
-				connection = daemonClient(t)
-			}
-			status, err := connection.API().GetLocalTextStatus(t.Context())
-			require.NoError(t, err)
-			require.True(t, status.Active)
-			require.Equal(t, "on", status.State)
-			require.Equal(t, "local", status.Provider)
-			if shared {
-				require.NoFileExists(t, filepath.Join(root, "local-text.json"))
-				return
-			}
-
-			// The index is finished; restart with the helper unable to answer.
-			require.FileExists(t, filepath.Join(root, "local-text.covered"))
-			require.NoError(t, connection.Close())
-			stop()
-			waitForDaemonStop(t, root)
-			held.Store(true)
-			stop, _ = startServeReady(t)
-			defer stop()
-			defer close(release)
-			connection = daemonClient(t)
-			defer func() { require.NoError(t, connection.Close()) }()
-			status, err = connection.API().GetLocalTextStatus(t.Context())
-			require.NoError(t, err)
-			require.True(t, status.Active)
-			require.False(t, status.Rebuilding)
-		})
-	}
 }
 
 func TestLocalPlanPrintsScope(t *testing.T) {
@@ -446,108 +304,6 @@ func TestLocalPlanPrintsScope(t *testing.T) {
 		}
 	}
 	require.Equal(t, "Selected synthetic documents", scope)
-}
-
-func TestLocalTextSavedNomicGraniteBuild(t *testing.T) {
-	homeDir, root := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", homeDir)
-	t.Setenv("USERPROFILE", homeDir)
-	t.Setenv("DOCBANK_HOME", root)
-	t.Setenv("DO_NOT_TRACK", "1")
-	started, release := make(chan struct{}), make(chan struct{})
-	releaseRequest := sync.OnceFunc(func() { close(release) })
-	var startedOnce sync.Once
-	inputs := make(chan string, 20)
-	discovery := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.Granite30MModel)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/embeddings" {
-			discovery.ServeHTTP(w, r)
-			return
-		}
-		var req struct {
-			Model string   `json:"model"`
-			Input []string `json:"input"`
-		}
-		if !assert.NoError(t, json.UnmarshalRead(r.Body, &req)) {
-			return
-		}
-		if req.Model == embedlocal.Granite30MModel {
-			for _, input := range req.Input {
-				inputs <- input
-			}
-			startedOnce.Do(func() { close(started) })
-			select {
-			case <-release:
-			case <-r.Context().Done():
-				return
-			}
-		}
-		writeLocalTextVectors(t, w, req.Model, len(req.Input))
-	}))
-	defer server.Close()
-	defer releaseRequest()
-	modelruntimetest.RegisterLocalRuntime(t, server.URL)
-	layout := home.Layout{Root: root}
-	require.NoError(t, layout.Ensure())
-	catalog, err := store.Open(t.Context(), layout.DBPath())
-	require.NoError(t, err)
-	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
-	require.NoError(t, err)
-	node := storeFile(t, catalog, blobs, catalog.RootID(), "needle.txt", "synthetic needle document", "text/plain")
-	cfg, err := config.Default().WithLocalText(embedlocal.TextModel)
-	require.NoError(t, err)
-	configured := modelruntimetest.RuntimeProfiles(t, cfg)
-	oldService, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: configured, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
-	require.NoError(t, err)
-	selector := processing.Selector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	plan, err := oldService.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	_, err = oldService.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-	require.NoError(t, err)
-	oldService.Stop()
-	require.NoError(t, blobs.Close())
-	require.NoError(t, catalog.Close())
-	require.NoError(t, localmodels.SaveTextChoice(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
-	stop, _ := startServeReady(t)
-	defer stop()
-	select {
-	case <-started:
-	case <-t.Context().Done():
-		t.Fatal("test ended before Granite indexing started")
-	}
-	connection := daemonClient(t)
-	defer func() { require.NoError(t, connection.Close()) }()
-	_, err = connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, BindingID: config.LocalTextProfile, Query: "needle", Mode: "semantic", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-	require.Error(t, err)
-	code, _ := daemonconn.ProblemCode(err)
-	require.Equal(t, "semantic_unavailable", code)
-	lexical, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "lexical", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-	require.NoError(t, err)
-	require.NotEmpty(t, lexical.Results)
-	<-inputs
-	releaseRequest()
-	settleDaemon(t)
-	for len(inputs) > 0 {
-		<-inputs
-	}
-	result, err := connection.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "hybrid", Limit: 10, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
-	require.NoError(t, err)
-	require.NotEmpty(t, result.Results)
-	require.Equal(t, "hybrid", result.ActualMode)
-	require.Equal(t, node.ID, result.Results[0].NodeID)
-	queryInput := <-inputs
-	info, _ := embedlocal.TextInfoFor(embedlocal.Granite30MModel)
-	require.Equal(t, info.QueryPrefix+"needle", queryInput)
-	retained, err := store.Open(t.Context(), layout.DBPath())
-	require.NoError(t, err)
-	oldVectors, err := retained.HasEmbeddingHeads(t.Context(), plan.ProfileFingerprint, config.LocalTextProfile)
-	require.NoError(t, err)
-	require.True(t, oldVectors, "the previous Nomic vectors remain retained")
-	require.NoError(t, retained.Close())
-	localPlan, err := connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
-	require.NoError(t, err)
-	require.Equal(t, config.LocalTextProfile, localPlan.Profile)
-	require.Contains(t, localPlan.Models, embedlocal.Granite30MModel)
 }
 
 func TestLocalTextPlanSelectsChunkModels(t *testing.T) {

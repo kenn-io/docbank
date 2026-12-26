@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
 
 func TestStatCLIInspectsLiveAndTrashedNodes(t *testing.T) {
@@ -59,7 +60,7 @@ func TestStatCLIShowsEmbeddedSourceMetadata(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "report.pdf", statMetadataPDF())
 	mustCLI(t, "add", source, "--dest", "/archive")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out := mustCLI(t, "stat", "/archive/report.pdf")
 	assert.Contains(t, out, `"Synthetic report"`)
 	assert.Regexp(t, `metadata:\s+source-metadata/v1`, out)

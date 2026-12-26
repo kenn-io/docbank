@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -19,8 +18,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	vaulthome "go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
@@ -35,25 +36,8 @@ func pdfTextRuntimePages(pages, textPages int) []string {
 	return text
 }
 
-func isolatedPDFTextRuntime(t *testing.T) bool {
-	t.Helper()
-	const worker = "DOCBANK_TEST_PDFTEXT_RUNTIME_WORKER"
-	if os.Getenv(worker) == t.Name() {
-		return true
-	}
-	// PDFium qualifies whole-process RSS; earlier daemon heaps aren't its workload.
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v") //nolint:gosec // Runs this test binary with the current test's name.
-	command.Env = append(os.Environ(), worker+"="+t.Name())
-	output, err := command.CombinedOutput()
-	t.Log(string(output))
-	require.NoError(t, err)
-	return false
-}
-
 func TestDaemonPDFTextProcessing(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
+	if !packagetest.RunIsolated(t) {
 		return
 	}
 	cfg := modelruntimetest.PDFTextRuntimeConfig(t)
@@ -74,9 +58,9 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, configFile.Close())
 	t.Setenv("DOCBANK_HOME", home)
-	startServe(t)
-	runtime := waitForDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Start(t)
+	runtime := daemonservertest.WaitFor(t, home)
+	daemonservertest.Settle(t)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	for _, test := range []struct {
@@ -97,7 +81,7 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 			query := "needle"
 			require.NoError(t, os.WriteFile(path, data, 0600))
 			mustCLI(t, "add", path, "--dest", "/pdfs")
-			node := resolveNode(t, daemon, "/pdfs/"+test.name+".pdf")
+			node := daemonservertest.ResolveNode(t, daemon, "/pdfs/"+test.name+".pdf")
 			selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"}
 			plan, err := daemon.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 			require.NoError(t, err)
@@ -136,7 +120,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	if !pagerender.SupportedPlatform() {
 		t.Skip("page runtime requires Linux amd64")
 	}
-	if !isolatedPDFTextRuntime(t) {
+	if !packagetest.RunIsolated(t) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
@@ -154,9 +138,9 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 	t.Setenv("DOCBANK_HOME", home)
-	startServe(t)
-	runtime := waitForDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Start(t)
+	runtime := daemonservertest.WaitFor(t, home)
+	daemonservertest.Settle(t)
 	daemon := daemonconn.New("http://"+runtime.Address, cfg.Server.APIKey)
 	t.Cleanup(func() { require.NoError(t, daemon.Close()) })
 	for _, input := range []struct {
@@ -208,7 +192,7 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 }
 
 func TestDaemonAutomaticPDFText(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
+	if !packagetest.RunIsolated(t) {
 		return
 	}
 	for _, test := range []struct {
@@ -240,15 +224,15 @@ func TestDaemonAutomaticPDFText(t *testing.T) {
 				require.NoError(t, catalog.Close())
 			}
 			t.Setenv("DOCBANK_HOME", home)
-			stop := startServe(t)
+			stop := daemonservertest.Start(t)
 			defer stop()
-			waitForDaemon(t, home)
+			daemonservertest.WaitFor(t, home)
 			require.NoError(t, os.WriteFile(path, data, 0600))
 			if !test.existing {
 				mustCLI(t, "document", "add", path, "--dest", "/pdfs")
 			}
 			// Drain real PDF work without making host CPU speed a correctness assertion.
-			settleDaemon(t)
+			daemonservertest.Settle(t)
 			out := mustCLI(t, "search", "distinctivequartz", "--mode", "lexical")
 			require.Contains(t, out, "/pdfs/source.pdf")
 			out = mustCLI(t, "rendition", "window", "/pdfs/source.pdf")
@@ -258,7 +242,7 @@ func TestDaemonAutomaticPDFText(t *testing.T) {
 }
 
 func TestDaemonWindowRetainedPDFProfiles(t *testing.T) {
-	if !isolatedPDFTextRuntime(t) {
+	if !packagetest.RunIsolated(t) {
 		return
 	}
 	fixture := newReportRenditionFixture(t)
@@ -283,10 +267,10 @@ func TestDaemonWindowRetainedPDFProfiles(t *testing.T) {
 	require.NoError(t, toml.NewEncoder(&configData).Encode(map[string]any{"rendition_profiles": fixture.config.RenditionProfiles, "retrieval_profiles": fixture.config.RetrievalProfiles, "processing_profiles": fixture.config.ProcessingProfiles}))
 	require.NoError(t, os.WriteFile(filepath.Join(home, "config.toml"), configData.Bytes(), 0600))
 	t.Setenv("DOCBANK_HOME", home)
-	stop := startServe(t)
+	stop := daemonservertest.Start(t)
 	defer stop()
-	waitForDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.WaitFor(t, home)
+	daemonservertest.Settle(t)
 	id := fmt.Sprintf("id:%d", node.ID)
 	output := mustCLI(t, "rendition", "window", id, "--profile", "archive")
 	require.Contains(t, output, "retained distinctive text")
