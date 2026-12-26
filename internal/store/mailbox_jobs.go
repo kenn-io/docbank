@@ -11,6 +11,7 @@ import (
 	"go.kenn.io/docbank/internal/emailmime"
 	"reflect"
 	"slices"
+	"strings"
 )
 
 const MailboxSegmentMessages int64 = 100000
@@ -62,11 +63,26 @@ func validateMailboxLabelTagsTx(ctx context.Context, tx *sql.Tx, tags map[string
 	return nil
 }
 
+// mailboxFormat names how a mailbox is split into messages. A job's position in
+// its source only makes sense in the format it started with.
+const mailboxFormat = "docbank-mailbox/v1:"
+
 func mailboxRecipe() string {
 	fingerprint, _ := document.EmailRecipeFingerprint(emailmime.Recipe())
-	return "docbank-mailbox/v1:" + fingerprint
+	return mailboxFormat + fingerprint
 }
 
+// ValidateContinuation checks a job that already exists. It may finish with a
+// newer decoder: starting over would import its messages twice, and each email
+// records the decoder that read it.
+func (s MailboxSettings) ValidateContinuation() error {
+	if !strings.HasPrefix(s.Recipe, mailboxFormat) {
+		return ErrMailboxConflict
+	}
+	return nil
+}
+
+// ValidateExecution checks the recipe of a new job.
 func (s MailboxSettings) ValidateExecution() error {
 	if s.Recipe != mailboxRecipe() {
 		return ErrMailboxConflict
@@ -439,7 +455,7 @@ func (s *Store) ResumeMailboxJob(ctx context.Context, owner string, r MailboxJob
 		if j.ScannedTail {
 			return mailboxStateError("mailbox job already finished with state " + j.State)
 		}
-		if r.Settings.ValidateExecution() != nil {
+		if r.Settings.ValidateContinuation() != nil {
 			return ErrMailboxConflict
 		}
 		if err = validateMailboxLabelTagsTx(ctx, tx, r.Settings.LabelTags); err != nil {

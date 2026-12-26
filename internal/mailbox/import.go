@@ -65,7 +65,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 	if c.SHA256 != j.ContainerSHA256 {
 		return store.ErrMailboxConflict
 	}
-	if err = j.Settings.ValidateExecution(); err != nil {
+	if err = j.Settings.ValidateContinuation(); err != nil {
 		return err
 	}
 	entries, reader, err := s.sourceEntries(ctx, c)
@@ -108,7 +108,7 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 		return err
 	}
 	ordinal := j.Checkpoint
-	for _, entry := range entries {
+	for _, entry := range mailboxes(entries) {
 		var offset, sequence int64
 		if checkpoint.Sequence > 0 {
 			if entry.Index < checkpoint.EntryIndex {
@@ -160,6 +160,9 @@ func (s *Service) runJob(ctx context.Context, j store.MailboxJob, segmentMessage
 			}
 		}()
 		if err = errors.Join(scanErr, stream.Close()); err != nil {
+			if c.Format == "zip" {
+				err = fmt.Errorf("ZIP entry %q: %w", entry.Name, err)
+			}
 			return err
 		}
 		if finished {
