@@ -1124,15 +1124,18 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return fmt.Errorf("rewinding package source %s after MIME detection: %w", original, seekErr)
 	}
 	f.mediaType = ingest.DetectMIME(ref.RelPath, head[:n])
-	written, err := s.worker.cfg.Blobs.WriteDetailedContext(ctx, source)
+	// Check the content before it is published: an object store does not get
+	// back the space of a file that no document uses.
+	staged, err := s.worker.cfg.Blobs.Stage(ctx, source)
 	if err != nil {
 		return err
 	}
-	f.written = written
-	if written.Hash != ref.SHA256 || written.Size != ref.Size {
+	defer func() { err = errors.Join(err, staged.Discard()) }()
+	if hash, size := staged.Identity(); hash != ref.SHA256 || size != ref.Size {
 		return fmt.Errorf("package source %s: %w", original, errPackageSourceChanged)
 	}
-	return nil
+	f.written, err = staged.Publish(ctx)
+	return err
 }
 
 func (s *packageStager) catalog(ctx context.Context, f *stagedPackageFile) error {
