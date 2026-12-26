@@ -32,6 +32,23 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	require.Equal(t, RenditionPhaseQueued, work.Job.Phase)
 }
 
+func TestRenditionRetryResumesTaskAfterRejectedKey(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "accepted-task", now.Add(2*time.Second)))
+	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureProviderAuthentication, now.Add(3*time.Second)))
+	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionJobTerminal)
+	request.RetryFailed = new(RenditionRetry)
+	retried, _ := mustEnqueueRendition(t, s, request)
+	resumed, _ := claimRendition(t, s, retried.ID, "retry")
+	require.Equal(t, "accepted-task", resumed.ResumeHandle)
+}
+
 // A person's request sends a failed conversion again; automatic ones do not.
 func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
@@ -40,7 +57,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 	job, waiter := queueRendition(t, s, request)
 	for _, code := range []RenditionFailureCode{RenditionFailureTerminal, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, "provider_rejected", RenditionFailureDocumentCharsExceeded} {
+		RenditionFailureUnsupportedInput, RenditionFailureProviderRejected, RenditionFailureDocumentCharsExceeded} {
 		at := time.Now().UTC().Add(time.Second)
 		claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
 		require.NoError(t, err)
@@ -63,7 +80,7 @@ func checkFailedRenditionRetryOnRequest(t *testing.T, open func(*testing.T) *Sto
 		require.Equal(t, code, failed.Code)
 
 		retry := request
-		retry.RetryFailed = true
+		retry.RetryFailed = new(RenditionRetry)
 		if code == RenditionFailureDocumentCharsExceeded {
 			// Only a new limit, which makes a new job, can change this result.
 			_, _, err = s.EnqueueRenditionJob(t.Context(), retry)

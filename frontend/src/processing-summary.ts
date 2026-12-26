@@ -175,10 +175,18 @@ export function ineligibleSentence(reason: string): string {
   );
 }
 
+export function characterLimitSentence(characters: number, limit: number): string {
+  return `The text is ${characters.toLocaleString("en-US")} characters. This profile allows ${limit.toLocaleString("en-US")}.`;
+}
+
 export const conversionFailures: Record<string, { what: string; remedy: string }> = {
   operator_required: {
     what: "Docbank couldn't finish converting this file and won't send it again. Check the daemon log, then add a re-exported copy to convert it.",
     remedy: "",
+  },
+  pdf_password_required: {
+    what: "This PDF is locked.",
+    remedy: "Select Extract text on the file and enter its password.",
   },
   provider_task_failed: {
     what: "The worker couldn't process this file.",
@@ -191,7 +199,7 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
   },
   unsupported_input: {
     what: "The provider doesn't accept this file type.",
-    remedy: "Rename or convert the file, then select Extract text or Transcribe on the file.",
+    remedy: "Convert the file, then select Extract text or Transcribe on the file.",
   },
   provider_rejected: {
     what: "The provider refused this file.",
@@ -201,7 +209,7 @@ export const conversionFailures: Record<string, { what: string; remedy: string }
   document_chars_exceeded: {
     what: "The text is longer than this profile's character limit.",
     remedy:
-      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
   },
 };
 

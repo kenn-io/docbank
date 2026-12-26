@@ -7072,6 +7072,14 @@ components:
             type: string
           maxItems: 20
           type: array
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         hidden_face_conflict:
           type: boolean
         inaccessible_face_conflict:
@@ -9241,6 +9249,14 @@ components:
       properties:
         code:
           type: string
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         path:
           type: string
       required:
@@ -18057,6 +18073,14 @@ components:
           type: array
         estimate:
           $ref: "#/components/schemas/ProcessingEstimate"
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -27297,6 +27321,14 @@ paths:
                       type: string
                     maxItems: 20
                     type: array
+                  failure_character_limit:
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  failure_characters:
+                    format: int64
+                    minimum: 0
+                    type: integer
                   hidden_face_conflict:
                     type: boolean
                   inaccessible_face_conflict:

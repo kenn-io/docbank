@@ -137,7 +137,7 @@ func TestEmailDocumentsProcessingReportsNativeExtractionOutcomes(t *testing.T) {
 func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, state := range []string{"complete", "partial", "truncated", "partial_success", "none"} {
+	for _, state := range []string{"complete", "partial", "truncated", "partial_success", "none", "too long"} {
 		t.Run(state, func(t *testing.T) {
 			s := open(t)
 			f := newEmailFixture(t, s, "source.eml")
@@ -166,6 +166,14 @@ func checkEmailDocumentsProcessingReportsServingRenditionOutcomes(t *testing.T, 
 			require.NoError(t, err)
 			_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at.Add(time.Second), renditionJobTestSnapshot(request))
 			require.NoError(t, err)
+			if state == "too long" {
+				require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 101, 100, at.Add(2*time.Second)))
+				page, err := s.EmailDocumentRelations(t.Context(), document.EmailDocumentRelationQuery{ChildVersionID: child.CurrentVersionID})
+				require.NoError(t, err)
+				require.Equal(t, "failed", page.Items[0].State)
+				require.Equal(t, "document_chars_exceeded", page.Items[0].Reason)
+				return
+			}
 			build := catalogRenditionBuild(s, profile)
 			build.ID, build.SourceSHA256 = job.ID, child.BlobHash
 			switch state {

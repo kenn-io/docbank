@@ -227,6 +227,7 @@ func fromProcessingPlan(plan internalprocessing.Plan) ProcessingPlan {
 		RetainedClasses: plan.RetainedClasses, ConsentRequired: plan.ConsentRequired,
 		BackupConsequence:         plan.BackupConsequence,
 		RenditionIneligibleReason: plan.RenditionIneligibleReason,
+		FailureCharacters:         plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit,
 		Estimate: ProcessingEstimate{SourceBytes: plan.Estimate.SourceBytes,
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces},
 		Flow: make([]ProcessingFlowHop, len(plan.Flow))}

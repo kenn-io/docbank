@@ -1368,7 +1368,12 @@ it.each([false, true])(
       apply: () => {
         status = localSaved;
         const skipped = [
-          { path: "/Reports/scan.pdf", code: "document_chars_exceeded" },
+          {
+            path: "/Reports/scan.pdf",
+            code: "document_chars_exceeded",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
           { path: "/Reports/lost.pdf", code: "operator_required" },
         ];
         return Promise.resolve(Response.json({ ...localPlan, skipped }));
@@ -1383,8 +1388,8 @@ it.each([false, true])(
     await within(hint).findByText("Restart required");
     expect(
       within(hint).getByText(
-        "/Reports/scan.pdf: The text is longer than this profile's character limit. " +
-          "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000. " +
+          "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
       ),
     ).toBeTruthy();
     expect(

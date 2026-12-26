@@ -217,6 +217,22 @@ describe("processing dialog", () => {
     },
   );
 
+  it("shows the character count before sending an oversized Word file", async () => {
+    setup({
+      docling: plan("docling", {
+        rendition_ineligible_reason: "document_chars_exceeded",
+        failure_characters: 120000,
+        failure_character_limit: 100000,
+      }),
+    });
+    expect(
+      await screen.findByText(/The text is 120,000 characters. This profile allows 100,000/),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
   it("requires separate approval for external Office resources even with provider consent", async () => {
     const view = setup(
       { docling: plan("docling", { rendition_ineligible_reason: "office_external_reference" }) },
@@ -349,7 +365,7 @@ describe("processing dialog", () => {
       "unsupported_input",
       {},
       "Failed: The provider doesn't accept this file type.",
-      "Rename or convert the file, then select Extract text or Transcribe on the file.",
+      "Convert the file, then select Extract text or Transcribe on the file.",
     ],
     [
       "provider_rejected",
@@ -360,8 +376,8 @@ describe("processing dialog", () => {
     [
       "document_chars_exceeded",
       { failure_characters: 131900, failure_character_limit: 100000 },
-      "Failed: the text is 131,900 characters. This profile allows 100,000.",
-      "Raise max_document_chars (audio and video must also fit max_transcript_chars), restart Docbank, then select Extract text or Transcribe on the file.",
+      "Failed: The text is 131,900 characters. This profile allows 100,000.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
     ],
   ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(
@@ -388,6 +404,30 @@ describe("processing dialog", () => {
     await fireEvent.click(await enabledRun());
     expect(await screen.findByText(what)).toBeTruthy();
     expect(screen.getByText(remedy)).toBeTruthy();
+  });
+
+  it("shows an already failed over-limit file like a fresh failure", async () => {
+    setup(
+      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
+      async () =>
+        Response.json(
+          {
+            code: "rendition_failed",
+            detail: "the text is 131900 characters and this profile's character limit is 100000",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { status: 422 },
+        ),
+    );
+    await fireEvent.click(await enabledRun());
+    expect(
+      await screen.findByText(
+        "Failed: The text is 131,900 characters. This profile allows 100,000.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText(/^Raise max_document_chars /)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the job after a truncated status stream", async () => {

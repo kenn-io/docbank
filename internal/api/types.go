@@ -111,6 +111,8 @@ type ProcessingPlan struct {
 	// RenditionIneligibleReason is set when local inspection refuses to send
 	// this source to the rendition provider; starting the plan then fails.
 	RenditionIneligibleReason string                     `json:"rendition_ineligible_reason,omitzero"`
+	FailureCharacters         int                        `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit     int                        `json:"failure_character_limit,omitzero" minimum:"0"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:"watch_embedding_consent,omitzero"`
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
@@ -93,7 +94,7 @@ func newProcessingLocalCommand() *cobra.Command {
 			if err != nil {
 				return fmt.Errorf("text indexing choice saved; run docbank daemon start to activate it: %w", err)
 			}
-			return processing.WriteLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
+			return writeLocalTextResult(cmd.OutOrStdout(), result, applied.Skipped)
 		}}
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "with --json, report which embedding lanes would move without changing the vault")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "print JSON lane report with --dry-run")
@@ -103,6 +104,19 @@ func newProcessingLocalCommand() *cobra.Command {
 	cmd.Flags().StringVar(&embeddingModel, "embedding-model", "", "embedding model")
 	cmd.Flags().IntVar(&embeddingDimensions, "embedding-dimensions", 0, "embedding dimensions")
 	return cmd
+}
+
+// writeLocalTextResult prints the outcome, then each file setup left unconverted.
+func writeLocalTextResult(w io.Writer, result string, skipped []processing.LocalTextSkipped) error {
+	if _, err := fmt.Fprintln(w, result); err != nil {
+		return fmt.Errorf("write text indexing result: %w", err)
+	}
+	for _, file := range skipped {
+		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", displayName(file.Path), file.Reason()); err != nil {
+			return fmt.Errorf("write text indexing result: %w", err)
+		}
+	}
+	return nil
 }
 
 func reportLocalTextLanes(cmd *cobra.Command, request api.LocalTextPlanRequest) (retErr error) {

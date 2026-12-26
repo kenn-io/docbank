@@ -1209,6 +1209,46 @@ func derivativePurgeReceiptFromStream(t *testing.T, body string) api.DerivativeP
 	return *event.Receipt
 }
 
+// A job that already failed is refused before a status stream starts, so the
+// refusal itself carries the sizes for clients to show.
+func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
+	t.Parallel()
+	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	ts, catalog := newTestServer(t, func(deps *api.Deps) {
+		gate := api.NewOperationGate()
+		deps.Gate = gate
+		profile := processingTestProfile(provider.Descriptor())
+		profile.EvidenceLexical.MaxDocumentChars = 10
+		service, err := processing.NewService(t.Context(), processing.ServiceConfig{
+			Catalog: deps.Store, Blobs: deps.Blobs, Gate: gate,
+			SpoolDirectory: filepath.Join(deps.VaultRoot, "blobs", "tmp"),
+			Profiles: map[string]processing.ProfileConfig{"private": {
+				Profile: profile, RenditionProvider: provider,
+			}},
+		})
+		require.NoError(t, err)
+		deps.Processing = service
+	})
+	node := createFileWithContent(t, ts, catalog, "/long.txt", "synthetic text over the limit\n")
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	start := api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}
+	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start)
+	require.Equal(t, http.StatusOK, response.StatusCode, body)
+	require.Contains(t, body, `"failure_character_limit":10`)
+
+	plan = doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	start.PlanFingerprint = plan.Fingerprint
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start)
+	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
+	require.Contains(t, body, `"code":"rendition_failed"`)
+	require.Contains(t, body, `"failure_characters":30`)
+	require.Contains(t, body, `"failure_character_limit":10`)
+}
+
 func configureProcessingTestService(t *testing.T) func(*api.Deps) {
 	t.Helper()
 	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})

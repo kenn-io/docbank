@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { LocalTextSkipped } from "./generated/docbank.js";
-  import { conversionFailures } from "./processing-summary.js";
+  import { characterLimitSentence, conversionFailures } from "./processing-summary.js";
 
   let { files }: { files: LocalTextSkipped[] } = $props();
 </script>
@@ -10,7 +10,15 @@
   <ul>
     {#each files as file (file.path)}
       {@const failure = conversionFailures[file.code]}
-      <li>{file.path}: {failure?.what ?? "Couldn't convert this file."} {failure?.remedy}</li>
+      <li>
+        {file.path}:
+        {#if file.failure_characters && file.failure_character_limit}
+          {characterLimitSentence(file.failure_characters, file.failure_character_limit)}
+        {:else}
+          {failure?.what ?? "Couldn't convert this file."}
+        {/if}
+        {failure?.remedy}
+      </li>
     {/each}
   </ul>
 </div>

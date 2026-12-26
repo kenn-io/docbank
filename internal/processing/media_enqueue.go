@@ -107,8 +107,12 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
+	var retry *store.RenditionRetry
+	if retryFailed {
+		retry = new(store.RenditionRetry)
+	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
-		false, retryFailed, nil)
+		false, retry, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -125,7 +129,7 @@ func (service *Service) enqueueRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, false, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -135,7 +139,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart, retryFailed bool,
+	explicitStart bool, retryFailed *store.RenditionRetry,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)

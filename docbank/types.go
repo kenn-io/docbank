@@ -323,6 +323,8 @@ type ProcessingPlan struct {
 	// this source to the rendition provider; starting the plan then fails with
 	// ErrRenditionSourceIneligible.
 	RenditionIneligibleReason string `json:"rendition_ineligible_reason,omitzero"`
+	FailureCharacters         int    `json:"failure_characters,omitzero"`
+	FailureCharacterLimit     int    `json:"failure_character_limit,omitzero"`
 }
 
 type StartProcessingRequest struct {

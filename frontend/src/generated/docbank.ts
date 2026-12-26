@@ -632,6 +632,10 @@ export interface Error {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -4145,6 +4149,10 @@ export interface LocalTextPlanRequest {
 
 export interface LocalTextSkipped {
   code: string;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   path: string;
 }
 
@@ -8104,6 +8112,10 @@ export interface ProcessingPlan {
   consent_state: ProcessingPlanConsentState;
   disclosed_classes: string[];
   estimate: ProcessingEstimate;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   fingerprint: string;
   flow: ProcessingFlowHop[];
@@ -10621,6 +10633,10 @@ export type GetExportJobEventsDefault = {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;

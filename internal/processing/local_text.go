@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -56,24 +55,23 @@ type LocalTextRetained struct {
 
 // LocalTextSkipped is a file that setup finished without converting.
 type LocalTextSkipped struct {
-	Path string `json:"path"`
-	Code string `json:"code"`
+	Path                  string `json:"path"`
+	Code                  string `json:"code"`
+	FailureCharacters     int    `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit int    `json:"failure_character_limit,omitzero" minimum:"0"`
 }
 
-// WriteLocalTextResult prints the outcome, then each file setup left unconverted.
-func WriteLocalTextResult(w io.Writer, result string, skipped []LocalTextSkipped) error {
-	if _, err := fmt.Fprintln(w, result); err != nil {
-		return fmt.Errorf("write text indexing result: %w", err)
+// raiseCharacterLimit covers the profile fingerprints startup rejects after max_transcript_chars changes.
+const raiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts"
+
+func CharacterLimitMessage(characters, limit int) string {
+	if limit == 0 {
+		return "the text is longer than this profile's character limit; " + raiseCharacterLimit
 	}
-	for _, file := range skipped {
-		if _, err := fmt.Fprintf(w, "Not converted: %s (%s)\n", file.Path, file.Reason()); err != nil {
-			return fmt.Errorf("write text indexing result: %w", err)
-		}
-	}
-	return nil
+	return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; %s", characters, limit, raiseCharacterLimit)
 }
 
-// Reason words a setup skip code, adding what to do when the code alone doesn't say.
+// Reason explains why setup skipped a file and how to retry it.
 func (s LocalTextSkipped) Reason() string {
 	switch s.Code {
 	case "operator_required":
@@ -81,7 +79,7 @@ func (s LocalTextSkipped) Reason() string {
 	case "provider_task_failed":
 		return "the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again"
 	case "document_chars_exceeded":
-		return "the text is longer than this profile's max_document_chars (audio and video must also fit max_transcript_chars); raise it, restart Docbank, then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
+		return CharacterLimitMessage(s.FailureCharacters, s.FailureCharacterLimit) + "; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`"
 	}
 	return strings.ReplaceAll(s.Code, "_", " ")
 }
@@ -151,6 +149,7 @@ type LocalTextSetup struct {
 	logger           *slog.Logger
 	strict           bool
 	retryUnavailable bool
+	retries          store.RenditionRetry
 	// failures holds, by content version, the files an explicit setup could
 	// not convert. mu guards it.
 	failures map[string]LocalTextSkipped
@@ -1022,6 +1021,9 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	selector := Selector{Profile: setup.Selected, NodeID: item.NodeID, ContentVersionID: item.ContentVersionID}
 	profile := setup.Service.profiles[setup.Selected]
 	options := processingRunOptions{retryUnavailable: setup.retryUnavailable, deferIndex: true, noTaskWait: true}
+	if setup.retryUnavailable {
+		options.retryFailed = &setup.retries
+	}
 	var jobIDs []string
 	var err error
 	directOnly := false
@@ -1053,6 +1055,9 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			})
 			if !directOnly {
 				setup.skip(item, "")
+				if setup.retryUnavailable && plan.FailureCharacterLimit > 0 {
+					return setup.recordFailure(ctx, item, LocalTextSkipped{Code: plan.RenditionIneligibleReason, FailureCharacters: plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit})
+				}
 				return nil
 			}
 		}
@@ -1069,11 +1074,11 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	// An explicit setup finishes and lists what it could not convert.
 	if setup.finishesPast(err) {
 		if setup.retryUnavailable {
-			code, pathErr := setup.recordFailure(ctx, item, err)
-			if pathErr != nil {
+			failure := conversionFailure(err)
+			if pathErr := setup.recordFailure(ctx, item, failure); pathErr != nil {
 				return pathErr
 			}
-			if code == store.RenditionFailureProviderAuthentication {
+			if failure.Code == string(store.RenditionFailureProviderAuthentication) {
 				return fmt.Errorf("%w: %w", ErrConversionKeyRejected, err)
 			}
 		}
@@ -1178,41 +1183,32 @@ func (setup *LocalTextSetup) unconverted(ctx context.Context) map[string]LocalTe
 	return setup.failures
 }
 
-// unresolvedCode names a conversion that waits for an operator, which has no
-// job failure code of its own.
-func unresolvedCode(err error) store.RenditionFailureCode {
-	if errors.Is(err, ErrRenditionOperatorRequired) {
-		return "operator_required"
+func conversionFailure(err error) LocalTextSkipped {
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.Code != "" && failed.Code != store.RenditionFailureTerminal {
+		return LocalTextSkipped{Code: string(failed.Code), FailureCharacters: failed.Characters, FailureCharacterLimit: failed.CharacterLimit}
 	}
-	return ""
+	if errors.Is(err, ErrRenditionOperatorRequired) {
+		return LocalTextSkipped{Code: "operator_required"}
+	}
+	return LocalTextSkipped{Code: "rendition_failed"}
 }
 
-// recordFailure keeps a failed file, named by where it is now, for the list
-// setup returns, and returns its cause.
-func (setup *LocalTextSetup) recordFailure(
-	ctx context.Context, item store.DocumentSummary, err error,
-) (store.RenditionFailureCode, error) {
-	code := unresolvedCode(err)
-	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
-		code = failed.Code
-	}
+// recordFailure keeps a failed file, named by where it is now, for the list setup returns.
+func (setup *LocalTextSetup) recordFailure(ctx context.Context, item store.DocumentSummary, failure LocalTextSkipped) error {
 	path, pathErr := setup.Service.catalog.Path(ctx, item.NodeID)
 	if errors.Is(pathErr, store.ErrNotFound) {
 		path = item.Name
 	} else if pathErr != nil {
-		return code, fmt.Errorf("naming a file that was not converted: %w", pathErr)
+		return fmt.Errorf("naming a file that was not converted: %w", pathErr)
 	}
-	reason := string(code)
-	if code == "" || code == store.RenditionFailureTerminal {
-		reason = "rendition_failed"
-	}
+	failure.Path = path
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
 	if setup.failures == nil {
 		setup.failures = make(map[string]LocalTextSkipped)
 	}
-	setup.failures[item.ContentVersionID] = LocalTextSkipped{Path: path, Code: reason}
-	return code, nil
+	setup.failures[item.ContentVersionID] = failure
+	return nil
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {

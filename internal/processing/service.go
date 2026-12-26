@@ -298,6 +298,8 @@ type Plan struct {
 	// plan fingerprints match those computed before this field existed.
 	RenditionIneligibleReason string                     `json:",omitzero"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:",omitzero"`
+	FailureCharacters         int                        `json:",omitzero"`
+	FailureCharacterLimit     int                        `json:",omitzero"`
 }
 
 type WatchEmbeddingConsentPlan struct {
@@ -306,7 +308,10 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
+type processingRunOptions struct {
+	retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool
+	retryFailed                                                                    *store.RenditionRetry
+}
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -851,14 +856,11 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	var ineligibleReason string
+	var capability media.CapabilityRecord
 	if profile.portable.Rendition != nil {
-		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
+		capability, err = service.inspectPlannedRendition(ctx, node, version, profile)
 		if err != nil {
 			return Plan{}, err
-		}
-		if !capability.Eligible {
-			ineligibleReason = string(capability.Reason)
 		}
 	}
 	// A ready photo preview is immutable. Inspect it before estimating its
@@ -867,7 +869,13 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	plan.RenditionIneligibleReason = ineligibleReason
+	if !capability.Eligible {
+		plan.RenditionIneligibleReason = string(capability.Reason)
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			plan.RenditionIneligibleReason = string(failure.Code)
+			plan.FailureCharacters, plan.FailureCharacterLimit = failure.Characters, failure.CharacterLimit
+		}
+	}
 	// Current grants are advisory; execution checks them again. Grant changes
 	// do not change the reviewed source, disclosure, or plan fingerprint.
 	plan.ConsentState = "active"
@@ -1453,6 +1461,10 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
+	retry := options.retryFailed
+	if !options.noTaskWait {
+		retry = new(store.RenditionRetry)
+	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
@@ -1461,8 +1473,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Background setup always sets run options; a person's start sets none.
 		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
-		// A build someone asked for, or an explicit setup, not a background lane.
-		!options.noTaskWait || options.retryUnavailable, prepared)
+		retry, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -2909,6 +2920,9 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			return providerExecution{}, fmt.Errorf("%w: %w", ErrSourceIneligible, failure)
+		}
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 			return providerExecution{}, &PDFSourceIneligibleError{Reason: capability.Reason}
 		}
@@ -3076,12 +3090,25 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference || capability.Reason == media.CapabilityReasonSemanticUnits) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
 	}
 	return capability, nil
+}
+
+// The inspector groups character, line, and other limits under one reason.
+func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *store.RenditionJobFailedError {
+	if capability.Reason != media.CapabilityReasonSemanticUnits || capability.MediaFamily != "word" {
+		return nil
+	}
+	limit := profile.portable.EvidenceLexical.MaxDocumentChars
+	if capability.Measurements.Characters <= int64(limit) {
+		return nil
+	}
+	return &store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
+		Characters: int(capability.Measurements.Characters), CharacterLimit: int(limit)}
 }
 
 func renditionInspectionPolicy(

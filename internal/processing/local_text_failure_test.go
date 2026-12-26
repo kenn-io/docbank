@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -237,6 +236,31 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 	}
 }
 
+type LocalTextLimitFixture struct {
+	Setup     *LocalTextSetup
+	StoreFile func(string, []byte, string) store.Node
+	Limit     int
+	Calls     *int
+}
+
+func NewLocalTextLimitFixture(t *testing.T, saved *string, output string, formats ...document.RenditionFormatCapability) LocalTextLimitFixture {
+	t.Helper()
+	renderer := newWorkerProvider(t)
+	renderer.text = output
+	renderer.descriptor.Fingerprint = ""
+	renderer.descriptor.SupportedFormats = append(renderer.descriptor.SupportedFormats, formats...)
+	renderer.descriptor = mustRenditionDescriptor(t, renderer.descriptor)
+	fixture, original := newLocalTextBackfillFixture(t, renderer)
+	return LocalTextLimitFixture{
+		Setup: newLocalTextMoveSetup(t, original.Service, saved),
+		StoreFile: func(name string, data []byte, mime string) store.Node {
+			return storeFile(t, fixture.catalog, fixture.blobs, name, data, mime)
+		},
+		Limit: original.Service.profiles["pdf"].portable.EvidenceLexical.MaxDocumentChars,
+		Calls: &renderer.calls,
+	}
+}
+
 // A file the provider refuses is listed, and setup still finishes.
 func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 	t.Parallel()
@@ -288,15 +312,13 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 	}
 }
 
-// Copies with one name share a conversion, so a later success for one copy
-// converts them all and leaves nothing to report.
-func TestLocalTextSetupOmitsConvertedCopy(t *testing.T) {
+func TestLocalTextSetupRetriesSharedConversionOnlyOncePerRun(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		renderer := newWorkerProvider(t)
 		renderer.textForSource = true
 		renderer.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
-		fixture, original := newLocalTextBackfillFixture(t, &failsFirstProvider{renderer})
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
 		content := append(mediatest.PDF(), []byte("\n% twice")...)
 		storeFile(t, fixture.catalog, fixture.blobs, "report.pdf", content, "application/pdf")
 		folder, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "copies")
@@ -304,24 +326,17 @@ func TestLocalTextSetupOmitsConvertedCopy(t *testing.T) {
 		written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
 		mustFile(t, fixture.catalog, folder.ID, "report.pdf", written.Hash, written.Size,
 			"application/pdf", processingBlobPhysical(t, written))
-		saved := "previous-profile"
-		setup := newLocalTextMoveSetup(t, original.Service, &saved)
-		plan, err := setup.Plan(t.Context(), "local")
-		require.NoError(t, err)
-		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
-		require.NoError(t, err)
-		require.Empty(t, applied.Skipped)
+		for run := 1; run <= 2; run++ {
+			saved := "previous-profile"
+			setup := newLocalTextMoveSetup(t, original.Service, &saved)
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+			require.NoError(t, err)
+			require.Len(t, applied.Skipped, 2)
+			require.Equal(t, run, renderer.calls)
+		}
 	})
-}
-
-type failsFirstProvider struct{ *workerProvider }
-
-func (provider *failsFirstProvider) Render(
-	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
-) (document.RenditionResult, error) {
-	result, err := provider.workerProvider.Render(ctx, upload, authorization)
-	provider.renderErr = nil
-	return result, err
 }
 
 // A conversion whose result is unknown waits for an operator. Setup lists the
@@ -354,34 +369,6 @@ func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []LocalTextSkipped{{Path: "/" + file.Name, Code: "operator_required"}}, applied.Skipped)
 	})
-}
-
-func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
-	t.Parallel()
-	var output bytes.Buffer
-	require.NoError(t, WriteLocalTextResult(&output, "Switched to the embedding server.",
-		[]LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"},
-			{Path: "/docs/scan.pdf", Code: "operator_required"},
-			{Path: "/docs/call.mp3", Code: "provider_task_failed"},
-			{Path: "/docs/long.pdf", Code: "document_chars_exceeded"}}))
-	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
-		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it)\n"+
-		"Not converted: /docs/call.mp3 (the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again)\n"+
-		"Not converted: /docs/long.pdf (the text is longer than this profile's max_document_chars (audio and video must also fit max_transcript_chars); raise it, restart Docbank, then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`)\n", output.String())
-}
-
-func TestStartReportsDocumentCharacterLimit(t *testing.T) {
-	t.Parallel()
-	renderer := newWorkerProvider(t)
-	renderer.text = strings.Repeat("x", 100_001)
-	fixture, setup := newLocalTextBackfillFixture(t, renderer)
-	node := storeFile(t, fixture.catalog, fixture.blobs, "large.pdf", mediatest.PDF(), "application/pdf")
-	selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	_, err := setup.Service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, setup.Service, selector).Fingerprint, Consent: true})
-	var failed *store.RenditionJobFailedError
-	require.ErrorAs(t, err, &failed)
-	require.Equal(t, 100_001, failed.Characters)
-	require.Equal(t, 100_000, failed.CharacterLimit)
 }
 
 // docbank#2497: a file that failed under a wrong key converts once the key is

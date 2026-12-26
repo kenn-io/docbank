@@ -993,10 +993,19 @@ func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
 	claim, now := claimRendition(t, s, job.ID, "worker:metadata-sizes")
 	beginRendition(t, s, claim, waiter.ID, request, now)
 	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, now.Add(2*time.Second)))
-	restored, err := restoreMetadata(t, exportMetadata(t, s)).RenditionJobByID(t.Context(), job.ID)
+	backup := exportMetadata(t, s)
+	restored, err := restoreMetadata(t, backup).RenditionJobByID(t.Context(), job.ID)
 	require.NoError(t, err)
+	assert.Equal(t, RenditionFailureDocumentCharsExceeded, restored.FailureCode)
 	assert.Equal(t, 131_900, restored.FailureCharacters)
 	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
+
+	for _, invalid := range []RenditionFailureCode{"document_chars_exceeded:20/30", "document_chars_exceeded:20/", "terminal:20/10"} {
+		tampered := editMetadataRecord(t, backup, metadataRenditionJobType, func(record *metadataRenditionJob) {
+			record.FailureCode = &invalid
+		})
+		require.ErrorContains(t, newTestStore(t).ImportMetadata(t.Context(), bytes.NewReader(tampered)), "rendition job failure code is invalid")
+	}
 }
 
 // rekeyRenditionWaiter recomputes a waiter's content-derived ID, so a tampered

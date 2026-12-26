@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -214,9 +215,20 @@ type RenditionJobRequest struct {
 	Authorization          ProviderOperationAuthorizationRequest
 	// ExplicitStart marks a person's build, which may replace a dismissed photo suggestion or reread a scanned PDF.
 	ExplicitStart bool
-	// RetryFailed marks a person's request, which sends a failed provider
-	// conversion again in case its cause is fixed.
-	RetryFailed bool
+	// RetryFailed is shared by all files in one explicit request.
+	RetryFailed *RenditionRetry
+}
+
+// RenditionRetry lets a request retry each shared conversion only once, even
+// when several copies of the same file need it.
+type RenditionRetry struct{ seen sync.Map }
+
+func (r *RenditionRetry) first(jobID string) bool {
+	if r == nil {
+		return false
+	}
+	_, seen := r.seen.LoadOrStore(jobID, struct{}{})
+	return !seen
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -492,6 +504,8 @@ func (s *Store) EnqueueRenditionJob(
 			  AND failure_code IN ('consent','stale_authority','pdf_password_required')`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing safe rendition authority failure: %w", err)
 		}
+		retryFailed := request.RetryFailed.first(jobID)
+		// A rejected key while polling doesn't invalidate the accepted task.
 		if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
 			state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
 			selected_waiter_id=NULL,authorization_grant_id=NULL,
@@ -499,7 +513,7 @@ func (s *Store) EnqueueRenditionJob(
 			failure_code=NULL,updated_at=$2
 			WHERE job_id=$3 AND state='failed' AND phase='provider'
 			  AND provider_resume_handle IS NOT NULL AND execution_snapshot_json IS NOT NULL
-			  AND failure_code IN ('consent','stale_authority')`, now, now, jobID); err != nil {
+			  AND (failure_code IN ('consent','stale_authority') OR ($4 AND failure_code='provider_authentication'))`, now, now, jobID, retryFailed); err != nil {
 			return fmt.Errorf("requeueing sealed rendition resume after authority failure: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
@@ -516,15 +530,11 @@ func (s *Store) EnqueueRenditionJob(
 				return fmt.Errorf("requeueing failed scanned PDF: %w", err)
 			}
 		}
-		if request.RetryFailed {
-			if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
-				state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
-				provider_started=0,provider_attempts=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,
-				selected_waiter_id=NULL,authorization_grant_id=NULL,authorization_incarnation_id=NULL,
-				authorization_revocation_fence=NULL,failure_code=NULL,updated_at=$2
-				WHERE job_id=$3 AND state='failed' AND phase IN ('queued','provider')
+		if retryFailed {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,available_at=$1,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase IN ('queued','provider')
 				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`,
-				now, now, jobID); err != nil {
+				now, jobID); err != nil {
 				return fmt.Errorf("requeueing failed rendition on request: %w", err)
 			}
 		}
@@ -1450,7 +1460,7 @@ func (s *Store) MarkRenditionJobOperatorRequired(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
 ) error {
 	return s.finishRenditionJobClaim(
-		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous, textSize{})
+		ctx, claim, at, RenditionJobOperatorRequired, RenditionFailureAmbiguous)
 }
 
 // MarkRenditionJobFailed records a bounded terminal authority classification.
@@ -1460,11 +1470,11 @@ func (s *Store) MarkRenditionJobFailed(
 	switch code {
 	case RenditionFailureTerminal, RenditionFailureConsent, RenditionFailureStaleAuthority,
 		RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication,
-		RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
+		RenditionFailureUnsupportedInput, RenditionFailureProviderRejected:
 	default:
 		return errors.New("rendition job failure class is not terminal")
 	}
-	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code, textSize{})
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, code)
 }
 
 // MarkRenditionJobTooLong fails a job whose text exceeds the profile's
@@ -1472,16 +1482,34 @@ func (s *Store) MarkRenditionJobFailed(
 func (s *Store) MarkRenditionJobTooLong(
 	ctx context.Context, claim RenditionJobClaim, characters, limit int, at time.Time,
 ) error {
-	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, RenditionFailureDocumentCharsExceeded,
-		textSize{characters: sql.NullInt64{Int64: int64(characters), Valid: true},
-			limit: sql.NullInt64{Int64: int64(limit), Valid: true}})
+	if limit <= 0 || characters <= limit {
+		return errors.New("invalid rendition character limit failure")
+	}
+	code := fmt.Sprintf("%s:%d/%d", RenditionFailureDocumentCharsExceeded, characters, limit)
+	return s.finishRenditionJobClaim(ctx, claim, at, RenditionJobFailed, RenditionFailureCode(code))
 }
 
-type textSize struct{ characters, limit sql.NullInt64 }
+// decodeRenditionFailure also validates the stored value when restoring a backup.
+func decodeRenditionFailure(value RenditionFailureCode) (RenditionFailureCode, int, int, bool) {
+	code, sizes, sized := strings.Cut(string(value), ":")
+	if !sized {
+		return value, 0, 0, validRenditionFailureCode(value)
+	}
+	if RenditionFailureCode(code) != RenditionFailureDocumentCharsExceeded {
+		return "", 0, 0, false
+	}
+	length, maximum, _ := strings.Cut(sizes, "/")
+	characters, err := strconv.Atoi(length)
+	limit, limitErr := strconv.Atoi(maximum)
+	if err != nil || limitErr != nil || limit <= 0 || characters <= limit {
+		return "", 0, 0, false
+	}
+	return RenditionFailureDocumentCharsExceeded, characters, limit, true
+}
 
 func (s *Store) finishRenditionJobClaim(
 	ctx context.Context, claim RenditionJobClaim, at time.Time,
-	state RenditionJobState, code RenditionFailureCode, size textSize,
+	state RenditionJobState, code RenditionFailureCode,
 ) error {
 	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		job, err := requireRenditionClaimTx(ctx, tx, claim, at)
@@ -1508,10 +1536,9 @@ func (s *Store) finishRenditionJobClaim(
 			}
 		}
 		result, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET state=$1,
-			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3,
-			failure_characters=$4,failure_character_limit=$5
-			WHERE job_id=$6 AND claim_epoch=$7`, state, code,
-			at.UTC().Format(timestampLayout), size.characters, size.limit, claim.JobID, claim.Epoch)
+			claim_owner=NULL,lease_expires_at=NULL,failure_code=$2,updated_at=$3
+			WHERE job_id=$4 AND claim_epoch=$5`, state, code,
+			at.UTC().Format(timestampLayout), claim.JobID, claim.Epoch)
 		if err != nil {
 			return fmt.Errorf("finishing rendition job: %w", err)
 		}
@@ -2075,16 +2102,14 @@ func loadRenditionJobTx(ctx context.Context, query rowQuerier, id string) (Rendi
 	if err != nil {
 		return RenditionJob{}, fmt.Errorf("reading rendition job: %w", err)
 	}
-	job.FailureCode = RenditionFailureCode(failure.String)
-	if !validRenditionJobState(job.State) || !validRenditionJobPhase(job.Phase) ||
-		job.FailureCode != "" && !validRenditionFailureCode(job.FailureCode) {
+	if !validRenditionJobState(job.State) || !validRenditionJobPhase(job.Phase) {
 		return RenditionJob{}, errors.New("rendition job has invalid durable status")
 	}
-	// Read apart from the row, so only an over-limit job depends on these columns.
-	if job.FailureCode == RenditionFailureDocumentCharsExceeded {
-		if err := query.QueryRowContext(ctx, `SELECT COALESCE(failure_characters,0),COALESCE(failure_character_limit,0)
-			FROM rendition_jobs WHERE job_id=$1`, id).Scan(&job.FailureCharacters, &job.FailureCharacterLimit); err != nil {
-			return RenditionJob{}, fmt.Errorf("reading rendition job text size: %w", err)
+	if failure.Valid {
+		var valid bool
+		job.FailureCode, job.FailureCharacters, job.FailureCharacterLimit, valid = decodeRenditionFailure(RenditionFailureCode(failure.String))
+		if !valid {
+			return RenditionJob{}, errors.New("rendition job has invalid durable status")
 		}
 	}
 	return job, nil
@@ -2313,7 +2338,7 @@ func validRenditionFailureCode(value RenditionFailureCode) bool {
 	switch value {
 	case RenditionFailureTransient, RenditionFailureTerminal, RenditionFailureAmbiguous,
 		RenditionFailureConsent, RenditionFailureStaleAuthority, RenditionFailurePDFPasswordRequired, RenditionFailureProviderTaskFailed,
-		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureDocumentCharsExceeded, RenditionFailureProviderRejected:
+		RenditionFailureProviderAuthentication, RenditionFailureUnsupportedInput, RenditionFailureProviderRejected:
 		return true
 	default:
 		return false

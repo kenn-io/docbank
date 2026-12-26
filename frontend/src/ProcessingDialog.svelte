@@ -19,6 +19,7 @@
   import InspectorDetails, { type InspectorFact } from "./InspectorDetails.svelte";
   import {
     consentLabel,
+    characterLimitSentence,
     conversionFailures,
     externalDestinations,
     describeClasses,
@@ -63,7 +64,10 @@
   let unavailable = $state<string[]>([]);
   let coverage = $state<CoverageReport | null>(null);
   let job = $state<ProcessingJob | null>(null);
-  let status = $state<ProcessingStatus | null>(null);
+  let status = $state<Pick<
+    ProcessingStatus,
+    "state" | "failure_code" | "failure_characters" | "failure_character_limit"
+  > | null>(null);
   let consented = $state(false);
   let allowOfficeReferences = $state(false);
   let pdfPassword = $state("");
@@ -126,7 +130,18 @@
       onclose();
       return;
     }
-    error = cause instanceof Error ? cause.message : String(cause);
+    showFailure(cause);
+  }
+
+  // A file that already failed is refused with its sizes instead of streaming a status.
+  function showFailure(cause: unknown): void {
+    if (cause instanceof APIError && cause.characterLimit)
+      status = {
+        state: "failed",
+        failure_code: "document_chars_exceeded",
+        ...cause.characterLimit,
+      };
+    else error = cause instanceof Error ? cause.message : String(cause);
   }
 
   async function planProfile(name: string): Promise<ProcessingPlan> {
@@ -478,7 +493,12 @@
         {/if}
       {:else if plan.rendition_ineligible_reason && (!passwordRequired || askPassword)}
         <p class="warning" data-kit-tone="warning">
-          {ineligibleSentence(plan.rendition_ineligible_reason)}
+          {#if plan.failure_characters && plan.failure_character_limit}
+            {characterLimitSentence(plan.failure_characters, plan.failure_character_limit)}
+            {conversionFailures.document_chars_exceeded?.remedy}
+          {:else}
+            {ineligibleSentence(plan.rendition_ineligible_reason)}
+          {/if}
         </p>
       {/if}
       {#if askPassword}
@@ -520,10 +540,10 @@
         {:else if failed}
           {#if status?.failure_character_limit}
             <p class="error">
-              Failed: the text is {(status.failure_characters ?? 0).toLocaleString("en-US")}
-              characters. This profile allows {status.failure_character_limit.toLocaleString(
-                "en-US",
-              )}.
+              Failed: {characterLimitSentence(
+                status.failure_characters ?? 0,
+                status.failure_character_limit,
+              )}
             </p>
             <p class="muted">{conversionFailures.document_chars_exceeded?.remedy}</p>
           {:else if conversionFailures[status?.failure_code ?? ""]}

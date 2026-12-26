@@ -915,6 +915,7 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"consent_state":               enumSchema("active", "required", "expired", "revoked"),
 		"backup_consequence":          stringSchema(4096),
 		"rendition_ineligible_reason": stringSchema(64),
+		"failure_characters":          integerSchema(0, math.MaxInt32), "failure_character_limit": integerSchema(0, math.MaxInt32),
 		"watch_embedding_consent": objectSchema(schema{
 			"fingerprint": sha256Schema(),
 			"state":       enumSchema("active", "required", "expired", "revoked"),
