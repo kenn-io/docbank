@@ -1072,8 +1072,8 @@ func nonLocatorXMLAttribute(attribute xml.Attr) bool {
 	switch strings.ToLower(attribute.Name.Local) {
 	// alttext holds the alternative text for a MathML formula, which is
 	// commonly TeX and therefore full of backslashes. It names no resource.
-	case "about", "alttext", "datatype", "prefix", "property", "rel", "resource",
-		"type", "typeof", "vocab":
+	case "about", "alttext", "datatype", "descr", "prefix", "property", "rel", "resource",
+		"title", "type", "typeof", "vocab":
 		return true
 	}
 	return false

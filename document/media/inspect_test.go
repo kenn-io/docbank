@@ -240,6 +240,26 @@ func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
 	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
 }
 
+func TestInspectWordDrawingMetadata(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	for _, tc := range []struct {
+		name, drawing string
+	}{
+		{"description", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" descr="Chart from https://example.invalid/"/>`},
+		{"title", `<pic:cNvPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" title="https://example.invalid/"/>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+				{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:drawing>` + tc.drawing + `</w:drawing></w:r></w:p></w:body></w:document>`},
+			})
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", mime))
+			require.True(t, record.Eligible, record.Reason)
+		})
+	}
+}
+
 func TestInspectWordHyperlinkAndLimits(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -366,25 +386,23 @@ func TestInspectLinkedSheet(t *testing.T) {
 func TestInspectOpenDocumentTemplates(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
-	for _, tc := range []struct {
-		target string
-		reason media.CapabilityReason
-	}{
-		{"../letter.ott", media.CapabilityReasonEligible},
-		{"https://example.invalid/letter.ott", media.CapabilityReasonOfficeExternalReference},
-		{`\\server\templates\letter.ott`, media.CapabilityReasonOfficeExternalReference},
-		{"file:////server/templates/letter.ott", media.CapabilityReasonOfficeExternalReference},
+	for _, target := range []string{
+		"../letter.ott",
+		"https://example.invalid/letter.ott",
+		`\\server\templates\letter.ott`,
+		"file:////server/templates/letter.ott",
+		"file://server/templates/letter.ott",
+		"smb://server/templates/letter.ott",
+		"bad%path",
 	} {
-		t.Run(tc.target, func(t *testing.T) {
+		t.Run(target, func(t *testing.T) {
 			data := zipBytes(t, []zipEntry{
 				{"mimetype", mime},
 				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
 				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
-				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + tc.target + `" xlink:actuate="onRequest"/>`},
+				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
 			})
 			policy := inspectionPolicy(data, "report.odt", mime)
-			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
-			policy.AllowOfficeExternalReferences = true
 			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
 		})
 	}

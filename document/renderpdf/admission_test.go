@@ -65,7 +65,7 @@ func TestAdmissionLinkedSectionRequiresApproval(t *testing.T) {
 }
 
 func TestAdmissionAllowsLibreOfficeMetadata(t *testing.T) {
-	template := `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../letter.ott"/>`
+	template := `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="file://server/templates/letter.ott"/>`
 	_, err := Scan(flatODF(FlatTextKind, template), FlatTextKind, DefaultLimits())
 	require.NoError(t, err)
 

@@ -20,8 +20,8 @@ the other profiles use a trusted flat ODF warm-up for their family.
 LibreOffice imports the original inside a Linux private-root sandbox and writes
 a bounded FODT, FODP, or FODS file. The converter scans those exact bytes with
 `encoding/xml`. Web and email links on text and shapes pass when they
-require a click. Local template paths need no approval. Remote templates,
-other supported hyperlinks, and linked images, sheets, and sections
+require a click. Template references record where a document came from and need no approval.
+Other supported hyperlinks and linked images, sheets, and sections
 return `ErrOfficeExternalReference` after the full scan.
 A caller can use
 `Policy.WithOfficeExternalReferences` to approve those references for one
