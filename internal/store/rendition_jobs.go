@@ -522,7 +522,7 @@ func (s *Store) EnqueueRenditionJob(
 			provider_started=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,selected_waiter_id=NULL,
 			authorization_grant_id=NULL,authorization_incarnation_id=NULL,authorization_revocation_fence=NULL,
 			failure_code=NULL,updated_at=$2
-			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
+			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed' AND $4`, now, now, jobID, retryFailed); err != nil {
 			return fmt.Errorf("requeueing retained worker task: %w", err)
 		}
 		if request.ExplicitStart && request.ExecutionIdentity.Authorization.ProviderID == document.PDFPagesProviderID {

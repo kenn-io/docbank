@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"archive/zip"
 	"bufio"
 	"bytes"
 	"context"
@@ -1209,13 +1210,9 @@ func derivativePurgeReceiptFromStream(t *testing.T, body string) api.DerivativeP
 	return *event.Receipt
 }
 
-// A job that already failed is refused before a status stream starts, so the
-// refusal itself carries the sizes for clients to show.
-func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
-	t.Parallel()
-	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
-	require.NoError(t, err)
-	ts, catalog := newTestServer(t, func(deps *api.Deps) {
+func newCharacterLimitServer(t *testing.T, provider document.RenditionProvider) (*httptest.Server, *testStore) {
+	t.Helper()
+	return newTestServer(t, func(deps *api.Deps) {
 		gate := api.NewOperationGate()
 		deps.Gate = gate
 		profile := processingTestProfile(provider.Descriptor())
@@ -1230,6 +1227,53 @@ func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
 		require.NoError(t, err)
 		deps.Processing = service
 	})
+}
+
+func TestProcessingRefusesOversizedWordSourceBeforeConversion(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
+		ID: "synthetic.word", ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: testHash("policy"), TrustBoundary: document.RenditionTrustLocalProcess,
+		SupportedFormats:  []document.RenditionFormatCapability{{MediaFamily: "word", MediaType: mime, InputKind: document.RenditionInputOriginalFile}},
+		ReturnsStructured: true, ArtifactRoles: []document.EvidenceArtifactRole{document.EvidenceArtifactStructured},
+	})
+	require.NoError(t, err)
+	ts, catalog := newCharacterLimitServer(t, mediaQualificationTranscriber{descriptor})
+	var source bytes.Buffer
+	writer := zip.NewWriter(&source)
+	for _, part := range [][2]string{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>abcdefghijk</w:t></w:r></w:p></w:body></w:document>`},
+	} {
+		file, err := writer.Create(part[0])
+		require.NoError(t, err)
+		_, err = file.Write([]byte(part[1]))
+		require.NoError(t, err)
+	}
+	require.NoError(t, writer.Close())
+	hash, size, err := catalog.Blobs.WriteContext(t.Context(), &source)
+	require.NoError(t, err)
+	node, err := catalog.CreateFile(t.Context(), catalog.RootID(), "report.docx", hash, size, mime)
+	require.NoError(t, err)
+	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
+	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
+		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
+	require.Equal(t, "document_chars_exceeded", plan.RenditionIneligibleReason)
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/processing/jobs", nil,
+		api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, http.StatusUnprocessableEntity)
+	require.Equal(t, "rendition_source_ineligible", problem.Code)
+	require.Equal(t, 11, problem.FailureCharacters)
+	require.Equal(t, 10, problem.FailureCharacterLimit)
+}
+
+// A job that already failed is refused before a status stream starts, so the
+// refusal itself carries the sizes for clients to show.
+func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
+	t.Parallel()
+	provider, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	require.NoError(t, err)
+	ts, catalog := newCharacterLimitServer(t, provider)
 	node := createFileWithContent(t, ts, catalog, "/long.txt", "synthetic text over the limit\n")
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
 	plan := doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,

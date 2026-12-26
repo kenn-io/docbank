@@ -13,6 +13,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	versions := seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(versions[0], profile)
+	request.RetryFailed = new(RenditionRetry)
 	job, waiter := queueRendition(t, s, request)
 	at := time.Now().UTC()
 	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
@@ -21,6 +22,11 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "retained-handle", at))
 	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureProviderTaskFailed, at))
+	request.ContentVersionID = versions[1]
+	_, _, err = s.EnqueueRenditionJob(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
+
+	request.RetryFailed = new(RenditionRetry)
 	retried, _ := mustEnqueueRendition(t, s, request)
 	require.Equal(t, job.ID, retried.ID)
 	claim, err = s.ClaimRenditionJob(t.Context(), job.ID, "retry", time.Now().UTC().Add(time.Second), time.Minute, nil)
