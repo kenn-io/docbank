@@ -75,9 +75,9 @@ func WriteLocalTextResult(w io.Writer, result string, skipped []LocalTextSkipped
 
 // RaiseCharacterLimit says how to raise the limit a file's text exceeded. A new
 // max_transcript_chars changes the rendition profile's fingerprints, so startup
-// refuses the old ones.
-const RaiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then restart Docbank; " +
-	"if you changed max_transcript_chars, the restart fails and prints two fingerprints: copy them into the rendition profile and restart again"
+// refuses the old ones, naming one profile at a time.
+const RaiseCharacterLimit = "raise max_document_chars (audio and video must also fit max_transcript_chars), then run `docbank daemon restart`; " +
+	"if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts"
 
 // Reason words a setup skip code, adding what to do when the code alone doesn't say.
 func (s LocalTextSkipped) Reason() string {

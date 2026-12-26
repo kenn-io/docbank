@@ -832,7 +832,7 @@ func processingDetail(err error, detail string) string {
 	}
 	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok && failed.CharacterLimit > 0 {
 		return fmt.Sprintf("the text is %d characters and this profile's character limit is %d; "+
-			"%s; then try again with a new plan", failed.Characters, failed.CharacterLimit, processing.RaiseCharacterLimit)
+			"%s; then plan and try again", failed.Characters, failed.CharacterLimit, processing.RaiseCharacterLimit)
 	}
 	return detail
 }

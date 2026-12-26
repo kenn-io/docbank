@@ -367,7 +367,7 @@ func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
 	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
 		"Not converted: /docs/scan.pdf (Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it)\n"+
 		"Not converted: /docs/call.mp3 (the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again)\n"+
-		"Not converted: /docs/long.pdf (the text is longer than this profile's character limit; raise max_document_chars (audio and video must also fit max_transcript_chars), then restart Docbank; if you changed max_transcript_chars, the restart fails and prints two fingerprints: copy them into the rendition profile and restart again; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`)\n", output.String())
+		"Not converted: /docs/long.pdf (the text is longer than this profile's character limit; raise max_document_chars (audio and video must also fit max_transcript_chars), then run `docbank daemon restart`; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`)\n", output.String())
 }
 
 func TestStartReportsDocumentCharacterLimit(t *testing.T) {

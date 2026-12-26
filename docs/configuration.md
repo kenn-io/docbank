@@ -1318,9 +1318,11 @@ A transcript longer than `max_transcript_chars` fails with
 
 1. Raise `max_transcript_chars`, and `max_document_chars` if the transcript is
    longer than that too.
-2. Run `docbank daemon restart`. It fails and prints the new
-   `descriptor_fingerprint` and `disclosure_fingerprint`.
-3. Copy both into the rendition profile and restart again.
+2. Run `docbank daemon restart`. It fails, names the rendition profile, and
+   prints its new `descriptor_fingerprint` and `disclosure_fingerprint`.
+3. Copy both into that profile and run `docbank daemon restart` again. Each
+   restart names one profile, so if you raised the limit on several, repeat
+   until the daemon starts.
 4. Plan the recording again, grant consent, and transcribe it.
 
 After a restart, queued work whose descriptor is no longer configured fails
