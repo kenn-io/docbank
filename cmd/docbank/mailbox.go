@@ -35,6 +35,9 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 		Short: "Stream an archive to the daemon and start a resumable import",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if dialect != "" && dialect != "mboxrd" && dialect != "mboxo" {
+				return usageError(fmt.Errorf("unknown --dialect %q: use mboxrd or mboxo", dialect))
+			}
 			c, err := daemonconn.Ensure(cmd.Context())
 			if err != nil {
 				return err
@@ -48,8 +51,15 @@ Output: JSON receipts; watch streams NDJSON; cancel and discard print nothing.`,
 			if err != nil {
 				return err
 			}
-			if !info.Mode().IsRegular() || info.Size() < 1 || info.Size() > store.MailboxContainerBytes {
-				return store.ErrMailboxLimit
+			switch {
+			case info.IsDir():
+				return fmt.Errorf("%s is a folder: choose an .mbox file or a .zip archive", args[0])
+			case !info.Mode().IsRegular():
+				return fmt.Errorf("%s is not a regular file", args[0])
+			case info.Size() == 0:
+				return fmt.Errorf("%s is empty", args[0])
+			case info.Size() > store.MailboxContainerBytes:
+				return fmt.Errorf("%s is larger than %d GiB: %w", args[0], store.MailboxContainerBytes>>30, store.ErrMailboxLimit)
 			}
 			hash, err := daemonconn.HashMailboxSource(cmd.Context(), file, info.Size())
 			if err != nil {

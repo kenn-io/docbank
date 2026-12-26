@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -177,10 +178,12 @@ func checkMailboxMalformedEntryReportsPartialCommittedWork(t *testing.T, f *Serv
 	ctx := t.Context()
 	var raw bytes.Buffer
 	z := zip.NewWriter(&raw)
-	for i, content := range []string{separator + "Subject: Synthetic\n\nBody\n", "not a mailbox"} {
-		w, err := z.Create(fmt.Sprintf("%d.mbox", i))
+	good := separator + "Subject: Synthetic\n\nBody\n"
+	// The macOS metadata entries are skipped, so only 1.mbox fails.
+	for _, file := range [][2]string{{"__MACOSX/._0.mbox", "metadata"}, {"0.mbox", good}, {"mail/._0.mbox", "metadata"}, {"1.mbox", "not a mailbox"}} {
+		w, err := z.Create(file[0])
 		require.NoError(t, err)
-		_, err = io.WriteString(w, content)
+		_, err = io.WriteString(w, file[1])
 		require.NoError(t, err)
 	}
 	require.NoError(t, z.Close())
@@ -194,12 +197,17 @@ func checkMailboxMalformedEntryReportsPartialCommittedWork(t *testing.T, f *Serv
 	require.NoError(t, err)
 	j, err := f.Store.ClaimMailboxJob(ctx)
 	require.NoError(t, err)
-	require.Error(t, f.RunJob(ctx, j))
+	_, err = f.Preview(ctx, c.Owner, c.ID, "mboxrd")
+	require.ErrorContains(t, err, `ZIP entry "1.mbox"`)
+	require.ErrorContains(t, f.RunJob(ctx, j), `ZIP entry "1.mbox"`)
 	got, err := f.Store.MailboxJob(ctx, c.Owner, j.ID)
 	require.NoError(t, err)
 	require.Equal(t, "partial", got.State)
 	require.Equal(t, int64(1), got.Imported)
 	require.False(t, got.ScannedTail)
+	// Jobs from before macOS metadata was skipped hold a hash for every listed
+	// entry. They resume only while a job still stores all of them.
+	require.Len(t, got.EntryHashes, 4)
 }
 
 func TestMailboxContinuesAfterCompressedAttachment(t *testing.T) {
@@ -265,4 +273,57 @@ func TestMailboxTransferMaintenanceFence(t *testing.T) {
 	require.ErrorIs(t, err, blocked)
 	_, err = f.Store.MailboxTransfer(ctx, "one", "external", "one")
 	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestMailboxGmailLabels(t *testing.T) {
+	long := strings.Repeat("x", 257)
+	many := make([]string, 101)
+	for i := range many {
+		many[i] = fmt.Sprintf("label-%d", i)
+	}
+	japanese := strings.TrimSuffix(strings.Repeat("仕事,", 40), ",")
+	cases := []struct {
+		name, header string
+		want         []string
+		note         string
+	}{
+		{"quoted comma", `Inbox,"Project, Alpha"`, []string{"Inbox", "Project, Alpha"}, ""},
+		{"encoded word", "=?UTF-8?Q?Inbox,Caf=C3=A9?=", []string{"Inbox", "Café"}, ""},
+		{"long encoded list", "=?UTF-8?B?" + base64.StdEncoding.EncodeToString([]byte(japanese)) + "?=", strings.Split(japanese, ","), ""},
+		{"too many", strings.Join(many, ","), many[:100], "not kept: 1 "},
+		{"too long", "Inbox," + long, []string{"Inbox"}, "not kept: 1 "},
+		{"undecodable bytes", "=?UTF-8?Q?=FF?=,Inbox", []string{"=?UTF-8?Q?=FF?=", "Inbox"}, ""},
+	}
+	var raw strings.Builder
+	for _, tc := range cases {
+		raw.WriteString(separator + "X-Gmail-Labels: " + tc.header + "\n\nBody\n")
+	}
+	f := mailboxFixture(t)
+	ctx := t.Context()
+	c := store.MailboxContainerRequest{ID: "labels", Owner: "one", SHA256: hashBytes([]byte(raw.String())), Size: int64(raw.Len()), Format: "mbox"}
+	_, err := f.Store.BeginMailboxContainer(ctx, c)
+	require.NoError(t, err)
+	require.NoError(t, f.UploadChunk(ctx, c.Owner, c.ID, 0, c.SHA256, c.Size, strings.NewReader(raw.String())))
+	_, err = f.Seal(ctx, c.Owner, c.ID)
+	require.NoError(t, err)
+	_, err = f.Store.BeginMailboxJob(ctx, c.Owner, store.MailboxJobRequest{ID: "labels", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: store.MailboxSettings{DestinationID: f.Store.RootID()}})
+	require.NoError(t, err)
+	job, err := f.Store.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.RunJob(ctx, job))
+	got, err := f.Store.MailboxOccurrences(ctx, c.Owner, job.ID, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, got, len(cases))
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, "imported", got[i].Outcome)
+			require.Equal(t, tc.want, got[i].Location.Labels)
+			if tc.note == "" {
+				require.Empty(t, got[i].Reason)
+			} else {
+				require.Contains(t, got[i].Reason, tc.note)
+			}
+		})
+	}
+	require.NoError(t, f.Store.ValidateMetadata(ctx))
 }
