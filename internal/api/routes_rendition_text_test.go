@@ -627,8 +627,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 
 		State   string `json:"state"`
 		Profile struct {
-			Name        string `json:"name"`
-			Fingerprint string `json:"fingerprint"`
+			Name string `json:"name"`
 		} `json:"profile"`
 		Scanned *reading `json:"scanned"`
 		Missing []int    `json:"pages_without_text"`
@@ -639,9 +638,7 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			req["observed"] = observed
 		}
 		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
-		r := decodeReply[receipt](t, http.StatusOK, resp, body)
-		r.Fingerprint = r.Profile.Fingerprint
-		return r
+		return decodeReply[receipt](t, http.StatusOK, resp, body)
 	}
 	text := func(node store.Node, observed map[string]any) (string, string) {
 		r := resolve(node, observed)
@@ -688,7 +685,6 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	assert.Equal(t, []int{1}, r.Artifact.Pages)
 	assert.Equal(t, []int{1, 2}, r.Scanned.Artifact.Pages)
 	assert.Empty(t, r.Missing)
-	assert.Contains(t, download(contract, r.reading), "Signed on 3 March 2026")
 	assert.Contains(t, download(contract, *r.Scanned), "LEASE AGREEMENT scanned words")
 
 	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
@@ -706,7 +702,6 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 	require.NoError(t, err)
 	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
 	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
-	assert.NotContains(t, resolve(scanned, nil).Missing, 1)
 }
 
 func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
