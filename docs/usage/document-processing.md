@@ -213,6 +213,9 @@ Calc (ODS), or Impress (ODP). A linked image, workbook, or other external
 resource can cause a converter to contact a website or read a file it can
 access. For these files, the plan reports `office_external_reference`.
 
+The same link rules apply to Word, PowerPoint, and Excel files embedded directly
+in a DOCX, PPTX, or XLSX file.
+
 To proceed, check **Process this file with external references for this run
 only** in the web app or add `--allow-office-external-references` to the
 build command below. API clients set `allow_office_external_references` to
