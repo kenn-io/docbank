@@ -205,17 +205,14 @@ func renditionTextPages(build store.RenditionBuildRecord) []int {
 	var pages []int
 	for _, unit := range build.Units {
 		if hasText[unit.ID] && unit.Locator.Kind == document.EvidenceLocatorPage {
-			pages = append(pages, renditionPageNumber(unit.Locator))
+			page := int(unit.Locator.Start)
+			if unit.Locator.IndexOrigin == document.EvidenceIndexOriginZero {
+				page++
+			}
+			pages = append(pages, page)
 		}
 	}
 	return pages
-}
-
-func renditionPageNumber(locator document.EvidenceLocatorV1) int {
-	if locator.IndexOrigin == document.EvidenceIndexOriginZero {
-		return int(locator.Start) + 1
-	}
-	return int(locator.Start)
 }
 
 // A recording request keeps an active rendition for the selected profile, else reads supplied text.
@@ -352,7 +349,7 @@ func resolveRenditionText(ctx context.Context, d Deps, request renditionTextRequ
 	if scanned != "" {
 		binding.ProfileFingerprint = scanned
 		second, err := d.Store.ResolveRenditionText(ctx, binding)
-		if err != nil || second.Empty {
+		if err != nil {
 			return renditionTextReceipt{}, NewError(http.StatusServiceUnavailable, "rendition_text_unavailable", "The scanned text is unavailable.")
 		}
 		receipt.Scanned = &renditionTextScanned{ProfileFingerprint: scanned, AttachmentID: second.Rendition.Attachment.ID,

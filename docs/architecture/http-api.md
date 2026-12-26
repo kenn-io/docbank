@@ -937,7 +937,7 @@ rendition receipts exclude pages covered by the returned text from the source
 PDF's `pages_without_text` list, or report `page_coverage: "unavailable"` when
 the daemon could not read its evidence. When a PDF needs both readings, the
 receipt also includes `scanned` with its own `profile_fingerprint`, `attachment_id`,
-`build_id`, and `artifact`. Download each artifact separately. Each `artifact.pages`
+`build_id`, and `artifact`. Each `artifact.pages`
 lists the one-based page numbers of its Markdown sections in order. If both
 artifacts cover a page, use the text from the top-level artifact.
 
