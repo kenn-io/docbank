@@ -3,6 +3,7 @@ package formatdetect
 import (
 	"encoding/xml"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -22,16 +23,14 @@ func OfficeHyperlinkTarget(target string) bool {
 }
 
 // ODFLink classifies an xlink:href on an OpenDocument anchor or linked resource.
-// Template metadata and web or email anchors that require a click are passive.
+// Local template paths and web or email anchors that require a click are passive.
 func ODFLink(element xml.StartElement, target string) (passive, reviewable bool) {
-	if element.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:meta:1.0", Local: "template"}) {
-		return true, false
-	}
+	template := element.Name == (xml.Name{Space: "urn:oasis:names:tc:opendocument:xmlns:meta:1.0", Local: "template"})
 	const drawing = "urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
 	const text = "urn:oasis:names:tc:opendocument:xmlns:text:1.0"
 	const table = "urn:oasis:names:tc:opendocument:xmlns:table:1.0"
 	anchor := element.Name.Local == "a" && (element.Name.Space == text || element.Name.Space == drawing)
-	if !anchor && element.Name != (xml.Name{Space: drawing, Local: "image"}) &&
+	if !template && !anchor && element.Name != (xml.Name{Space: drawing, Local: "image"}) &&
 		element.Name != (xml.Name{Space: table, Local: "table-source"}) &&
 		element.Name != (xml.Name{Space: text, Local: "section-source"}) {
 		return false, false
@@ -45,12 +44,12 @@ func ODFLink(element xml.StartElement, target string) (passive, reviewable bool)
 		return true, false
 	}
 	u, err := url.Parse(strings.TrimSpace(target))
+	if template {
+		local := err == nil && u.Host == "" && (u.Scheme == "" || u.Scheme == "file")
+		return local, !local
+	}
 	if err != nil {
 		return false, false
 	}
-	switch u.Scheme {
-	case "", "file", "http", "https", "ftp", "mailto":
-		return false, true
-	}
-	return false, false
+	return false, slices.Contains([]string{"", "file", "http", "https", "ftp", "mailto"}, u.Scheme)
 }

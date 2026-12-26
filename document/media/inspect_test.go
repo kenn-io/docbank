@@ -342,9 +342,24 @@ func TestInspectLinkedSheet(t *testing.T) {
 	data := zipBytes(t, []zipEntry{
 		{"mimetype", mime},
 		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
-		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table><table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table><table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions></office:spreadsheet></office:body></office:document-content>`},
 	})
 	policy := inspectionPolicy(data, "budget.ods", mime)
+	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	policy.AllowOfficeExternalReferences = true
+	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+}
+
+func TestInspectRemoteTemplate(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	data := zipBytes(t, []zipEntry{
+		{"mimetype", mime},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
+		{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.invalid/letter.ott" xlink:actuate="onRequest"/>`},
+	})
+	policy := inspectionPolicy(data, "report.odt", mime)
 	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
 	policy.AllowOfficeExternalReferences = true
 	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
@@ -419,6 +434,7 @@ func TestInspectRejectsMalformedAndExternallyReferentialContainerXML(t *testing.
 		{name: "multiple roots", body: `<worksheet/><worksheet/>`, reason: media.CapabilityReasonMalformed},
 		{name: "external DTD", body: `<!DOCTYPE worksheet SYSTEM "https://example.invalid/sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
 		{name: "public DTD", body: `<!DOCTYPE worksheet PUBLIC "-//EXAMPLE//DTD Sheet//EN" "sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
+		{name: "foreign number format", body: `<worksheet xmlns:x="urn:example"><x:numFmt formatCode="https://example.invalid/format"/></worksheet>`, reason: media.CapabilityReasonExternalReference},
 		{name: "no-namespace schema", body: `<worksheet xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://example.invalid/sheet.xsd"/>`, reason: media.CapabilityReasonExternalReference},
 	}
 	for _, tt := range tests {

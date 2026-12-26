@@ -69,10 +69,10 @@ func (links officeLinks) inspectUse(part string, element xml.StartElement) []xml
 // These attributes identify vocabularies, formatting, or the saved folder.
 // None supplies a resource to load.
 func officeMetadata(part string, element, attr xml.Name) bool {
-	if element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"}) {
-		return true
-	}
 	switch element.Space {
+	case "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://purl.oclc.org/ooxml/spreadsheetml/main",
+		"http://schemas.openxmlformats.org/drawingml/2006/chart", "http://purl.oclc.org/ooxml/drawingml/chart", "http://schemas.microsoft.com/office/drawing/2014/chartex":
+		return element.Local == "numFmt" && attr == (xml.Name{Local: "formatCode"})
 	case wordNamespace, strictWordNamespace:
 		return element.Local == "compatSetting" && attr == (xml.Name{Space: element.Space, Local: "uri"})
 	case "http://schemas.openxmlformats.org/officeDocument/2006/customXml", "http://purl.oclc.org/ooxml/officeDocument/customXml":
@@ -147,12 +147,13 @@ func (links officeLinks) externalRelationship(name string, element xml.StartElem
 	return true
 }
 
-// Keep unrelated attributes (including XML Base) in the generic URI scan.
+// Calc repeats the source URL in cached sheet names and named expressions.
+// Check the actual link on table-source and keep XML Base in the generic scan.
 func (container *zipContainer) inspectODFLinks(part, home string, element xml.StartElement) []xml.Attr {
 	return slices.DeleteFunc(element.Attr, func(attr xml.Attr) bool {
-		if element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name == (xml.Name{Space: odfTableNamespace, Local: "name"}) {
-			// Calc names cached sheets after the source URL.
-			return true
+		if attr.Name.Space == odfTableNamespace {
+			return element.Name == (xml.Name{Space: odfTableNamespace, Local: "table"}) && attr.Name.Local == "name" ||
+				element.Name == (xml.Name{Space: odfTableNamespace, Local: "named-expression"}) && attr.Name.Local == "expression"
 		}
 		if attr.Name.Space != "http://www.w3.org/1999/xlink" || attr.Name.Local != "href" {
 			return false
