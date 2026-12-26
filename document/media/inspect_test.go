@@ -402,13 +402,18 @@ func TestInspectOpenDocumentTemplates(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
 	for target, reason := range map[string]media.CapabilityReason{
-		"../letter.ott":                        media.CapabilityReasonEligible,
-		"https://example.invalid/letter.ott":   media.CapabilityReasonOfficeExternalReference,
-		`\\server\templates\letter.ott`:        media.CapabilityReasonEligible,
-		"file:////server/templates/letter.ott": media.CapabilityReasonEligible,
-		"file://server/templates/letter.ott":   media.CapabilityReasonOfficeExternalReference,
-		"smb://server/templates/letter.ott":    media.CapabilityReasonOfficeExternalReference,
-		"bad%path":                             media.CapabilityReasonEligible,
+		"../letter.ott":                                  media.CapabilityReasonEligible,
+		"https://example.invalid/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		`\\server\templates\letter.ott`:                  media.CapabilityReasonEligible,
+		"file:////server/templates/letter.ott":           media.CapabilityReasonEligible,
+		"file://server/templates/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		"smb://server/templates/letter.ott":              media.CapabilityReasonOfficeExternalReference,
+		"bad%path":                                       media.CapabilityReasonOfficeExternalReference,
+		"file:///templates/letter.ott":                   media.CapabilityReasonEligible,
+		"http:example.invalid/letter.ott":                media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/%zz/letter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/let&#9;ter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"vnd.sun.star.webdav:example.invalid/letter.ott": media.CapabilityReasonOfficeExternalReference,
 	} {
 		t.Run(target, func(t *testing.T) {
 			data := zipBytes(t, []zipEntry{
