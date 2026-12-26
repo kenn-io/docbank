@@ -782,7 +782,8 @@ entries as described in the
 ## Process a version and read its text
 
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
-PDFs** on, the tab shows typed and scanned pages in page order. When the reader
+PDFs** on, the tab shows typed and scanned pages in page order. When both
+readings cover a page, the tab shows the scanned reading. When the reader
 covers every typed page, the tab shows its reading alone. After a model change,
 the tab keeps the earlier reading until the new model finds text. For other formats,
 configure a [processing profile](../configuration.md) to extract and store text.
