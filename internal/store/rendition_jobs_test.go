@@ -869,12 +869,21 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 
 		return editMetadataRecord(t, export, metadataRenditionJobWaiterType, edit)
 	}
+	invalidFailure := func(code RenditionFailureCode) func(*testing.T, []byte) []byte {
+		return func(t *testing.T, export []byte) []byte {
+			t.Helper()
+			return editJob(t, export, func(job *metadataRenditionJob) { job.FailureCode = &code })
+		}
+	}
 	for _, test := range []struct {
 		name    string
 		advance advanceFunc
 		tamper  func(*testing.T, []byte) []byte
 		message string
 	}{
+		{"length below limit", queued, invalidFailure("document_chars_exceeded:20/30"), "rendition job failure code is invalid"},
+		{"missing limit", queued, invalidFailure("document_chars_exceeded:20/"), "rendition job failure code is invalid"},
+		{"sizes on unrelated failure", queued, invalidFailure("terminal:20/10"), "rendition job failure code is invalid"},
 		{
 			name: "waiter retains a subset of the captured policy", advance: queued,
 			tamper: func(t *testing.T, export []byte) []byte {
@@ -999,13 +1008,6 @@ func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
 	assert.Equal(t, RenditionFailureDocumentCharsExceeded, restored.FailureCode)
 	assert.Equal(t, 131_900, restored.FailureCharacters)
 	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
-
-	for _, invalid := range []RenditionFailureCode{"document_chars_exceeded:20/30", "document_chars_exceeded:20/", "terminal:20/10"} {
-		tampered := editMetadataRecord(t, backup, metadataRenditionJobType, func(record *metadataRenditionJob) {
-			record.FailureCode = &invalid
-		})
-		require.ErrorContains(t, newTestStore(t).ImportMetadata(t.Context(), bytes.NewReader(tampered)), "rendition job failure code is invalid")
-	}
 }
 
 // rekeyRenditionWaiter recomputes a waiter's content-derived ID, so a tampered

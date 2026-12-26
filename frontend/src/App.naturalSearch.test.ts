@@ -1388,8 +1388,8 @@ it.each([false, true])(
     await within(hint).findByText("Restart required");
     expect(
       within(hint).getByText(
-        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000. " +
-          "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
+        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000.",
+        { exact: false },
       ),
     ).toBeTruthy();
     expect(

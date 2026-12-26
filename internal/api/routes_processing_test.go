@@ -1286,11 +1286,12 @@ func TestProcessingRefusesAFailedOverLimitJobWithItsSizes(t *testing.T) {
 	plan = doJSON[api.ProcessingPlan](t, ts, http.MethodPost, "/api/v1/processing/plans", nil,
 		api.ProcessingPlanRequest{Selector: selector}, http.StatusOK)
 	start.PlanFingerprint = plan.Fingerprint
-	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start)
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
-	require.Contains(t, body, `"code":"rendition_failed"`)
-	require.Contains(t, body, `"failure_characters":30`)
-	require.Contains(t, body, `"failure_character_limit":10`)
+	problem := doJSON[api.Error](t, ts, http.MethodPost, "/api/v1/processing/jobs", nil, start, http.StatusUnprocessableEntity)
+	require.Equal(t, "rendition_failed", problem.Code)
+	require.Equal(t, 30, problem.FailureCharacters)
+	require.Equal(t, 10, problem.FailureCharacterLimit)
+	assert.Equal(t, "the text is 30 characters and this profile's character limit is 10; "+
+		"raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then try again: in the web app, reopen it first (run docbank web, or sign in again if you use an API key); elsewhere, make a new plan first", problem.Detail)
 }
 
 func configureProcessingTestService(t *testing.T) func(*api.Deps) {

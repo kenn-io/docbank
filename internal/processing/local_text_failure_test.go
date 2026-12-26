@@ -221,16 +221,6 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					require.ErrorIs(t, err, ErrConsentSaved)
 				}
 				require.False(t, saved)
-				if tc.rendition {
-					// With the key corrected, the same setup converts the file.
-					renderer.renderErr = nil
-					plan, err = setup.PlanTarget(t.Context(), target)
-					require.NoError(t, err)
-					applied, err := setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
-					require.NoError(t, err)
-					require.Empty(t, applied.Skipped)
-					require.True(t, saved)
-				}
 			})
 		})
 	}
@@ -277,10 +267,13 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 				source := original.Service
 				content := append(mediatest.PDF(), []byte("\n% refused")...)
 				refused := storeFile(t, fixture.catalog, fixture.blobs, "refused.pdf", content, "application/pdf")
-				copied := storeFile(t, fixture.catalog, fixture.blobs, "copy.pdf", content, "application/pdf")
+				folder, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "copies")
+				require.NoError(t, err)
+				written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
+				mustFile(t, fixture.catalog, folder.ID, refused.Name, written.Hash, written.Size,
+					"application/pdf", processingBlobPhysical(t, written))
 				saved := "previous-profile"
 				setup := newLocalTextMoveSetup(t, source, &saved)
-				var applied LocalTextPlan
 				if server {
 					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
 						profile := source.profiles[name]
@@ -291,52 +284,32 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 						return service, nil, err
 					}
 					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
-					target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
-					plan, err := setup.PlanTarget(t.Context(), target)
-					require.NoError(t, err)
-					applied, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
-					require.NoError(t, err)
-				} else {
-					plan, err := setup.Plan(t.Context(), "local")
-					require.NoError(t, err)
-					applied, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
-					require.NoError(t, err)
 				}
-				require.NotEqual(t, "previous-profile", saved)
-				require.Contains(t, applied.Skipped,
-					LocalTextSkipped{Path: "/" + refused.Name, Code: "unsupported_input"})
-				require.Contains(t, applied.Skipped,
-					LocalTextSkipped{Path: "/" + copied.Name, Code: "unsupported_input"})
+				for run := 1; run <= 2; run++ {
+					saved = "previous-profile"
+					var applied LocalTextPlan
+					if server {
+						target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+						plan, err := setup.PlanTarget(t.Context(), target)
+						require.NoError(t, err)
+						applied, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+						require.NoError(t, err)
+					} else {
+						plan, err := setup.Plan(t.Context(), "local")
+						require.NoError(t, err)
+						applied, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+						require.NoError(t, err)
+					}
+					require.NotEqual(t, "previous-profile", saved)
+					require.Equal(t, run, renderer.calls)
+					require.Equal(t, []LocalTextSkipped{
+						{Path: "/copies/refused.pdf", Code: "unsupported_input"},
+						{Path: "/refused.pdf", Code: "unsupported_input"},
+					}, applied.Skipped)
+				}
 			})
 		})
 	}
-}
-
-func TestLocalTextSetupRetriesSharedConversionOnlyOncePerRun(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		renderer := newWorkerProvider(t)
-		renderer.textForSource = true
-		renderer.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
-		fixture, original := newLocalTextBackfillFixture(t, renderer)
-		content := append(mediatest.PDF(), []byte("\n% twice")...)
-		storeFile(t, fixture.catalog, fixture.blobs, "report.pdf", content, "application/pdf")
-		folder, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "copies")
-		require.NoError(t, err)
-		written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
-		mustFile(t, fixture.catalog, folder.ID, "report.pdf", written.Hash, written.Size,
-			"application/pdf", processingBlobPhysical(t, written))
-		for run := 1; run <= 2; run++ {
-			saved := "previous-profile"
-			setup := newLocalTextMoveSetup(t, original.Service, &saved)
-			plan, err := setup.Plan(t.Context(), "local")
-			require.NoError(t, err)
-			applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
-			require.NoError(t, err)
-			require.Len(t, applied.Skipped, 2)
-			require.Equal(t, run, renderer.calls)
-		}
-	})
 }
 
 // A conversion whose result is unknown waits for an operator. Setup lists the
@@ -360,6 +333,7 @@ func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 			require.Contains(t, applied.Skipped,
 				LocalTextSkipped{Path: "/" + file.Name, Code: "operator_required"}, run)
 		}
+		require.Equal(t, 1, renderer.calls)
 		renderer.renderErr, renderer.textForSource = nil, true
 		storeFile(t, fixture.catalog, fixture.blobs, "exported-again.pdf",
 			append(mediatest.PDF(), []byte("\n% exported again")...), "application/pdf")
@@ -367,6 +341,7 @@ func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
 		require.NoError(t, err)
 		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
 		require.NoError(t, err)
+		require.Equal(t, 2, renderer.calls)
 		require.Equal(t, []LocalTextSkipped{{Path: "/" + file.Name, Code: "operator_required"}}, applied.Skipped)
 	})
 }

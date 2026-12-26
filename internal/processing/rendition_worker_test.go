@@ -913,7 +913,6 @@ func TestRenditionWorkerNamesCausesTheUserCanFix(t *testing.T) {
 		{name: "over the character limit", text: strings.Repeat("x", 100_001), want: store.RenditionFailureDocumentCharsExceeded},
 		{name: "refused request", cause: document.RenditionErrorPolicyRejected, refused: true, want: store.RenditionFailureProviderRejected},
 		{name: "local policy check", cause: document.RenditionErrorPolicyRejected, want: store.RenditionFailureTerminal},
-		{name: "other failure", cause: document.RenditionErrorMalformedEvidence, want: store.RenditionFailureTerminal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)

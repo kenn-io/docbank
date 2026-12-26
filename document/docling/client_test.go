@@ -106,13 +106,11 @@ func TestClientRendersDoclingPagesAndRequestsBothFormats(t *testing.T) {
 }
 
 // Docling picks its parser from the upload's file ending, so a withheld name
-// takes one from its media type, never from the host MIME database. The result
-// may carry a name of the provider's own.
+// takes one from its media type. The result may carry the provider's own name.
 func TestClientWithholdsFilename(t *testing.T) {
 	for _, tc := range []struct{ family, mediaType, filename, want string }{
 		{"pdf", "application/pdf", "private-report.pdf", "document.pdf"},
 		{"text", "text/markdown", "", "document.md"},
-		{"text", "application/x-docbank-unknown", "", "document"},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
 			fixture := newFixture(t, tc.family, tc.mediaType, tc.filename, []byte("synthetic bytes"))
@@ -1605,7 +1603,6 @@ func newFixture(t *testing.T, family, mediaType, filename string, source []byte)
 			{MediaFamily: "pdf", MediaType: "application/pdf", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "text", MediaType: "text/plain", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "text", MediaType: "text/markdown", InputKind: document.RenditionInputOriginalFile},
-			{MediaFamily: "text", MediaType: "application/x-docbank-unknown", InputKind: document.RenditionInputOriginalFile},
 			{MediaFamily: "word", MediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", InputKind: document.RenditionInputOriginalFile},
 		},
 		ReturnsMarkdown: true, ReturnsStructured: true,

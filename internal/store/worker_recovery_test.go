@@ -9,50 +9,36 @@ import (
 
 func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
-	s := open(t)
-	versions := seedRenditionCatalogVersions(t, s)
-	profile := catalogProcessingProfile(t, false)
-	request := renditionJobTestRequest(versions[0], profile)
-	request.RetryFailed = new(RenditionRetry)
-	job, waiter := queueRendition(t, s, request)
-	at := time.Now().UTC()
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "worker", at, time.Minute, nil)
-	require.NoError(t, err)
-	_, err = s.BeginRenditionProvider(t.Context(), claim, waiter.ID, at, renditionJobTestSnapshot(request))
-	require.NoError(t, err)
-	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "retained-handle", at))
-	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureProviderTaskFailed, at))
-	request.ContentVersionID = versions[1]
-	_, _, err = s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
+	for _, code := range []RenditionFailureCode{RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication} {
+		t.Run(string(code), func(t *testing.T) {
+			s := open(t)
+			versions := seedRenditionCatalogVersions(t, s)
+			request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+			request.RetryFailed = new(RenditionRetry)
+			job, waiter := queueRendition(t, s, request)
+			claim, now := claimRendition(t, s, job.ID, "worker")
+			beginRendition(t, s, claim, waiter.ID, request, now)
+			require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "accepted-task", now.Add(2*time.Second)))
+			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, code, now.Add(3*time.Second)))
+			request.ContentVersionID = versions[1]
+			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+			require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
 
-	request.RetryFailed = new(RenditionRetry)
-	retried, _ := mustEnqueueRendition(t, s, request)
-	require.Equal(t, job.ID, retried.ID)
-	claim, err = s.ClaimRenditionJob(t.Context(), job.ID, "retry", time.Now().UTC().Add(time.Second), time.Minute, nil)
-	require.NoError(t, err)
-	require.Empty(t, claim.ResumeHandle)
-	work, err := s.RenditionJobWorkByClaim(t.Context(), claim, time.Now().UTC().Add(time.Second))
-	require.NoError(t, err)
-	require.Nil(t, work.ExecutionSnapshot)
-	require.Equal(t, RenditionPhaseQueued, work.Job.Phase)
-}
-
-func TestRenditionRetryResumesTaskAfterRejectedKey(t *testing.T) {
-	t.Parallel()
-	s, versions := newRenditionCatalogFixture(t)
-	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
-	job, waiter := queueRendition(t, s, request)
-	claim, now := claimRendition(t, s, job.ID, "worker")
-	beginRendition(t, s, claim, waiter.ID, request, now)
-	require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "accepted-task", now.Add(2*time.Second)))
-	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureProviderAuthentication, now.Add(3*time.Second)))
-	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.ErrorIs(t, err, ErrRenditionJobTerminal)
-	request.RetryFailed = new(RenditionRetry)
-	retried, _ := mustEnqueueRendition(t, s, request)
-	resumed, _ := claimRendition(t, s, retried.ID, "retry")
-	require.Equal(t, "accepted-task", resumed.ResumeHandle)
+			request.RetryFailed = new(RenditionRetry)
+			retried, _ := mustEnqueueRendition(t, s, request)
+			require.Equal(t, job.ID, retried.ID)
+			resumed, at := claimRendition(t, s, retried.ID, "retry")
+			if code == RenditionFailureProviderAuthentication {
+				require.Equal(t, "accepted-task", resumed.ResumeHandle, "a rejected key resumes the accepted task")
+				return
+			}
+			require.Empty(t, resumed.ResumeHandle)
+			work, err := s.RenditionJobWorkByClaim(t.Context(), resumed, at)
+			require.NoError(t, err)
+			require.Nil(t, work.ExecutionSnapshot)
+			require.Equal(t, RenditionPhaseQueued, work.Job.Phase)
+		})
+	}
 }
 
 // A person's request sends a failed conversion again; automatic ones do not.
