@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -45,7 +46,7 @@ func newPDFReportFixture(t *testing.T) *pdfReportFixture {
 		{"excluded.pdf", "Alpha beta. Document dated 2024-05-06."},
 	} {
 		content := reportPDF(t, source.text)
-		digest := sha256HexBytes(content)
+		digest := modelruntimetest.SHA256HexBytes(content)
 		receipt, err := blobs.WriteDetailedContext(t.Context(), bytes.NewReader(content))
 		require.NoError(t, err)
 		require.Equal(t, digest, receipt.Hash)

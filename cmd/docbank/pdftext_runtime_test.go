@@ -15,39 +15,17 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/pagerender"
-	"go.kenn.io/docbank/document/pdftext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	vaulthome "go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/safefileio"
 )
-
-func pdfTextRuntimeConfig(t *testing.T) config.Config {
-	t.Helper()
-	p, err := pdftext.New(pdftext.Profile{MaxDocumentBytes: 64 << 20, MaxPages: 1000})
-	require.NoError(t, err)
-	fingerprint, err := plaintextProviderForDaemonTest()
-	require.NoError(t, err)
-	cfg := plaintextProcessingConfig(fingerprint)
-	binding := cfg.RenditionProfiles["plaintext"]
-	binding.AdapterContract = pdftext.AdapterContract
-	binding.DescriptorID = p.Descriptor().ID
-	binding.DescriptorFingerprint = p.Descriptor().Fingerprint
-	binding.MaxDocumentBytes = 64 << 20
-	binding.MaxUnits = 1000
-	binding.RequestedArtifacts = []string{"structured_evidence"}
-	cfg.RenditionProfiles["pdf"] = binding
-	profile := cfg.ProcessingProfiles["private-text"]
-	profile.Rendition = "pdf"
-	cfg.ProcessingProfiles["pdf"] = profile
-	return cfg
-}
 
 func pdfTextRuntimePages(pages, textPages int) []string {
 	text := make([]string, pages)
@@ -74,54 +52,11 @@ func isolatedPDFTextRuntime(t *testing.T) bool {
 	return false
 }
 
-func TestPDFTextRuntimeDescriptorAndLimits(t *testing.T) {
-	for _, field := range []string{"bytes", "pages"} {
-		t.Run(field, func(t *testing.T) {
-			cfg := pdfTextRuntimeConfig(t)
-			require.NoError(t, cfg.Validate())
-			_, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-			require.NoError(t, err)
-			binding := cfg.RenditionProfiles["pdf"]
-			switch field {
-			case "bytes":
-				binding.MaxDocumentBytes--
-			case "pages":
-				binding.MaxUnits--
-			}
-			cfg.RenditionProfiles["pdf"] = binding
-			_, err = executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
-			require.ErrorContains(t, err, "descriptor differs")
-		})
-	}
-}
-
-func TestPDFTextConfiguredPasswords(t *testing.T) {
-	cfg := pdfTextRuntimeConfig(t)
-	path := filepath.Join(t.TempDir(), "passwords")
-	require.NoError(t, os.Chmod(filepath.Dir(path), 0o700))
-	file, err := safefileio.CreatePrivateFile(path)
-	require.NoError(t, err)
-	_, err = file.WriteString("open\n")
-	require.NoError(t, err)
-	require.NoError(t, file.Close())
-	cfg.Media.PDFPasswordsFile = path
-	providers, _, err := configureRenditionProviders(cfg)
-	require.NoError(t, err)
-	provider, ok := providers["pdf"].(interface {
-		PDFPasswords() ([]string, bool, error)
-	})
-	require.True(t, ok)
-	passwords, supported, err := provider.PDFPasswords()
-	require.NoError(t, err)
-	require.True(t, supported)
-	require.Equal(t, []string{"open"}, passwords)
-}
-
 func TestDaemonPDFTextProcessing(t *testing.T) {
 	if !isolatedPDFTextRuntime(t) {
 		return
 	}
-	cfg := pdfTextRuntimeConfig(t)
+	cfg := modelruntimetest.PDFTextRuntimeConfig(t)
 	cfg.Server.APIKey = "synthetic-pdftext-key"
 	home := t.TempDir()
 	passwordFile := filepath.Join(home, "pdf-passwords")
@@ -132,7 +67,7 @@ func TestDaemonPDFTextProcessing(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, file.Close())
 	cfg.Media.PDFPasswordsFile = passwordFile
-	require.NoError(t, writeDaemonASRConfig(home, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(home, cfg))
 	configFile, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0600)
 	require.NoError(t, err)
 	_, err = fmt.Fprintf(configFile, "\n[media]\npdf_passwords_file = %q\n", passwordFile)
@@ -206,11 +141,11 @@ func TestDaemonPDFTextSharesEngineWithRedaction(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	defer cancel()
-	cfg := pdfTextRuntimeConfig(t)
+	cfg := modelruntimetest.PDFTextRuntimeConfig(t)
 	cfg.PageRuntime = new(redactiontest.PageProfile(t))
 	cfg.Server.APIKey = "synthetic-pdftext-concurrency-key"
 	home := t.TempDir()
-	require.NoError(t, writeDaemonASRConfig(home, cfg))
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(home, cfg))
 	var pageConfig bytes.Buffer
 	require.NoError(t, toml.NewEncoder(&pageConfig).Encode(map[string]any{"page_runtime": cfg.PageRuntime}))
 	file, err := os.OpenFile(filepath.Join(home, "config.toml"), os.O_APPEND|os.O_WRONLY, 0600)

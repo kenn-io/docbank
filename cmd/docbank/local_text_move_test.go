@@ -15,11 +15,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/localmodels"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/processing"
@@ -28,54 +29,6 @@ import (
 	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
 )
-
-func localTextSourceConfig(t *testing.T, origin, revision, format, credentialEnvironment string) config.Config {
-	t.Helper()
-	cfg, err := config.Default().WithLocalText("")
-	require.NoError(t, err)
-	recipe := cfg.ProcessingProfiles[config.LocalTextProfile]
-	recipe.Embeddings = []string{"semantic"}
-	cfg.ProcessingProfiles = map[string]config.ProcessingProfileConfig{"archive": recipe}
-	p := cfg.EmbeddingProfiles[config.LocalTextProfile]
-	p.Runtime = new(*p.Runtime)
-	p.Runtime.Managed = false
-	p.Runtime.Endpoint = origin
-	p.Runtime.AllowedCIDRs = []string{"127.0.0.0/8"}
-	p.Runtime.ProxyMode = "disabled"
-	p.Runtime.ConnectTimeout, p.Runtime.KeepAlive, p.Runtime.TLSHandshakeTimeout = config.Duration(time.Second), config.Duration(time.Second), config.Duration(time.Second)
-	p.Runtime.ModelRevision = revision
-	p.Runtime.DeploymentEpoch = p.Runtime.ModelRevision
-	if format == "revision-header" {
-		p.Runtime.DeploymentEpoch, p.Runtime.ProviderRevisionHeader = "", "X-Model-Revision"
-	}
-	p.Chunk.MaxTokens, p.Chunk.OverlapTokens = 800, 100
-	p.AuthorizationFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic-source-authorization")))
-	p.DisclosureFingerprint = fmt.Sprintf("%x", sha256.Sum256([]byte("synthetic-source-disclosure")))
-	p.CredentialBinding = "credential:source-embedding"
-	if format == "dot-product" {
-		p.Metric = "dot_product"
-	}
-	if format == "unconstrained-normalization" {
-		p.Normalization = "none"
-	}
-	if format == "prefix-free" {
-		p.ModelInput = config.EmbeddingModelInputConfig{Profile: "custom/v1", CompatibilityID: p.CompatibilityID,
-			Document: config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"},
-			Query:    config.EmbeddingModelInputEncoderConfig{Mode: "text", Template: "{{content}}"}}
-	}
-	cfg.EmbeddingProfiles[config.LocalTextProfile] = p
-	input, err := cfg.EmbeddingModelInput(config.LocalTextProfile)
-	require.NoError(t, err)
-	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(openaicompat.Profile{Origin: origin,
-		EgressPolicy: providerEgressPolicy(p.Runtime.ProviderEgressConfig), Descriptor: config.EmbeddingDescriptor(p, input), ModelInput: input, SecretBinding: p.CredentialBinding,
-		DeploymentEpoch: p.Runtime.DeploymentEpoch, ProviderRevisionHeader: p.Runtime.ProviderRevisionHeader, RequestTimeout: p.Runtime.RequestTimeout.Std(),
-		MaxBatchItems: p.MaxBatchItems, MaxInputBytes: p.MaxInputBytes, MaxResponseBytes: p.MaxResponseBytes, MaxRequestBytes: p.Runtime.MaxRequestBytes})
-	require.NoError(t, err)
-	p.DescriptorFingerprint = descriptor.Fingerprint
-	cfg.EmbeddingProfiles = map[string]config.EmbeddingProfileConfig{"semantic": p}
-	cfg.CredentialBindings = map[string]config.CredentialBindingConfig{"source-embedding": {EnvironmentVariable: credentialEnvironment}}
-	return cfg
-}
 
 func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 	for _, variant := range []struct{ name, binding, format string }{
@@ -88,12 +41,12 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 		t.Run(variant.name, func(t *testing.T) {
 			binding := variant.binding
 			const name, credentialEnvironment = "archive", "DOCBANK_TEST_MOVE_KEY"
-			isolateUserHome(t)
+			modelruntimetest.IsolateUserHome(t)
 			t.Setenv(credentialEnvironment, "synthetic-key")
 			t.Setenv("DOCBANK_HOME", t.TempDir())
 			var localDocuments atomic.Int64
 			handler := func(counter *atomic.Int64) http.Handler {
-				ping := localTextDiscoveryHandler(embedlocal.TextModel)
+				ping := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.TextModel)
 				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path != "/v1/embeddings" {
 						ping.ServeHTTP(w, r)
@@ -128,7 +81,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			defer ollama.Close()
 			local := httptest.NewServer(handler(&localDocuments))
 			defer local.Close()
-			registerLocalRuntime(t, local.URL)
+			modelruntimetest.RegisterLocalRuntime(t, local.URL)
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
 			catalog, err := store.Open(t.Context(), layout.DBPath())
@@ -137,7 +90,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
 			require.NoError(t, err)
 			defer func() { require.NoError(t, blobs.Close()) }()
-			cfg := localTextSourceConfig(t, ollama.URL, "ollama-nomic-september", variant.format, credentialEnvironment)
+			cfg := modelruntimetest.LocalTextSourceConfig(t, ollama.URL, "ollama-nomic-september", variant.format, credentialEnvironment)
 			if binding == config.LocalTextProfile {
 				cfg.EmbeddingProfiles[binding] = cfg.EmbeddingProfiles["semantic"]
 				delete(cfg.EmbeddingProfiles, "semantic")
@@ -157,7 +110,7 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			}
 			require.NoError(t, cfg.Validate())
 			serviceFor := func(cfg config.Config) *processing.Service {
-				profiles := runtimeProfiles(t, cfg)
+				profiles := modelruntimetest.RuntimeProfiles(t, cfg)
 				service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: profiles, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
 				require.NoError(t, err)
 				t.Cleanup(service.Stop)
@@ -213,11 +166,11 @@ func TestLocalTextKeepsOllamaVectors(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, connection.Close())
 			stop()
-			choice, err := readLocalText(layout.Root)
+			choice, err := localmodels.ReadTextChoice(layout.Root)
 			require.NoError(t, err)
 			require.Equal(t, plan.Profile, choice.Profile)
 			ollama.Close()
-			restored, err := localTextCandidate(cfg, choice.Server, choice.Profile, embedlocal.Granite30MModel)
+			restored, err := localmodels.TextCandidate(cfg, choice.Server, choice.Profile, embedlocal.Granite30MModel)
 			require.NoError(t, err)
 			require.Equal(t, before, search(serviceFor(restored), name))
 			stop = startServe(t)

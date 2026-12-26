@@ -1,4 +1,4 @@
-package main
+package localmodels
 
 import (
 	"context"
@@ -8,25 +8,28 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedlocal"
 )
 
-func localFaceProfile() (processing.ProfileConfig, error) {
+func FaceProfile() (processing.ProfileConfig, error) {
 	profile, descriptor, err := config.LocalFaces()
 	if err != nil {
 		return processing.ProfileConfig{}, err
 	}
-	provider, err := document.NewLocalFaceProvider(descriptor, func(ctx context.Context) (string, error) { return localEmbeddingOrigin(ctx, embedlocal.FaceModel, nil) })
+	provider, err := document.NewLocalFaceProvider(descriptor, func(ctx context.Context) (string, error) {
+		return modelruntime.LocalEmbeddingOrigin(ctx, embedlocal.FaceModel, nil)
+	})
 	if err != nil {
 		return processing.ProfileConfig{}, err
 	}
 	return processing.ProfileConfig{Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalFacesProfile: provider}}, nil
 }
 
-// faceDownloadBytes reports the installer's nonblocking estimate.
-func faceDownloadBytes(ctx context.Context) (int64, error) {
+// FaceDownloadBytes reports the installer's nonblocking estimate.
+func FaceDownloadBytes(ctx context.Context) (int64, error) {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
 		return 0, fmt.Errorf("find embeddings directory: %w", err)
@@ -42,8 +45,8 @@ func faceDownloadBytesInDir(ctx context.Context, dir string) (int64, error) {
 	return status.DownloadBytes, nil
 }
 
-// faceSetupStartup approves a download no larger than the size the person reviewed.
-func faceSetupStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, int64) error {
+// FaceStartup approves a download no larger than the size the person reviewed.
+func FaceStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, int64) error {
 	return func(ctx context.Context, restart bool, reviewed int64) error {
 		confirm := func(_ context.Context, bytes int64) (bool, error) {
 			if bytes > reviewed {
@@ -52,14 +55,14 @@ func faceSetupStartup(origin func(context.Context, string, func(context.Context,
 			return true, nil
 		}
 		if restart {
-			return startWithRestart(ctx, origin, stop, embedlocal.FaceModel, confirm)
+			return StartWithRestart(ctx, origin, stop, embedlocal.FaceModel, confirm)
 		}
 		_, err := origin(ctx, embedlocal.FaceModel, confirm)
 		return err
 	}
 }
 
-func startWithRestart(ctx context.Context, origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error, model string, confirm func(context.Context, int64) (bool, error)) error {
+func StartWithRestart(ctx context.Context, origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error, model string, confirm func(context.Context, int64) (bool, error)) error {
 	_, err := origin(ctx, model, confirm)
 	var old *embedlocal.RestartRequiredError
 	if !errors.As(err, &old) {
@@ -72,7 +75,7 @@ func startWithRestart(ctx context.Context, origin func(context.Context, string, 
 	return err
 }
 
-func stopOldEmbeddingServer(ctx context.Context, pid int) error {
+func StopOldEmbeddingServer(ctx context.Context, pid int) error {
 	dir, err := embedlocal.DefaultDir()
 	if err != nil {
 		return fmt.Errorf("find embeddings directory: %w", err)

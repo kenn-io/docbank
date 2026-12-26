@@ -33,8 +33,10 @@ import (
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/localmodels"
 	"go.kenn.io/docbank/internal/mailbox"
 	"go.kenn.io/docbank/internal/maintenance"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -264,7 +266,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	addCleanup(func(context.Context) { _ = blobs.Close() })
 
-	if err := recoverEmbeddingRuntimeSpool(sigCtx, layout.BlobTmpDir()); err != nil {
+	if err := modelruntime.RecoverEmbeddingRuntimeSpool(sigCtx, layout.BlobTmpDir()); err != nil {
 		return nil, err
 	}
 	if _, err := emailmime.RecoverStale(sigCtx, layout.BlobTmpDir()); err != nil {
@@ -300,7 +302,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
-	embeddingRuntimes, err := configureEmbeddingRuntimeBundle(cfg)
+	embeddingRuntimes, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
@@ -339,13 +341,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			break
 		}
 	}
-	processingProfiles, err := executableProcessingProfiles(cfg, embeddingRuntimes)
+	processingProfiles, err := modelruntime.ExecutableProcessingProfiles(cfg, embeddingRuntimes)
 	if err != nil {
 		return nil, fmt.Errorf("configuring executable processing profiles: %w", err)
 	}
 
-	configured := hasTextEmbedding(processingProfiles)
-	choice, err := readLocalText(layout.Root)
+	configured := localmodels.HasTextEmbedding(processingProfiles)
+	choice, err := localmodels.ReadTextChoice(layout.Root)
 	startupChoice := choice
 	if err != nil {
 		if choice.Targets != nil {
@@ -356,7 +358,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	inherited, inheritedServer := false, false
 	if err == nil && choice.Profile == "" && choice.Targets == nil {
-		choice, err = inheritedLocalText(processingProfiles)
+		choice, err = localmodels.InheritedTextChoice(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
 		}
@@ -367,32 +369,32 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	inherited = inherited || saved
 	baseConfig := cfg
 	candidateProfiles := func(mode, name, model string) (map[string]processing.ProfileConfig, config.Config, error) {
-		candidate, err := localTextCandidate(baseConfig, mode, name, model)
+		candidate, err := localmodels.TextCandidate(baseConfig, mode, name, model)
 		if err != nil {
 			return nil, candidate, err
 		}
-		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(candidate)
 		if err != nil {
 			return nil, candidate, err
 		}
-		profiles, err := executableProcessingProfiles(candidate, bundle)
+		profiles, err := modelruntime.ExecutableProcessingProfiles(candidate, bundle)
 		return profiles, candidate, err
 	}
 	serverCandidateProfiles := func(target processing.LocalTextTarget, name string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error) {
-		candidate, retained, err := localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
+		candidate, retained, err := localmodels.TextServerCandidate(baseConfig, choice, target, name)
 		if err != nil {
 			return nil, candidate, retained, err
 		}
-		bundle, err := configureEmbeddingRuntimeBundle(candidate)
+		bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(candidate)
 		if err != nil {
 			return nil, candidate, retained, err
 		}
-		profiles, err := executableProcessingProfiles(candidate, bundle)
+		profiles, err := modelruntime.ExecutableProcessingProfiles(candidate, bundle)
 		return profiles, candidate, retained, err
 	}
 	var selectedProfiles []string
 	if choice.Targets != nil {
-		cfg, selectedProfiles = restoreLocalTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
+		cfg, selectedProfiles = localmodels.RestoreTextTargets(cfg, processingProfiles, choice, serverCandidateProfiles, logger)
 		if inheritedServer {
 			// The shared server runs in the inherited lane, and saves start from no file.
 			choice = config.LocalTextConfig{}
@@ -406,7 +408,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			err = processing.ErrProfileNotConfigured
 		}
 		if err == nil {
-			cfg, err = projectLocalTextProfile(cfg, processingProfiles, candidate, choice.Profile, selected[choice.Profile])
+			cfg, err = localmodels.ProjectTextProfile(cfg, processingProfiles, candidate, choice.Profile, selected[choice.Profile])
 		}
 		if err != nil {
 			logger.Warn("restore local text selection; indexing remains inactive", "profile", choice.Profile, "error", err)
@@ -428,7 +430,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	if _, exists := processingProfiles[pdfName]; exists {
 		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in PDF text profile", pdfName)
 	}
-	pdfProfile.RenditionProvider = &pdfTextPasswordsProvider{RenditionProvider: pdfProfile.RenditionProvider, passwordFile: cfg.Media.PDFPasswordsFile}
+	pdfProfile.RenditionProvider = &modelruntime.PDFTextPasswordsProvider{RenditionProvider: pdfProfile.RenditionProvider, PasswordFile: cfg.Media.PDFPasswordsFile}
 	processingProfiles[pdfName] = pdfProfile
 	suppliedName, suppliedProfile, err := processing.NewSuppliedMediaProfile(s, blobs, "daemon:operator")
 	if err != nil {
@@ -442,20 +444,20 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return nil, fmt.Errorf("configured processing profile %q conflicts with the built-in media profile", suppliedName)
 	}
 	processingProfiles[suppliedName] = suppliedProfile
-	faceProfile, err := localFaceProfile()
+	faceProfile, err := localmodels.FaceProfile()
 	if err != nil {
 		return nil, fmt.Errorf("configure local faces: %w", err)
 	}
 	processingProfiles[config.LocalFacesProfile] = faceProfile
-	var photoModels *photoSetup
+	var photoModels *localmodels.PhotoSetup
 	var photoEmbeddingWorker atomic.Pointer[processing.EmbeddingWorker]
-	if (inherited || len(selectedProfiles) > 0 || hasTextEmbedding(processingProfiles)) && !hasImageQueryBinding(processingProfiles) {
-		photoProfile, err := localPhotoProfile()
+	if (inherited || len(selectedProfiles) > 0 || localmodels.HasTextEmbedding(processingProfiles)) && !localmodels.HasImageQueryBinding(processingProfiles) {
+		photoProfile, err := localmodels.PhotoProfile()
 		if err != nil {
 			return nil, fmt.Errorf("configure local photos: %w", err)
 		}
 		processingProfiles[config.LocalPhotosProfile] = photoProfile
-		photoModels = &photoSetup{jobs: jobSupervisor}
+		photoModels = &localmodels.PhotoSetup{Jobs: jobSupervisor}
 	}
 	captionName, captionProfile, err := processing.NewSuppliedCaptionProfile(s, blobs, "daemon:operator")
 	if err != nil {
@@ -484,22 +486,22 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		MediaMaxBytes: cfg.Media.MaxSourceBytes,
 		MediaOrigins:  mediaOrigins, MediaOriginProbes: mediaOriginProbes, MediaTokenKey: mediaTokenKey,
 		StartPhotoSetup: func(ctx context.Context) string {
-			return photoModels.start(ctx)
+			return photoModels.Start(ctx)
 		},
-		PhotoSetupStatus: photoModels.status,
+		PhotoSetupStatus: photoModels.Status,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configuring processing service: %w", err)
 	}
 	if photoModels != nil {
-		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.startModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
-			return hasConsentedTextQuery(ctx, s, processingProfiles)
+		setup := &processing.LocalTextSetup{Service: processingService, Selected: config.LocalPhotosProfile, Startup: photoModels.StartModels, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End, PhotoTextConsent: func(ctx context.Context) (bool, *time.Time, error) {
+			return localmodels.HasConsentedTextQuery(ctx, s, processingProfiles)
 		}}
-		photoModels.eligible = setup.InheritedConsentEligible
-		photoModels.active = func(ctx context.Context) (bool, error) {
+		photoModels.Eligible = setup.InheritedConsentEligible
+		photoModels.Active = func(ctx context.Context) (bool, error) {
 			return processingService.ProfileConsentActive(ctx, config.LocalPhotosProfile)
 		}
-		photoModels.initialize = func(ctx context.Context) (bool, error) {
+		photoModels.Initialize = func(ctx context.Context) (bool, error) {
 			active, err := setup.InitializeInherited(ctx, true)
 			if active && err == nil {
 				if worker := photoEmbeddingWorker.Load(); worker != nil {
@@ -513,24 +515,24 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, err
 		}
 		if active {
-			photoModels.start(sigCtx)
+			photoModels.Start(sigCtx)
 		}
 	}
 
 	var restartPending atomic.Bool
 	var phase atomic.Int32
 	if saved {
-		phase.Store(int32(phaseReady))
+		phase.Store(int32(localmodels.PhaseReady))
 	}
 	if inherited && choice.Profile == "" {
-		phase.Store(int32(phaseFailed))
+		phase.Store(int32(localmodels.PhaseFailed))
 	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
-		Startup: localTextStartupWith(localEmbeddingOrigin, stopOldEmbeddingServer),
-		Save:    localTextSave(layout.Root, &restartPending, saveLocalText, logger),
+		Startup: localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
+		Save:    localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
 		CheckLocal: func() error {
-			current, err := readLocalText(layout.Root)
+			current, err := localmodels.ReadTextChoice(layout.Root)
 			if err != nil {
 				return err
 			}
@@ -565,8 +567,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, err
 	}
-	localText.SaveTarget = localTextSaveTarget(layout.Root, &restartPending, saveLocalText, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
-		return localTextServerCandidateWithRetainedMedia(baseConfig, choice, target, name)
+	localText.SaveTarget = localmodels.TextTargetSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
+		return localmodels.TextServerCandidate(baseConfig, choice, target, name)
 	})
 	localText.RestartPending = restartPending.Load
 	localText.CandidateTarget = func(target processing.LocalTextTarget, name string) (*processing.Service, []processing.LocalTextRetained, error) {
@@ -589,7 +591,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 
 	faces := &processing.FaceSetup{Service: processingService,
-		Startup: faceSetupStartup(localEmbeddingOrigin, stopOldEmbeddingServer),
+		Startup: localmodels.FaceStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
 		OnEnabled: func() error {
 			err := jobSupervisor.StartWorker("process:face-suggestions", func(ctx context.Context) error { return processingService.FaceSuggestionBackfill(ctx, logger) })
 			if err != nil && !errors.Is(err, jobs.ErrDuplicate) {
@@ -683,7 +685,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Store: s, Blobs: blobs, VaultRoot: layout.Root, Cfg: cfg, Logger: logger,
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
-		FaceDownloadBytes:  faceDownloadBytes,
+		FaceDownloadBytes:  localmodels.FaceDownloadBytes,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,
@@ -695,8 +697,8 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Processing: processingService, LocalText: localText, PDFText: pdfText, ScannedPDF: scannedPDF, Faces: faces,
 		ImageReader: imageReader, PDFReader: pdfReader, ImageReaderSource: imageReaderSource,
 		LocalTextStatus: func(ctx context.Context) (api.LocalTextStatus, error) {
-			status, err := localTextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, inheritedPhase(phase.Load()))
-			status.PhotoSetup = photoModels.status()
+			status, err := localmodels.TextStatus(ctx, processingProfiles, processingService, localText, layout.Root, startupChoice, restartPending.Load(), configured, inherited, localmodels.InheritedPhase(phase.Load()))
+			status.PhotoSetup = photoModels.Status()
 			return status, err
 		}, EnsureEmail: processing.EnsureEmailTarget,
 		PublishEmailDocuments: processing.PublishEmailDocuments,
@@ -913,10 +915,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 		if inherited && !saved {
-			phase.Store(int32(phaseStarting))
+			phase.Store(int32(localmodels.PhaseStarting))
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
-			return runLocalText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
+			return localmodels.RunText(ctx, localText, inherited, saved, !inheritedServer, &phase, &restartPending, logger)
 		}); err != nil {
 			return nil, err
 		}

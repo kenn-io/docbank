@@ -1,4 +1,4 @@
-package main
+package modelruntime_test
 
 import (
 	"testing"
@@ -6,10 +6,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/vision"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestExecutableProcessingProfilesRegistersImageUnderstanding(t *testing.T) {
-	cfg := visionProcessingConfig(t, "http://127.0.0.1:5001", vision.ProviderID)
+	cfg := modelruntimetest.VisionProcessingConfig(t, "http://127.0.0.1:5001", vision.ProviderID)
 	binding := cfg.RenditionProfiles["vision"]
 	descriptor, err := vision.Descriptor(vision.UnderstandingProviderID, binding.Model, document.RenditionTrustOperatorNetwork)
 	require.NoError(t, err)
@@ -21,7 +23,7 @@ func TestExecutableProcessingProfilesRegistersImageUnderstanding(t *testing.T) {
 	profile := cfg.ProcessingProfiles["vision"]
 	profile.RetainSanitizedMarkdown = true
 	cfg.ProcessingProfiles["vision"] = profile
-	profiles, err := executableProcessingProfiles(cfg, embeddingRuntimeBundle{})
+	profiles, err := modelruntime.ExecutableProcessingProfiles(cfg, modelruntime.EmbeddingRuntimeBundle{})
 	require.NoError(t, err)
 	require.Equal(t, vision.UnderstandingProviderID, profiles["vision"].RenditionProvider.Descriptor().ID)
 }

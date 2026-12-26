@@ -20,6 +20,9 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/localmodels"
+	"go.kenn.io/docbank/internal/modelruntime"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	kitdaemon "go.kenn.io/kit/daemon"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
@@ -32,24 +35,24 @@ func TestDaemonPhotoSetupAfterTextConsent(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("DOCBANK_HOME", root)
 	t.Setenv("DO_NOT_TRACK", "1")
-	cfg := localTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_PHOTO_KEY")
+	cfg := modelruntimetest.LocalTextSourceConfig(t, "http://127.0.0.1:12345", "synthetic", "prefix-free", "DOCBANK_TEST_PHOTO_KEY")
 	t.Setenv("DOCBANK_TEST_PHOTO_KEY", "synthetic")
 	writeDaemonEmbeddingConfig(t, root, cfg)
-	bundle, err := configureEmbeddingRuntimeBundle(cfg)
+	bundle, err := modelruntime.ConfigureEmbeddingRuntimeBundle(cfg)
 	require.NoError(t, err)
-	profiles, err := executableProcessingProfiles(cfg, bundle)
+	profiles, err := modelruntime.ExecutableProcessingProfiles(cfg, bundle)
 	require.NoError(t, err)
 	profile := profiles["archive"].Profile
 	_, fingerprints, err := document.CanonicalProfile(profile)
 	require.NoError(t, err)
 	started := make(chan struct{})
-	oldInstall := installPhotoRuntime
-	installPhotoRuntime = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
+	oldInstall := localmodels.InstallPhotoRuntime
+	localmodels.InstallPhotoRuntime = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		close(started)
 		<-ctx.Done()
 		return embedlocal.Installation{}, ctx.Err()
 	}
-	t.Cleanup(func() { installPhotoRuntime = oldInstall })
+	t.Cleanup(func() { localmodels.InstallPhotoRuntime = oldInstall })
 	stop := startServe(t)
 	defer stop()
 	client, err := daemonconn.Ensure(t.Context())
@@ -99,11 +102,11 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 	t.Setenv("USERPROFILE", homeDir)
 	t.Setenv("DOCBANK_HOME", root)
 	t.Setenv("DO_NOT_TRACK", "1")
-	require.NoError(t, saveLocalText(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
+	require.NoError(t, localmodels.SaveTextChoice(root, config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}))
 
 	backend := &photoSearchBackend{indexed: make(chan struct{})}
 	embed := embedserver.Handler(backend, []string{config.LocalPhotosModelID})
-	discovery := localTextDiscoveryHandler(config.LocalPhotosModelID)
+	discovery := modelruntimetest.LocalTextDiscoveryHandler(config.LocalPhotosModelID)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/ping" || r.URL.Path == "/v1/models" {
 			discovery.ServeHTTP(w, r)
@@ -120,8 +123,8 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 	require.NoError(t, err)
 
 	started, release := make(chan struct{}), make(chan struct{})
-	oldInstall, oldResolve := installPhotoRuntime, resolvePhotoRuntimeModel
-	installPhotoRuntime = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+	oldInstall, oldResolve := localmodels.InstallPhotoRuntime, localmodels.ResolvePhotoRuntimeModel
+	localmodels.InstallPhotoRuntime = func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		if _, err := opts.Confirm(ctx, 100); err != nil {
 			return embedlocal.Installation{}, fmt.Errorf("confirm download: %w", err)
 		}
@@ -133,13 +136,13 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 			return embedlocal.Installation{}, ctx.Err()
 		}
 	}
-	resolvePhotoRuntimeModel = func(_ context.Context, _ embedlocal.Installation, offline bool) (string, error) {
+	localmodels.ResolvePhotoRuntimeModel = func(_ context.Context, _ embedlocal.Installation, offline bool) (string, error) {
 		if offline {
 			return "", errors.New("not installed")
 		}
 		return config.LocalPhotosModelID, nil
 	}
-	t.Cleanup(func() { installPhotoRuntime, resolvePhotoRuntimeModel = oldInstall, oldResolve })
+	t.Cleanup(func() { localmodels.InstallPhotoRuntime, localmodels.ResolvePhotoRuntimeModel = oldInstall, oldResolve })
 	stop := startServe(t)
 	defer stop()
 	client, err := daemonconn.Ensure(t.Context())
@@ -172,7 +175,7 @@ func TestDaemonLocalPhotoSearchLifecycle(t *testing.T) {
 	require.NoError(t, client.Close())
 	stop()
 	restarted, finishRestart := make(chan struct{}), make(chan struct{})
-	installPhotoRuntime = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
+	localmodels.InstallPhotoRuntime = func(ctx context.Context, _ embedlocal.InstallOptions) (embedlocal.Installation, error) {
 		close(restarted)
 		select {
 		case <-finishRestart:

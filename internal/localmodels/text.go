@@ -1,4 +1,6 @@
-package main
+// Package localmodels sets up the text, photo, and face models that run on this machine
+// and keeps the saved choice of text model.
+package localmodels
 
 import (
 	"context"
@@ -23,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
@@ -31,7 +34,7 @@ import (
 	"go.kenn.io/kit/secretref"
 )
 
-func readLocalText(root string) (config.LocalTextConfig, error) {
+func ReadTextChoice(root string) (config.LocalTextConfig, error) {
 	var choice config.LocalTextConfig
 	data, err := os.ReadFile(filepath.Join(root, "local-text.json"))
 	if errors.Is(err, os.ErrNotExist) {
@@ -67,7 +70,7 @@ func readLocalText(root string) (config.LocalTextConfig, error) {
 	return choice, err
 }
 
-func saveLocalText(root string, choice config.LocalTextConfig) error {
+func SaveTextChoice(root string, choice config.LocalTextConfig) error {
 	choice.Version = 1
 	data, err := json.Marshal(choice)
 	if err != nil {
@@ -76,7 +79,7 @@ func saveLocalText(root string, choice config.LocalTextConfig) error {
 	return atomicfile.WriteFile(filepath.Join(root, "local-text.json"), data)
 }
 
-func localTextSave(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func(string, string) error {
+func TextSaver(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func(string, string) error {
 	return func(name, mode string) error {
 		err := save(root, config.LocalTextConfig{Profile: name, Server: mode})
 		if err == nil {
@@ -91,7 +94,7 @@ func localTextSave(root string, restartPending *atomic.Bool, save func(string, c
 	}
 }
 
-func localTextSaveTarget(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []processing.LocalTextRetained, error)) func([]string, processing.LocalTextTarget) error {
+func TextTargetSaver(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, candidate func(processing.LocalTextTarget, string) (config.Config, []processing.LocalTextRetained, error)) func([]string, processing.LocalTextTarget) error {
 	return func(names []string, target processing.LocalTextTarget) error {
 		choice, err := mergeLocalTextTargets(root, names, target)
 		if err == nil {
@@ -123,7 +126,7 @@ func retainedMediaServer(profile config.LocalTextSelection, target processing.Lo
 }
 
 func mergeLocalTextTargets(root string, names []string, target processing.LocalTextTarget) (config.LocalTextConfig, error) {
-	previous, err := readLocalText(root)
+	previous, err := ReadTextChoice(root)
 	if err != nil {
 		return config.LocalTextConfig{}, err
 	}
@@ -183,19 +186,19 @@ func collectMediaBindings(choice *config.LocalTextConfig, names []string, target
 	return nil
 }
 
-// sharedChoiceApp is the name the shared embedding server lists to allow Docbank.
-const sharedChoiceApp = "docbank"
+// SharedChoiceApp is the name the shared embedding server lists to allow Docbank.
+const SharedChoiceApp = "docbank"
 
-// inheritedLocalText follows the shared choice when no profile embeds text:
+// InheritedTextChoice follows the shared choice when no profile embeds text:
 // a server that lists Docbank first, then the built-in server.
-func inheritedLocalText(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
-	if hasTextEmbedding(profiles) {
+func InheritedTextChoice(profiles map[string]processing.ProfileConfig) (config.LocalTextConfig, error) {
+	if HasTextEmbedding(profiles) {
 		return config.LocalTextConfig{}, nil
 	}
 	return sharedLocalText()
 }
 
-func hasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
+func HasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
 	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
@@ -208,7 +211,7 @@ func hasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
 
 func sharedLocalText() (config.LocalTextConfig, error) {
 	choice := config.LocalTextConfig{}
-	server, named, err := embedlocal.ServerFor(sharedChoiceApp)
+	server, named, err := embedlocal.ServerFor(SharedChoiceApp)
 	if err != nil {
 		return choice, fmt.Errorf("read shared embedding server: %w", err)
 	}
@@ -226,8 +229,8 @@ func sharedLocalText() (config.LocalTextConfig, error) {
 	return config.LocalTextConfig{Profile: config.LocalTextProfile, Server: "local"}, nil
 }
 
-// localTextCandidate moves one compatible recipe, or supplies the plaintext fallback.
-func localTextCandidate(cfg config.Config, mode, name, model string) (config.Config, error) {
+// TextCandidate moves one compatible recipe, or supplies the plaintext fallback.
+func TextCandidate(cfg config.Config, mode, name, model string) (config.Config, error) {
 	if mode != "auto" && mode != "local" {
 		return cfg, processing.ErrProfileNotConfigured
 	}
@@ -279,7 +282,7 @@ func localTextCandidate(cfg config.Config, mode, name, model string) (config.Con
 	return candidate, nil
 }
 
-func localTextServerCandidateWithRetainedMedia(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
+func TextServerCandidate(cfg config.Config, choice config.LocalTextConfig, target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 	selected := choice.Targets[name]
 	if previous := retainedMediaServer(selected, target); previous != nil {
 		var err error
@@ -299,7 +302,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 	candidate.ProcessingProfiles = maps.Clone(cfg.ProcessingProfiles)
 	recipe, ok := cfg.ProcessingProfiles[name]
 	if !ok && name == config.LocalTextProfile {
-		local, err := localTextCandidate(cfg, "local", name, embedlocal.TextModel)
+		local, err := TextCandidate(cfg, "local", name, embedlocal.TextModel)
 		if err != nil {
 			return cfg, nil, err
 		}
@@ -320,7 +323,7 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: "contextual text stays with its provider"})
 			continue
 		}
-		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == voyageEmbeddingAdapter
+		direct := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Runtime != nil && p.Runtime.AdapterContract == modelruntime.VoyageEmbeddingAdapter
 		kitMedia := p.InputKind == string(document.EmbeddingInputOriginalFile) && p.Embedder != nil && p.Embedder.API == embedconfig.APIKit
 		if (direct || kitMedia) && !mediaCapable(target.EmbeddingModel) {
 			provider := "Voyage"
@@ -340,12 +343,12 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 			if err != nil {
 				return cfg, nil, err
 			}
-			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: voyageMediaRetained})
+			retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: VoyageMediaRetained})
 			outputName, fallback = kitName, binding
 		} else if kitMedia {
 			fallback = p.Runtime.MediaFallbackBinding
 			if fallback != "" {
-				retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: voyageMediaRetained})
+				retained = append(retained, processing.LocalTextRetained{Binding: binding, Reason: VoyageMediaRetained})
 			}
 		}
 		p, err = serverEmbedding(p, target, direct || kitMedia, fallback)
@@ -362,8 +365,8 @@ func localTextServerCandidateWithBindings(cfg config.Config, target processing.L
 	return candidate, retained, nil
 }
 
-// voyageMediaRetained names the media the server can't embed.
-const voyageMediaRetained = "Voyage keeps GIFs, files over 20 MiB, PDFs past 6 pages, MP4s past 2 min"
+// VoyageMediaRetained names the media the server can't embed.
+const VoyageMediaRetained = "Voyage keeps GIFs, files over 20 MiB, PDFs past 6 pages, MP4s past 2 min"
 
 func mediaKitBinding(cfg config.Config, recipe *config.ProcessingProfileConfig, binding, saved string) (string, error) {
 	if saved != "" {
@@ -443,7 +446,7 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if repo == nemotron8B {
 		p.Embedder.BatchSize = 8
 	}
-	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: openAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
+	p.Runtime = &config.EmbeddingRuntimeConfig{AdapterContract: modelruntime.OpenAIEmbeddingAdapter, Anonymous: true, MaxRequestBytes: 28 << 20,
 		AllowedCIDRs: []string{"0.0.0.0/0", "::/0"}, ProxyMode: "disabled", ConnectTimeout: config.Duration(10 * time.Second), KeepAlive: config.Duration(30 * time.Second), TLSHandshakeTimeout: config.Duration(10 * time.Second)}
 	if target.EmbeddingAPIKeyFile != "" {
 		p.CredentialBinding = "credential:embedding-server-" + store.LengthPrefixedSHA256(target.EmbeddingAPIKeyFile)[:32]
@@ -471,8 +474,8 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	if err != nil {
 		return p, err
 	}
-	profile := openAIRuntimeProfile(resolved, modelInput)
-	descriptor, _, err := finalizeOpenAIEmbeddingDescriptor(profile)
+	profile := modelruntime.OpenAIRuntimeProfile(resolved, modelInput)
+	descriptor, _, err := modelruntime.FinalizeOpenAIEmbeddingDescriptor(profile)
 	if err != nil {
 		return p, err
 	}
@@ -481,16 +484,16 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	return p, nil
 }
 
-func localTextStartupWith(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, string) error {
+func TextStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, string) error {
 	return func(ctx context.Context, managed bool, model string) error {
 		if !managed || model == "" {
 			return nil
 		}
-		return startWithRestart(ctx, origin, stop, model, func(context.Context, int64) (bool, error) { return true, nil })
+		return StartWithRestart(ctx, origin, stop, model, func(context.Context, int64) (bool, error) { return true, nil })
 	}
 }
 
-func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.ProfileConfig, candidate config.Config, name string, selected processing.ProfileConfig) (config.Config, error) {
+func ProjectTextProfile(cfg config.Config, profiles map[string]processing.ProfileConfig, candidate config.Config, name string, selected processing.ProfileConfig) (config.Config, error) {
 	// Registries share identical descriptors, so retain unchanged provider objects.
 	for _, existing := range profiles {
 		if selected.RenditionProvider != nil && existing.RenditionProvider != nil && selected.RenditionProvider.Descriptor().Fingerprint == existing.RenditionProvider.Descriptor().Fingerprint {
@@ -519,7 +522,7 @@ func projectLocalTextProfile(cfg config.Config, profiles map[string]processing.P
 	return cfg, nil
 }
 
-func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
+func RestoreTextTargets(cfg config.Config, profiles map[string]processing.ProfileConfig, choice config.LocalTextConfig,
 	candidate func(processing.LocalTextTarget, string) (map[string]processing.ProfileConfig, config.Config, []processing.LocalTextRetained, error), logger *slog.Logger,
 ) (config.Config, []string) {
 	var selectedProfiles []string
@@ -528,7 +531,7 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 		target := savedLocalTextTarget(server)
 		selected, projected, _, err := candidate(target, name)
 		if err == nil {
-			cfg, err = projectLocalTextProfile(cfg, profiles, projected, name, selected[name])
+			cfg, err = ProjectTextProfile(cfg, profiles, projected, name, selected[name])
 		}
 		if err != nil {
 			logger.Warn("restore embedding server selection; profile unavailable", "profile", name, "error", err)
@@ -540,27 +543,27 @@ func restoreLocalTextTargets(cfg config.Config, profiles map[string]processing.P
 	return cfg, selectedProfiles
 }
 
-type inheritedPhase int32
+type InheritedPhase int32
 
 const (
-	phaseNone inheritedPhase = iota
-	phaseStarting
-	phaseReady
-	phaseFailed
+	phaseNone InheritedPhase = iota
+	PhaseStarting
+	PhaseReady
+	PhaseFailed
 )
 
-func runLocalText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, restartPending *atomic.Bool, logger *slog.Logger) error {
+func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, restartPending *atomic.Bool, logger *slog.Logger) error {
 	if inherited {
 		active, err := initializeLocalText(ctx, setup, managed, restartPending)
 		if err != nil {
-			phase.Store(int32(phaseFailed))
+			phase.Store(int32(PhaseFailed))
 			return err
 		}
 		if !active && !saved {
 			phase.Store(int32(phaseNone))
 			return nil
 		}
-		phase.Store(int32(phaseReady))
+		phase.Store(int32(PhaseReady))
 	}
 	return setup.Backfill(ctx, logger)
 }
@@ -579,7 +582,7 @@ func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, 
 
 type meaningFacts struct {
 	unreadable, fence, consentActive, followed, own, shared, pending bool
-	phase                                                            inheritedPhase
+	phase                                                            InheritedPhase
 }
 
 func meaningState(f meaningFacts) (string, string) {
@@ -588,9 +591,9 @@ func meaningState(f meaningFacts) (string, string) {
 		return "unreadable", ""
 	case f.fence && !f.consentActive:
 		return "off", "consent_withdrawn"
-	case f.followed && f.phase == phaseStarting:
+	case f.followed && f.phase == PhaseStarting:
 		return "starting", ""
-	case f.followed && f.phase == phaseFailed:
+	case f.followed && f.phase == PhaseFailed:
 		return "failed", ""
 	case f.pending:
 		return "awaiting_restart", ""
@@ -650,7 +653,7 @@ func firstConsentedQueryBinding(ctx context.Context, service *processing.Service
 	return "", nil
 }
 
-func localTextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase inheritedPhase) (api.LocalTextStatus, error) {
+func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase InheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
@@ -663,7 +666,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 		}
 		facts.consentActive = facts.consentActive || name != ""
 		rebuilding := profile.Name == config.LocalTextProfile && service.Building()
-		startingRebuild := followed && phase == phaseStarting && rebuilding && !restartPending
+		startingRebuild := followed && phase == PhaseStarting && rebuilding && !restartPending
 		if startingRebuild {
 			eligible := name != ""
 			if !eligible {
@@ -676,7 +679,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 				name = profile.QueryEmbeddingBindings[0]
 			}
 		}
-		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != phaseReady && !startingRebuild) {
+		if name == "" || (followed && profile.Name == config.LocalTextProfile && phase != PhaseReady && !startingRebuild) {
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
@@ -700,7 +703,7 @@ func localTextStatus(ctx context.Context, profiles map[string]processing.Profile
 	if err != nil {
 		return status, err
 	}
-	saved, readErr := readLocalText(root)
+	saved, readErr := ReadTextChoice(root)
 	facts.unreadable = readErr != nil && !configured
 	savedPresent := readErr == nil && (saved.Profile != "" || saved.Targets != nil)
 	facts.own = configured || savedPresent

@@ -31,6 +31,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
@@ -332,7 +333,7 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 	layout := home.Layout{Root: dir}
 	require.NoError(t, layout.Ensure())
 
-	cfg, _ := mistralOCRProcessingConfig(t)
+	cfg, _ := modelruntimetest.MistralOCRProcessingConfig(t)
 	profile := cfg.RenditionProfiles["documents"]
 	profile.Runtime = nil
 	cfg.RenditionProfiles["documents"] = profile

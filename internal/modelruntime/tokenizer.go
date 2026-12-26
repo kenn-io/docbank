@@ -1,4 +1,4 @@
-package main
+package modelruntime
 
 import (
 	"unicode/utf8"
@@ -6,7 +6,7 @@ import (
 	"go.kenn.io/docbank/document"
 )
 
-const unicodeRuneSpec = "unicode-runes@v1"
+const UnicodeRuneSpec = "unicode-runes@v1"
 
 type unicodeRuneTokenizer struct{}
 
@@ -31,7 +31,7 @@ func (unicodeRuneTokenizer) Tokenize(text string, limit int) ([]document.TokenBo
 }
 
 func configuredEmbeddingTokenizer(identity string) document.Tokenizer {
-	if identity == unicodeRuneSpec {
+	if identity == UnicodeRuneSpec {
 		return unicodeRuneTokenizer{}
 	}
 	return nil

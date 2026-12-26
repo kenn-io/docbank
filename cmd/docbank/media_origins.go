@@ -6,6 +6,7 @@ import (
 
 	"go.kenn.io/docbank/document/capselfhosted"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 )
 
@@ -14,9 +15,9 @@ func configureMediaOrigins(cfg config.Config) (
 ) {
 	policies := make(map[string]processing.MediaOriginPolicy, len(cfg.MediaOrigins))
 	probes := make(map[string]processing.MediaOriginProbe, len(cfg.MediaOrigins))
-	secrets := environmentCredentialSecrets{variables: make(map[string]string, len(cfg.CredentialBindings))}
+	secrets := modelruntime.EnvironmentCredentialSecrets{Variables: make(map[string]string, len(cfg.CredentialBindings))}
 	for name, binding := range cfg.CredentialBindings {
-		secrets.variables[name] = binding.EnvironmentVariable
+		secrets.Variables[name] = binding.EnvironmentVariable
 	}
 	for name, entry := range cfg.MediaOrigins {
 		origin, err := processing.CanonicalRemoteOrigin(entry.Endpoint)
@@ -25,7 +26,7 @@ func configureMediaOrigins(cfg config.Config) (
 		}
 		egressConfig := entry.ProviderEgressConfig
 		egressConfig.Endpoint = origin
-		egress := providerEgressPolicy(egressConfig)
+		egress := modelruntime.ProviderEgressPolicy(egressConfig)
 		deployment := capselfhosted.Deployment{Origin: origin, Egress: egress,
 			CredentialBinding: entry.CredentialBinding, DeploymentRevision: entry.DeploymentRevision,
 			ProbeTimeout: entry.ProbeTimeout.Std()}

@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -230,7 +231,7 @@ func assertOriginalArchive(
 		require.NoError(t, err)
 		require.NoError(t, stream.Close())
 		require.Equal(t, original.bytes, actual)
-		require.Equal(t, original.member.SHA256, sha256HexBytes(actual))
+		require.Equal(t, original.member.SHA256, modelruntimetest.SHA256HexBytes(actual))
 		require.Equal(t, original.member.Size, int64(len(actual)))
 	}
 	var names []string

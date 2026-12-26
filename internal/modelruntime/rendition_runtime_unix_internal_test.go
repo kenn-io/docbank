@@ -1,6 +1,6 @@
 //go:build !windows
 
-package main
+package modelruntime
 
 import (
 	"os"
@@ -19,7 +19,7 @@ func TestPDFPasswordsRevisionFollowsParentRepair(t *testing.T) {
 	path := filepath.Join(dir, "passwords")
 	require.NoError(t, os.WriteFile(path, []byte("synthetic\n"), 0o600))
 	require.NoError(t, os.Chmod(dir, 0o770))
-	provider := &pdfTextPasswordsProvider{passwordFile: path}
+	provider := &PDFTextPasswordsProvider{PasswordFile: path}
 
 	_, err := provider.PDFPasswordsRevision()
 	require.Error(t, err)
