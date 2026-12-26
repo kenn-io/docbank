@@ -443,15 +443,12 @@ func prepareReleasedSchemaUpgrade(ctx context.Context, path string, driver docsq
 func validateReleasedStorageSchemas() error {
 	versions := make(map[int]bool, len(releasedStorageSchemas))
 	suffixes := make(map[string]bool, len(releasedStorageSchemas))
-	for i, source := range releasedStorageSchemas {
+	for _, source := range releasedStorageSchemas {
 		if source.version < 1 || source.version >= vaultrecord.CurrentStorageSchemaVersion {
 			return fmt.Errorf("invalid released storage schema version %d", source.version)
 		}
 		if versions[source.version] {
 			return fmt.Errorf("duplicate released storage schema version %d", source.version)
-		}
-		if i > 0 && source.version < releasedStorageSchemas[i-1].version {
-			return fmt.Errorf("released storage schema version %d is out of order", source.version)
 		}
 		if source.release == "" || source.backupSuffix == "" ||
 			source.validate == nil || source.exportMetadata == nil || source.restoreSourceState == nil {

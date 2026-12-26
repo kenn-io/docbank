@@ -259,7 +259,7 @@ Keep entries in ascending version order. Docbank runs all applicable statements
 on a copy before applying `schema.sql` once. Each statement must work on every
 older layout taking that path. If a statement needs a table that an earlier
 step only adds through `schema.sql`, reset that earlier entry to `nil`.
-Never edit merged statements. Leave `inPlace` nil for changes that convert or
+Leave `inPlace` nil for changes that convert or
 remove data. A nil entry forces a JSONL rebuild from that version and all
 earlier versions.
 

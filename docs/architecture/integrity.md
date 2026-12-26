@@ -131,7 +131,6 @@ version column and mutating current storage with obsolete rules.
 
 For [additive upgrades](storage.md#released-upgrades), Docbank updates the
 schema and version together on a copy and checks its layout before publication.
-It keeps the original database under the same backup naming rules.
 
 Unreleased development layouts stay disposable, while every supported released layout has an exact
 fixture and a direct-to-current end-to-end cutover test under both SQLite
