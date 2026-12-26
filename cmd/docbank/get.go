@@ -14,6 +14,7 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -218,7 +219,7 @@ func prepareDestination(label, raw string, overwrite bool, existsHint string) (s
 		return "", usageError(fmt.Errorf("%s %s must include a filename",
 			label, strconv.Quote(raw)))
 	}
-	abs, err := filepath.Abs(raw)
+	abs, err := home.AbsolutePath(raw)
 	if err != nil {
 		return "", fmt.Errorf("resolving %s %q: %w", label, raw, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -77,6 +78,22 @@ func TestLoadExpandsBackupRepoHome(t *testing.T) {
 	c, err := Load(dir)
 	require.NoError(t, err)
 	assert.Equal(t, filepath.Join(home, "backups"), c.Backup.Repo)
+}
+
+func TestLoadKeepsPathsOnADriveThatIsNotConnected(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes .. from a path before it follows links")
+	}
+	dir := privateTestConfigDir(t)
+	root := t.TempDir()
+	require.NoError(t, os.Symlink(filepath.Join(root, "drive", "sub"), filepath.Join(root, "link")))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte(
+		"[backup]\nrepo = \""+root+"/link/../backups\"\n"+
+			"[[watch]]\nname = \"inbox\"\nsource = \""+root+"/link/../inbox\"\ndestination = \"/inbox\"\n"), 0o600))
+	c, err := Load(dir)
+	require.NoError(t, err)
+	assert.Equal(t, root+"/link/../backups", c.Backup.Repo)
+	assert.Equal(t, root+"/link/../inbox", c.Watches[0].Source)
 }
 
 func TestLoadRejectsUnknownKeys(t *testing.T) {

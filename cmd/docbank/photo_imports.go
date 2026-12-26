@@ -3,12 +3,12 @@ package main
 import (
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/spf13/cobra"
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/home"
 )
 
 var (
@@ -30,7 +30,7 @@ var photoImportCmd = &cobra.Command{
 		if args[0] == "" {
 			return usageError(errors.New("source-root must not be empty"))
 		}
-		root, err := filepath.Abs(args[0])
+		root, err := home.AbsolutePath(args[0])
 		if err != nil {
 			return fmt.Errorf("resolving %q: %w", args[0], err)
 		}
