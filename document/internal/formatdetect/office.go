@@ -43,9 +43,9 @@ func ODFLink(element xml.StartElement, target string) (passive, reviewable bool)
 		}
 		return true, false
 	}
-	u, err := url.Parse(strings.TrimSpace(target))
+	u, err := url.Parse(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"))
 	if template {
-		local := err == nil && u.Host == "" && (u.Scheme == "" || u.Scheme == "file")
+		local := err == nil && u.Host == "" && !strings.HasPrefix(u.Path, "//") && (u.Scheme == "" || u.Scheme == "file")
 		return local, !local
 	}
 	if err != nil {

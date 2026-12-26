@@ -353,16 +353,20 @@ func TestInspectLinkedSheet(t *testing.T) {
 func TestInspectRemoteTemplate(t *testing.T) {
 	t.Parallel()
 	const mime = "application/vnd.oasis.opendocument.text"
-	data := zipBytes(t, []zipEntry{
-		{"mimetype", mime},
-		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
-		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
-		{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="https://example.invalid/letter.ott" xlink:actuate="onRequest"/>`},
-	})
-	policy := inspectionPolicy(data, "report.odt", mime)
-	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
-	policy.AllowOfficeExternalReferences = true
-	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+	for _, target := range []string{"https://example.invalid/letter.ott", `\\server\templates\letter.ott`, "file:////server/templates/letter.ott"} {
+		t.Run(target, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
+				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+		})
+	}
 }
 
 func TestInspectOpenDocumentLinks(t *testing.T) {
