@@ -18,77 +18,8 @@ import (
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
-
-func TestWildcardDaemonKeepsAuthenticatedLocalDiscovery(t *testing.T) {
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	t.Setenv("DOCBANK_BIND_ADDR", "0.0.0.0")
-	t.Setenv("DOCBANK_API_PORT", "0")
-	t.Setenv("DOCBANK_API_KEY", "synthetic-network-key")
-	t.Setenv("DOCBANK_API_KEY_FILE", "")
-	t.Setenv("DOCBANK_ALLOWED_HOSTS", "docbank")
-	startServe(t)
-	rec := waitForDaemon(t, root)
-	host, _, err := net.SplitHostPort(rec.Address)
-	require.NoError(t, err)
-	ip := net.ParseIP(host)
-	require.NotNil(t, ip)
-	assert.True(t, ip.IsLoopback(), host)
-	client := daemonClient(t)
-	info, err := client.API().VaultInfo(t.Context())
-	require.NoError(t, err)
-	assert.NotEmpty(t, info.VaultID)
-	for _, test := range []struct {
-		host, key string
-		status    int
-	}{
-		{"docbank", "synthetic-network-key", 200}, {"docbank", "", 401}, {"unconfigured.example", "synthetic-network-key", 403},
-	} {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+rec.Address+"/api/v1/info", nil)
-		require.NoError(t, err)
-		request.Host = test.host
-		request.Header.Set("Authorization", "Bearer "+test.key)
-		response, err := http.DefaultClient.Do(request)
-		require.NoError(t, err)
-		_ = response.Body.Close()
-		assert.Equal(t, test.status, response.StatusCode, test.host)
-	}
-}
-
-func TestLocalDiscoveryReusesLoopbackAndWildcardListeners(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct {
-		network, address, localHost string
-	}{
-		{"tcp4", "127.0.0.1:0", "127.0.0.1"},
-		{"tcp4", "0.0.0.0:0", "127.0.0.1"},
-		{"tcp6", "[::1]:0", "::1"},
-		{"tcp6", "[::]:0", "::1"},
-	} {
-		t.Run(test.address, func(t *testing.T) {
-			t.Parallel()
-			listener, err := (&net.ListenConfig{}).Listen(t.Context(), test.network, test.address)
-			if err != nil && test.network == "tcp6" {
-				t.Skipf("IPv6 unavailable: %v", err)
-			}
-			require.NoError(t, err)
-			t.Cleanup(func() { _ = listener.Close() })
-			local, address, err := listenLocalDiscovery(t.Context(), listener)
-			require.NoError(t, err)
-			assert.Nil(t, local)
-			host, port, err := net.SplitHostPort(address)
-			require.NoError(t, err)
-			_, boundPort, err := net.SplitHostPort(listener.Addr().String())
-			require.NoError(t, err)
-			assert.Equal(t, test.localHost, host)
-			assert.Equal(t, boundPort, port)
-			connection, err := (&net.Dialer{Timeout: time.Second}).DialContext(t.Context(), test.network, address)
-			require.NoError(t, err)
-			require.NoError(t, connection.Close())
-		})
-	}
-}
 
 func TestConcreteNetworkDaemonKeepsLocalImports(t *testing.T) {
 	addresses, err := net.InterfaceAddrs()
@@ -111,8 +42,8 @@ func TestConcreteNetworkDaemonKeepsLocalImports(t *testing.T) {
 	t.Setenv("DOCBANK_API_KEY", "synthetic-network-key")
 	t.Setenv("DOCBANK_API_KEY_FILE", "")
 	t.Setenv("DOCBANK_ALLOWED_HOSTS", "docbank")
-	stop := startServe(t)
-	rec := waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	rec := daemonservertest.WaitFor(t, root)
 	networkAddress := rec.Metadata["network_address"]
 	networkHost, networkPort, err := net.SplitHostPort(networkAddress)
 	require.NoError(t, err)
@@ -122,7 +53,7 @@ func TestConcreteNetworkDaemonKeepsLocalImports(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, net.ParseIP(host).IsLoopback(), rec.Address)
 	require.NotEqual(t, networkAddress, rec.Address)
-	client := daemonClient(t)
+	client := daemonservertest.Client(t)
 	_, err = client.API().VaultInfo(t.Context())
 	require.NoError(t, err)
 

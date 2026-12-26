@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/processing"
 )
@@ -48,14 +49,14 @@ func TestRecipientPackageLabelBoundary(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, loadfile.RemoveExtractedZIP(root)) })
 			home := t.TempDir()
 			t.Setenv("DOCBANK_HOME", home)
-			startServe(t)
-			waitForDaemon(t, home)
+			daemonservertest.Start(t)
+			daemonservertest.WaitFor(t, home)
 			out := mustCLI(t, "package", "preflight", root, "--profile", "dat-concordance-v1", "--page-map-profile", "opt-standard-v1",
 				"--encoding", "utf-8", "--map", filepath.Join(root, "mapping.json"), "--json")
 			preflight := decodeJSON[api.PackagePreflight](t, out)
 			require.False(t, preflight.Blocking, out)
 			job := cliJSON[api.PackageImportJob](t, "package", "import", preflight.PreflightID, "--name", "label-boundary", "--json")
-			settleDaemon(t)
+			daemonservertest.Settle(t)
 			out = mustCLI(t, "package", "import", "status", job.OperationID, "--json")
 			require.NoError(t, json.Unmarshal([]byte(out), &job))
 			require.Equal(t, "complete", job.State, out)

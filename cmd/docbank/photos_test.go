@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 
 	"go.kenn.io/docbank/internal/store"
 )
@@ -23,8 +24,8 @@ func TestPhotosCLIEnrollsAddedImage(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "synthetic-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
 	mustCLI(t, "add", source, "--dest", "/inbox")
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/synthetic-image.jpeg")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/synthetic-image.jpeg")
 	assetFromNode, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 	for _, selector := range []string{assetFromNode.ID, "id:" + strconv.FormatInt(node.ID, 10), "/inbox/synthetic-image.jpeg"} {
@@ -49,8 +50,8 @@ func TestPhotosCLIWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "workflow-image.jpeg", string(mediatest.JPEG(2, 2, color.White)))
 	mustCLI(t, "add", source, "--dest", "/inbox")
-	c := daemonClient(t)
-	node := resolveNode(t, c, "/inbox/workflow-image.jpeg")
+	c := daemonservertest.Client(t)
+	node := daemonservertest.ResolveNode(t, c, "/inbox/workflow-image.jpeg")
 	asset, err := c.PhotoAssetForNode(t.Context(), node.ID)
 	require.NoError(t, err)
 
@@ -147,7 +148,7 @@ func TestPhotoImportAmbiguitiesReachJobsShow(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(source, name), []byte(body), 0o600))
 	}
 	accepted := cliJSON[api.StorageOperation](t, "photos", "import", source, "/photos", "--json")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	completed := cliJSON[api.StorageOperation](t, "jobs", "show", accepted.ID, "--json")
 	require.Equal(t, "completed", completed.State)
 	receiptJSON, err := json.Marshal(completed.Receipt)
@@ -213,7 +214,7 @@ func TestPhotosCLIHiddenUnlockLifetime(t *testing.T) {
 func TestBackupScheduleCLIOverrides(t *testing.T) {
 	setupSettingsHome(t)
 	mustCLI(t, "photos", "settings", "set", "image")
-	client := daemonClient(t)
+	client := daemonservertest.Client(t)
 	for _, step := range []struct {
 		args              []string
 		interval          *int64

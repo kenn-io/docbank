@@ -41,12 +41,17 @@ fields:
 | `pdf.info` | PDF Info, page tree, encryption, form fields, attachments, and actions | `title`, `creators`, `subject`, `keywords`, `created`, `modified`, `page_count`, `pdf.info.encrypted`, `.permissions`, `.signature_field_count`, `.last_signature_covers_file`, `.embedded_file_count`, `.has_javascript`, `.has_launch_actions` |
 | `office.core` | OOXML core and application properties | `title`, `creators`, `subject`, `description`, `keywords`, `language`, `created`, `modified`, `page_count`, `office.core.word_count` |
 | `office.custom` | OOXML custom properties | `office.custom.<normalized_name>` |
-| `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`; `attachment_count` |
+| `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`, `.original_sender`; `attachment_count` |
 | `calendar` | iCalendar | `title`, `description`, `creators`; `calendar.start`, `.end`, `.start.raw`, `.end.raw`; per `VEVENT`, `calendar.event.e000001.start` and the matching `.end` and `.raw` keys |
 | `media.id3` | ID3 tags | `title`, `creators`, `created`, `media.id3.album` |
 
 In this table, a leading dot adds the namespace prefix. For example,
 `.camera_model` means `image.exif.camera_model`.
+
+In a PDF, XMP, Office, EXIF, or ID3 author or artist field, only a semicolon
+separates two creators (ID3v2.4 multiple artists included). A comma stays part
+of the name, as in `Records Office, Inc.`. Calendar titles and descriptions have
+their text escapes decoded, and reminder (`VALARM`) text is left out.
 
 Each `VEVENT` gets its own numbered keys, starting at `e000001`, so a start
 and end from different events never pair. A `.raw` key holds a date whose
@@ -75,7 +80,7 @@ dates past that. Search results do not show that dates are missing, but
 
 ## PDF evidence
 
-The v26 extractor fingerprint queues retained originals of every format,
+The v28 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 

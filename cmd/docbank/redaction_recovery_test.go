@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 )
@@ -60,8 +61,8 @@ func qualifyRedactionRecovery(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0600))
 	}
 	writeConfig()
-	stop := startServe(t)
-	waitForDaemon(t, root)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	mustCLI(t, "backup", "init")
 	f := importNativeRedaction(t,
 		redactiontest.PDF(t, []string{"SECRET KEEP SECRET"}, ""), "source.pdf")
@@ -82,16 +83,16 @@ func qualifyRedactionRecovery(t *testing.T) {
 	stop()
 	delete(configuration, "page_runtime")
 	writeConfig()
-	stop = startServe(t)
-	waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	restarted := retrieveRedactionArchive(t, identity)
 	snapshot := backupReportSnapshot(t, "redacted-archive")
 	target := restoreReportSnapshot(t, snapshot)
 	stop()
 
 	t.Setenv("DOCBANK_HOME", target)
-	stop = startServe(t)
-	waitForDaemon(t, target)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, target)
 	restoredIdentity := redactionArchiveNode(t, formatNodeSelector(identity.ID))
 	require.Equal(t, identity.ID, restoredIdentity.ID)
 	require.Equal(t, identity.CurrentVersionID, restoredIdentity.CurrentVersionID)

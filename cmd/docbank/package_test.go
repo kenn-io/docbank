@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -104,7 +105,7 @@ func TestPackagePreflightCLIUsesDaemonAndReturnsTypedResult(t *testing.T) {
 	var status api.PackageImportJob
 	require.NoError(t, json.Unmarshal([]byte(out), &status))
 	assert.Equal(t, job.JobID, status.JobID)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out, err = runCLI(t, "package", "import", "status", operation, "--json")
 	require.NoError(t, err)
 	require.NoError(t, json.Unmarshal([]byte(out), &status))

@@ -72,6 +72,16 @@ type MediaReceipt struct {
 
 var ErrMediaCredentialScope = errors.New("media credential binding is not scoped to the recognized origin")
 
+// ErrMediaFileRefused reports supplied bytes that inspection did not accept.
+var ErrMediaFileRefused = errors.New("media file refused")
+
+func refusedMediaFile(reason media.CapabilityReason) error {
+	if reason == media.CapabilityReasonMalformed {
+		return fmt.Errorf("%w: it is damaged, cut off, or not a supported recording (%s)", ErrMediaFileRefused, reason)
+	}
+	return fmt.Errorf("%w: %s", ErrMediaFileRefused, reason)
+}
+
 // SubmitRemoteRecording retains one sanitized reference and occurrence. The
 // manual original import path can later bind bytes to that occurrence.
 func (service *Service) SubmitRemoteRecording(
@@ -478,7 +488,7 @@ func (service *Service) stageAndRetainMedia(
 		return store.MediaPublicationReceipt{}, err
 	}
 	if !record.Eligible || (record.Format != "wav" && record.Format != "mp3" && record.Format != "m4a") {
-		return store.MediaPublicationReceipt{}, fmt.Errorf("unqualified_codec: %s", record.Reason)
+		return store.MediaPublicationReceipt{}, refusedMediaFile(record.Reason)
 	}
 	if reuse != nil {
 		if reuse.BlobHash != request.SHA256 || reuse.Size != request.ByteLength ||

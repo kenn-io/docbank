@@ -213,7 +213,7 @@ func TestDecodeClassifiesTransferFailuresWithoutPublishingPrefixes(t *testing.T)
 		code                 document.EmailDiagnosticCode
 	}{{"unknown", "x-private", "bytes", document.EmailDecodeUnsupported, document.EmailDiagnosticTransferUnsupported}, {"malformed", "base64", "YQ=!", document.EmailDecodeFailed, document.EmailDiagnosticTransferInvalid}} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw := "Content-Transfer-Encoding: " + tc.encoding + "\r\n\r\n" + tc.body
+			raw := "Content-Type: application/octet-stream\r\nContent-Transfer-Encoding: " + tc.encoding + "\r\n\r\n" + tc.body
 			result := decodeFixture(t, raw)
 			part := result.Evidence.Inventory.Parts[0]
 			assert.Equal(t, tc.state, part.DecodeState)

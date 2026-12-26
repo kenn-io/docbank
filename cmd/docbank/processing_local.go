@@ -17,6 +17,8 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/localmodels"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/kit/embedlocal"
 )
@@ -58,6 +60,9 @@ func newProcessingLocalCommand() *cobra.Command {
 			defer func() { _ = closeClient() }()
 			plan, err := c.API().PlanLocalText(cmd.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &request})
 			if err != nil {
+				if strings.Contains(err.Error(), processing.ErrNothingToMove.Error()) {
+					return withHint(err, "after that setup, run this command again")
+				}
 				return err
 			}
 			if err := writeLocalTextPlan(cmd, *plan); err != nil {
@@ -191,7 +196,7 @@ func installLocalText(cmd *cobra.Command, plan api.LocalTextPlan) error {
 		return nil
 	}
 	for _, model := range localTextPlanModels(plan) {
-		if err := installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, stopOldEmbeddingServer); err != nil {
+		if err := installLocalTextWithRuntime(cmd, model, embedlocal.Endpoint, embedlocal.Install, localmodels.StopOldEmbeddingServer); err != nil {
 			return err
 		}
 	}
@@ -221,11 +226,11 @@ func installLocalTextWithRuntime(cmd *cobra.Command, model string,
 		return true, nil
 	}
 	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
+		return modelruntime.LocalEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
 	}
 	if stop == nil {
 		_, err := origin(cmd.Context(), model, confirm)
 		return err
 	}
-	return startWithRestart(cmd.Context(), origin, stop, model, confirm)
+	return localmodels.StartWithRestart(cmd.Context(), origin, stop, model, confirm)
 }

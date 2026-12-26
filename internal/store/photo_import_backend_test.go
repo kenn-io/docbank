@@ -104,8 +104,11 @@ func checkPhotoImportEmbeddedObservation(t *testing.T, open func(*testing.T) *St
 	facts, err := s.NodeProvenance(ctx, node.ID, 10, 0)
 	require.NoError(t, err)
 	require.Len(t, facts.Items, 2)
+	captureID := publishTestPhotoCaptureMetadata(t, s, node.BlobHash, photoImportTestHash("extractor"), "2025-01-10T09:00:00", "Canon", "Canon EOS R5", "")
 	member.BlobHash = fakeHash("62")
-	changed, err := s.IngestPhotoGroup(ctx, run, photoImportTestGroup(member))
+	changedGroup := photoImportTestGroup(member)
+	changedGroup.CaptureIdentities = map[string]PhotoCaptureIdentity{member.BlobHash: captureID}
+	changed, err := s.IngestPhotoGroup(ctx, run, changedGroup)
 	require.NoError(t, err)
 	require.Equal(t, node.ID, changed.Nodes[0].ID, "supplied evidence must not act as an independent imported source")
 	require.Equal(t, member.BlobHash, changed.Nodes[0].BlobHash)
