@@ -682,8 +682,7 @@ func (container *zipContainer) inspectEmbedding(
 	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
 		return inner.Reason
 	}
-	detected, err := formatdetect.DetectFormat(bytes.NewReader(body), int64(len(body)), format.MediaType)
-	if err != nil || detected.ID != format.ID {
+	if _, err := formatdetect.DetectFormat(bytes.NewReader(body), int64(len(body)), format.MediaType); err != nil {
 		return CapabilityReasonMalformed
 	}
 	if inner.Reason == CapabilityReasonOfficeExternalReference {
