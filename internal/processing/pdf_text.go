@@ -192,7 +192,8 @@ func (r *PDFTextRunner) maxSkips() int {
 	return localTextSkipLimit
 }
 
-// Initialize grants local consent only when no prior decision exists.
+// Initialize grants local consent only when no prior decision exists. A new
+// version of the built-in profile keeps an earlier revocation.
 func (r *PDFTextRunner) Initialize(ctx context.Context) error {
 	if r.profileName() != PDFTextProfileName {
 		return nil
@@ -205,6 +206,10 @@ func (r *PDFTextRunner) Initialize(ctx context.Context) error {
 			return err
 		}
 		if state == "required" {
+			revoked, err := r.Service.catalog.DisclosureConsentRevoked(ctx, request.Principal, request.Scope, request.DisclosureFingerprint)
+			if err != nil || revoked {
+				return err
+			}
 			return r.Service.grantProfileConsent(ctx, p, nil)
 		}
 	}

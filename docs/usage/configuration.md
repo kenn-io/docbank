@@ -113,7 +113,11 @@ The Linux qualification processes a 500-page, 31 MiB scan in about a minute.
 Daemon authorizations expire after ten minutes, so a job can run out of time
 below the configured page limit.
 
-This provider reads the existing text layer. Each page with zero native
+This provider reads the existing text layer and the values of filled text and
+choice fields, except password and hidden fields. An upgrade that changes how
+text is read also changes the descriptor fingerprint. The daemon then refuses to
+start until you copy the expected `descriptor_fingerprint` from its error into
+your configuration. Each page with zero native
 characters records a `no_text_layer` omission, and pages whose extracted text is
 empty or contains only whitespace and control characters record a
 `no_readable_text` omission. An entirely image-only PDF completes with an empty

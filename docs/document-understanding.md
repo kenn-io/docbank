@@ -114,6 +114,12 @@ as `pdftext.in-process-v1`. Construct it with
 In the daemon, select this provider with `docbank-pdftext-rendition/v1`; see
 [configuration](usage/configuration.md#local-pdf-text-rendition).
 
+Each page also gains the values of its filled text and choice fields, except
+password and hidden fields. A page with no text layer gains them only when it
+holds no image, so a scanned page under a form is still reported as omitted.
+Docbank also joins words hyphenated with U+2010 at a line end, joins evenly
+letter-spaced capitals, and restores the order of Arabic lam ligatures.
+
 Present units keep one-based page locations, and any omission makes the
 evidence partial. A page with zero native text-layer characters produces a
 `no_text_layer` unit omission, while a page whose native characters extract to

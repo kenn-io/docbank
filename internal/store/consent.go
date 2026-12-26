@@ -675,6 +675,33 @@ func (s *Store) HasConsentRevocation(ctx context.Context, principal, scope strin
 	return fence != 0, err
 }
 
+// DisclosureConsentRevoked reports whether a disclosure that was once granted,
+// under any version of its profile, has been revoked and not granted again.
+func (s *Store) DisclosureConsentRevoked(ctx context.Context, principal, scope, disclosure string) (bool, error) {
+	revoked := false
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
+		if err != nil {
+			return err
+		}
+		postgres := s.postgresSchema != ""
+		fence, err := consentRevocationFenceTx(ctx, tx, s.vaultID, incarnation, principal, scope, postgres)
+		if err != nil {
+			return err
+		}
+		var granted sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `
+			SELECT MAX(revocation_fence) FROM processing_consent_grants
+			WHERE vault_uid=$1 AND incarnation_id=$2 AND principal=$3 AND scope=$4 AND disclosure_fingerprint=$5`,
+			s.vaultID, incarnation, storedString(postgres, principal), storedString(postgres, scope), disclosure).Scan(&granted); err != nil {
+			return fmt.Errorf("reading earlier processing consent: %w", err)
+		}
+		revoked = granted.Valid && granted.Int64 < fence
+		return nil
+	})
+	return revoked, err
+}
+
 func normalizeConsentAuthority(
 	request ProviderOperationAuthorizationRequest,
 ) (normalizedConsentAuthority, error) {
