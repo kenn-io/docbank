@@ -1389,6 +1389,25 @@ func TestBrowserPhotoPlanSkipsLeadingUnsupportedFilesWithoutHashes(t *testing.T)
 	require.NotEmpty(t, receipt.Receipt.AssetID)
 }
 
+// The chosen folder may itself be hidden; what counts is a hidden name inside it.
+func TestBrowserPhotoPlanSkipsHiddenFiles(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	var files []map[string]any
+	for _, name := range []string{".card/IMG_1.jpg", ".card/._IMG_1.jpg", "card/.Trashes/501/IMG_2.jpg", "._IMG_3.jpg", "IMG_3.jpg"} {
+		files = append(files, map[string]any{"relative_path": name, "size": 1})
+	}
+	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+		"type": "plan_photo_import", "request_id": "plan", "destination": "/photos",
+		"source_id": "20000000-0000-4000-8000-000000000014", "files": files,
+	}))
+	plan := readPhotoResponse(t, conn)
+	require.Equal(t, "photo_import_plan", plan.Type, "%s: %s", plan.Code, plan.Detail)
+	require.Equal(t, map[int]string{1: "Hidden file", 2: "Hidden file", 3: "Hidden file"}, plan.SkipReasons)
+	require.Equal(t, [][]int{{4}, {0}}, plan.Groups)
+}
+
 func TestBrowserPhotoPlanRejectsZeroSource(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)

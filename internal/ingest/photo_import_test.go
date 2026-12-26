@@ -707,6 +707,7 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	require.NoError(t, os.Mkdir(folder, 0o700))
 	hidden := filepath.Join(folder, "hidden.JPG")
 	require.NoError(t, os.WriteFile(hidden, []byte("photo"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "._capture.JPG"), []byte("macOS metadata"), 0o600))
 	linkTarget := filepath.Join(root, "linked.JPG")
 	require.NoError(t, os.WriteFile(linkTarget, []byte("linked"), 0o600))
 	link := filepath.Join(root, "descendant.JPG")
@@ -716,9 +717,9 @@ func TestPhotoImportDiscovery(t *testing.T) {
 	var report PhotoImportReport
 	candidates, unsupported, err := report.discoverPhotoCandidatesChecked(root, t.Context().Err)
 	require.NoError(t, err)
-	require.Len(t, candidates, 3)
-	assert.Equal(t, int64(2), unsupported, ".DS_Store and notes.txt are counted, not imported")
-	assert.ElementsMatch(t, []string{keep, linkTarget, hidden}, []string{candidates[0].Path, candidates[1].Path, candidates[2].Path})
+	require.Len(t, candidates, 2)
+	assert.Equal(t, int64(4), unsupported, "hidden files, the hidden folder and notes.txt are counted, not imported")
+	assert.ElementsMatch(t, []string{keep, linkTarget}, []string{candidates[0].Path, candidates[1].Path})
 
 	rootLink := filepath.Join(t.TempDir(), "camera-link")
 	if err := os.Symlink(root, rootLink); err != nil {
