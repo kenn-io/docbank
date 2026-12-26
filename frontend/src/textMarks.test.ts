@@ -33,6 +33,14 @@ it("finds words whatever their case and accents and marks whole original letters
   expect(marked("Зайка", "й")).toEqual(["й"]);
 });
 
+it("keeps the next match when the first ends partway through a folded ß", () => {
+  const result = markText("sßss", { find: "ss" });
+  expect(result.matches.map(({ start, end, text }) => ({ start, end, text }))).toEqual([
+    { start: 0, end: 2, text: "sß" },
+    { start: 2, end: 4, text: "ss" },
+  ]);
+});
+
 it("keeps saved highlight terms literal", () => {
   const result = markText("Cafe\u0301 CAFÉ", {
     highlightTerms: [{ text: "café", color: "#00ff00" }],
