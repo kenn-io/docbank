@@ -1313,6 +1313,12 @@ or language. Without it, normalized evidence remains readable but
 consumers require that artifact identity. A runtime with no selecting profile
 remains staged and cannot execute.
 
+A transcript longer than `max_transcript_chars` fails with
+`document_chars_exceeded`. After you raise the limit, restart the daemon: it
+refuses to start and prints the new `descriptor_fingerprint`. Copy it into the
+rendition profile, recalculate `disclosure_fingerprint` as described below, and
+restart again.
+
 After a restart, queued work whose descriptor is no longer configured fails
 with `stale_authority`. Plan the work and grant consent for the changed profile
 before retrying it.
