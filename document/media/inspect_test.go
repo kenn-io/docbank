@@ -234,6 +234,34 @@ func TestInspectOfficeEmbeddingEntryLimits(t *testing.T) {
 	require.Equal(t, media.CapabilityReasonEntryCount, mustInspect(t, bytes.NewReader(data), policy).Reason)
 }
 
+func TestInspectOfficeEmbeddingUnitLimits(t *testing.T) {
+	t.Parallel()
+	slide := zipEntry{"ppt/slides/slide1.xml", `<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`}
+	deck := zipBytes(t, validPPTXEntries(slide))
+	book := zipBytes(t, validXLSXEntries(zipEntry{"xl/worksheets/sheet1.xml", `<worksheet><sheetData><row><c/></row></sheetData></worksheet>`}))
+	word := zipBytes(t, []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`},
+		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ABC</w:t></w:r></w:p></w:body></w:document>`},
+	})
+	data := zipBytes(t, validPPTXEntries(slide,
+		zipEntry{"ppt/embeddings/deck.pptx", string(deck)},
+		zipEntry{"ppt/embeddings/data.xlsx", string(book)},
+		zipEntry{"ppt/embeddings/report.docx", string(word)},
+	))
+	policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+	policy.MaxSlides = 2
+	record := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, record.Eligible, record.Reason)
+	require.Equal(t, int64(2), record.Measurements.Slides)
+	require.Equal(t, int64(1), record.Measurements.Sheets)
+	require.Equal(t, int64(1), record.Measurements.Cells)
+	require.Equal(t, int64(1), record.Measurements.TextLines)
+	require.Equal(t, int64(3), record.Measurements.Characters)
+
+	policy.MaxSlides = 1
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
 func TestInspectOfficeRelationships(t *testing.T) {
 	t.Parallel()
 	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
