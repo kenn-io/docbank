@@ -1,6 +1,7 @@
 package processing
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
@@ -235,6 +236,59 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestLocalTextSetupListsOfficeFilesOverCharacterLimit(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+		const odt = "application/vnd.oasis.opendocument.text"
+		renderer := newWorkerProvider(t)
+		descriptor := renderer.descriptor
+		descriptor.Fingerprint = ""
+		for _, mime := range []string{docx, odt} {
+			descriptor.SupportedFormats = append(descriptor.SupportedFormats, document.RenditionFormatCapability{
+				MediaFamily: "word", MediaType: mime, InputKind: document.RenditionInputOriginalFile,
+			})
+		}
+		renderer.descriptor = mustRenditionDescriptor(t, descriptor)
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
+		limit := original.Service.profiles["pdf"].portable.EvidenceLexical.MaxDocumentChars
+		text := strings.Repeat("a", limit+1)
+		add := func(name, mime string, entries ...[2]string) {
+			t.Helper()
+			var source bytes.Buffer
+			writer := zip.NewWriter(&source)
+			for _, entry := range entries {
+				file, err := writer.CreateHeader(&zip.FileHeader{Name: entry[0], Method: zip.Store})
+				require.NoError(t, err)
+				_, err = file.Write([]byte(entry[1]))
+				require.NoError(t, err)
+			}
+			require.NoError(t, writer.Close())
+			storeFile(t, fixture.catalog, fixture.blobs, name, source.Bytes(), mime)
+		}
+		add("report.docx", docx,
+			[2]string{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/></Types>`},
+			[2]string{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>` + text + `</w:t></w:r></w:p></w:body></w:document>`})
+		add("notes.odt", odt,
+			[2]string{"mimetype", odt},
+			[2]string{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+			[2]string{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>` + text + `</text:p></office:text></office:body></office:document-content>`})
+
+		saved := "previous"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+		require.NoError(t, err)
+		require.Equal(t, "pdf", saved)
+		require.Zero(t, renderer.calls)
+		require.Equal(t, []LocalTextSkipped{
+			{Path: "/notes.odt", Code: "document_chars_exceeded"},
+			{Path: "/report.docx", Code: "document_chars_exceeded"},
+		}, applied.Skipped)
+	})
 }
 
 // A file the provider refuses is listed, and setup still finishes.

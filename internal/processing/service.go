@@ -298,6 +298,7 @@ type Plan struct {
 	// plan fingerprints match those computed before this field existed.
 	RenditionIneligibleReason string                     `json:",omitzero"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:",omitzero"`
+	documentCharsExceeded     bool
 }
 
 type WatchEmbeddingConsentPlan struct {
@@ -851,14 +852,11 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	var ineligibleReason string
+	var capability media.CapabilityRecord
 	if profile.portable.Rendition != nil {
-		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
+		capability, err = service.inspectPlannedRendition(ctx, node, version, profile)
 		if err != nil {
 			return Plan{}, err
-		}
-		if !capability.Eligible {
-			ineligibleReason = string(capability.Reason)
 		}
 	}
 	// A ready photo preview is immutable. Inspect it before estimating its
@@ -867,7 +865,12 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	plan.RenditionIneligibleReason = ineligibleReason
+	if !capability.Eligible {
+		plan.RenditionIneligibleReason = string(capability.Reason)
+		// The inspector groups character, line, and other limits under one reason.
+		plan.documentCharsExceeded = capability.Reason == media.CapabilityReasonSemanticUnits &&
+			capability.MediaFamily == "word" && capability.Measurements.Characters > int64(profile.portable.EvidenceLexical.MaxDocumentChars)
+	}
 	// Current grants are advisory; execution checks them again. Grant changes
 	// do not change the reviewed source, disclosure, or plan fingerprint.
 	plan.ConsentState = "active"

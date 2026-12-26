@@ -1056,6 +1056,9 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			})
 			if !directOnly {
 				setup.skip(item, "")
+				if setup.retryUnavailable && plan.documentCharsExceeded {
+					return setup.recordFailure(ctx, item, store.RenditionFailureDocumentCharsExceeded)
+				}
 				return nil
 			}
 		}
@@ -1072,8 +1075,8 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 	// An explicit setup finishes and lists what it could not convert.
 	if setup.finishesPast(err) {
 		if setup.retryUnavailable {
-			code, pathErr := setup.recordFailure(ctx, item, err)
-			if pathErr != nil {
+			code := conversionFailureCode(err)
+			if pathErr := setup.recordFailure(ctx, item, code); pathErr != nil {
 				return pathErr
 			}
 			if code == store.RenditionFailureProviderAuthentication {
@@ -1181,29 +1184,23 @@ func (setup *LocalTextSetup) unconverted(ctx context.Context) map[string]LocalTe
 	return setup.failures
 }
 
-// unresolvedCode names a conversion that waits for an operator, which has no
-// job failure code of its own.
-func unresolvedCode(err error) store.RenditionFailureCode {
+func conversionFailureCode(err error) store.RenditionFailureCode {
+	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
+		return failed.Code
+	}
 	if errors.Is(err, ErrRenditionOperatorRequired) {
 		return "operator_required"
 	}
 	return ""
 }
 
-// recordFailure keeps a failed file, named by where it is now, for the list
-// setup returns, and returns its cause.
-func (setup *LocalTextSetup) recordFailure(
-	ctx context.Context, item store.DocumentSummary, err error,
-) (store.RenditionFailureCode, error) {
-	code := unresolvedCode(err)
-	if failed, ok := errors.AsType[*store.RenditionJobFailedError](err); ok {
-		code = failed.Code
-	}
+// recordFailure keeps a failed file, named by where it is now, for the list setup returns.
+func (setup *LocalTextSetup) recordFailure(ctx context.Context, item store.DocumentSummary, code store.RenditionFailureCode) error {
 	path, pathErr := setup.Service.catalog.Path(ctx, item.NodeID)
 	if errors.Is(pathErr, store.ErrNotFound) {
 		path = item.Name
 	} else if pathErr != nil {
-		return code, fmt.Errorf("naming a file that was not converted: %w", pathErr)
+		return fmt.Errorf("naming a file that was not converted: %w", pathErr)
 	}
 	reason := string(code)
 	if code == "" || code == store.RenditionFailureTerminal {
@@ -1215,7 +1212,7 @@ func (setup *LocalTextSetup) recordFailure(
 		setup.failures = make(map[string]LocalTextSkipped)
 	}
 	setup.failures[item.ContentVersionID] = LocalTextSkipped{Path: path, Code: reason}
-	return code, nil
+	return nil
 }
 
 func (setup *LocalTextSetup) skip(item store.DocumentSummary, code string) {
