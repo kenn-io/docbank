@@ -3337,12 +3337,13 @@ it("discards shared photo Undo when signing into a replacement web session", asy
 });
 
 // Opens Metadata over a vault with more keywords than one catalog page, loads the second page,
-// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called.
+// and opens the keyword list. `hold` makes the next first-page read wait until `release` is called,
+// and later reads report the last keyword in use. The refresh steps by full pages of 1,000.
 async function openKeywordsPastFirstPage() {
   visit("/photos", { height: 200 });
   stubPhotoTimeline();
   const prepare = vi.spyOn(PhotoAuthoredEditor.prototype, "prepare");
-  const catalog = Array.from({ length: 2 }, (_, index) => ({
+  const catalog = Array.from({ length: 1000 }, (_, index) => ({
     id: `tag-${index}`,
     name: `Keyword ${index}`,
     revision: 1,
@@ -3357,10 +3358,13 @@ async function openKeywordsPastFirstPage() {
           await new Promise<void>((resolve) => {
             hold.release = resolve;
           });
-        return Response.json({ items: catalog, total: 3 });
+        return Response.json({ items: catalog, total: 1001 });
       }
-      if (url === "/api/v1/tags?limit=1000&offset=2")
-        return Response.json({ items: [last], total: 3 });
+      if (url === "/api/v1/tags?limit=1000&offset=1000")
+        return Response.json({
+          items: [hold.active ? { ...last, revision: 2, assignment_count: 7 } : last],
+          total: 1001,
+        });
     },
   });
   render(App);
@@ -3373,7 +3377,9 @@ async function openKeywordsPastFirstPage() {
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "Load more keywords" })).toBeNull(),
   );
-  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=2")).toBe(true);
+  expect(fetcher.mock.calls.some(([url]) => url === "/api/v1/tags?limit=1000&offset=1000")).toBe(
+    true,
+  );
   const picker = within(inspector).getByRole("combobox", { name: "Keyword" });
   await fireEvent.input(picker, { target: { value: "Beyond the first page" } });
   expect(
@@ -3403,8 +3409,16 @@ it("keeps the open keyword list and every loaded page through a live pass", asyn
   expect(picker.getAttribute("aria-expanded")).toBe("true");
   hold.release!();
   await act(() => pass);
+  // The pass does not wait for the keyword read, so wait for the count that only it can bring.
+  await waitFor(() =>
+    expect(
+      within(within(inspector).getByRole("option", { name: /Beyond the first page/ })).getByText(
+        "7",
+        { exact: true },
+      ),
+    ).toBeTruthy(),
+  );
   expect(picker.getAttribute("aria-expanded")).toBe("true");
-  expect(within(inspector).getByRole("option", { name: /Beyond the first page/ })).toBeTruthy();
 });
 
 it("guards a Hidden draft while a status failure conceals its workspace", async () => {
