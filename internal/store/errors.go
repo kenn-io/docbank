@@ -29,10 +29,7 @@ var (
 	ErrNotFile = errors.New("not a file")
 	// ErrCycle is returned when a move would place a node under its own descendant.
 	ErrCycle = errors.New("move would create a cycle")
-	// ErrInvalidName is returned for empty, ".", "..", or names containing '/' or NUL.
-	ErrInvalidName = errors.New("invalid name")
-	// ErrInvalidTag is returned for an empty, non-UTF-8, or control-containing tag name.
-	ErrInvalidTag = errors.New("invalid tag name")
+
 	// ErrNotTrashed is returned when restoring a node that is not a trash root.
 	ErrNotTrashed = errors.New("node is not trashed")
 	// ErrIsRoot is returned when an operation targets the root node.
@@ -68,9 +65,7 @@ var (
 	// sticky member with an existing scope. Disjoint scopes are supported first;
 	// overlapping and nested scopes remain fail-closed.
 	ErrAuditScopeOverlap = errors.New("audit scope overlaps existing permanent protection")
-	// ErrAuditScopeLimit means permanent enrollment has reached the maximum
-	// number of scope terminals one evidence bundle can represent.
-	ErrAuditScopeLimit = errors.New("audit scope limit reached")
+
 	// ErrAuditPreviewStale means enrollment no longer matches the exact
 	// metadata state reviewed by the caller.
 	ErrAuditPreviewStale = errors.New("audit enrollment preview is stale")
@@ -89,9 +84,7 @@ var (
 	// ErrStorageOperationTerminal means a completed, failed, or cancelled
 	// operation can no longer accept cancellation or progress.
 	ErrStorageOperationTerminal = errors.New("storage operation is already terminal")
-	// ErrInvalidPhotoAsset marks an invalid photo role, kind, pointer, or
-	// bounded graph.
-	ErrInvalidPhotoAsset = errors.New("invalid photo asset")
+
 	// ErrPhotoNodeNotEligible means automatic enrollment cannot classify a node
 	// as an image or concrete video.
 	ErrPhotoNodeNotEligible = errors.New("photo node is not eligible")

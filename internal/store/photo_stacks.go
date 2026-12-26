@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
 
@@ -433,10 +435,10 @@ func (s *Store) PhotoStackGroups(ctx context.Context, ids []string, hidden bool,
 	position := make(map[string]int, len(ids))
 	for i, id := range ids {
 		if _, duplicate := position[id]; duplicate {
-			return nil, nil, 0, false, fmt.Errorf("%w: asset_ids must contain unique IDs", ErrInvalidPhotoAsset)
+			return nil, nil, 0, false, fmt.Errorf("%w: asset_ids must contain unique IDs", vaultrecord.ErrInvalidPhotoAsset)
 		}
 		if validateUUIDv4(id) != nil {
-			return nil, nil, 0, false, fmt.Errorf("%w: asset_ids must contain UUIDv4 IDs", ErrInvalidPhotoAsset)
+			return nil, nil, 0, false, fmt.Errorf("%w: asset_ids must contain UUIDv4 IDs", vaultrecord.ErrInvalidPhotoAsset)
 		}
 		position[id] = i
 	}
@@ -522,14 +524,14 @@ func checkPhotoStackTargetTx(ctx context.Context, tx *sql.Tx, wanted PhotoAuthor
 // stored folder and capture keys, and every file must keep its observed revision.
 func (s *Store) DecidePhotoStack(ctx context.Context, request PhotoStackDecision) (receipt PhotoAuthoredReceipt, err error) {
 	if !slices.Contains(request.AssetIDs, request.CurrentID) {
-		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: current_id must belong to asset_ids", ErrInvalidPhotoAsset)
+		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: current_id must belong to asset_ids", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	if request.Decision == "selected" && len(request.SelectedIDs) == 0 {
-		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: selected_ids must contain at least one ID for a selected decision", ErrInvalidPhotoAsset)
+		return PhotoAuthoredReceipt{}, fmt.Errorf("%w: selected_ids must contain at least one ID for a selected decision", vaultrecord.ErrInvalidPhotoAsset)
 	}
 	for _, id := range request.SelectedIDs {
 		if !slices.Contains(request.AssetIDs, id) {
-			return PhotoAuthoredReceipt{}, fmt.Errorf("%w: selected_ids must belong to asset_ids", ErrInvalidPhotoAsset)
+			return PhotoAuthoredReceipt{}, fmt.Errorf("%w: selected_ids must belong to asset_ids", vaultrecord.ErrInvalidPhotoAsset)
 		}
 	}
 	var vectors *photoStackVectorReader
@@ -604,7 +606,7 @@ func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision
 		expected := map[string]PhotoAuthoredEditTarget{}
 		for _, target := range request.Targets {
 			if _, duplicate := expected[target.FileID]; duplicate {
-				return fmt.Errorf("%w: targets must contain unique file_id values", ErrInvalidPhotoAsset)
+				return fmt.Errorf("%w: targets must contain unique file_id values", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			expected[target.FileID] = target
 		}
@@ -623,7 +625,7 @@ func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision
 		}
 		kept := map[string]bool{}
 		for _, target := range preparation.Targets {
-			if target.Values.Confirmed&PhotoConfirmedFlag != 0 && (request.Decision != "current" || target.Values.FlagOwner == "") {
+			if target.Values.Confirmed&vaultrecord.PhotoConfirmedFlag != 0 && (request.Decision != "current" || target.Values.FlagOwner == "") {
 				kept[target.AssetID] = true
 			}
 			frame := found[target.AssetID]
@@ -636,7 +638,7 @@ func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision
 				frames[i] = found[frames[i].AssetID]
 			}
 			if !photoRepresentativeEligible(found[request.CurrentID], photoStackAllRejected(frames)) {
-				return fmt.Errorf("%w: a rejected frame cannot represent a stack with non-rejected frames", ErrInvalidPhotoAsset)
+				return fmt.Errorf("%w: a rejected frame cannot represent a stack with non-rejected frames", vaultrecord.ErrInvalidPhotoAsset)
 			}
 			result, err = s.choosePhotoRepresentativeTx(ctx, tx, found[request.CurrentID])
 			return err
@@ -662,7 +664,7 @@ func (s *Store) decidePhotoStack(ctx context.Context, request PhotoStackDecision
 					flag = "reject"
 				}
 			}
-			targets = append(targets, PhotoAuthoredTarget{FileID: target.FileID, Revision: target.Revision, Patch: PhotoAuthoredPatch{Flag: new(flag)}})
+			targets = append(targets, PhotoAuthoredTarget{FileID: target.FileID, Revision: target.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new(flag)}})
 		}
 		result, err = s.applyPhotoStackFlagsTx(ctx, tx, targets, loaded, request.Decision == "current")
 		return err
@@ -688,7 +690,7 @@ func (s *Store) applyPhotoStackFlagsTx(ctx context.Context, tx *sql.Tx, targets 
 // choosePhotoRepresentativeTx stores an explicit choice with the next rank.
 // Flags stay unchanged, so every frame keeps its picks and rejects.
 func (s *Store) choosePhotoRepresentativeTx(ctx context.Context, tx *sql.Tx, frame photoStackFrame) (PhotoAuthoredReceipt, error) {
-	prior, err := photoBurstSettingsTx(ctx, tx)
+	prior, err := audithistory.PhotoBurstSettingsTx(ctx, tx)
 	if err != nil {
 		return PhotoAuthoredReceipt{}, err
 	}

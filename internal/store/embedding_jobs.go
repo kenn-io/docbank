@@ -221,7 +221,7 @@ func (s *Store) EnqueueEmbeddingJob(ctx context.Context, request EmbeddingJobReq
 		if suppressionErr != nil && !errors.Is(suppressionErr, ErrNotFound) {
 			return suppressionErr
 		}
-		if suppressionErr == nil && suppression.active {
+		if suppressionErr == nil && suppression.Active {
 			return ErrEmbeddingJobFenced
 		}
 		if err := ensureProcessingProfileTx(ctx, tx, profile, s.postgresSchema != ""); err != nil {

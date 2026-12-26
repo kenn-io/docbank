@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
@@ -16,7 +17,7 @@ func checkSourceMetadataPhotoEffectsPostgres(t *testing.T) {
 	// The retained XMP receipt is produced by SQLite. Both engines then execute
 	// native metadata publication/reprojection against that settled receipt.
 	source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-	importXMP(t, source, raw.ID, PhotoAuthored{Rating: 4, Confirmed: PhotoConfirmedRating})
+	importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 4, Confirmed: vaultrecord.PhotoConfirmedRating})
 	require.Empty(t, xmpTargets(t, source))
 	ctx := t.Context()
 	target, _ := copyRetentionStore(t, source)

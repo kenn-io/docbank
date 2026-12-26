@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const MaxPhotoRejectsMove = 1000
@@ -103,7 +104,7 @@ func (s *Store) MovePhotoRejects(
 				return errPhotoRejectsStale
 			}
 			if live+pending > MaxPhotoRejectsMove {
-				return fmt.Errorf("%w: at most %d live files", ErrInvalidPhotoAsset, MaxPhotoRejectsMove)
+				return fmt.Errorf("%w: at most %d live files", vaultrecord.ErrInvalidPhotoAsset, MaxPhotoRejectsMove)
 			}
 			live += pending
 			if _, _, err := s.trashPhotoAssetTx(ctx, tx, asset, nodes, audited); err != nil {
@@ -123,7 +124,7 @@ func validatePhotoRejectTargets(targets []PhotoRejectTarget) error {
 	seen := make(map[string]bool, len(targets))
 	for _, target := range targets {
 		if seen[target.AssetID] {
-			return fmt.Errorf("%w: invalid rejects target %q", ErrInvalidPhotoAsset, target.AssetID)
+			return fmt.Errorf("%w: invalid rejects target %q", vaultrecord.ErrInvalidPhotoAsset, target.AssetID)
 		}
 		seen[target.AssetID] = true
 	}

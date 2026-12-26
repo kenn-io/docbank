@@ -5,12 +5,14 @@ import (
 	"database/sql"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func (s *Store) persistAuditedTagCreation(
-	ctx context.Context, tx *sql.Tx, tag Tag,
+	ctx context.Context, tx *sql.Tx, tag vaultrecord.Tag,
 ) error {
-	definition, err := tagDefinitionAuditRecord(tag)
+	definition, err := audithistory.TagDefinitionAuditRecord(tag)
 	if err != nil {
 		return err
 	}

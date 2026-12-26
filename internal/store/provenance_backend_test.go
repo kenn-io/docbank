@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkProvenancePhotoEffectsPostgres(t *testing.T) {
@@ -203,7 +204,7 @@ func checkProvenanceRequeuesPhotoExportPostgres(t *testing.T) {
 	for _, operation := range []string{"append", "observe"} {
 		t.Run(operation, func(t *testing.T) {
 			source, asset, raw := xmpSidecarPhoto(t, newTestStore(t))
-			importXMP(t, source, raw.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating})
+			importXMP(t, source, raw.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating})
 			require.Empty(t, xmpTargets(t, source))
 			setup, owner, login := newTemplateDatabase(t)
 			target := openPostgresStore(t, owner, login)

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"go.kenn.io/docbank/internal/audithistory"
 	"strings"
 )
 
@@ -23,8 +24,8 @@ func emailInventorySuppressed(ctx context.Context, q metadataQuerier, v ContentV
 // purgeEmailCatalogTx shares the existing derivative purge transaction. Only
 // All/version selectors address email inventories; rendition IDs keep their
 // original selector meaning.
-func purgeEmailCatalogTx(ctx context.Context, tx *sql.Tx, request PurgeRequest, asOf string, report *PurgeReport) ([]derivativePurgeSuppression, []string, []string, error) {
-	var suppressions []derivativePurgeSuppression
+func purgeEmailCatalogTx(ctx context.Context, tx *sql.Tx, request PurgeRequest, asOf string, report *PurgeReport) ([]audithistory.DerivativePurgeSuppression, []string, []string, error) {
+	var suppressions []audithistory.DerivativePurgeSuppression
 	var affectedVersions []string
 	if request.All || len(request.ContentVersionIDs) > 0 {
 		versions, err := loadProcessingMetadataIDs(ctx, tx, "email purge version", `SELECT version_id FROM content_versions ORDER BY version_id`)
@@ -70,7 +71,7 @@ func purgeEmailCatalogTx(ctx context.Context, tx *sql.Tx, request PurgeRequest, 
 			}
 			affectedVersions = append(affectedVersions, id)
 			for _, generationID := range generationIDs {
-				suppressions = append(suppressions, derivativePurgeSuppression{sourceSHA256: v.BlobHash, profileFingerprint: derivativeAttachmentSuppressionScope(v.ID, emailInventorySuppressionProfile), buildID: generationID, purgedAt: asOf, active: true})
+				suppressions = append(suppressions, audithistory.DerivativePurgeSuppression{SourceSHA256: v.BlobHash, ProfileFingerprint: derivativeAttachmentSuppressionScope(v.ID, emailInventorySuppressionProfile), BuildID: generationID, PurgedAt: asOf, Active: true})
 			}
 			for _, entry := range []struct {
 				query string

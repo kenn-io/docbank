@@ -14585,10 +14585,10 @@ components:
         - copyright
         - rotation
       type: object
-      x-go-type: store.PhotoAuthored
+      x-go-type: vaultrecord.PhotoAuthored
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredEditRequest:
       additionalProperties: false
       properties:
@@ -14717,10 +14717,10 @@ components:
             - integer
             - "null"
       type: object
-      x-go-type: store.PhotoAuthoredPatch
+      x-go-type: vaultrecord.PhotoAuthoredPatch
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredPreparation:
       additionalProperties: false
       properties:
@@ -14852,10 +14852,10 @@ components:
         - revision
         - values
       type: object
-      x-go-type: store.PhotoAuthoredSnapshot
+      x-go-type: vaultrecord.PhotoAuthoredSnapshot
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoBestShotProposal:
       additionalProperties: false
       properties:
@@ -16824,10 +16824,10 @@ components:
         - version_id
         - file_id
       type: object
-      x-go-type: store.PhotoSidecarProvenance
+      x-go-type: vaultrecord.PhotoSidecarProvenance
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoStack:
       additionalProperties: false
       properties:

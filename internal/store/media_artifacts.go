@@ -7,6 +7,7 @@ import (
 	"path"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type MediaInputArtifactRequest struct {
@@ -256,7 +257,7 @@ func (s *Store) sealMediaContentTx(
 			return ContentVersion{}, ErrMediaOperationConflict
 		}
 		matched, err := activeProvenanceMatchesTx(ctx, tx, existing.ID,
-			callerSuppliedSourceKindPrefix+"media", description, reference, "")
+			vaultrecord.CallerSuppliedSourceKindPrefix+"media", description, reference, "")
 		if err != nil {
 			return ContentVersion{}, err
 		}

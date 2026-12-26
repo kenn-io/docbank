@@ -7,7 +7,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"math"
 	"path/filepath"
 	"testing"
 
@@ -15,6 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -70,26 +71,26 @@ func TestInitialAuditGenesisRejectsLiveSiblingCollision(t *testing.T) {
 
 	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
 	topology := initial["topology_genesis"][0]
-	nodes, err := auditRecordListField(topology.record, "nodes")
+	nodes, err := audithistory.AuditRecordListField(topology.Record, "nodes")
 	require.NoError(t, err)
 	for index, node := range nodes {
-		if mustAuditUnsignedField(t, node, metadataNodeIDField) != uint64(report.ID) {
+		if mustAuditUnsignedField(t, node, vaultrecord.MetadataNodeIDField) != uint64(report.ID) {
 			continue
 		}
 		nodes[index] = mustReplaceAuditRecordField(
 			t, node, "name", audit.Bytes([]byte(other.Name)),
 		)
 	}
-	topology.record = mustReplaceAuditRecordField(
-		t, topology.record, "nodes", audit.List(auditNestedValues(nodes)...),
+	topology.Record = mustReplaceAuditRecordField(
+		t, topology.Record, "nodes", audit.List(auditNestedValues(nodes)...),
 	)
 
-	err = validateInitialGenesis(
+	err = audithistory.ValidateInitialGenesis(
 		s.VaultID(), authority, topology,
 		initial["attached_metadata_genesis"][0], initial["allocation_genesis"][0],
 	)
@@ -168,15 +169,6 @@ func TestAuditAuthorityImportRejectsUntrustedScopeCounts(t *testing.T) {
 	assert.Zero(t, scopeCount)
 }
 
-func TestAuditScopeRecordsRejectsUntrustedEntryCountWithoutPreallocation(t *testing.T) {
-	t.Parallel()
-	_, err := auditScopeRecordsByScope(nil, []initialAuditScope{{
-		scopeID:    "11111111-1111-4111-8111-111111111111",
-		entryCount: math.MaxInt64,
-	}})
-	require.ErrorContains(t, err, "scope chain")
-}
-
 func TestInitialAuditAuthorityImportActivatesAfterWholeStream(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
@@ -210,15 +202,15 @@ func TestImportMetadataRejectsOrphanAuditRecord(t *testing.T) {
 	exported := exportMetadata(t, source)
 	record := audit.Record{Kind: "scope_chain_entry", Fields: []audit.Field{
 		{Name: "vault_id", Value: mustAuditUUID(t, source.VaultID())},
-		{Name: auditScopeIDField, Value: mustAuditUUID(t, testAuditScopeID)},
+		{Name: audithistory.AuditScopeIDField, Value: mustAuditUUID(t, testAuditScopeID)},
 		{Name: "entry_count", Value: audit.Unsigned(1)},
 		{Name: "previous_head", Value: audit.Absent()},
 		{Name: "mutation_hash", Value: mustAuditDigest(t, metadataHashCurrent)},
 	}}
 	recordJSON, err := audit.MarshalJSONRecord(record)
 	require.NoError(t, err)
-	input := appendMetadataRecords(t, exported, metadataAuditRecord{
-		Type: metadataAuditRecordType, Digest: mustAuditRecordDigest(t, record), Record: recordJSON,
+	input := appendMetadataRecords(t, exported, audithistory.MetadataAuditRecord{
+		Type: vaultrecord.MetadataAuditRecordType, Digest: mustAuditRecordDigest(t, record), Record: recordJSON,
 	})
 	restored := newTestStore(t)
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(input))
@@ -233,8 +225,8 @@ func TestImportMetadataRejectsAuditRecordDigestMismatch(t *testing.T) {
 	source := newTestStore(t)
 	auditProjects(t, source)
 	exported := exportMetadata(t, source)
-	corrupt := mutateAuditMetadataRecord(t, exported, metadataAuditRecordType, func(raw []byte) []byte {
-		var wrapper metadataAuditRecord
+	corrupt := mutateAuditMetadataRecord(t, exported, vaultrecord.MetadataAuditRecordType, func(raw []byte) []byte {
+		var wrapper audithistory.MetadataAuditRecord
 		require.NoError(t, json.Unmarshal(raw, &wrapper))
 		var record map[string]any
 		require.NoError(t, json.Unmarshal(wrapper.Record, &record))
@@ -263,8 +255,8 @@ func TestAuditImportAppliesExactMetadataV1RecordSchemas(t *testing.T) {
 	exported := exportMetadata(t, source)
 
 	malformed := mutateAuditMetadataRecord(
-		t, exported, metadataAuditRecordType, func(raw []byte) []byte {
-			var wrapper metadataAuditRecord
+		t, exported, vaultrecord.MetadataAuditRecordType, func(raw []byte) []byte {
+			var wrapper audithistory.MetadataAuditRecord
 			require.NoError(t, json.Unmarshal(raw, &wrapper))
 			var record map[string]any
 			require.NoError(t, json.Unmarshal(wrapper.Record, &record))
@@ -529,39 +521,39 @@ func TestAuditValidationRejectsEventSequenceDivergence(t *testing.T) {
 
 func loadInitialAuditProjection(
 	ctx context.Context, tx metadataQuerier,
-) (initialAuditAuthority, initialAuditScope, error) {
-	authority, err := loadAuditAuthorityProjection(ctx, tx)
+) (audithistory.InitialAuditAuthority, audithistory.InitialAuditScope, error) {
+	authority, err := audithistory.LoadAuditAuthorityProjection(ctx, tx)
 	if err != nil {
-		return authority, initialAuditScope{}, err
+		return authority, audithistory.InitialAuditScope{}, err
 	}
-	records, err := loadInitialAuditRecords(ctx, tx)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, tx)
 	if err != nil {
-		return authority, initialAuditScope{}, err
+		return authority, audithistory.InitialAuditScope{}, err
 	}
-	scopes, err := loadAuditScopeProjections(ctx, tx)
+	scopes, err := audithistory.LoadAuditScopeProjections(ctx, tx)
 	if err != nil {
-		return authority, initialAuditScope{}, err
+		return authority, audithistory.InitialAuditScope{}, err
 	}
-	scope, err := initialAuditScopeProjection(scopes, records)
+	scope, err := audithistory.InitialAuditScopeProjection(scopes, records)
 	return authority, scope, err
 }
 
 func auditScopeRecordsByCount(
-	records []storedAuditRecord, scope initialAuditScope,
-) (map[int64]storedAuditRecord, error) {
-	result := make(map[int64]storedAuditRecord, len(records))
+	records []audithistory.StoredAuditRecord, scope audithistory.InitialAuditScope,
+) (map[int64]audithistory.StoredAuditRecord, error) {
+	result := make(map[int64]audithistory.StoredAuditRecord, len(records))
 	for _, record := range records {
-		if record.index.scopeID == nil || *record.index.scopeID != scope.scopeID ||
-			record.index.entryCount == nil {
+		if record.Index.ScopeID == nil || *record.Index.ScopeID != scope.ScopeID ||
+			record.Index.EntryCount == nil {
 			return nil, errors.New("audit scope-chain record has invalid relational identity")
 		}
-		count := *record.index.entryCount
-		if count < 1 || count > scope.entryCount || result[count].record.Kind != "" {
+		count := *record.Index.EntryCount
+		if count < 1 || count > scope.EntryCount || result[count].Record.Kind != "" {
 			return nil, fmt.Errorf("audit scope chain has invalid or duplicate entry %d", count)
 		}
 		result[count] = record
 	}
-	if int64(len(result)) != scope.entryCount {
+	if int64(len(result)) != scope.EntryCount {
 		return nil, errors.New("audit scope chain is incomplete")
 	}
 	return result, nil

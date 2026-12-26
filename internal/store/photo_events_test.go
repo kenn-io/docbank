@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func watchPhotoChanges(t *testing.T, s *Store) <-chan struct{} {
@@ -149,7 +150,7 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 			})
 		}},
 		{"caption edit", func() error {
-			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("River")}}})
+			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River")}}})
 			return err
 		}},
 		{"node rename", func() error {

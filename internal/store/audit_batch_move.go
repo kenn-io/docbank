@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 type auditedBatchMoveSnapshot struct {
@@ -34,7 +35,7 @@ func (s *Store) prepareAuditedBatchMove(
 		return nil, err
 	}
 	for _, nodeID := range plan.changedIDs {
-		auditNodeID, err := positiveAuditNodeID(nodeID)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -140,13 +141,13 @@ func makeAuditedBatchMovePathEffects(
 	if err != nil {
 		return nil, err
 	}
-	live, err := audit.Text(auditNodeStateLive)
+	live, err := audit.Text(audithistory.AuditNodeStateLive)
 	if err != nil {
 		return nil, err
 	}
 	effects := make([]audit.Record, 0, len(nodeIDs))
 	for _, nodeID := range nodeIDs {
-		auditNodeID, err := positiveAuditNodeID(nodeID)
+		auditNodeID, err := audithistory.PositiveAuditNodeID(nodeID)
 		if err != nil {
 			return nil, err
 		}
@@ -155,15 +156,15 @@ func makeAuditedBatchMovePathEffects(
 			return nil, fmt.Errorf("audited batch move has invalid path effect for node %d", nodeID)
 		}
 		effects = append(effects, audit.Record{Kind: "path_effect", Fields: []audit.Field{
-			{Name: auditScopeIDField, Value: scopeValue},
+			{Name: audithistory.AuditScopeIDField, Value: scopeValue},
 			{Name: "member_node_id", Value: audit.Unsigned(auditNodeID)},
-			{Name: "old", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes([]byte(priorPath))},
-				{Name: auditStateField, Value: live},
+			{Name: "old", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes([]byte(priorPath))},
+				{Name: audithistory.AuditStateField, Value: live},
 			}})},
-			{Name: "new", Value: audit.Nested(audit.Record{Kind: auditPathStateKind, Fields: []audit.Field{
-				{Name: auditPathField, Value: audit.Bytes([]byte(resultingPath))},
-				{Name: auditStateField, Value: live},
+			{Name: "new", Value: audit.Nested(audit.Record{Kind: audithistory.AuditPathStateKind, Fields: []audit.Field{
+				{Name: audithistory.AuditPathField, Value: audit.Bytes([]byte(resultingPath))},
+				{Name: audithistory.AuditStateField, Value: live},
 			}})},
 		}})
 	}
