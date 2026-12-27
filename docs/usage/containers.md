@@ -8,8 +8,9 @@ description: Build and run stock Docbank with environment settings, mounted secr
 The repository Dockerfile runs stock Docbank as UID/GID `1000:1000` with the
 compiled web application. Its base is
 [distroless](https://github.com/GoogleContainerTools/distroless) Debian, which
-has glibc and CA certificates but no shell or package manager. CI builds and
-starts this image on Linux amd64, and the repository does not publish an image.
+has CA certificates and the C and C++ libraries that Docbank and its built-in
+search model need, but no shell or package manager. CI builds and starts this
+image on Linux amd64, and the repository does not publish an image.
 
 To run Docbank with a watched inbox and an optional HTTPS proxy, see
 [Run with Compose](#run-with-compose).

@@ -40,8 +40,9 @@ RUN mkdir -p /rootfs/etc /rootfs/home/docbank /rootfs/data /rootfs/var/lib/docba
     && chmod 0700 /rootfs/home/docbank /rootfs/data /rootfs/var/lib/docbank-locks
 
 # Keep this Debian release aligned with the build stage, whose glibc the binary
-# links to.
-FROM gcr.io/distroless/base-debian13:nonroot@sha256:90ec1ffea069bc956aefca8e868eaf22db7126950e25fc63913c07a5c518ec75 AS runtime
+# links to. Docbank itself needs only the smaller "base" image. The built-in
+# search model server it downloads also needs libstdc++ and libgcc, which "cc" has.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 COPY --from=build /rootfs/ /
 COPY --from=build /out/docbank /usr/local/bin/docbank
 ENV DOCBANK_HOME=/data \
