@@ -241,12 +241,6 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		d.stop(document.EmailDiagnosticPartCountLimit, document.EmailOperationStructure, path, int64(d.limits.Parts), int64(len(d.parts)+1))
 		return nil
 	}
-	if depth > d.limits.Depth {
-		// The child path exceeds the inventory format's depth limit.
-		// Record the last enclosing part and the depth we tried to read.
-		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, *parent, int64(d.limits.Depth), int64(depth))
-		return nil
-	}
 	var block parsedHeaderBlock
 	var err error
 	if provided != nil {
@@ -408,6 +402,12 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 			declared := mediaType
 			d.parts[partIndex].Media.Declared = &declared
 		}
+	}
+	// Stop before even a malformed child header can report a path
+	// deeper than the inventory format allows.
+	if depth >= d.limits.Depth && (strings.HasPrefix(mediaType, "multipart/") || mediaType == "message/rfc822") {
+		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth+1))
+		return nil
 	}
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]

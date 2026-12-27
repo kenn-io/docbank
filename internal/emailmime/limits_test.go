@@ -184,3 +184,21 @@ func TestDiagnosticsStopBeforeAppendPastLimit(t *testing.T) {
 func bufioReader(value string) *bufio.Reader {
 	return bufio.NewReaderSize(strings.NewReader(value), multipartPeekBufferSize)
 }
+
+func TestDepthLimitBeforeMultipartHeaders(t *testing.T) {
+	depth := Recipe().Limits.Depth
+	prefix := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", depth-1) + "Content-Type: multipart/alternative; boundary=b\r\n\r\n"
+	for name, body := range map[string]string{
+		"invalid header":   "--b\r\nmissing colon\r\n\r\nbody\r\n--b--\r\n",
+		"unused boundary":  "body\r\n",
+		"truncated header": "--b\r\nContent-Type: text/pl",
+	} {
+		t.Run(name, func(t *testing.T) {
+			inventory := decodeFixture(t, prefix+body).Evidence.Inventory
+			require.Len(t, inventory.Parts, depth)
+			require.NotNil(t, inventory.Termination)
+			require.Equal(t, document.EmailDiagnosticDepthLimit, inventory.Termination.Code)
+			require.Equal(t, &inventory.Parts[depth-1].Path, inventory.Termination.Path)
+		})
+	}
+}
