@@ -158,11 +158,7 @@ func runDaemon(ctx context.Context, ready func(Ready), inPlace bool) error {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	var recPath string
-	defer func() {
-		if recPath != "" {
-			_ = os.Remove(recPath)
-		}
-	}()
+	defer func() { _ = os.Remove(recPath) }()
 	for ctx.Err() == nil {
 		var restart atomic.Bool
 		shutdown := func(again bool) {
@@ -172,8 +168,12 @@ func runDaemon(ctx context.Context, ready func(Ready), inPlace bool) error {
 				cancel()
 			}
 		}
-		if err := serveOnce(ctx, ready, inPlace, &recPath, shutdown); err != nil || !restart.Load() {
+		err := serveOnce(ctx, ready, inPlace, &recPath, shutdown)
+		if !restart.Load() {
 			return err
+		}
+		if err != nil {
+			slog.Warn("restarting docbank after an unclean shutdown", "error", err)
 		}
 	}
 	return nil

@@ -1,8 +1,12 @@
 package daemonserver
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,9 +24,10 @@ import (
 )
 
 func TestForegroundRestart(t *testing.T) {
+	interrupt := func(mode string) bool { return mode == "terminate" || mode == "stop" }
 	const child = "DOCBANK_RESTART_CHILD"
 	if mode := os.Getenv(child); mode != "" {
-		if mode != "restart" {
+		if interrupt(mode) {
 			inspect := inspectReleasedSchemaUpgradeFunc
 			first := true
 			inspectReleasedSchemaUpgradeFunc = func(ctx context.Context, path string, drivers ...docsqlite.Driver) (store.ReleasedSchemaUpgradeStatus, error) {
@@ -43,8 +48,8 @@ func TestForegroundRestart(t *testing.T) {
 		}
 		return
 	}
-	for _, mode := range []string{"restart", "terminate", "stop"} {
-		if runtime.GOOS == "windows" && mode != "restart" {
+	for _, mode := range []string{"restart", "drain", "terminate", "stop"} {
+		if runtime.GOOS == "windows" && interrupt(mode) {
 			continue
 		}
 		t.Run(mode, func(t *testing.T) {
@@ -70,7 +75,21 @@ func TestForegroundRestart(t *testing.T) {
 			}, packagetest.DaemonStartTimeout, 20*time.Millisecond)
 			rec, _, _, err := daemonconn.Find(ctx, root)
 			require.NoError(t, err)
-			if mode == "restart" {
+			if mode == "drain" {
+				// Wait for the handler to request the body, then withhold it through shutdown.
+				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", rec.Address)
+				require.NoError(t, err)
+				defer conn.Close()
+				deadline, _ := ctx.Deadline()
+				require.NoError(t, conn.SetDeadline(deadline))
+				_, err = fmt.Fprintf(conn, "POST /api/v1/redaction/prepare HTTP/1.1\r\nHost: %s\r\nX-Api-Key: %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n", rec.Address, rec.Metadata["api_key"])
+				require.NoError(t, err)
+				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				require.Equal(t, http.StatusContinue, resp.StatusCode)
+			}
+			if !interrupt(mode) {
 				next, _, err := daemonconn.Restart(ctx, root, false)
 				require.NoError(t, err)
 				require.Equal(t, rec.PID, next.PID)
@@ -80,8 +99,8 @@ func TestForegroundRestart(t *testing.T) {
 			c, err := daemonconn.NewProvenClientFor(ctx, rec)
 			require.NoError(t, err)
 			defer c.Close()
-			require.NoError(t, c.Shutdown(ctx, rec.Metadata["shutdown_token"], mode != "restart"))
-			if mode != "restart" {
+			require.NoError(t, c.Shutdown(ctx, rec.Metadata["shutdown_token"], interrupt(mode)))
+			if interrupt(mode) {
 				require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(root, "between")); return err == nil }, packagetest.DaemonStartTimeout, 20*time.Millisecond)
 				if mode == "terminate" {
 					require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
