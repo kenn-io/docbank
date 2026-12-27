@@ -534,6 +534,60 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 	}
 }
 
+func TestTurnOffDuringLocalTextApply(t *testing.T) {
+	modelruntimetest.IsolateUserHome(t)
+	layout := home.Layout{Root: t.TempDir()}
+	require.NoError(t, layout.Ensure())
+	catalog, err := store.Open(t.Context(), layout.DBPath())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, catalog.Close()) }()
+	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, blobs.Close()) }()
+	gate := api.NewOperationGate()
+	makeService := func(cfg config.Config) (*processing.Service, error) {
+		return processing.NewService(t.Context(), processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Profiles: modelruntimetest.RuntimeProfiles(t, cfg), Gate: gate, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir()})
+	}
+	live, err := makeService(config.Default())
+	require.NoError(t, err)
+	defer live.Stop()
+	cfg, err := TextCandidate(config.Default(), "local", config.LocalTextProfile, "")
+	require.NoError(t, err)
+	var pending atomic.Bool
+	saved := make(chan struct{})
+	switched := make(chan error, 1)
+	setup := &processing.LocalTextSetup{
+		Service:   live,
+		Candidate: func(string, string) (*processing.Service, error) { return makeService(cfg) },
+		Save:      TextSaver(layout.Root, &pending, SaveTextChoice, slog.Default()),
+		Switch: TextSwitch(layout.Root, &pending, func(root string, choice config.LocalTextConfig) error {
+			// Publish Turn off last, even if it read the choice before setup saved it.
+			<-saved
+			return SaveTextChoice(root, choice)
+		}),
+	}
+	setup.Startup = func(context.Context, bool, string) error {
+		started := make(chan struct{})
+		go func() {
+			close(started)
+			switched <- setup.SetEnabled(false)
+		}()
+		<-started
+		return nil
+	}
+	plan, err := setup.Plan(t.Context(), "local")
+	require.NoError(t, err)
+	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+	close(saved)
+	require.NoError(t, err)
+	require.NoError(t, <-switched)
+	choice, err := ReadTextChoice(layout.Root)
+	require.NoError(t, err)
+	require.True(t, choice.Off)
+	require.Equal(t, plan.Profile, choice.Profile)
+	require.Equal(t, plan.Server, choice.Server)
+}
+
 func TestTrialLocalTextConsentTargets(t *testing.T) {
 	layout := home.Layout{Root: t.TempDir()}
 	require.NoError(t, layout.Ensure())

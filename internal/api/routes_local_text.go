@@ -146,7 +146,7 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if d.LocalText == nil || d.LocalText.Switch == nil {
 				return nil, processingUnavailable()
 			}
-			if err := d.LocalText.Switch(input.Body.Enabled); err != nil {
+			if err := d.LocalText.SetEnabled(input.Body.Enabled); err != nil {
 				return nil, NewError(http.StatusInternalServerError, "processing_failed", "Docbank couldn't read or save local-text.json, which it keeps beside config.toml.")
 			}
 			return &enabledOutput{Body: LocalTextEnabledResult{RestartRequired: true}}, nil

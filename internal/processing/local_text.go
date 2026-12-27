@@ -652,6 +652,12 @@ func (setup *LocalTextSetup) pendingTargetCount(ctx context.Context) (int, error
 	}
 }
 
+func (setup *LocalTextSetup) SetEnabled(enabled bool) error {
+	setup.mu.Lock()
+	defer setup.mu.Unlock()
+	return setup.Switch(enabled)
+}
+
 func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string) (LocalTextPlan, error) {
 	setup.mu.Lock()
 	defer setup.mu.Unlock()
