@@ -10,6 +10,7 @@
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
+  import { holdTransfer } from "./runningTransfer.js";
   import {
     abortMailboxContainer,
     listMailboxJobs,
@@ -88,6 +89,7 @@
     const timer = setInterval(() => void refreshJobs(), 1000);
     return () => clearInterval(timer);
   });
+  $effect(() => (busy ? holdTransfer(() => onclose()) : undefined));
   onDestroy(() => {
     controller?.abort();
     lifecycle.abort();

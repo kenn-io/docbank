@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import * as loadfile from "./loadfile.js";
 import { APIError } from "./api-transport.js";
 import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
+import { whenTransferEnds } from "./runningTransfer.js";
 
 afterEach(() => {
   cleanup();
@@ -35,6 +36,27 @@ const preview = {
   created_at: "2026-09-21T00:00:00Z",
   expires_at: "2026-09-22T00:00:00Z",
 };
+
+it("defers restart until the load-file upload ends", async () => {
+  let fail!: (error: Error) => void;
+  const upload = vi.spyOn(loadfile, "uploadPackageZIP").mockImplementation(
+    () =>
+      new Promise<never>((_, reject) => {
+        fail = reject;
+      }),
+  );
+  render(LoadFileImportDrawer, props);
+  await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
+    target: { files: [new File(["zip"], "review.zip")] },
+  });
+  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
+  expect(upload).toHaveBeenCalledOnce();
+  const restart = vi.fn();
+  whenTransferEnds(restart);
+  expect(restart).not.toHaveBeenCalled();
+  fail(new Error("Upload failed"));
+  await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+});
 
 it("requires a successful review before starting the durable import", async () => {
   vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({

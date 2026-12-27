@@ -9,6 +9,7 @@
   import "./toolForm.css";
   import { APIError } from "./api-transport.js";
   import { randomUUID } from "./crypto.js";
+  import { holdTransfer } from "./runningTransfer.js";
   import { formatBytes } from "./format.js";
   import type { PackageImportJob, PackagePreflight } from "./generated/docbank.js";
   import {
@@ -61,6 +62,7 @@
   let preview = $state<PackagePreflight | null>(null),
     job = $state<PackageImportJob | null>(null);
   let controller = new AbortController();
+  $effect(() => (busy ? holdTransfer(() => onclose()) : undefined));
   onDestroy(() => controller.abort());
   const runningID = $derived(
     job && ["queued", "running"].includes(job.state) ? job.operation_id : "",
