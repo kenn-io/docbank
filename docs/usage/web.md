@@ -1054,8 +1054,10 @@ the download size, and choose **Turn on** to approve setup. Docbank downloads
 the model, saves your choice, and restarts itself. On Docbank's own computer, a
 new window opens and signs you in. From another computer, reload the page and
 sign in again. In a host app that embeds Docbank, the host brings its Docbank
-view back. **Restart Docbank** appears only if the automatic restart fails or
-takes longer than 15 seconds. Indexing starts after the restart and covers
+view back. **Restart Docbank** appears if the automatic restart fails or takes
+longer than 15 seconds. It also appears if an upload is running when setup
+finishes, because Docbank then leaves the restart to you. Choose it once the
+upload is done. Indexing starts after the restart and covers
 existing documents and new imports. Matches by meaning appear as documents are
 indexed, so early searches may match only names and text. The built-in setup
 doesn't cover PDFs: search results, a PDF's Text tab, and **Similar documents**
@@ -1243,7 +1245,7 @@ Choose **Settings** in the sidebar, or link to a section at
 `/settings#watched-folders`, or `/settings#protected-folders`. Each change saves
 when you make it. **Photos → Maps** and **Watched folders** changes take effect
 after you restart Docbank. Turning on **Search by meaning** restarts Docbank for
-you. Other changes take effect immediately.
+you unless an upload is running. Other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the
