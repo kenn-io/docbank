@@ -6155,7 +6155,7 @@
                           labels={{
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : status.reason === "turned_off" && status.provider === "configured"
+                              : status.provider === "configured"
                                 ? "No download needed"
                                 : "Already on this computer"
                             ).replaceAll(" ", "\u00a0")}`,
@@ -7105,6 +7105,11 @@
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
   .search-meaning-hint :global(button) {
     margin-block: -6px;
+  }
+
+  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
+  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
+    text-wrap: balance;
   }
 
   .search-controls {

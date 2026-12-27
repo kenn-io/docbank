@@ -1488,6 +1488,30 @@ it.each(["Settings", "the search hint"])(
   },
 );
 
+it("renews withdrawn approval for a turned-off server without offering a download", async () => {
+  let status: unknown = {
+    ...localOff,
+    state: "off",
+    reason: "consent_withdrawn",
+    provider: "configured",
+    download_bytes: 0,
+  };
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    apply: () => {
+      status = localSaved;
+      return Promise.resolve(Response.json(localPlan));
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const view = await meaningHint();
+  expect(await within(view).findByText(/No\s+download\s+needed/)).toBeTruthy();
+  await fireEvent.click(within(view).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
+  expect(harness.localSwitches).toEqual([]);
+});
+
 it("offers Restart after the automatic restart fails", async () => {
   let status: unknown = localOff;
   let restarts = 0;
