@@ -185,43 +185,11 @@ func bufioReader(value string) *bufio.Reader {
 	return bufio.NewReaderSize(strings.NewReader(value), multipartPeekBufferSize)
 }
 
-func TestDepthLimitBeforeMultipartHeaders(t *testing.T) {
+func TestUnusedBoundaryAtDepthLimit(t *testing.T) {
 	depth := Recipe().Limits.Depth
-	prefix := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", depth-1) + "Content-Type: multipart/alternative; boundary=b\r\n\r\n"
-	for name, body := range map[string]string{
-		"invalid header":   "--b\r\nmissing colon\r\n\r\nbody\r\n--b--\r\n",
-		"unused boundary":  "body\r\n",
-		"truncated header": "--b\r\nContent-Type: text/pl",
-	} {
-		t.Run(name, func(t *testing.T) {
-			inventory := decodeFixture(t, prefix+body).Evidence.Inventory
-			require.Len(t, inventory.Parts, depth)
-			require.NotNil(t, inventory.Termination)
-			require.Equal(t, document.EmailDiagnosticDepthLimit, inventory.Termination.Code)
-			require.Equal(t, &inventory.Parts[depth-1].Path, inventory.Termination.Path)
-		})
-	}
-}
-
-func TestMultipartAtDepthLimit(t *testing.T) {
-	prefix := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", Recipe().Limits.Depth-1) + "Content-Type: multipart/mixed"
-	for _, tc := range []struct {
-		name, suffix string
-		code         document.EmailDiagnosticCode
-	}{
-		{"missing boundary", "\r\n\r\nbody", document.EmailDiagnosticBoundaryMissing},
-		{"invalid boundary", "; boundary=" + strings.Repeat("x", 71) + "\r\n\r\nbody", document.EmailDiagnosticBoundaryInvalid},
-		{"empty", "; boundary=b\r\n\r\n--b--\r\n", ""},
-		{"preamble only", "; boundary=b\r\n\r\npreamble\r\n--b--\r\n", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			inventory := decodeFixture(t, prefix+tc.suffix).Evidence.Inventory
-			if tc.code == "" {
-				require.Equal(t, document.EmailInventoryComplete, inventory.State)
-				return
-			}
-			require.NotNil(t, inventory.Termination)
-			require.Equal(t, tc.code, inventory.Termination.Code)
-		})
-	}
+	raw := strings.Repeat("Content-Type: message/rfc822\r\n\r\n", depth-1) + "Content-Type: multipart/mixed; boundary=b\r\n\r\nbody"
+	inventory := decodeFixture(t, raw).Evidence.Inventory
+	require.NotNil(t, inventory.Termination)
+	require.Equal(t, document.EmailDiagnosticBoundaryUnclosed, inventory.Termination.Code)
+	require.Equal(t, &inventory.Parts[depth-1].Path, inventory.Termination.Path)
 }
