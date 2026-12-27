@@ -107,8 +107,8 @@ func ConfigureEmbeddingRuntimeBundle(cfg config.Config) (EmbeddingRuntimeBundle,
 }
 
 type ManagedRuntime interface {
-	Resolve(context.Context, string) (string, error)
-	Repair(string, error, func(context.Context, string) error)
+	Resolve(ctx context.Context, model string) (string, error)
+	Repair(model string, cause error, probe func(context.Context, string) error)
 }
 
 type managedProvider struct {

@@ -712,6 +712,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		modelruntimetest.ServeLocalTextVectors(t, w, r)
 	}))
 	defer server.Close()
+	server.Config.SetKeepAlivesEnabled(false)
 	layout := home.Layout{Root: t.TempDir()}
 	require.NoError(t, layout.Ensure())
 	catalog, err := store.Open(ctx, layout.DBPath())
@@ -729,8 +730,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	var missing, optional, blocked, failAfterConfirm atomic.Bool
 	lockErr := errors.New("cannot open installer lock")
 	var downloads atomic.Int32
-	release := make(chan struct{})
-	resume := sync.OnceFunc(func() { close(release) })
+	var release chan struct{}
 	runtime := &TextRuntime{jobs: jobs.New(ctx, slog.New(slog.DiscardHandler)), origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		if blocked.Load() {
 			if failAfterConfirm.Load() {
@@ -769,7 +769,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	runtime.Bind(service, runtime.jobs, runtime.profiles)
 	defer service.Stop()
 	defer func() { require.NoError(t, runtime.jobs.Shutdown(context.WithoutCancel(ctx))) }()
-	defer resume()
+
 	setup := processing.LocalTextSetup{Service: service, Selected: "archive", Startup: runtime.Startup}
 	active, err := setup.InitializeInherited(ctx, true)
 	require.NoError(t, err)
@@ -780,8 +780,11 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	_, err = service.Start(ctx, processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
 	request := processing.SearchRequest{Profile: "archive", Query: "needle", Mode: "hybrid", AllLive: &store.SearchOptions{}}
-	originalJobs := runtime.jobs
 	synctest.Test(t, func(t *testing.T) {
+		release = make(chan struct{})
+		resume := sync.OnceFunc(func() { close(release) })
+		defer resume()
+		originalJobs := runtime.jobs
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
 		runtime.jobs = supervisor
@@ -803,90 +806,82 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		synctest.Wait()
 		require.Nil(t, runtime.status(embedlocal.Granite30MModel), "failed setup must retry without a search")
 		failAfterConfirm.Store(false)
-
-		blocked.Store(true)
-		_, err = runtime.Resolve(t.Context(), embedlocal.Granite30MModel)
-		require.ErrorIs(t, err, lockErr)
+		status.Store(http.StatusServiceUnavailable)
+		fallback, err := service.Search(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
+		require.Len(t, fallback.Results, 1)
+		require.Contains(t, string(fallback.Degradations[0]), "503")
+		status.Store(http.StatusFailedDependency)
+		var installs atomic.Int32
+		runtime.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
+			installs.Add(1)
+			status.Store(0)
+			return embedlocal.Installation{}, nil
+		}
+		before := calls.Load()
+		fallback, err = service.Search(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
 		synctest.Wait()
-		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
-		blocked.Store(false)
-		time.Sleep(time.Minute)
+		require.Empty(t, runtime.jobs.Snapshot())
+		require.Equal(t, int32(1), installs.Load())
+		require.Equal(t, before+2, calls.Load(), "the helper must embed a probe before recovery")
+		status.Store(http.StatusFailedDependency)
+		semantic := request
+		semantic.Mode = "semantic"
+		_, err = service.Search(ctx, semantic)
+		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
+		profile := runtime.profiles["archive"]
+		classification, _ := profile.EmbeddingClassifiers[profile.Profile.Embeddings[0].Name](err)
+		require.Equal(t, processing.EmbeddingProviderTransient, classification)
 		synctest.Wait()
-		require.Nil(t, runtime.status(embedlocal.Granite30MModel))
-	})
-	status.Store(http.StatusServiceUnavailable)
-	fallback, err := service.Search(ctx, request)
-	require.NoError(t, err)
-	require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
-	require.Len(t, fallback.Results, 1)
-	require.Contains(t, string(fallback.Degradations[0]), "503")
-	status.Store(http.StatusFailedDependency)
-	var installs atomic.Int32
-	runtime.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-		installs.Add(1)
-		status.Store(0)
-		return embedlocal.Installation{}, nil
-	}
-	before := calls.Load()
-	fallback, err = service.Search(ctx, request)
-	require.NoError(t, err)
-	require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
-	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
-	require.Equal(t, int32(1), installs.Load())
-	require.Equal(t, before+2, calls.Load(), "the helper must embed a probe before recovery")
-	status.Store(http.StatusFailedDependency)
-	semantic := request
-	semantic.Mode = "semantic"
-	_, err = service.Search(ctx, semantic)
-	require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-	profile := runtime.profiles["archive"]
-	classification, _ := profile.EmbeddingClassifiers[profile.Profile.Embeddings[0].Name](err)
-	require.Equal(t, processing.EmbeddingProviderTransient, classification)
-	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
-	optional.Store(true)
-	usable, err := service.Search(ctx, request)
-	require.NoError(t, err)
-	require.Equal(t, retrieval.ModeHybrid, usable.ActualMode)
-	require.Empty(t, runtime.jobs.Snapshot())
-	optional.Store(false)
-	missing.Store(true)
-	for range 2 {
+		require.Empty(t, runtime.jobs.Snapshot())
+		optional.Store(true)
+		usable, err := service.Search(ctx, request)
+		require.NoError(t, err)
+		require.Equal(t, retrieval.ModeHybrid, usable.ActualMode)
+		require.Empty(t, runtime.jobs.Snapshot())
+		optional.Store(false)
+		missing.Store(true)
+		for range 2 {
+			report, err := service.Search(ctx, request)
+			require.NoError(t, err)
+			require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+			require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. This search used keywords only."))
+			require.Len(t, report.Results, 1)
+		}
+		synctest.Wait()
+		require.Equal(t, int32(1), downloads.Load())
+		request.Mode = "semantic"
+		_, err = service.Search(ctx, request)
+		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
+		resume()
+		synctest.Wait()
+		require.Empty(t, runtime.jobs.Snapshot())
 		report, err := service.Search(ctx, request)
 		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-		require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. This search used keywords only."))
+		require.Equal(t, retrieval.ModeSemantic, report.ActualMode)
 		require.Len(t, report.Results, 1)
-	}
-	require.Eventually(t, func() bool { return downloads.Load() == 1 }, time.Second, 10*time.Millisecond)
-	request.Mode = "semantic"
-	_, err = service.Search(ctx, request)
-	require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-	resume()
-	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
-	report, err := service.Search(ctx, request)
-	require.NoError(t, err)
-	require.Equal(t, retrieval.ModeSemantic, report.ActualMode)
-	require.Len(t, report.Results, 1)
-	require.Equal(t, int32(1), downloads.Load())
+		require.Equal(t, int32(1), downloads.Load())
 
-	synctest.Test(t, func(t *testing.T) {
-		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
 		retry := &TextRuntime{service: service, jobs: supervisor, profiles: runtime.profiles, origin: runtime.origin}
 		blocked.Store(true)
-		_, err := retry.Resolve(t.Context(), embedlocal.Granite30MModel)
+		_, err = retry.Resolve(t.Context(), embedlocal.Granite30MModel)
 		require.ErrorIs(t, err, lockErr)
 		synctest.Wait()
+		require.ErrorIs(t, retry.status(embedlocal.Granite30MModel), lockErr)
 		_, err = service.RevokeConsent(t.Context())
 		require.NoError(t, err)
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Nil(t, retry.status(embedlocal.Granite30MModel))
 		blocked.Store(false)
+		missing.Store(true)
+		_, err = runtime.Resolve(ctx, embedlocal.Granite30MModel)
+		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
+		synctest.Wait()
+		require.Empty(t, runtime.jobs.Snapshot())
+		require.Equal(t, int32(1), downloads.Load())
 	})
-	missing.Store(true)
-	_, err = runtime.Resolve(ctx, embedlocal.Granite30MModel)
-	require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
-	require.Equal(t, int32(1), downloads.Load())
 }

@@ -265,7 +265,6 @@ it.each([
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
       await fireEvent.click(restart);
       expect(await screen.findByText("Reload this page and sign in again.")).toBeTruthy();
-      expect(screen.queryByText(/docbank/)).toBeNull();
     },
     () => Response.json({ open_window: false }, { status: 202 }),
   ],

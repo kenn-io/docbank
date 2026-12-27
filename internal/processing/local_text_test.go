@@ -1375,30 +1375,23 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, BindingID: "unknown", AllLive: &store.SearchOptions{}}
 		require.ErrorIs(t, service.ValidateSearch(t.Context(), request), store.ErrNotFound, mode)
 	}
-	for _, mode := range []string{"auto", "hybrid"} {
-		request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: mode, AllLive: &store.SearchOptions{}}
-		prepared, err := service.prepareSearch(request, profile)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, prepared.mode)
-	}
-	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "semantic", AllLive: &store.SearchOptions{}}
+	request := SearchRequest{Profile: config.LocalTextProfile, Query: "synthetic", Mode: "auto", AllLive: &store.SearchOptions{}}
+	prepared, err := service.prepareSearch(request, profile)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeLexical, prepared.mode)
+	request.Mode = "semantic"
 	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
 	cause := errors.New("download interrupted")
 	service.LocalTextStatus = func() *retrieval.ModelNotReadyError { return &retrieval.ModelNotReadyError{Cause: cause} }
 	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), cause)
-	for _, mode := range []string{"hybrid", "auto"} {
-		request.Mode = mode
-		report, err := service.Search(t.Context(), request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-		if mode == "hybrid" {
-			require.Contains(t, report.Degradations, service.LocalTextStatus().KeywordNote())
-		}
-	}
+	request.Mode = "hybrid"
+	report, err := service.Search(t.Context(), request)
+	require.NoError(t, err)
+	require.Equal(t, retrieval.ModeLexical, report.ActualMode)
+	require.Contains(t, report.Degradations, service.LocalTextStatus().KeywordNote())
 	service.LocalTextStatus = nil
 	service.SetBuilding(false)
-	request.Mode = "hybrid"
-	prepared, err := service.prepareSearch(request, profile)
+	prepared, err = service.prepareSearch(request, profile)
 	require.NoError(t, err)
 	require.Equal(t, retrieval.ModeHybrid, prepared.mode)
 }

@@ -491,7 +491,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	}
 }
 
-func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string, vault http.HandlerFunc) *httptest.Server {
+func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string, handle http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -500,14 +500,12 @@ func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion s
 			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
 		case config.DaemonChallengePath:
 			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
-		case "/api/v1/vault":
-			if vault == nil {
+		default:
+			if handle == nil {
 				http.NotFound(w, r)
 				return
 			}
-			vault(w, r)
-		default:
-			http.NotFound(w, r)
+			handle(w, r)
 		}
 	}))
 	t.Cleanup(server.Close)
@@ -598,6 +596,10 @@ func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
 	var probes atomic.Int32
 	rec := NewRecord("", "key", "token", "")
 	server := daemonTestServer(t, rec, version.Version, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/vault" {
+			http.NotFound(w, r)
+			return
+		}
 		if probe := probes.Add(1); probe <= 3 {
 			code := api.ProblemVaultUpgrading
 			if probe == 1 {
@@ -1103,30 +1105,22 @@ func TestWaitDeadWaitsOutItsBudgetForALiveProcess(t *testing.T) {
 	})
 }
 
-func TestShutdownRestartParameter(t *testing.T) {
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-key"
-	called := make(chan bool, 1)
-	srv := api.NewStartupServer(api.StartupDeps{Cfg: cfg, ShutdownToken: "token", Shutdown: func(restart bool) { called <- restart }})
-	defer srv.Close()
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.NotEqual(t, "false", r.URL.Query().Get("restart"))
-		srv.Handler().ServeHTTP(w, r)
-	}))
-	defer ts.Close()
-	client := New(ts.URL, cfg.Server.APIKey)
-	defer client.Close()
-	for _, again := range []bool{false, true} {
-		require.NoError(t, client.Shutdown(t.Context(), "token", again))
-		require.Equal(t, again, <-called)
-	}
-}
-
 func TestRestartChangesVersion(t *testing.T) {
 	root, rec := startUnresponsiveRuntime(t)
 	rec.Version = "different"
 	rec.Metadata[MetaRestartInPlace] = "true"
-	server := daemonTestServer(t, rec, rec.Version, nil)
+	server := daemonTestServer(t, rec, rec.Version, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/daemon/shutdown" {
+			http.NotFound(w, r)
+			return
+		}
+		assert.False(t, r.URL.Query().Has("restart"), "a different version must shut down without restarting in place")
+		w.WriteHeader(http.StatusAccepted)
+		process, err := os.FindProcess(rec.PID)
+		if assert.NoError(t, err) {
+			assert.NoError(t, process.Kill())
+		}
+	})
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
 	_, err := RuntimeStore(root).Write(rec)
 	require.NoError(t, err)

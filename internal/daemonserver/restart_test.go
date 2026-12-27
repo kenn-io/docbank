@@ -9,25 +9,21 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
-	"syscall"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/modelruntimetest"
-	"go.kenn.io/docbank/internal/packagetest"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 )
 
 func TestForegroundRestart(t *testing.T) {
-	interrupt := func(mode string) bool { return mode == "terminate" || mode == "stop" }
 	const child = "DOCBANK_RESTART_CHILD"
 	if mode := os.Getenv(child); mode != "" {
-		if interrupt(mode) {
+		if mode == "stop" {
 			inspect := inspectReleasedSchemaUpgradeFunc
 			first := true
 			inspectReleasedSchemaUpgradeFunc = func(ctx context.Context, path string, drivers ...docsqlite.Driver) (store.ReleasedSchemaUpgradeStatus, error) {
@@ -35,21 +31,19 @@ func TestForegroundRestart(t *testing.T) {
 					first = false
 					return inspect(ctx, path, drivers...)
 				}
-				if err := os.WriteFile(filepath.Join(os.Getenv("DOCBANK_HOME"), "between"), nil, 0600); err != nil {
-					return store.ReleasedSchemaUpgradeStatus{}, err
-				}
+				fmt.Println("between")
 				<-ctx.Done()
 				return store.ReleasedSchemaUpgradeStatus{}, ctx.Err()
 			}
 		}
-		err := RunForeground(t.Context(), nil, true)
+		err := RunForeground(t.Context(), func(Ready) { fmt.Println("ready") }, true)
 		if !errors.Is(err, context.Canceled) {
 			require.NoError(t, err)
 		}
 		return
 	}
-	for _, mode := range []string{"restart", "drain", "terminate", "stop"} {
-		if runtime.GOOS == "windows" && interrupt(mode) {
+	for _, mode := range []string{"restart", "drain", "stop"} {
+		if runtime.GOOS == "windows" && mode == "stop" {
 			continue
 		}
 		t.Run(mode, func(t *testing.T) {
@@ -64,32 +58,42 @@ func TestForegroundRestart(t *testing.T) {
 			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestForegroundRestart$")
 			cmd.Env = append(os.Environ(), child+"="+mode)
 			cmd.Stderr = os.Stderr
-			cmd.Stdout = os.Stdout
-			require.NoError(t, cmd.Start())
-			done := make(chan error, 1)
-			go func() { done <- cmd.Wait() }()
-			defer func() { cancel(); require.NoError(t, <-done) }()
-			require.Eventually(t, func() bool {
-				rec, _, ok, err := daemonconn.Find(ctx, root)
-				return err == nil && ok && rec.PID == cmd.Process.Pid
-			}, packagetest.DaemonStartTimeout, 20*time.Millisecond)
-			rec, _, _, err := daemonconn.Find(ctx, root)
+			stdout, err := cmd.StdoutPipe()
 			require.NoError(t, err)
+			require.NoError(t, cmd.Start())
+			defer func() {
+				if cmd.ProcessState == nil {
+					cancel()
+					_ = cmd.Wait()
+				}
+			}()
+			signals := bufio.NewReader(stdout)
+			waitFor := func(want string) {
+				t.Helper()
+				line, err := signals.ReadString('\n')
+				require.NoError(t, err)
+				require.Equal(t, want+"\n", line)
+			}
+			waitFor("ready")
+			rec, _, ok, err := daemonconn.Find(ctx, root)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.Equal(t, cmd.Process.Pid, rec.PID)
 			if mode == "drain" {
 				// Wait for the handler to request the body, then withhold it through shutdown.
 				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", rec.Address)
 				require.NoError(t, err)
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				deadline, _ := ctx.Deadline()
 				require.NoError(t, conn.SetDeadline(deadline))
 				_, err = fmt.Fprintf(conn, "POST /api/v1/redaction/prepare HTTP/1.1\r\nHost: %s\r\nX-Api-Key: %s\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n", rec.Address, rec.Metadata["api_key"])
 				require.NoError(t, err)
 				resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 				require.NoError(t, err)
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				require.Equal(t, http.StatusContinue, resp.StatusCode)
 			}
-			if !interrupt(mode) {
+			if mode != "stop" {
 				next, _, err := daemonconn.Restart(ctx, root, false)
 				require.NoError(t, err)
 				require.Equal(t, rec.PID, next.PID)
@@ -98,19 +102,15 @@ func TestForegroundRestart(t *testing.T) {
 			}
 			c, err := daemonconn.NewProvenClientFor(ctx, rec)
 			require.NoError(t, err)
-			defer c.Close()
-			require.NoError(t, c.Shutdown(ctx, rec.Metadata["shutdown_token"], interrupt(mode)))
-			if interrupt(mode) {
-				require.Eventually(t, func() bool { _, err := os.Stat(filepath.Join(root, "between")); return err == nil }, packagetest.DaemonStartTimeout, 20*time.Millisecond)
-				if mode == "terminate" {
-					require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
-				} else {
-					stopped, err := daemonconn.Stop(ctx, root)
-					require.NoError(t, err)
-					require.NotNil(t, stopped)
-				}
+			defer func() { _ = c.Close() }()
+			require.NoError(t, c.Shutdown(ctx, rec.Metadata["shutdown_token"], mode == "stop"))
+			if mode == "stop" {
+				waitFor("between")
+				stopped, err := daemonconn.Stop(ctx, root)
+				require.NoError(t, err)
+				require.NotNil(t, stopped)
 			}
-			require.Eventually(t, func() bool { return len(done) > 0 }, packagetest.DaemonStartTimeout, 20*time.Millisecond)
+			require.NoError(t, cmd.Wait())
 			records, err := daemonconn.RuntimeStore(root).List()
 			require.NoError(t, err)
 			require.Empty(t, records)

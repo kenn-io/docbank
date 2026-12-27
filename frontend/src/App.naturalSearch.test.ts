@@ -1359,11 +1359,15 @@ async function turnOnAndClose(): Promise<void> {
   await closeSettings();
 }
 
-it.each([false, true])(
-  "turns on search by meaning and restarts from the search hint (embedded: %s)",
-  async (embedded) => {
+it.each([
+  { embedded: false, bytes: localOff.download_bytes },
+  { embedded: true, bytes: localOff.download_bytes },
+  { embedded: false, bytes: 0 },
+])(
+  "turns on search by meaning and restarts from the search hint (embedded: $embedded, bytes: $bytes)",
+  async ({ embedded, bytes }) => {
     vi.stubGlobal("__KENN_EMBEDDED_KENN_LINKS__", embedded);
-    let status: unknown = localOff;
+    let status: unknown = { ...localOff, download_bytes: bytes };
     const harness = searchWithMeaningOff({
       status: () => status,
       apply: () => {
@@ -1374,9 +1378,9 @@ it.each([false, true])(
     render(App);
     await submitSearch("notes");
     const hint = await meaningHint();
-    expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+    if (bytes) expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
 
-    await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+    await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restarting");
     await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
     expect(harness.localSetups).toHaveLength(1);
@@ -1504,19 +1508,6 @@ it("keeps the hint usable after leaving Settings during a status read", async ()
   expect(await within(hint).findByRole("button", { name: "Turn on" })).toBeTruthy();
 });
 
-it("turns on in one click when the download size changed", async () => {
-  const harness = searchWithMeaningOff({
-    status: () => ({ ...localOff, download_bytes: 0 }),
-    plan: () => Promise.resolve(localPlan),
-  });
-  render(App);
-  await submitSearch("notes");
-  const hint = await meaningHint();
-  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
-  await waitFor(() => expect(harness.restarts).toHaveLength(1));
-  expect(harness.localSetups).toHaveLength(1);
-});
-
 it("shows the read error rather than Restart when no restart is pending and the re-read fails", async () => {
   let status: unknown = localSaved;
   searchWithMeaningOff({
@@ -1619,15 +1610,9 @@ it("shows a failed status read in Settings after a failed setup", async () => {
   expect(await within(drawer).findByText("Download failed")).toBeTruthy();
 });
 
-it("keeps the restart step after setup when the first re-read fails", async () => {
+it("keeps the restart step after setup when the status read fails", async () => {
   let status: unknown = localOff;
-  searchWithMeaningOff({
-    status: () => status,
-    apply: () => {
-      status = Response.json({ detail: "Daemon busy" }, { status: 503 });
-      return Promise.resolve(Response.json(localPlan));
-    },
-  });
+  searchWithMeaningOff({ status: () => status });
   render(App);
   await submitSearch("notes");
   let drawer = await openSearchByMeaning();
