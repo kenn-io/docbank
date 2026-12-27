@@ -3101,6 +3101,11 @@ func checkRecordExtractionRetiresFailureAfterLegacyMigration(t *testing.T, open 
 	assert.Empty(t, pending)
 }
 
+func TestPendingTextExtractionsLooksUpNodesByID(t *testing.T) {
+	plan := explainQueryPlan(t, newTestStore(t), pendingTextExtractionsQuery, nowRFC3339(), 64)
+	require.Contains(t, plan, "SEARCH n USING INTEGER PRIMARY KEY", plan)
+}
+
 func checkPendingTextExtractionsSkipsSupersededQueuedContent(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
