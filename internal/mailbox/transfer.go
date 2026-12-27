@@ -88,7 +88,7 @@ func (s *Service) transferSource(ctx context.Context, owner string, run store.In
 		location.Labels = labels
 		if commit != nil {
 			commit.occurrence.Location = *location
-			commit.occurrence.Reason = note
+			commit.occurrence.Reason = occurrenceReason(inventory.Termination, note)
 		}
 	}
 	canonical, _, err := document.MarshalEmailV1(decoded.Evidence)
@@ -181,6 +181,17 @@ func (s *Service) recordBlob(ctx context.Context, wr blob.WriteReceipt, hash str
 		return store.ErrMailboxConflict
 	}
 	return nil
+}
+
+func occurrenceReason(termination *document.EmailTerminationV1, labelNote string) string {
+	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
+		return labelNote
+	}
+	const warning = "forwarded messages nested too deep to open, so they and their attachments were not saved separately (the original message is kept whole)"
+	if labelNote != "" {
+		return warning + "; " + labelNote
+	}
+	return warning
 }
 
 // messageLabels returns the Gmail labels to keep, and a note for the receipt

@@ -367,9 +367,16 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 	for i := range 8 {
 		forward = fmt.Sprintf("Subject: Forward %d\nContent-Type: multipart/mixed; boundary=b%d\n\n--b%d\nContent-Type: text/plain\n\nSee attached.\n--b%d\nContent-Type: message/rfc822\nContent-Disposition: attachment\n\n%s\n--b%d--\n", i, i, i, i, forward, i)
 	}
-	raw := []byte(separator + "Subject: First\n\nOne\n" + separator + forward + separator + "Subject: Third\n\nThree\n" + separator + "Subject: Fourth\n\nFour\n")
+	forward = strings.TrimSuffix(forward, "--b7--\n") + "--b7\nContent-Type: text/plain\nContent-Disposition: attachment; filename=later.txt\n\nLater\n--b7--\n"
+	const warning = "forwarded messages nested too deep to open, so they and their attachments were not saved separately (the original message is kept whole)"
 	for _, mode := range []string{"new", "resume"} {
 		t.Run(mode, func(t *testing.T) {
+			message, reason := forward, warning
+			if mode == "resume" {
+				message = "X-Gmail-Labels: " + strings.Repeat("x", 257) + "\n" + message
+				reason += "; source labels not kept: 1 (at most 100 labels of 256 bytes of readable text)"
+			}
+			raw := []byte(separator + "Subject: First\n\nOne\n" + separator + message + separator + "Subject: Third\n\nThree\n" + separator + "Subject: Fourth\n\nFour\n")
 			ctx := t.Context()
 			f := mailboxFixture(t)
 			request := queuedArchive(t, f, raw, "mbox")
@@ -405,11 +412,12 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, occurrences, 4)
 			require.NotNil(t, occurrences[1].Target)
-			require.Equal(t, hashBytes([]byte(forward)), occurrences[1].Target.SHA256)
+			require.Equal(t, hashBytes([]byte(message)), occurrences[1].Target.SHA256)
 			view, err := f.Store.EmailMetadata(ctx, occurrences[1].Target.VersionID)
 			require.NoError(t, err)
 			require.NotNil(t, view.Evidence.Inventory.Termination)
 			require.Equal(t, document.EmailDiagnosticDepthLimit, view.Evidence.Inventory.Termination.Code)
+			require.Equal(t, reason, occurrences[1].Reason)
 		})
 	}
 }
