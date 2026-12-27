@@ -1428,16 +1428,22 @@ it("offers Restart after the automatic restart fails", async () => {
   expect(harness.restarts).toHaveLength(2);
 });
 
-it("leaves the restart to the user when an upload is running as setup finishes", async () => {
+it.each(["finishes", "stops"])("restarts once when the upload %s after setup", async (outcome) => {
   vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
-  const uploadFile = vi
-    .spyOn(VerifiedUploadChannel.prototype, "uploadFile")
-    .mockImplementation(
-      (_parent, _file, _hash, signal) =>
-        new Promise<never>((_resolve, reject) =>
-          signal.addEventListener("abort", () => reject(signal.reason)),
-        ),
-    );
+  let finishUpload!: () => void;
+  const uploadFile = vi.spyOn(VerifiedUploadChannel.prototype, "uploadFile").mockImplementation(
+    (_parent, file, hash, signal) =>
+      new Promise((resolve, reject) => {
+        finishUpload = () =>
+          resolve({
+            status: "added",
+            computed_hash: hash,
+            computed_size: file.size,
+            node: node(3, file.name, baseVersion) as Node,
+          });
+        signal.addEventListener("abort", () => reject(signal.reason));
+      }),
+  );
   let status: unknown = localOff;
   let finishSetup = () => {};
   const harness = searchWithMeaningOff({
@@ -1470,13 +1476,14 @@ it("leaves the restart to the user when an upload is running as setup finishes",
   await act(() => new Promise((resolve) => setTimeout(resolve)));
   expect(harness.restarts).toEqual([]);
 
-  await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
-  await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await submitSearch("notes");
-  expect(
-    await within(await meaningHint()).findByRole("button", { name: "Restart Docbank" }),
-  ).toBeTruthy();
+  if (outcome === "stops") {
+    await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
+    await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  } else {
+    finishUpload();
+  }
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
 });
 
 it("hides Turn on while a later search's read is pending", async () => {
