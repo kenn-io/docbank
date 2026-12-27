@@ -441,3 +441,13 @@ func (s *Store) FinishedBrowserExportJobs(ctx context.Context, owner string) ([]
 	}
 	return jobs, rows.Err()
 }
+
+// UnfinishedPackageWork reports whether an export or a load-file import is
+// queued or running. Restarting Docbank cancels one that a browser started.
+func (s *Store) UnfinishedPackageWork(ctx context.Context) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM export_jobs WHERE state IN ('queued','running')
+		UNION ALL SELECT 1 FROM package_import_jobs WHERE state IN ('queued','running'))`).Scan(&found)
+	return found, err
+}

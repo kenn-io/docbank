@@ -109,7 +109,7 @@ async function choose(group: string, option: string) {
   await fireEvent.click(await screen.findByRole("option", { name: option }));
 }
 
-const offLine = "Downloads 290 MB once, shared by all Kenn apps";
+const offLine = "Downloads 290 MB once, shared by all Kenn apps. Turning it on restarts Docbank";
 
 it.each<
   [
@@ -135,7 +135,7 @@ it.each<
   [
     "off with the server downloaded",
     { status: { ...localOff, download_bytes: 0 } },
-    "Already on this computer",
+    "Already on this computer. Turning it on restarts Docbank",
     true,
     false,
   ],
@@ -153,7 +153,7 @@ it.each<
     true,
     true,
     async () => {
-      expect(screen.queryByText("Already on this computer")).toBeNull();
+      expect(screen.getByText("Turning it on restarts Docbank")).toBeTruthy();
     },
   ],
   [
@@ -167,7 +167,7 @@ it.each<
         download_bytes: 0,
       },
     },
-    "No download needed",
+    "No download needed. Turning it on restarts Docbank",
     true,
     false,
   ],

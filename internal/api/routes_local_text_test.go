@@ -93,6 +93,10 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 			service, err := setup.Candidate("local", name)
 			return service, nil, err
 		}
+		deps.TextDownloadBytes = func(_ context.Context, models ...string) (int64, error) {
+			assert.Equal(t, []string{"synthetic-model"}, models)
+			return 274000000, nil
+		}
 		deps.LocalText = setup
 		deps.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
 			return api.LocalTextStatus{DownloadBytes: 295000000}, nil
@@ -119,8 +123,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	})
 	response, body := do(t, ts, http.MethodPost, "/api/v1/processing/local/plans", nil, api.LocalTextPlanRequest{Server: "local"})
 	plan := decodeReply[api.LocalTextPlan](t, http.StatusOK, response, body)
-	require.NotNil(t, plan.DownloadBytes, "plan must include the current download size")
-	require.Equal(t, int64(295000000), *plan.DownloadBytes)
+	require.Equal(t, new(int64(274000000)), plan.DownloadBytes, "the plan sizes the model it will install")
 	require.Equal(t, "this vault and new imports", plan.Scope)
 	require.NotEmpty(t, plan.VectorEffect)
 	require.Len(t, plan.Flow, 3)

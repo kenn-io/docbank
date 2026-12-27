@@ -710,7 +710,9 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			if status.Provider == "configured" {
 				return status, nil
 			}
-			return withDownloadSize(ctx, status)
+			bytes, err := TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+			status.DownloadBytes = bytes
+			return status, err
 		}
 	}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
@@ -782,14 +784,23 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
-	return withDownloadSize(ctx, status)
+	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+	return status, err
 }
 
-func withDownloadSize(ctx context.Context, status api.LocalTextStatus) (api.LocalTextStatus, error) {
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
-	if err != nil {
-		return status, fmt.Errorf("inspect local embeddings: %w", err)
+// TextDownloadBytes reports how much the built-in server still has to download to
+// run the text models among models. Models it doesn't serve need no download.
+func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
+	var total int64
+	for _, model := range models {
+		if _, ok := embedlocal.TextInfoFor(model); !ok {
+			continue
+		}
+		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
+		if err != nil {
+			return 0, fmt.Errorf("inspect local embeddings: %w", err)
+		}
+		total += files.DownloadBytes
 	}
-	status.DownloadBytes = files.DownloadBytes
-	return status, nil
+	return total, nil
 }

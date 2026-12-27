@@ -20510,6 +20510,9 @@ components:
           type:
             - boolean
             - "null"
+        when_idle:
+          description: Return 409 work_running instead of restarting while an export or load-file import is queued or running
+          type: boolean
       type: object
     RetentionDisclosurePolicyV1:
       additionalProperties: false

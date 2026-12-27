@@ -35370,6 +35370,9 @@ type RestartForSettingsRequest struct {
 	// Schema A URL to the JSON Schema for this object.
 	Schema     *string `json:"$schema,omitempty"`
 	OpenWindow *bool   `json:"open_window,omitempty"`
+
+	// WhenIdle Return 409 work_running instead of restarting while an export or load-file import is queued or running
+	WhenIdle *bool `json:"when_idle,omitempty"`
 }
 
 type RetentionDisclosurePolicyV1 = document.RetentionDisclosurePolicyV1

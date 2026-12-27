@@ -7,7 +7,12 @@
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+  import {
+    outsideServices,
+    settingsSectionFromHash,
+    setupRestarts,
+    type SearchByMeaningSetup,
+  } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -138,6 +143,7 @@
   import Toasts from "./Toasts.svelte";
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
   import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
   import EmptyVaultState from "./EmptyVaultState.svelte";
@@ -1553,6 +1559,7 @@
   });
   let localTextRead: AbortController | undefined;
   let restartOwed = $state(false);
+  let setupConfirmation = $state<PhotoCullConfirmation>();
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -2647,6 +2654,7 @@
 
   function resetLocalSessionUI(): void {
     restartOwed = false;
+    setupConfirmation?.dismiss();
     rememberSession(null);
     cancelReader();
     clearToasts();
@@ -2800,7 +2808,7 @@
 
   // Turn on and Turn off each save a choice that the next start applies.
   async function saveLocalText(
-    save: (session: string) => Promise<void>,
+    save: (session: string) => Promise<boolean>,
     onfailure?: () => void,
   ): Promise<void> {
     const session = webSession;
@@ -2808,7 +2816,7 @@
     localText.skipped = [];
     let error = "";
     try {
-      await save(session);
+      if (!(await save(session))) return;
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2828,21 +2836,44 @@
     restartOwed = true;
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
-  // After Turn off, the provider is still chosen and needs no plan.
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
   async function turnOnLocalText(): Promise<void> {
+    const shown = localText.status?.download_bytes ?? 0;
     localText.pending = true;
     await saveLocalText(async (session) => {
       if (localText.status?.reason === "turned_off") {
         await generated.setLocalTextEnabled({ enabled: true }, { session });
-        return;
+        return true;
       }
       const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (session !== webSession) return false;
+      const bytes = plan.download_bytes ?? 0;
+      if (bytes > shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = bytes;
+        return false;
+      }
+      const services = outsideServices(plan.flow);
+      if (services.length) {
+        const approved = await setupConfirmation?.confirm(
+          "Let Docbank use these services?",
+          "Turn on",
+          `This vault's setup also uses ${services.join(" and ")}. ` +
+            "Docbank can send your files and searches there.",
+        );
+        if (session !== webSession) return false;
+        if (!approved) {
+          localText.pending = false;
+          return false;
+        }
+      }
       const applied = await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
       );
       if (session === webSession) localText.skipped = applied.skipped ?? [];
+      return true;
     }, readLocalTextStatus);
   }
 
@@ -2851,6 +2882,7 @@
     // Search is still on after a failure, so reading the status again would clear the error.
     await saveLocalText(async (session) => {
       await generated.setLocalTextEnabled({ enabled: false }, { session });
+      return true;
     });
   }
 
@@ -2859,7 +2891,7 @@
     if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
     restartOwed = false;
     untrack(() => {
-      if (!restart.underway) void restart.restart();
+      if (!restart.underway) void restart.restart(true);
     });
   });
 
@@ -6154,7 +6186,7 @@
                               : status.provider === "configured"
                                 ? "No download needed"
                                 : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
+                            ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
@@ -7008,6 +7040,7 @@
 {/if}
 
 {#if hiddenAccess?.setupPrompt}<HiddenSetupModal access={hiddenAccess} />{/if}
+<PhotoCullConfirmation bind:this={setupConfirmation} />
 
 <style>
   .vault-nav {

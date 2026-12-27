@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -78,6 +79,7 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 			// OpenWindow false restarts without opening a browser window, for a
 			// host app that embeds Docbank and brings its own view back.
 			OpenWindow *bool `json:"open_window,omitzero"`
+			WhenIdle   bool  `json:"when_idle,omitzero" doc:"Return 409 work_running instead of restarting while an export or load-file import is queued or running"`
 		} `required:"false"`
 	},
 	) (*settingsRestartOutput, error) {
@@ -101,6 +103,15 @@ func registerSettingsRoutes(api huma.API, d Deps) {
 		}
 		if d.RestartForSettings == nil {
 			return nil, processingUnavailable()
+		}
+		if in.Body != nil && in.Body.WhenIdle {
+			running, err := d.Store.UnfinishedPackageWork(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("checking for running imports and exports: %w", err)
+			}
+			if running {
+				return nil, NewError(http.StatusConflict, "work_running", "An import or export is running, and restarting now would cancel it. Restart Docbank when it finishes.")
+			}
 		}
 		openWindow := local && (in.Body == nil || in.Body.OpenWindow == nil || *in.Body.OpenWindow)
 		_, err = d.RestartForSettings(ctx, openWindow)

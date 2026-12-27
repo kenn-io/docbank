@@ -688,6 +688,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		Settings:           liveSettings,
 		RestartForSettings: restartForSettings,
 		FaceDownloadBytes:  localmodels.FaceDownloadBytes,
+		TextDownloadBytes:  localmodels.TextDownloadBytes,
 		EmailPDFStatus:     emailPDF.status,
 		StartedAt:          p.startedAt,
 		ShutdownToken:      p.shutdownToken,

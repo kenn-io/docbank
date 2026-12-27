@@ -20,6 +20,7 @@
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
+    setupRestarts,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -182,12 +183,15 @@
               : {
                   name: "",
                   keepsIndex: "",
+                  download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
+                  downloaded: `${meaning?.provider === "configured" ? "No download needed" : "Already on this computer"}. ${setupRestarts}`,
                   turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
-                  // A provider that isn't built in has nothing to download.
-                  ...(meaning?.provider === "configured" && { downloaded: "No download needed" }),
                   // Turn off shows beside Turn on here, so the chip says why both do.
-                  ...(meaning?.state === "failed" && { off: "Setup failed", downloaded: "" }),
+                  ...(meaning?.state === "failed" && {
+                    off: "Setup failed",
+                    downloaded: setupRestarts,
+                  }),
                 }}
             readonly={meaningRow.kind === "ollama" || searchByMeaning.turningOff}
             onturnon={onturnonsearchbymeaning}

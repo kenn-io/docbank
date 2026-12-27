@@ -1187,6 +1187,54 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 	}
 }
 
+func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
+	t.Parallel()
+	bounds := image.Rect(0, 0, 37, 23)
+	scale := func(src image.Image) []byte {
+		t.Helper()
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		require.NoError(t, scalePhotoPixels(t.Context(), dst, src))
+		return dst.Pix
+	}
+	noise := rand.NewChaCha8([32]byte{1})
+	for _, ratio := range []image.YCbCrSubsampleRatio{
+		image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410,
+	} {
+		src := image.NewYCbCr(bounds, ratio)
+		for _, plane := range [][]byte{src.Y, src.Cb, src.Cr} {
+			_, err := noise.Read(plane)
+			require.NoError(t, err)
+		}
+		want := scale(struct{ image.Image }{src})
+		require.Equal(t, want, scale(src), ratio)
+	}
+}
+
+func TestScalePhotoPixelsCancellation(t *testing.T) {
+	t.Parallel()
+	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
+	t.Run("reading rows", func(t *testing.T) {
+		ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
+		cache := newPhotoRowCache(ctx, src)
+		require.Equal(t, src.RGBA64At(0, 0), cache.RGBA64At(0, 0))
+		require.PanicsWithValue(t, photoPixelsCanceled{context.Canceled}, func() { cache.RGBA64At(0, 1) })
+	})
+	t.Run("writing output", func(t *testing.T) {
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		counter := &cancelAfterContext{Context: t.Context(), limit: -1}
+		require.NoError(t, scalePhotoPixels(counter, dst, src))
+
+		// Each output pixel polls once, followed by a final poll on return.
+		firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
+		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite}
+		got := image.NewNRGBA(dst.Bounds())
+		require.ErrorIs(t, scalePhotoPixels(ctx, got, src), context.Canceled)
+		clear(dst.Pix[4:])
+		require.Equal(t, dst.Pix, got.Pix)
+	})
+}
+
 // cancelAfterContext reports cancellation once Err has been polled limit times.
 type cancelAfterContext struct {
 	context.Context
