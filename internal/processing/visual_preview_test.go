@@ -1198,11 +1198,10 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio411),
 		image.NewGray(bounds),
 	} {
-		noise := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: deterministic test noise.
+		noise := rand.NewChaCha8([32]byte{1})
 		fill := func(plane []byte) {
-			for i := range plane {
-				plane[i] = byte(noise.Uint32())
-			}
+			_, err := noise.Read(plane)
+			require.NoError(t, err)
 		}
 		name := "gray"
 		switch img := src.(type) {
@@ -1224,7 +1223,16 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 	}
 }
 
-func TestScalePhotoPixelsCancelBeforeFirstWrite(t *testing.T) {
+func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
+	t.Parallel()
+	// Source selection needs only the header, not the pixel buffers.
+	src := &image.YCbCr{Rect: image.Rect(0, 0, 5000, 5000), SubsampleRatio: image.YCbCrSubsampleRatio420}
+	require.Same(t, src, photoScaleSource(t.Context(), src))
+	src.Rect.Max.X++
+	require.IsType(t, photoContextImage{}, photoScaleSource(t.Context(), src))
+}
+
+func TestScalePhotoPixelsCancelDuringOutput(t *testing.T) {
 	t.Parallel()
 	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
 	dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
@@ -1233,10 +1241,16 @@ func TestScalePhotoPixelsCancelBeforeFirstWrite(t *testing.T) {
 
 	// Each output pixel polls once, followed by a final poll on return.
 	firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
-	ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite - 1}
-	clear(dst.Pix)
-	require.ErrorIs(t, scalePhotoPixels(ctx, dst, src), context.Canceled)
-	require.Equal(t, make([]byte, len(dst.Pix)), dst.Pix)
+	// Cancel before the first and second writes to distinguish cancellation
+	// during output from cancellation while preparing the kernel.
+	for _, written := range []int{0, 1} {
+		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite - 1 + written}
+		got := image.NewNRGBA(dst.Bounds())
+		require.ErrorIs(t, scalePhotoPixels(ctx, got, src), context.Canceled)
+		want := image.NewNRGBA(dst.Bounds())
+		copy(want.Pix, dst.Pix[:4*written])
+		require.Equal(t, want.Pix, got.Pix)
+	}
 }
 
 // cancelAfterContext reports cancellation once Err has been polled limit times.

@@ -746,22 +746,25 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 		}
 		return xdraw.CatmullRom.At(t)
 	}
+	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), photoScaleSource(ctx, src), src.Bounds(), draw.Src, nil)
+	return ctx.Err()
+}
+
+func photoScaleSource(ctx context.Context, src image.Image) image.Image {
 	bounds := src.Bounds()
-	var input image.Image = photoContextImage{src, ctx}
 	if visualPreviewDimensionsAllowed(bounds.Dx(), bounds.Dy(), visualPreviewMaxFastScalePixels) {
-		// Expose only the layouts with specialized x/image/draw loops.
+		// Let x/image/draw use its specialized loops for common JPEG layouts.
 		switch img := src.(type) {
 		case *image.Gray:
-			input = img
+			return img
 		case *image.YCbCr:
 			switch img.SubsampleRatio {
 			case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440:
-				input = img
+				return img
 			}
 		}
 	}
-	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), input, bounds, draw.Src, nil)
-	return ctx.Err()
+	return photoContextImage{src, ctx}
 }
 
 type photoPixelsCanceled struct{ err error }
