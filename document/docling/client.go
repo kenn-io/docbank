@@ -1045,10 +1045,13 @@ func supportedDoclingMajor(version string) bool {
 	return ok && major == "1"
 }
 
+// ErrTaskFailed means Docling confirmed that the accepted task failed.
+var ErrTaskFailed = errors.New("conversion task failed")
+
 func taskStatusError(status string) error {
 	switch status {
 	case "failure":
-		return provider.Malformed("Docling task failed", nil)
+		return provider.Malformed("Docling", ErrTaskFailed)
 	case "skipped":
 		return provider.Classified(document.RenditionErrorUnsupportedInput, "Docling task was skipped", nil)
 	default:

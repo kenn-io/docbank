@@ -492,7 +492,7 @@ func (s *Store) EnqueueRenditionJob(
 			return fmt.Errorf("requeueing safe rendition authority failure: %w", err)
 		}
 		individual, retryBefore := request.ExplicitStart && request.RetryFailedBefore.IsZero(), request.RetryFailedBefore.UTC().Format(timestampLayout)
-		if _, err := tx.ExecContext(ctx, resumeRenditionSQL, now, now, jobID, individual, retryBefore); err != nil {
+		if _, err := tx.ExecContext(ctx, resumeRenditionSQL, now, now, jobID, individual, retryBefore, request.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID); err != nil {
 			return fmt.Errorf("requeueing sealed rendition resume after authority failure: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,available_at=$1,provider_attempts=0
@@ -711,14 +711,18 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 	return waiter, nil
 }
 
+// Older versions stored a rejected Docling polling key as terminal. Check
+// the saved task before spending any of the new request's upload attempts.
 const resumeRenditionSQL = `UPDATE rendition_jobs SET
 	state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
 	selected_waiter_id=NULL,authorization_grant_id=NULL,
 	authorization_incarnation_id=NULL,authorization_revocation_fence=NULL,
+	provider_attempts=CASE WHEN failure_code='terminal' THEN 0 ELSE provider_attempts END,
 	failure_code=NULL,updated_at=$2
 	WHERE job_id=$3 AND state='failed' AND phase='provider'
 	  AND provider_resume_handle IS NOT NULL AND execution_snapshot_json IS NOT NULL
-	  AND (failure_code IN ('consent','stale_authority') OR (($4 OR updated_at<$5) AND failure_code='provider_authentication'))`
+	  AND (failure_code IN ('consent','stale_authority') OR (($4 OR updated_at<$5) AND
+	       (failure_code='provider_authentication' OR ($6 AND failure_code='terminal'))))`
 
 const requeueRenditionSQL = `
 	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,

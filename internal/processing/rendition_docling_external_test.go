@@ -28,6 +28,7 @@ type doclingServer struct {
 	accepted       time.Time
 	busy           bool               // the next upload is refused
 	asr            bool               // results are timed transcripts
+	rejectPoll     bool               // the polling key is invalid
 	failed         bool               // the first accepted task failed
 	forgotten      bool               // task routes answer 404
 	finished       bool               // the task succeeded and has a result
@@ -58,6 +59,8 @@ func (server *doclingServer) RoundTrip(request *http.Request) (*http.Response, e
 		server.polls++
 		done := server.finished || task != "task-1"
 		switch {
+		case server.rejectPoll:
+			status = http.StatusUnauthorized
 		case server.failed && task == "task-1":
 			state = "failure"
 		case server.forgotten:
@@ -379,6 +382,39 @@ func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 		require.Equal(t, 1, kept.uploads)
 		require.NoError(t, <-second)
 		cancel()
+	})
+}
+
+// The old worker saved a generic terminal failure even when polling returned 401.
+// Keep the real client and its checkpoint, but reproduce that classification.
+type legacyPollingClient struct{ *docling.Client }
+
+func (client legacyPollingClient) RenderResumable(ctx context.Context, upload document.AuthorizedUpload,
+	auth document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint,
+) (document.RenditionResult, error) {
+	result, err := client.Client.RenderResumable(ctx, upload, auth, resume, checkpoint)
+	if failure, ok := errors.AsType[*document.RenditionProviderError](err); ok && failure.Code() == document.RenditionErrorAuthentication {
+		legacy, invalid := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, failure)
+		if invalid != nil {
+			return result, invalid
+		}
+		return result, legacy
+	}
+	return result, err
+}
+
+func TestBuildResumesDoclingTaskAfterUpgrade(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		server := &doclingServer{rejectPoll: true}
+		_, _, build := processing.TwoFileLocalText(t, legacyPollingClient{doclingClient(t, server, docling.Profile{})})
+		var failure *store.RenditionJobFailedError
+		require.ErrorAs(t, build(t.Context()), &failure)
+		require.Equal(t, store.RenditionFailureTerminal, failure.Code)
+		require.Equal(t, 1, server.polls)
+		server.rejectPoll, server.finished = false, true
+		require.NoError(t, build(t.Context()))
+		require.Equal(t, 1, server.uploads, "the accepted task still has its result")
 	})
 }
 

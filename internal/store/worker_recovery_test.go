@@ -18,7 +18,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 		{document.WorkerProviderID, RenditionFailureProviderTaskFailed, false},
 		{document.WorkerProviderID, RenditionFailureProviderAuthentication, true},
 		{document.WorkerProviderID, RenditionFailureTerminal, false},
-		{document.DoclingProviderID, RenditionFailureTerminal, false},
+		{document.DoclingProviderID, RenditionFailureTerminal, true},
 		{document.DoclingProviderID, RenditionFailureProviderAuthentication, true},
 	} {
 		t.Run(test.provider+"/"+string(test.code), func(t *testing.T) {
