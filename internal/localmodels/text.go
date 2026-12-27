@@ -763,7 +763,7 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	saved, readErr := ReadTextChoice(root)
 	facts.unreadable = readErr != nil && !configured
 	savedPresent := readErr == nil && (saved.Profile != "" || saved.Targets != nil)
-	facts.own = configured || savedPresent || saved.Off
+	facts.own = configured || savedPresent
 	var shared config.LocalTextConfig
 	if !facts.own && !followed && !facts.unreadable {
 		shared, readErr = sharedLocalText()

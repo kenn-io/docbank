@@ -249,26 +249,26 @@ func (service *Service) mediaOperationState(
 	case err != nil:
 		return store.MediaPublicationReceipt{}, err
 	}
-	switch status.State {
-	case statusFailed, statusAbandoned, string(store.RenditionJobOperatorRequired):
-		// The backfill can reopen an abandoned or authorization-failed embedding
-		// job, so it records embedding outcomes.
-		if status.Phase == "embedding" {
-			derived.OperationState, derived.CoverageState = "running", "pending"
-		}
-		return derived, nil
-	case statusCompleted, statusPartial:
+	switch {
+	case status.State == statusCompleted || status.State == statusPartial || (service.meaningOff && status.Phase == "embedding"):
 		// The backfill fails a receipt whose profile changed after admission.
 		profile, ok := service.profiles[stored.ProcessingProfile]
 		if !ok || profile.record.Fingerprint != stored.ProcessingProfileFingerprint {
 			return derived, nil
 		}
-		// Embedding profiles finish when the backfill records it, after it rebuilds the index.
-		if len(profile.portable.Embeddings) == 0 {
+		// While search is off, report the transcript without finishing the stored receipt.
+		if len(profile.portable.Embeddings) == 0 || service.meaningOff {
 			derived.OperationState, derived.CoverageState = "succeeded", "transcribed"
 			return derived, nil
 		}
 		derived.OperationState, derived.CoverageState = "running", "pending"
+		return derived, nil
+	case status.State == statusFailed || status.State == statusAbandoned || status.State == string(store.RenditionJobOperatorRequired):
+		// The backfill can reopen an abandoned or authorization-failed embedding
+		// job, so it records embedding outcomes.
+		if status.Phase == "embedding" {
+			derived.OperationState, derived.CoverageState = "running", "pending"
+		}
 		return derived, nil
 	}
 	current, err := service.admittedByCurrentIncarnation(ctx, stored.JobID)
