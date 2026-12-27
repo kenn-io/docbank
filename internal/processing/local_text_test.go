@@ -715,6 +715,31 @@ func TestLocalTextHoldsActivityUntilPublication(t *testing.T) {
 	}
 }
 
+func localTextOff(t *testing.T, fixture publicationFixture, setup *LocalTextSetup) *LocalTextSetup {
+	t.Helper()
+	profile := setup.Service.profiles[setup.Selected]
+	return &LocalTextSetup{Selected: setup.Selected, Service: mustService(t, ServiceConfig{
+		MeaningOff: true, Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: map[string]ProfileConfig{setup.Selected: {Profile: profile.portable, RenditionProvider: profile.provider,
+			EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}},
+	})}
+}
+
+func TestLocalTextOffSkipsConvertedTargets(t *testing.T) {
+	t.Parallel()
+	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
+	off := localTextOff(t, fixture, setup)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "converted.pdf", mediatest.PDF(), "application/pdf")
+	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
+	targets, err := off.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Contains(t, targets, item)
+	require.NoError(t, off.process(t.Context(), item))
+	targets, err = off.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.NotContains(t, targets, item)
+}
+
 func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
@@ -734,14 +759,7 @@ func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	targets, err := setup.targets(t.Context(), "", 50)
 	require.NoError(t, err)
 	require.NotContains(t, targets, item)
-	off := &LocalTextSetup{Selected: setup.Selected, Service: mustService(t, ServiceConfig{
-		MeaningOff: true, Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
-		Profiles: map[string]ProfileConfig{"pdf": {Profile: profile.portable, RenditionProvider: profile.provider}},
-	})}
-	targets, err = off.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Contains(t, targets, item)
-	require.NoError(t, off.process(t.Context(), item))
+	off := localTextOff(t, fixture, setup)
 	targets, err = off.targets(t.Context(), "", 50)
 	require.NoError(t, err)
 	require.NotContains(t, targets, item)

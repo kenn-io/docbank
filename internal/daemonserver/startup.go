@@ -538,7 +538,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			if err != nil {
 				return err
 			}
-			if current.Targets != nil || (current.Off && inheritedServer) {
+			if current.Targets != nil {
 				return processing.ErrRemoteEmbeddingSelected
 			}
 			return nil
@@ -563,10 +563,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		if err != nil {
 			return nil, err
 		}
-		return processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
+		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
 			EmbeddingHoldsFrom: processingService,
 			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
 			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+		return service, err
 	}
 	localText.SaveTarget = localmodels.TextTargetSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 		return localmodels.TextServerCandidate(baseConfig, choice, target, name)
@@ -582,10 +583,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			MediaMaxBytes:      cfg.Media.MaxSourceBytes, Principal: "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 		return service, retained, err
 	}
-	var lanes []*processing.LocalTextSetup
-	if localText.Selected != "" {
-		lanes = append(lanes, localText)
-	}
+	lanes := []*processing.LocalTextSetup{localText}
 	for _, name := range selectedProfiles {
 		lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
 	}
@@ -906,7 +904,13 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			logger.Warn("telemetry heartbeat not started", "error", err)
 		}
 	}
-	if !startupChoice.Off && choice.Profile != "" {
+	if startupChoice.Off && choice.Profile != "" {
+		if err := jobSupervisor.StartWorker("embed:local-text", func(ctx context.Context) error {
+			return localText.Backfill(ctx, logger)
+		}); err != nil {
+			return nil, err
+		}
+	} else if choice.Profile != "" {
 		if choice.Profile == config.LocalTextProfile && choice.Targets == nil && !inheritedServer {
 			for _, profile := range processingService.Profiles() {
 				if profile.Name == config.LocalTextProfile {
@@ -927,10 +931,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			return nil, err
 		}
 	}
-	for _, lane := range lanes {
-		if lane == localText && !startupChoice.Off {
-			continue
-		}
+	for _, lane := range lanes[1:] {
 		if err := jobSupervisor.StartWorker("embed:local-text:"+lane.Selected, func(ctx context.Context) error {
 			return lane.Backfill(ctx, logger)
 		}); err != nil {

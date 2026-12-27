@@ -333,7 +333,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		derived, err = service.mediaOperationState(t.Context(), target)
 		require.NoError(t, err)
 		require.Equal(t, "running", derived.OperationState)
-		require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), target), ErrSemanticUnavailable)
+		require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), target), errEmbeddingProviderWaiting)
 		require.Zero(t, embeddingFixture.runtime.calls())
 		service.Stop()
 		service = newService(false)

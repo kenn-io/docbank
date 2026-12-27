@@ -281,7 +281,7 @@ func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, 
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
 	active := setup.Service.profiles[name]
-	for _, binding := range active.canonicalBindings {
+	for _, binding := range active.portable.Embeddings {
 		if binding.InputKind != document.EmbeddingInputRenditionChunk {
 			continue
 		}
@@ -323,7 +323,7 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 		}
 		if !active {
 			candidate := targetCandidate{name: name, inactive: true}
-			if len(setup.Service.profiles[name].canonicalBindings) > 0 {
+			if len(setup.Service.profiles[name].portable.Embeddings) > 0 {
 				candidate.retained = []LocalTextRetained{{Reason: consentNotActive}}
 			}
 			candidates = append(candidates, candidate)
@@ -470,7 +470,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 		if !exists {
 			profile = candidate.service.profiles[name]
 		}
-		bindings := slices.Clone(profile.canonicalBindings)
+		bindings := slices.Clone(profile.portable.Embeddings)
 		for _, next := range nextBindings {
 			if !slices.ContainsFunc(bindings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
 				bindings = append(bindings, next)
@@ -478,13 +478,13 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 		}
 		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
-			added := !exists || !slices.ContainsFunc(profile.canonicalBindings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
+			added := !exists || !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
 			endpointProfile := profile
 			if added && exists {
 				endpointProfile = candidate.service.profiles[name]
 			}
 			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Existing: !added, Moves: added}
-			fallback, noteBindings := laneMove(&row, binding, nextBindings, profile.canonicalBindings)
+			fallback, noteBindings := laneMove(&row, binding, nextBindings, profile.portable.Embeddings)
 			row.Reason = laneReason(row.Moves, fallback, noteBindings, candidate, refusal)
 			rows = append(rows, row)
 		}
@@ -972,7 +972,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 && (!setup.Service.meaningOff || setup.rendered || profile.portable.Rendition == nil) {
+	if bindings == 0 {
 		return nil, nil
 	}
 	var result []store.DocumentSummary
@@ -1070,6 +1070,10 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		if isEmbeddingConsentFailure(err) {
 			return nil
 		}
+		if err == nil && len(jobIDs) == 0 {
+			setup.skip(item, "")
+			return nil
+		}
 	} else {
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
@@ -1084,7 +1088,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			if err != nil {
 				return err
 			}
-			directOnly = kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
+			directOnly = !setup.Service.meaningOff && kitMediaType(version.MimeType) && slices.ContainsFunc(profile.portable.Embeddings, func(binding document.EmbeddingBindingV1) bool {
 				return binding.InputKind == document.EmbeddingInputOriginalFile
 			})
 			if !directOnly {
@@ -1100,10 +1104,6 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		job, err = setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
 			runOptions: options})
 		jobIDs = job.EmbeddingJobIDs
-	}
-	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || (setup.rendered && err == nil && len(jobIDs) == 0) {
-		setup.skip(item, "")
-		return nil
 	}
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")
@@ -1171,7 +1171,7 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 			}
 		}
 	}
-	if err == nil && (skipCode != "" || directOnly) {
+	if err == nil && (skipCode != "" || directOnly || setup.Service.meaningOff) {
 		setup.skip(item, skipCode)
 	}
 	return err

@@ -64,10 +64,6 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	require.NoError(t, err)
 	require.False(t, retained)
 	plain := mustFile(t, s, s.RootID(), "unrendered.txt", fakeHash("a1"), 12, "text/plain")
-	unconverted, err := s.MissingProcessingTargetsAfter(t.Context(), profile.Fingerprint, "", 0, 100)
-	require.NoError(t, err)
-	require.Contains(t, versionIDsForLocalText(unconverted), plain.CurrentVersionID)
-	require.NotContains(t, versionIDsForLocalText(unconverted), version, "published text settles conversion without an embedding")
 	publish := func(record EmbeddingSetRecord) {
 		t.Helper()
 		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{

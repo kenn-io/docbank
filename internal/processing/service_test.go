@@ -729,12 +729,12 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 				service := mustService(t, config)
 				version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 				selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
+				plan := mustPlan(t, service, selector)
 				if phase == "off" {
-					_, err := service.Start(t.Context(), StartRequest{Selector: selector, Consent: true})
+					_, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 					require.ErrorIs(t, err, ErrSemanticUnavailable)
 					return
 				}
-				plan := mustPlan(t, service, selector)
 				if phase != "missing" {
 					var expiry *time.Time
 					if phase == "expired-before" || phase == "expired-during" {

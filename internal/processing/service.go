@@ -136,7 +136,6 @@ type configuredProfile struct {
 	vectorSpaces              map[string]string
 	mediaMaxBytes             int64
 	portable                  document.ProcessingProfileV1
-	canonicalBindings         []document.EmbeddingBindingV1
 	record                    store.ProcessingProfileRecord
 	provider                  document.RenditionProvider
 	rerankingProvider         retrieval.RerankingProvider
@@ -557,6 +556,11 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	registeredRenditions := make(map[string]document.RenditionProvider)
 	registeredEmbeddings := make(map[string]document.EmbeddingProvider)
 	registeredEmbeddingBindings := make(map[embeddingRuntimeBinding]bool)
+	// Validate all profiles together without giving background workers disabled runtimes.
+	meaningRegistry := service.embeddings
+	if service.meaningOff {
+		meaningRegistry = NewEmbeddingRuntimeRegistry()
+	}
 	for name, supplied := range config.Profiles {
 		if err := validateProfileName(name); err != nil {
 			return nil, err
@@ -570,7 +574,6 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			return nil, fmt.Errorf("processing profile %q canonical decode: %w", name, err)
 		}
 		configured := configuredProfile{vectorSpaces: make(map[string]string), portable: profile, provider: supplied.RenditionProvider,
-			canonicalBindings:         profile.Embeddings,
 			embeddingSimilarityFloors: maps.Clone(supplied.EmbeddingSimilarityFloors),
 			mediaMaxBytes:             service.mediaMaxBytes,
 			rerankingProvider:         supplied.RerankingProvider, rerankingProfile: supplied.RerankingProfile,
@@ -628,13 +631,11 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					"another profile's provider for the same descriptor", name, descriptor.ID)
 			}
 		}
-		// Preserve the stored identity so the same index can be used again.
-		if config.MeaningOff && !configured.hasFaces() {
-			configured.portable.Embeddings = nil
-			configured.embedDisclosures = supplied.EmbeddingDisclosures
-			configured.embedders = supplied.EmbeddingProviders
+		registry := meaningRegistry
+		if configured.hasFaces() {
+			registry = service.embeddings
 		}
-		for _, binding := range configured.portable.Embeddings {
+		for _, binding := range profile.Embeddings {
 			if binding.MediaFallbackBinding != "" {
 				if configured.mediaFallbackBindings == nil {
 					configured.mediaFallbackBindings = make(map[string]string)
@@ -698,7 +699,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			}
 			service.embeddings.profiles[configured.record.Fingerprint] = configured.record
 			if existing, exists := registeredEmbeddings[descriptor.Fingerprint]; !exists {
-				if err := service.embeddings.Register(descriptor.Fingerprint, runtime); err != nil {
+				if err := registry.Register(descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
 				registeredEmbeddings[descriptor.Fingerprint] = provider
@@ -714,7 +715,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 						"another profile's classifier for the same canonical binding", name, binding.Name)
 				}
 			} else {
-				if err := service.embeddings.RegisterBinding(configured.record.Fingerprint, binding.Name,
+				if err := registry.RegisterBinding(configured.record.Fingerprint, binding.Name,
 					descriptor.Fingerprint, runtime); err != nil {
 					return nil, fmt.Errorf("processing profile %q embedding %q: %w", name, binding.Name, err)
 				}
@@ -822,6 +823,10 @@ func (service *Service) Profiles() []ProfileSummary {
 		textSkipsPDFs := profile.portable.Rendition == nil || !profile.provider.Descriptor().Supports(
 			document.RenditionFormatCapability{MediaFamily: "pdf", MediaType: "application/pdf",
 				InputKind: document.RenditionInputOriginalFile})
+		if service.meaningOff {
+			profile.portable.Embeddings = nil
+			profile.mediaFallbackBindings = nil
+		}
 		var pdfSkippingBindings []string
 		bindings := make([]string, 0, len(profile.portable.Embeddings))
 		queryBindings := make([]string, 0, len(profile.portable.Embeddings))
@@ -2132,7 +2137,7 @@ func (service *Service) prepareSearch(
 		Owner: "embedded-document-search", LeaseDuration: 5 * time.Minute,
 		MediaEvidence: service.mediaEvidence}
 	var authorization document.EmbeddingAuthorization
-	if len(profile.portable.Embeddings) != 0 {
+	if !service.meaningOff && len(profile.portable.Embeddings) != 0 {
 		selectedSemantic := request.MediaSources != nil && (mode == retrieval.ModeSemantic || mode == retrieval.ModeHybrid)
 		var (
 			binding    document.EmbeddingBindingV1
@@ -2209,7 +2214,10 @@ func (service *Service) prepareSearch(
 func (service *Service) runEmbeddings(ctx context.Context, version store.ContentVersion,
 	profile configuredProfile, principal, scope, consentSetGrantID string, onEnqueued func([]string), options processingRunOptions,
 ) ([]string, error) {
-	if len(profile.portable.Embeddings) == 0 {
+	if service.meaningOff && profile.portable.Rendition == nil {
+		return nil, ErrSemanticUnavailable
+	}
+	if service.meaningOff || len(profile.portable.Embeddings) == 0 {
 		return []string{}, nil
 	}
 	_, fingerprints, err := document.CanonicalProfile(profile.portable)
@@ -2647,9 +2655,6 @@ func (service *Service) resolve(ctx context.Context, selector Selector) (store.N
 	profile, ok := service.profiles[selector.Profile]
 	if !ok || profile.hasFaces() {
 		return store.Node{}, store.ContentVersion{}, configuredProfile{}, ErrProfileNotConfigured
-	}
-	if service.meaningOff && profile.portable.Rendition == nil && len(profile.portable.Embeddings) == 0 {
-		return store.Node{}, store.ContentVersion{}, configuredProfile{}, ErrSemanticUnavailable
 	}
 	if selector.NodeID <= 0 || selector.ContentVersionID == "" {
 		return store.Node{}, store.ContentVersion{}, configuredProfile{}, errors.New("processing selector is incomplete")

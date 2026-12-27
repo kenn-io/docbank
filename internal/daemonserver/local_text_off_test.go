@@ -124,11 +124,13 @@ func TestLocalTextTurnOff(t *testing.T) {
 			if provider == "configured" {
 				convert(first)
 			}
-			search := func(mode string) error {
+			search := func(mode string, expected ...api.Node) error {
 				t.Helper()
 				results, err := c.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: profile, Query: "leases", Mode: mode, Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 				if err == nil {
-					require.True(t, slices.ContainsFunc(results.Results, func(r api.DocumentSearchResult) bool { return r.NodeID == first.ID }))
+					for _, node := range append(expected, first) {
+						require.True(t, slices.ContainsFunc(results.Results, func(r api.DocumentSearchResult) bool { return r.NodeID == node.ID }), "missing %s", node.Name)
+					}
 				}
 				return err
 			}
@@ -136,6 +138,7 @@ func TestLocalTextTurnOff(t *testing.T) {
 			require.EqualValues(t, 1, original.Load())
 			setMeaning(t, c, false)
 			count := requests.Load()
+			var second api.Node
 			for i := range 2 {
 				restart()
 				status, err := c.API().GetLocalTextStatus(t.Context())
@@ -148,19 +151,19 @@ func TestLocalTextTurnOff(t *testing.T) {
 				code, _ := daemonconn.ProblemCode(search("semantic"))
 				require.Equal(t, "semantic_unavailable", code)
 				if i == 0 {
-					second := upload("second.txt", "another document")
+					second = upload("second.txt", "another document")
 					if provider == "configured" {
 						plan, err := c.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
 						require.NoError(t, err)
 						require.Equal(t, profile, plan.Profile)
 						require.Contains(t, plan.VectorEffect, "Keep existing index")
-						convert(second)
 						require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.txt"), []byte("watched text"), 0600))
 					} else {
 						stream, err := c.RenditionForSelector(t.Context(), api.ProcessingSelector{Profile: profile, NodeID: second.ID, ContentVersionID: second.CurrentVersionID}, 1<<20)
 						require.NoError(t, err)
 						require.NoError(t, stream.Close())
 					}
+					convert(second)
 				} else if provider == "configured" {
 					daemonservertest.ResolveNode(t, c, "/inbox/watched.txt")
 				}
@@ -168,7 +171,12 @@ func TestLocalTextTurnOff(t *testing.T) {
 			}
 			setMeaning(t, c, true)
 			restart()
-			require.NoError(t, search("semantic"))
+			if provider == "local" {
+				third := upload("third.txt", "new document about leases")
+				require.NoError(t, search("semantic", second, third))
+			} else {
+				require.NoError(t, search("semantic"))
+			}
 			require.Greater(t, requests.Load(), count)
 			require.EqualValues(t, 1, original.Load())
 			setMeaning(t, c, false)
