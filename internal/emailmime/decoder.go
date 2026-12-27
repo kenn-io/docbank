@@ -242,7 +242,9 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return nil
 	}
 	if depth > d.limits.Depth {
-		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth))
+		// The child path exceeds the inventory format's depth limit.
+		// Record the last enclosing part and the depth we tried to read.
+		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, *parent, int64(d.limits.Depth), int64(depth))
 		return nil
 	}
 	var block parsedHeaderBlock

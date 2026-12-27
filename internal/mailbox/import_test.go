@@ -239,7 +239,7 @@ func TestMailboxTransferKeepsCutOffMessage(t *testing.T) {
 	_, err = transfer("no-parts", head)
 	require.ErrorIs(t, err, ErrRejected)
 	_, err = transfer("too-deep", strings.Repeat("Content-Type: message/rfc822\r\n\r\n", 200)+"Body.")
-	require.Error(t, err)
+	require.ErrorIs(t, err, ErrRejected)
 	_, err = f.Store.MailboxTransfer(ctx, "one", "external", "too-deep")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
@@ -360,4 +360,56 @@ func TestMailboxGmailLabels(t *testing.T) {
 		})
 	}
 	require.NoError(t, f.Store.ValidateMetadata(ctx))
+}
+
+func TestMailboxDeeplyForwardedMessage(t *testing.T) {
+	forward := "Subject: Original\n\nBody\n"
+	for i := range 8 {
+		forward = fmt.Sprintf("Subject: Forward %d\nContent-Type: multipart/mixed; boundary=b%d\n\n--b%d\nContent-Type: text/plain\n\nSee attached.\n--b%d\nContent-Type: message/rfc822\nContent-Disposition: attachment\n\n%s\n--b%d--\n", i, i, i, i, forward, i)
+	}
+	raw := []byte(separator + "Subject: First\n\nOne\n" + separator + forward + separator + "Subject: Third\n\nThree\n" + separator + "Subject: Fourth\n\nFour\n")
+	for _, mode := range []string{"new", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			f := mailboxFixture(t)
+			request := queuedArchive(t, f, raw, "mbox")
+			job, err := f.Store.ClaimMailboxJob(ctx)
+			require.NoError(t, err)
+			if mode == "resume" {
+				// Stop with the second message pending, before publication.
+				stop := errors.New("interrupted import")
+				f.Mutate = func(ctx context.Context, fn func() error) error {
+					if err := fn(); err != nil {
+						return err
+					}
+					current, err := f.Store.MailboxJob(ctx, job.Owner, job.ID)
+					if current.Imported == 1 && current.Pending == 1 {
+						f.Mutate = nil
+						return stop
+					}
+					return err
+				}
+				require.ErrorIs(t, f.RunJob(ctx, job), stop)
+				_, err = f.Store.ResumeMailboxJob(ctx, job.Owner, request, true)
+				require.NoError(t, err)
+				job, err = f.Store.ClaimMailboxJob(ctx)
+				require.NoError(t, err)
+				require.Equal(t, int64(1), job.Checkpoint)
+			}
+			require.NoError(t, f.RunJob(ctx, job))
+			job, err = f.Store.MailboxJob(ctx, job.Owner, job.ID)
+			require.NoError(t, err)
+			require.Equal(t, "complete", job.State)
+			require.Equal(t, int64(4), job.Imported)
+			occurrences, err := f.Store.MailboxOccurrences(ctx, job.Owner, job.ID, 0, 10)
+			require.NoError(t, err)
+			require.Len(t, occurrences, 4)
+			require.NotNil(t, occurrences[1].Target)
+			require.Equal(t, hashBytes([]byte(forward)), occurrences[1].Target.SHA256)
+			view, err := f.Store.EmailMetadata(ctx, occurrences[1].Target.VersionID)
+			require.NoError(t, err)
+			require.NotNil(t, view.Evidence.Inventory.Termination)
+			require.Equal(t, document.EmailDiagnosticDepthLimit, view.Evidence.Inventory.Termination.Code)
+		})
+	}
 }
