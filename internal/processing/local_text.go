@@ -972,7 +972,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 {
+	if bindings == 0 || setup.Service.meaningOff && profile.portable.Rendition == nil {
 		return nil, nil
 	}
 	var result []store.DocumentSummary

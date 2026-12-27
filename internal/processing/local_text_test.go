@@ -725,13 +725,9 @@ func TestLocalTextOffSkipsConvertedTargets(t *testing.T) {
 	off := localTextOff(t, fixture, setup)
 	node := storeFile(t, fixture.catalog, fixture.blobs, "converted.pdf", mediatest.PDF(), "application/pdf")
 	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
-	targets, err := off.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Contains(t, targets, item)
+	require.Contains(t, mustTargets(t, off, 50), item)
 	require.NoError(t, off.process(t.Context(), item))
-	targets, err = off.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.NotContains(t, targets, item)
+	require.NotContains(t, mustTargets(t, off, 50), item)
 }
 
 func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
@@ -747,19 +743,13 @@ func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	require.Equal(t, "completed", jobs[0].State)
 	_, err = fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{ContentVersionIDs: []string{node.CurrentVersionID}})
 	require.NoError(t, err)
-	targets, err := setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.NotContains(t, targets, item)
+	require.NotContains(t, mustTargets(t, setup, 50), item)
 	off := localTextOff(t, fixture, setup)
-	targets, err = off.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.NotContains(t, targets, item)
+	require.NotContains(t, mustTargets(t, off, 50), item)
 	binding := profile.portable.Embeddings[0]
 	require.NoError(t, fixture.catalog.AuthorizeEmbeddingRebuild(t.Context(), store.EmbeddingRebuildAuthorization{
 		Key: store.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: binding.Name, InputKind: binding.InputKind}, ProcessingProfileFingerprint: profile.record.Fingerprint, SetID: workerHash("authorized-local-text-replacement"), AuthorizedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")}))
-	targets, err = setup.targets(t.Context(), "", 50)
-	require.NoError(t, err)
-	require.Contains(t, targets, item)
+	require.Contains(t, mustTargets(t, setup, 50), item)
 }
 
 func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {

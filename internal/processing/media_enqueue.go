@@ -302,7 +302,24 @@ func (service *Service) admittedByCurrentIncarnation(ctx context.Context, jobID 
 func (service *Service) MediaProcessingTargets(
 	ctx context.Context, after string, limit int,
 ) ([]store.MediaPublicationReceipt, error) {
-	return service.catalog.MediaProcessingContinuations(ctx, service.principal, after, limit)
+	for {
+		page, err := service.catalog.MediaProcessingContinuations(ctx, service.principal, after, limit)
+		if err != nil || !service.meaningOff || len(page) == 0 {
+			return page, err
+		}
+		after = page[len(page)-1].OperationID
+		// Leave transcribed recordings queued for Turn on, even across a full page.
+		page = slices.DeleteFunc(page, func(receipt store.MediaPublicationReceipt) bool {
+			if receipt.JobID == "" || len(service.profiles[receipt.ProcessingProfile].portable.Embeddings) == 0 {
+				return false
+			}
+			state, err := service.mediaOperationState(ctx, receipt)
+			return err == nil && state.OperationState == "succeeded"
+		})
+		if len(page) != 0 {
+			return page, nil
+		}
+	}
 }
 
 // ContinueMediaProcessing finishes interrupted admission, runs the embeddings a

@@ -731,8 +731,18 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 				selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
 				plan := mustPlan(t, service, selector)
 				if phase == "off" {
-					_, err := service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+					mustServiceConsent(t, service, ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+					node := storeFile(t, fixture.catalog, fixture.blobs, "new.png", mediatest.PNG(2, 2, color.White), "image/png")
+					lane := &LocalTextSetup{Service: service, Selected: selector.Profile}
+					pending, err := lane.Pending(t.Context())
+					require.NoError(t, err)
+					require.False(t, pending)
+					_, err = service.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 					require.ErrorIs(t, err, ErrSemanticUnavailable)
+					service.Stop()
+					config.MeaningOff = false
+					lane = &LocalTextSetup{Service: mustService(t, config), Selected: selector.Profile}
+					require.Contains(t, mustTargets(t, lane, 10), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 					return
 				}
 				if phase != "missing" {
