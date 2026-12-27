@@ -117,6 +117,7 @@ func resolvePhotoModel(ctx context.Context, installation embedlocal.Installation
 		args = append(args, "--offline")
 	}
 	cmd := consolewindow.CommandContext(ctx, installation.Executable, args...)
+	cmd.Env = installation.Environ()
 	cmd.WaitDelay = 5 * time.Second
 	output, err := cmd.Output()
 	if err != nil {
