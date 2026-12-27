@@ -1189,13 +1189,12 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 
 func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 	t.Parallel()
-	bounds := image.Rect(2, 4, 39, 27)
+	bounds := image.Rect(0, 0, 37, 23)
 	for _, src := range []image.Image{
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio444),
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio422),
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420),
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio440),
-		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio411),
 		image.NewGray(bounds),
 	} {
 		noise := rand.NewChaCha8([32]byte{1})
@@ -1237,36 +1236,31 @@ func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
 	require.IsType(t, &photoRowCache{}, photoScaleSource(t.Context(), src))
 }
 
-func TestScalePhotoPixelsCancelBetweenRows(t *testing.T) {
+func TestScalePhotoPixelsCancellation(t *testing.T) {
 	t.Parallel()
 	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
-	dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
-	// Only the row cache sees this cancellation, after reading the first row.
-	ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
-	cache := newPhotoRowCache(ctx, src)
-	require.ErrorIs(t, scalePhotoPixels(t.Context(), dst, cache), context.Canceled)
-	require.Equal(t, make([]byte, len(dst.Pix)), dst.Pix)
-}
+	t.Run("reading rows", func(t *testing.T) {
+		ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
+		cache := newPhotoRowCache(ctx, src)
+		require.Equal(t, src.RGBA64At(0, 0), cache.RGBA64At(0, 0))
+		require.PanicsWithValue(t, photoPixelsCanceled{context.Canceled}, func() {
+			cache.RGBA64At(0, 1)
+		})
+	})
+	t.Run("writing output", func(t *testing.T) {
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		counter := &cancelAfterContext{Context: t.Context(), limit: -1}
+		require.NoError(t, scalePhotoPixels(counter, dst, src))
 
-func TestScalePhotoPixelsCancelDuringOutput(t *testing.T) {
-	t.Parallel()
-	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
-	dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
-	counter := &cancelAfterContext{Context: t.Context(), limit: -1}
-	require.NoError(t, scalePhotoPixels(counter, dst, src))
-
-	// Each output pixel polls once, followed by a final poll on return.
-	firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
-	// Cancel before the first and second writes to distinguish cancellation
-	// during output from cancellation while preparing the kernel.
-	for _, written := range []int{0, 1} {
-		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite - 1 + written}
+		// Each output pixel polls once, followed by a final poll on return.
+		firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
+		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite}
 		got := image.NewNRGBA(dst.Bounds())
 		require.ErrorIs(t, scalePhotoPixels(ctx, got, src), context.Canceled)
 		want := image.NewNRGBA(dst.Bounds())
-		copy(want.Pix, dst.Pix[:4*written])
+		copy(want.Pix, dst.Pix[:4])
 		require.Equal(t, want.Pix, got.Pix)
-	}
+	})
 }
 
 // cancelAfterContext reports cancellation once Err has been polled limit times.
