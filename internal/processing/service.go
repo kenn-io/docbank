@@ -309,10 +309,7 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct {
-	retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool
-	retryFailedBefore                                                              time.Time
-}
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
 type officeExternalReferencesKey struct{}
@@ -1468,9 +1465,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		// Background setup always sets run options; a person's start sets none.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}),
-		options.retryFailedBefore, prepared)
+		// Explicit setup requests retries; a single build sets no run options.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

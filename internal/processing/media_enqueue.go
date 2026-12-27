@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
@@ -108,7 +107,7 @@ func (service *Service) EnqueueAuthorized(
 		return Job{}, err
 	}
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
-		authorization.PriorAuthorization != nil, time.Time{}, nil)
+		authorization.PriorAuthorization != nil, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}
@@ -125,7 +124,7 @@ func (service *Service) enqueueRendition(
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
-	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, time.Time{}, nil)
+	return service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding, false, nil)
 }
 
 func (service *Service) enqueuePreparedRendition(
@@ -135,7 +134,7 @@ func (service *Service) enqueuePreparedRendition(
 	profile configuredProfile,
 	authorization store.ProviderOperationAuthorizationRequest,
 	inputBinding string,
-	explicitStart bool, retryBefore time.Time,
+	explicitStart bool,
 	prior *preparedRendition,
 ) (store.RenditionJob, store.RenditionJobWaiter, error) {
 	prepared, err := service.prepareExecutableRendition(ctx, node, version, profile, inputBinding, prior)
@@ -162,7 +161,7 @@ func (service *Service) enqueuePreparedRendition(
 		job, waiter, enqueueErr = service.catalog.EnqueueRenditionJob(ctx, store.RenditionJobRequest{
 			ContentVersionID: version.ID, Profile: profile.record,
 			CapturedArtifactPolicy: prepared.capturedPolicy, ExecutionIdentity: prepared.identity,
-			Authorization: authorization, ExplicitStart: explicitStart, RetryFailedBefore: retryBefore,
+			Authorization: authorization, ExplicitStart: explicitStart,
 		})
 		return enqueueErr
 	})

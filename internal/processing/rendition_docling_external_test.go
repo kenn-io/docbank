@@ -385,49 +385,28 @@ func TestRemovedDoclingProfileDoesNotHoldRecordings(t *testing.T) {
 	})
 }
 
-// The old worker saved a generic terminal failure even when polling returned 401.
-// Keep the real client and its checkpoint, but reproduce that classification.
-type legacyPollingClient struct{ *docling.Client }
-
-func (client legacyPollingClient) RenderResumable(ctx context.Context, upload document.AuthorizedUpload,
-	auth document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint,
-) (document.RenditionResult, error) {
-	result, err := client.Client.RenderResumable(ctx, upload, auth, resume, checkpoint)
-	if failure, ok := errors.AsType[*document.RenditionProviderError](err); ok && failure.Code() == document.RenditionErrorAuthentication {
-		legacy, invalid := document.NewRenditionProviderError(document.RenditionErrorMalformedEvidence, 0, failure)
-		if invalid != nil {
-			return result, invalid
-		}
-		return result, legacy
-	}
-	return result, err
-}
-
-func TestBuildResumesDoclingTaskAfterUpgrade(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{rejectPoll: true}
-		_, _, build := processing.TwoFileLocalText(t, legacyPollingClient{doclingClient(t, server, docling.Profile{})})
-		var failure *store.RenditionJobFailedError
-		require.ErrorAs(t, build(t.Context()), &failure)
-		require.Equal(t, store.RenditionFailureTerminal, failure.Code)
-		require.Equal(t, 1, server.polls)
-		server.rejectPoll, server.finished = false, true
-		require.NoError(t, build(t.Context()))
-		require.Equal(t, 1, server.uploads, "the accepted task still has its result")
-	})
-}
-
 func TestBuildRetriesFailedDoclingTaskWithNewUpload(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		server := &doclingServer{failed: true}
-		_, _, build := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
-		require.ErrorIs(t, build(t.Context()), processing.ErrRenditionFailed)
-		require.Equal(t, 1, server.uploads)
-		require.NoError(t, build(t.Context()))
-		require.Equal(t, 2, server.uploads)
-	})
+	for _, rejectPoll := range []bool{false, true} {
+		t.Run("rejected key="+strconv.FormatBool(rejectPoll), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &doclingServer{failed: true, rejectPoll: rejectPoll}
+				_, _, build := processing.TwoFileLocalText(t, doclingClient(t, server, docling.Profile{}))
+				var failure *store.RenditionJobFailedError
+				require.ErrorAs(t, build(t.Context()), &failure)
+				if rejectPoll {
+					require.Equal(t, store.RenditionFailureProviderAuthentication, failure.Code)
+				} else {
+					require.Equal(t, store.RenditionFailureTerminal, failure.Code)
+				}
+				require.Equal(t, 1, server.uploads)
+				require.Equal(t, 1, server.polls)
+				server.rejectPoll = false
+				require.NoError(t, build(t.Context()))
+				require.Equal(t, 2, server.uploads)
+			})
+		})
+	}
 }
 
 func TestRenditionWorkerReuploadsForgottenDoclingTaskWithinLimit(t *testing.T) {

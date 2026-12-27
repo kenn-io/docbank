@@ -1017,9 +1017,11 @@ Docling credential, or another permanent error, ends the job. Correct the cause,
 then build again: `processing build`, a text search setup that converts files,
 a request to process an email attachment, `media submit`, and `media retry`
 send a failed file once more. Background indexing doesn't start a retry,
-but it finishes an interrupted media submit or retry. Text search setup retries a shared conversion once per run
-and lists each copy it couldn't convert. If the key was rejected while checking
-a saved task, Docbank resumes that task instead of uploading the file again. A file with more text than `max_document_chars` (audio and video must also
+but it finishes an interrupted media submit or retry. Text search setup lists
+each copy it couldn't convert. Docbank uploads the file again, even if Docling
+had already accepted it.
+
+A file with more text than `max_document_chars` (audio and video must also
 fit `max_transcript_chars`) is sent again only after you raise the limit and
 restart Docbank. Raising `max_transcript_chars` also
 [changes two fingerprints](../configuration.md#supplied-audio-transcription).

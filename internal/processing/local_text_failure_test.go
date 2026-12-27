@@ -287,8 +287,11 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 					}
 					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
 				}
+				callsPerRun := 2
+				if server {
+					callsPerRun = 4
+				}
 				for run := 1; run <= 2; run++ {
-					time.Sleep(time.Millisecond)
 					saved = "previous-profile"
 					var applied LocalTextPlan
 					if server {
@@ -305,7 +308,7 @@ func TestLocalTextSetupListsRefusedFile(t *testing.T) {
 						require.NoError(t, err)
 					}
 					require.NotEqual(t, "previous-profile", saved)
-					require.Equal(t, run, renderer.calls)
+					require.Equal(t, run*callsPerRun, renderer.calls)
 					require.Equal(t, []LocalTextSkipped{
 						{Path: "/copies/refused.pdf", Code: "unsupported_input"},
 						{Path: "/refused.pdf", Code: "unsupported_input"},

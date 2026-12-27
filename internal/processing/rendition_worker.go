@@ -23,7 +23,6 @@ import (
 	"github.com/cenkalti/backoff/v7"
 
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/document/docling"
 	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/jobs"
@@ -915,13 +914,6 @@ func renditionExecutionSnapshotForWork(
 		work.ExecutionIdentity, sealed.Authorization)
 }
 
-// A saved task can predate the current request. Replace a confirmed failure
-// only if this request hasn't submitted a new conversion yet.
-func replaceDoclingTask(err *document.RenditionProviderError, attempts int) bool {
-	return err.Code() == document.RenditionErrorUnknownJob && attempts < store.RenditionProviderAttemptLimit ||
-		attempts == 0 && errors.Is(err, docling.ErrTaskFailed)
-}
-
 func (worker *RenditionWorker) classifyProviderError(
 	ctx context.Context, claim store.RenditionJobClaim, work store.RenditionJobWork, err error,
 	durableResume bool, providerAttempt int,
@@ -961,7 +953,7 @@ func (worker *RenditionWorker) classifyProviderError(
 		return worker.endProvider(ctx, claim, work, err, true)
 	}
 	if work.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID &&
-		replaceDoclingTask(providerError, providerAttempt) {
+		providerError.Code() == document.RenditionErrorUnknownJob && providerAttempt < store.RenditionProviderAttemptLimit {
 		return worker.mutate(ctx, func() error {
 			return worker.retryCatalog(ctx, func() error {
 				return worker.catalog.RequeueRenditionJob(ctx, claim, worker.clock().UTC())

@@ -212,10 +212,8 @@ type RenditionJobRequest struct {
 	CapturedArtifactPolicy jsontext.Value
 	ExecutionIdentity      document.RenditionExecutionIdentityV1
 	Authorization          ProviderOperationAuthorizationRequest
-	// ExplicitStart marks an individual build or a request to replace a dismissed photo suggestion.
+	// ExplicitStart marks a person's request, including text search setup.
 	ExplicitStart bool
-	// RetryFailedBefore limits setup to failures from before the batch began.
-	RetryFailedBefore time.Time
 }
 
 // RenditionJob is sanitized durable status for one shared immutable build.
@@ -491,15 +489,30 @@ func (s *Store) EnqueueRenditionJob(
 			  AND failure_code IN ('consent','stale_authority','pdf_password_required')`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing safe rendition authority failure: %w", err)
 		}
-		individual, retryBefore := request.ExplicitStart && request.RetryFailedBefore.IsZero(), request.RetryFailedBefore.UTC().Format(timestampLayout)
-		if _, err := tx.ExecContext(ctx, resumeRenditionSQL, now, now, jobID, individual, retryBefore, request.ExecutionIdentity.Authorization.ProviderID == document.DoclingProviderID); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
+			state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
+			selected_waiter_id=NULL,authorization_grant_id=NULL,
+			authorization_incarnation_id=NULL,authorization_revocation_fence=NULL,
+			failure_code=NULL,updated_at=$2
+			WHERE job_id=$3 AND state='failed' AND phase='provider'
+			  AND provider_resume_handle IS NOT NULL AND execution_snapshot_json IS NOT NULL
+			  AND failure_code IN ('consent','stale_authority')`, now, now, jobID); err != nil {
 			return fmt.Errorf("requeueing sealed rendition resume after authority failure: %w", err)
 		}
-		if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,available_at=$1,provider_attempts=0
-			WHERE job_id=$2 AND state='failed' AND ($3 OR updated_at<$4) AND phase IN ('queued','provider')
-			  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected','provider_task_failed')`,
-			now, jobID, individual, retryBefore); err != nil {
-			return fmt.Errorf("requeueing failed rendition on request: %w", err)
+		if _, err := tx.ExecContext(ctx, `UPDATE rendition_jobs SET
+			state='queued',phase='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
+			provider_started=0,provider_resume_handle=NULL,execution_snapshot_json=NULL,selected_waiter_id=NULL,
+			authorization_grant_id=NULL,authorization_incarnation_id=NULL,authorization_revocation_fence=NULL,
+			failure_code=NULL,updated_at=$2
+			WHERE job_id=$3 AND state='failed' AND phase='provider' AND failure_code='provider_task_failed'`, now, now, jobID); err != nil {
+			return fmt.Errorf("requeueing retained worker task: %w", err)
+		}
+		if request.ExplicitStart {
+			if _, err := tx.ExecContext(ctx, requeueRenditionSQL+`,provider_attempts=0
+				WHERE job_id=$2 AND state='failed' AND phase IN ('queued','provider')
+				  AND failure_code IN ('terminal','provider_authentication','unsupported_input','provider_rejected')`, now, jobID); err != nil {
+				return fmt.Errorf("requeueing failed rendition on request: %w", err)
+			}
 		}
 		var state RenditionJobState
 		var failure sql.NullString
@@ -710,19 +723,6 @@ func (s *Store) RenditionJobWaiterByID(ctx context.Context, id string) (Renditio
 	}
 	return waiter, nil
 }
-
-// Older versions stored a rejected Docling polling key as terminal. Check
-// the saved task before spending any of the new request's upload attempts.
-const resumeRenditionSQL = `UPDATE rendition_jobs SET
-	state='queued',claim_owner=NULL,lease_expires_at=NULL,available_at=$1,
-	selected_waiter_id=NULL,authorization_grant_id=NULL,
-	authorization_incarnation_id=NULL,authorization_revocation_fence=NULL,
-	provider_attempts=CASE WHEN failure_code='terminal' THEN 0 ELSE provider_attempts END,
-	failure_code=NULL,updated_at=$2
-	WHERE job_id=$3 AND state='failed' AND phase='provider'
-	  AND provider_resume_handle IS NOT NULL AND execution_snapshot_json IS NOT NULL
-	  AND (failure_code IN ('consent','stale_authority') OR (($4 OR updated_at<$5) AND
-	       (failure_code='provider_authentication' OR ($6 AND failure_code='terminal'))))`
 
 const requeueRenditionSQL = `
 	UPDATE rendition_jobs SET state='queued',phase='queued',claim_owner=NULL,
