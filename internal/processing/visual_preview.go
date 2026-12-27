@@ -752,19 +752,49 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 
 func photoScaleSource(ctx context.Context, src image.Image) image.Image {
 	bounds := src.Bounds()
-	if visualPreviewDimensionsAllowed(bounds.Dx(), bounds.Dy(), visualPreviewMaxFastScalePixels) {
-		// Let x/image/draw use its specialized loops for common JPEG layouts.
-		switch img := src.(type) {
-		case *image.Gray:
+	fast := visualPreviewDimensionsAllowed(bounds.Dx(), bounds.Dy(), visualPreviewMaxFastScalePixels)
+	// Let x/image/draw use its specialized loops for common JPEG layouts.
+	switch img := src.(type) {
+	case *image.Gray:
+		if fast {
 			return img
-		case *image.YCbCr:
-			switch img.SubsampleRatio {
-			case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440:
+		}
+	case *image.YCbCr:
+		switch img.SubsampleRatio {
+		case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440:
+			if fast {
 				return img
 			}
+			return newPhotoRowCache(ctx, img)
 		}
 	}
 	return photoContextImage{src, ctx}
+}
+
+// CatmullRom reads overlapping spans of one row at a time. Convert each
+// pixel once at full precision and check for cancellation between rows.
+type photoRowCache struct {
+	*image.YCbCr
+	ctx context.Context
+	y   int
+	row []color.RGBA64
+}
+
+func newPhotoRowCache(ctx context.Context, src *image.YCbCr) *photoRowCache {
+	return &photoRowCache{YCbCr: src, ctx: ctx, y: src.Rect.Max.Y, row: make([]color.RGBA64, src.Rect.Dx())}
+}
+
+func (p *photoRowCache) RGBA64At(x, y int) color.RGBA64 {
+	if y != p.y {
+		if err := p.ctx.Err(); err != nil {
+			panic(photoPixelsCanceled{err})
+		}
+		for i := range p.row {
+			p.row[i] = p.YCbCr.RGBA64At(p.Rect.Min.X+i, y)
+		}
+		p.y = y
+	}
+	return p.row[x-p.Rect.Min.X]
 }
 
 type photoPixelsCanceled struct{ err error }

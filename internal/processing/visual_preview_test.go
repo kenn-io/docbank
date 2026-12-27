@@ -1189,7 +1189,7 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 
 func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 	t.Parallel()
-	bounds := image.Rect(0, 0, 37, 23)
+	bounds := image.Rect(2, 4, 39, 27)
 	for _, src := range []image.Image{
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio444),
 		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio422),
@@ -1219,6 +1219,11 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 			require.NoError(t, scalePhotoPixels(t.Context(), got, src))
 			require.NoError(t, scalePhotoPixels(t.Context(), want, struct{ image.Image }{src}))
 			require.Equal(t, want.Pix, got.Pix)
+			if img, ok := src.(*image.YCbCr); ok {
+				clear(got.Pix)
+				require.NoError(t, scalePhotoPixels(t.Context(), got, newPhotoRowCache(t.Context(), img)))
+				require.Equal(t, want.Pix, got.Pix)
+			}
 		})
 	}
 }
@@ -1229,7 +1234,18 @@ func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
 	src := &image.YCbCr{Rect: image.Rect(0, 0, 4000, 3250), SubsampleRatio: image.YCbCrSubsampleRatio420}
 	require.Same(t, src, photoScaleSource(t.Context(), src))
 	src.Rect.Max.X++
-	require.IsType(t, photoContextImage{}, photoScaleSource(t.Context(), src))
+	require.IsType(t, &photoRowCache{}, photoScaleSource(t.Context(), src))
+}
+
+func TestScalePhotoPixelsCancelBetweenRows(t *testing.T) {
+	t.Parallel()
+	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
+	dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+	// Only the row cache sees this cancellation, after reading the first row.
+	ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
+	cache := newPhotoRowCache(ctx, src)
+	require.ErrorIs(t, scalePhotoPixels(t.Context(), dst, cache), context.Canceled)
+	require.Equal(t, make([]byte, len(dst.Pix)), dst.Pix)
 }
 
 func TestScalePhotoPixelsCancelDuringOutput(t *testing.T) {
