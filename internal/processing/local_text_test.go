@@ -55,6 +55,7 @@ func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]
 }
 
 func TestTurnOffDuringLocalTextApply(t *testing.T) {
+	t.Parallel()
 	var setup LocalTextSetup
 	switched := errors.New("switched")
 	setup.Switch = func(enabled bool) error {

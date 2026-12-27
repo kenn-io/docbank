@@ -29,6 +29,7 @@ import (
 )
 
 func TestLocalTextEnabledRoute(t *testing.T) {
+	t.Parallel()
 	var disabled atomic.Bool
 	ts, _ := newTestServer(t, func(deps *api.Deps) {
 		deps.LocalText = &processing.LocalTextSetup{Switch: func(enabled bool) error { disabled.Store(!enabled); return nil }}
@@ -36,7 +37,7 @@ func TestLocalTextEnabledRoute(t *testing.T) {
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	const path = "/api/v1/processing/local/enabled"
 	response, body := do(t, ts, http.MethodPost, path, browser, struct{}{})
-	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, string(body))
+	require.Equal(t, http.StatusUnprocessableEntity, response.StatusCode, body)
 	require.False(t, disabled.Load())
 	response, body = do(t, ts, http.MethodPost, path, browser, api.LocalTextEnabledRequest{Enabled: false})
 	result := decodeReply[api.LocalTextEnabledResult](t, http.StatusOK, response, body)
