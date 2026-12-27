@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -242,6 +243,8 @@ type renditionWorkerCatalog interface {
 		at time.Time) error
 	MarkRenditionJobFailed(ctx context.Context, claim store.RenditionJobClaim,
 		failure store.RenditionFailureCode, at time.Time) error
+	MarkRenditionJobTooLong(ctx context.Context, claim store.RenditionJobClaim,
+		characters, limit int, at time.Time) error
 	RecordRenditionBlob(ctx context.Context, hash string, size int64,
 		physical store.BlobPhysical) error
 	StageRenditionJobBuild(ctx context.Context, claim store.RenditionJobClaim,
@@ -269,7 +272,7 @@ type RenditionWorkerConfig struct {
 	IdleDelay     time.Duration
 	Wake          <-chan struct{}
 	Clock         func() time.Time
-	// Logger receives one warning for each photo description that fails for good.
+	// Logger receives one warning for each conversion that fails for good.
 	Logger *slog.Logger
 }
 
@@ -681,7 +684,9 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 	for {
 		staged, err := buildRenditionJobCandidate(work, execution, result, worker.clock().UTC())
 		if err != nil {
-			return true, worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+			code := renditionFailureCode(err)
+			worker.logFailure(claim, work, string(store.RenditionJobFailed), string(code), err)
+			return true, worker.markConversionFailed(ctx, claim, err)
 		}
 		err = worker.stageArtifactsAndBuild(ctx, claim, staged)
 		if err == nil {
@@ -700,8 +705,8 @@ func (worker *RenditionWorker) runClaim(ctx context.Context,
 			return true, err
 		}
 		if !durableResume.Load() {
-			return true, worker.markOperatorRequired(
-				ctx, claim, worker.clock().UTC())
+			worker.logFailure(claim, work, string(store.RenditionJobOperatorRequired), string(store.RenditionFailureAmbiguous), err)
+			return true, worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 		}
 		return true, worker.markSafeTransient(ctx, claim)
 	}
@@ -992,8 +997,8 @@ func (worker *RenditionWorker) classifyProviderError(
 	return worker.endProvider(ctx, claim, work, err, false)
 }
 
-// endProvider ends a job whose provider call cannot be retried. A photo
-// description has no other place to say why, so it is logged.
+// endProvider ends a job whose provider call cannot be retried. The job keeps
+// only a code, so the cause is logged.
 func (worker *RenditionWorker) endProvider(
 	ctx context.Context, claim store.RenditionJobClaim, work store.RenditionJobWork,
 	cause error, operatorRequired bool,
@@ -1002,14 +1007,63 @@ func (worker *RenditionWorker) endProvider(
 	if operatorRequired {
 		class = string(store.RenditionJobOperatorRequired)
 	}
-	if worker.logger != nil && work.ExecutionIdentity.Upload.InputKind == document.RenditionInputDerivedUpload {
-		worker.logger.Warn("photo vision task ended without a result", "task", photoVisionTaskName(work.ExecutionIdentity.Authorization.ProviderID),
-			"job", claim.JobID, "version", work.Waiter.ContentVersionID, "class", class, "error", cause)
-	}
 	if operatorRequired {
+		worker.logFailure(claim, work, class, string(store.RenditionFailureAmbiguous), cause)
 		return worker.markOperatorRequired(ctx, claim, worker.clock().UTC())
 	}
-	return worker.markFailed(ctx, claim, store.RenditionFailureTerminal, worker.clock().UTC())
+	code := renditionFailureCode(cause)
+	worker.logFailure(claim, work, class, string(code), cause)
+	return worker.markConversionFailed(ctx, claim, cause)
+}
+
+// markConversionFailed stores the cause's code, and both sizes when the text
+// was too long.
+func (worker *RenditionWorker) markConversionFailed(
+	ctx context.Context, claim store.RenditionJobClaim, cause error,
+) error {
+	at := worker.clock().UTC()
+	tooLong, ok := errors.AsType[*document.EvidenceTooLongError](cause)
+	if !ok {
+		return worker.markFailed(ctx, claim, renditionFailureCode(cause), at)
+	}
+	return worker.mutate(ctx, func() error {
+		return worker.retryCatalog(ctx, func() error {
+			return worker.catalog.MarkRenditionJobTooLong(ctx, claim, tooLong.Characters, tooLong.Limit, at)
+		})
+	})
+}
+
+// providerFailureCodes names the provider refusals a user can act on.
+var providerFailureCodes = map[document.RenditionErrorCode]store.RenditionFailureCode{
+	document.RenditionErrorAuthentication:   store.RenditionFailureProviderAuthentication,
+	document.RenditionErrorUnsupportedInput: store.RenditionFailureUnsupportedInput,
+}
+
+// renditionFailureCode names the causes a user can fix; all others are terminal.
+func renditionFailureCode(cause error) store.RenditionFailureCode {
+	if errors.Is(cause, document.ErrEvidenceDocumentTooLong) {
+		return store.RenditionFailureDocumentCharsExceeded
+	}
+	if errors.Is(cause, document.ErrRenditionRequestRefused) {
+		return store.RenditionFailureProviderRejected
+	}
+	if providerError, ok := errors.AsType[*document.RenditionProviderError](cause); ok {
+		return cmp.Or(providerFailureCodes[providerError.Code()], store.RenditionFailureTerminal)
+	}
+	return store.RenditionFailureTerminal
+}
+
+func (worker *RenditionWorker) logFailure(
+	claim store.RenditionJobClaim, work store.RenditionJobWork, class, code string, cause error,
+) {
+	logger := cmp.Or(worker.logger, slog.Default())
+	message := "document conversion failed"
+	args := []any{"job", claim.JobID, "version", work.Waiter.ContentVersionID, "class", class, "code", code, "error", cause}
+	if work.ExecutionIdentity.Upload.InputKind == document.RenditionInputDerivedUpload {
+		message = "photo vision task ended without a result"
+		args = append(args, "task", photoVisionTaskName(work.ExecutionIdentity.Authorization.ProviderID))
+	}
+	logger.Warn(message, args...)
 }
 
 func renditionProviderRetryDelay(attempt int) time.Duration {

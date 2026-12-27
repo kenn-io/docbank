@@ -217,6 +217,22 @@ describe("processing dialog", () => {
     },
   );
 
+  it("shows the character count before sending an oversized Word file", async () => {
+    setup({
+      docling: plan("docling", {
+        rendition_ineligible_reason: "document_chars_exceeded",
+        failure_characters: 120000,
+        failure_character_limit: 100000,
+      }),
+    });
+    expect(
+      await screen.findByText(/The text is 120,000 characters. This profile allows 100,000/),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Extract text" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
   it("requires separate approval for external Office resources even with provider consent", async () => {
     const view = setup(
       { docling: plan("docling", { rendition_ineligible_reason: "office_external_reference" }) },
@@ -332,7 +348,38 @@ describe("processing dialog", () => {
     expect(screen.queryByRole("checkbox")).toBeNull();
   });
 
-  it("tells the user how to retry a failed retained conversion", async () => {
+  it.each([
+    [
+      "provider_task_failed",
+      {},
+      "Failed: The worker couldn't process this file.",
+      "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "provider_authentication",
+      {},
+      "Failed: The provider rejected the API key.",
+      "Correct the key, then run docbank daemon restart. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
+    ],
+    [
+      "unsupported_input",
+      {},
+      "Failed: The provider doesn't accept this file type.",
+      "Convert the file, then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "provider_rejected",
+      {},
+      "Failed: The provider refused this file.",
+      "Check the provider's size and page limits, then select Extract text or Transcribe on the file.",
+    ],
+    [
+      "document_chars_exceeded",
+      { failure_characters: 131900, failure_character_limit: 100000 },
+      "Failed: The text is 131,900 characters. This profile allows 100,000.",
+      "Raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart. If it prints fingerprints, copy them into the rendition profile it names and repeat until it starts. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
+    ],
+  ])("says how to fix %s", async (code, sizes, what, remedy) => {
     setup(
       { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
       async () =>
@@ -344,7 +391,8 @@ describe("processing dialog", () => {
               job_id: job.id,
               state: "failed",
               phase: "failed",
-              failure_code: "provider_task_failed",
+              failure_code: code,
+              ...sizes,
               embedding_job_ids: [],
               completed_bindings: 0,
             },
@@ -354,12 +402,32 @@ describe("processing dialog", () => {
         ),
     );
     await fireEvent.click(await enabledRun());
-    expect(await screen.findByText("Failed: the worker couldn't process this file.")).toBeTruthy();
+    expect(await screen.findByText(what)).toBeTruthy();
+    expect(screen.getByText(remedy)).toBeTruthy();
+  });
+
+  it("shows an already failed over-limit file like a fresh failure", async () => {
+    setup(
+      { worker: plan("worker", { consent_required: false, consent_state: "active" }) },
+      async () =>
+        Response.json(
+          {
+            code: "rendition_failed",
+            detail: "the text is 131900 characters and this profile's character limit is 100000",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { status: 422 },
+        ),
+    );
+    await fireEvent.click(await enabledRun());
     expect(
-      screen.getByText(
-        "Check the worker's backend key and make sure Docling is running. If you change the key, restart the worker with the same job storage directory. Then try again.",
+      await screen.findByText(
+        "Failed: The text is 131,900 characters. This profile allows 100,000.",
       ),
     ).toBeTruthy();
+    expect(screen.getByText(/^Raise max_document_chars /)).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("keeps the job after a truncated status stream", async () => {

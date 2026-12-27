@@ -565,49 +565,31 @@ func checkEnqueueRenditionJobRejectsNewWaiterForTerminalBuild(t *testing.T, open
 func checkEnqueueRenditionJobReopensFailedScannedPDF(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
-	for _, test := range []struct {
-		name, provider string
-		reopens        bool
-	}{
-		{"scanned PDF", document.PDFPagesProviderID, true},
-		{"other provider", document.MistralOCRProviderID, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			s := open(t)
-			versions := seedRenditionCatalogVersions(t, s)
-			profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
-				profile.Rendition.Descriptor.ID = test.provider
-				if test.provider == document.PDFPagesProviderID {
-					profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-				}
-			})
-			request := renditionJobTestRequest(versions[0], profile)
-			request.ExecutionIdentity.Authorization.ProviderID = test.provider
-			job, waiter := queueRendition(t, s, request)
-			claim, now := claimRendition(t, s, job.ID, "worker-a")
-			beginRendition(t, s, claim, waiter.ID, request, now)
-			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now.Add(time.Second)))
-
-			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-			require.ErrorIs(t, err, ErrRenditionJobTerminal, "only a person's start reopens a failed job")
-
-			request.ExplicitStart = true
-			reopened, _, err := s.EnqueueRenditionJob(t.Context(), request)
-			if !test.reopens {
-				require.ErrorIs(t, err, ErrRenditionJobTerminal)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, RenditionJobQueued, reopened.State)
-			assert.Equal(t, RenditionPhaseQueued, reopened.Phase)
-			assert.Zero(t, reopened.ProviderAttempts)
-			assert.Empty(t, reopened.FailureCode)
-			var explicit int
-			require.NoError(t, s.db.QueryRowContext(t.Context(),
-				`SELECT COUNT(*) FROM photo_description_explicit_waiters`).Scan(&explicit))
-			assert.Zero(t, explicit, "a scanned PDF is not a photo description")
-		})
-	}
+	s := open(t)
+	versions := seedRenditionCatalogVersions(t, s)
+	profile := catalogProcessingProfileWith(t, false, func(profile *document.ProcessingProfileV1) {
+		profile.Rendition.Descriptor.ID = document.PDFPagesProviderID
+		profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+	})
+	request := renditionJobTestRequest(versions[0], profile)
+	request.ExecutionIdentity.Authorization.ProviderID = document.PDFPagesProviderID
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker-a")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, now.Add(time.Second)))
+	_, _, err := s.EnqueueRenditionJob(t.Context(), request)
+	require.ErrorIs(t, err, ErrRenditionJobTerminal, "only a person's start reopens a failed job")
+	request.ExplicitStart = true
+	reopened, _, err := s.EnqueueRenditionJob(t.Context(), request)
+	require.NoError(t, err)
+	assert.Equal(t, RenditionJobQueued, reopened.State)
+	assert.Equal(t, RenditionPhaseQueued, reopened.Phase)
+	assert.Zero(t, reopened.ProviderAttempts)
+	assert.Empty(t, reopened.FailureCode)
+	var explicit int
+	require.NoError(t, s.db.QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM photo_description_explicit_waiters`).Scan(&explicit))
+	assert.Zero(t, explicit, "a scanned PDF is not a photo description")
 }
 
 func checkEnqueueRenditionJobRejectsUnauthorizedWaiter(t *testing.T, open func(*testing.T) *Store) {
@@ -869,12 +851,21 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 
 		return editMetadataRecord(t, export, metadataRenditionJobWaiterType, edit)
 	}
+	invalidFailure := func(code RenditionFailureCode) func(*testing.T, []byte) []byte {
+		return func(t *testing.T, export []byte) []byte {
+			t.Helper()
+			return editJob(t, export, func(job *metadataRenditionJob) { job.FailureCode = &code })
+		}
+	}
 	for _, test := range []struct {
 		name    string
 		advance advanceFunc
 		tamper  func(*testing.T, []byte) []byte
 		message string
 	}{
+		{"length below limit", queued, invalidFailure("document_chars_exceeded:20/30"), "rendition job failure code is invalid"},
+		{"missing limit", queued, invalidFailure("document_chars_exceeded:20/"), "rendition job failure code is invalid"},
+		{"sizes on unrelated failure", queued, invalidFailure("terminal:20/10"), "rendition job failure code is invalid"},
 		{
 			name: "waiter retains a subset of the captured policy", advance: queued,
 			tamper: func(t *testing.T, export []byte) []byte {
@@ -982,6 +973,23 @@ func TestRenditionJobMetadataRestoreRejectsTamperedAuthority(t *testing.T) {
 			require.ErrorContains(t, err, test.message)
 		})
 	}
+}
+
+// docbank#2496: a backup keeps both sizes of an over-limit failure.
+func TestRenditionJobMetadataRoundTripPreservesTextSizes(t *testing.T) {
+	t.Parallel()
+	s, versions := newRenditionCatalogFixture(t)
+	request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:metadata-sizes")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobTooLong(t.Context(), claim, 131_900, 100_000, now.Add(2*time.Second)))
+	backup := exportMetadata(t, s)
+	restored, err := restoreMetadata(t, backup).RenditionJobByID(t.Context(), job.ID)
+	require.NoError(t, err)
+	assert.Equal(t, RenditionFailureDocumentCharsExceeded, restored.FailureCode)
+	assert.Equal(t, 131_900, restored.FailureCharacters)
+	assert.Equal(t, 100_000, restored.FailureCharacterLimit)
 }
 
 // rekeyRenditionWaiter recomputes a waiter's content-derived ID, so a tampered

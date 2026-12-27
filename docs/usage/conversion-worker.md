@@ -156,7 +156,7 @@ whether or not conversion or embedding has finished.
 ### Recover a failed conversion
 
 When the worker has accepted a file but then reports a retryable failure, the
-web app shows "Failed: the worker couldn't process this file." and
+web app shows "Failed: The worker couldn't process this file." and
 `docbank processing build` ends with `provider_task_failed`. The worker keeps
 the file, so you can fix the cause and run the conversion again:
 

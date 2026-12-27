@@ -106,7 +106,8 @@ func (service *Service) EnqueueAuthorized(
 	if err != nil {
 		return Job{}, err
 	}
-	job, waiter, err := service.enqueueRendition(ctx, node, version, profile, authorization, inputBinding)
+	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile, authorization, inputBinding,
+		authorization.PriorAuthorization != nil, nil)
 	if err != nil {
 		return Job{}, processingConsentBoundaryError(err)
 	}

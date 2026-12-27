@@ -604,6 +604,40 @@ func checkMediaBackfillPreservesCompletedRevokedInput(t *testing.T, newFixture p
 	}
 }
 
+// A background pass finishes a retry interrupted after its receipt was saved.
+func TestMediaRetryReopensFailedRecording(t *testing.T) {
+	t.Parallel()
+	f := newMediaStateFixture(t)
+	service := f.service
+	f.provider.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+	request := f.suppliedRequest("00000000-0000-4000-8000-000000000731", &MediaProcessingRequest{Profile: "speech"})
+	failed := mustSubmitSuppliedMedia(t, service, request)
+	require.NoError(t, f.run(t, failed.JobID))
+	require.Equal(t, "failed", mustStatus(t, service, failed.JobID).State)
+	require.Equal(t, 1, f.provider.calls)
+	f.provider.renderErr = nil
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	gate := service.gate
+	service.gate = &cancelMediaAfterCommitGate{processingOperationGate: gate, cancel: cancel}
+	_, err := service.RetryMedia(ctx, "00000000-0000-4000-8000-000000000732", failed.SourceID,
+		MediaProcessingRequest{Profile: "speech"})
+	service.gate = gate
+	require.ErrorIs(t, err, context.Canceled)
+	interrupted := 0
+	for _, target := range mustMediaTargets(t, service) {
+		if target.JobID == "" {
+			interrupted++
+			require.NoError(t, service.ContinueMediaProcessing(t.Context(), target))
+		}
+	}
+	require.Equal(t, 1, interrupted)
+	require.Equal(t, "queued", mustStatus(t, service, failed.JobID).State)
+	require.NoError(t, f.run(t, failed.JobID))
+	require.Equal(t, 2, f.provider.calls)
+}
+
 // TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill catches a
 // receipt committed without its job staying unbound after an interruption.
 func TestMediaAdmissionInterruptedBeforeJobResumesThroughBackfill(t *testing.T) {

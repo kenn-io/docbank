@@ -856,7 +856,7 @@ func validateMetadataRenditionJob(value metadataRenditionJob) error {
 		return errors.New("rendition job provider boundary is inconsistent")
 	}
 	if value.FailureCode != nil {
-		if !validRenditionFailureCode(*value.FailureCode) {
+		if _, _, _, valid := decodeRenditionFailure(*value.FailureCode); !valid {
 			return errors.New("rendition job failure code is invalid")
 		}
 	}

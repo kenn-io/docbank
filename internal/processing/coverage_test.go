@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -113,7 +114,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 
 func TestFormatCoverageUsesExecutedSyntheticProviderQualification(t *testing.T) {
 	t.Parallel()
-	descriptor := syntheticMarkdownCoverageDescriptor(t)
+	descriptor := SyntheticMarkdownCoverageDescriptor(t)
 	record, err := ComputeFormatCoverage([]document.RenditionDescriptor{descriptor}, SourceMetadataImplementationID)
 	require.NoError(t, err)
 	text := processingFormatByID(t, record, "pdf").Capabilities[document.CapabilityText]
@@ -162,4 +163,23 @@ func processingFormatByID(
 	}
 	require.FailNow(t, "format absent from coverage", id)
 	return document.FormatCapabilityV1{}
+}
+
+func SyntheticMarkdownCoverageDescriptor(t *testing.T) document.RenditionDescriptor {
+	t.Helper()
+	descriptor := mustRenditionDescriptor(t, document.RenditionDescriptor{
+		ID: "synthetic-markdown", ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: strings.Repeat("b", 64),
+		TrustBoundary:     document.RenditionTrustOperatorNetwork,
+		ReturnsMarkdown:   true,
+		ReturnsStructured: true,
+		SupportedFormats: []document.RenditionFormatCapability{{
+			MediaFamily: "pdf", MediaType: "application/pdf",
+			InputKind: document.RenditionInputOriginalFile,
+		}},
+		ArtifactRoles: []document.EvidenceArtifactRole{
+			document.EvidenceArtifactMarkdown, document.EvidenceArtifactStructured,
+		},
+	})
+	return descriptor
 }
