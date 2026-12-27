@@ -1197,11 +1197,10 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 		return dst.Pix
 	}
 	noise := rand.NewChaCha8([32]byte{1})
-	gray := image.NewGray(bounds)
-	_, err := noise.Read(gray.Pix)
-	require.NoError(t, err)
-	require.Equal(t, scale(struct{ image.Image }{gray}), scale(gray))
-	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440} {
+	for _, ratio := range []image.YCbCrSubsampleRatio{
+		image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410,
+	} {
 		src := image.NewYCbCr(bounds, ratio)
 		for _, plane := range [][]byte{src.Y, src.Cb, src.Cr} {
 			_, err := noise.Read(plane)
@@ -1209,16 +1208,7 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 		}
 		want := scale(struct{ image.Image }{src})
 		require.Equal(t, want, scale(src), ratio)
-		require.Equal(t, want, scale(newPhotoRowCache(t.Context(), src)), ratio)
 	}
-}
-
-func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
-	t.Parallel()
-	src := &image.YCbCr{Rect: image.Rect(0, 0, 4000, 3250), SubsampleRatio: image.YCbCrSubsampleRatio420}
-	require.Same(t, src, photoScaleSource(t.Context(), src))
-	src.Rect.Max.X++
-	require.IsType(t, &photoRowCache{}, photoScaleSource(t.Context(), src))
 }
 
 func TestScalePhotoPixelsCancellation(t *testing.T) {

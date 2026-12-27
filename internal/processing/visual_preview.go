@@ -31,9 +31,6 @@ const (
 	visualPreviewMaxEdgePixels       = document.VisualPreviewMaxEdgePixels
 	visualPreviewMaxSourcePixels     = document.VisualPreviewMaxSourcePixels
 	visualPreviewMaxDCSourcePixels   = 1_000_000_000
-	// The fast scaler can't cancel its first pass (up to 1.44 s at 24 MP
-	// under load). Keep 4032×3024 photos fast with room for a one-second cancel.
-	visualPreviewMaxFastScalePixels = 13_000_000
 	// Baseline JPEGs Huffman-decode every AC symbol even at one-eighth scale.
 	// On one fast workstation, noisy 4:2:0 quality-90 images take about 2.2 s
 	// at 110 MP and 5.1 s at 199 MP (about 26 s per gigapixel). 200 MP leaves
@@ -750,31 +747,13 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 		checkPhotoCancellation(ctx)
 		return xdraw.CatmullRom.At(t)
 	}
-	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), photoScaleSource(ctx, src), src.Bounds(), draw.Src, nil)
-	return ctx.Err()
-}
-
-func photoScaleSource(ctx context.Context, src image.Image) image.Image {
-	bounds := src.Bounds()
-	fast := visualPreviewDimensionsAllowed(bounds.Dx(), bounds.Dy(), visualPreviewMaxFastScalePixels)
-	// Let x/image/draw use its specialized loops for common JPEG layouts.
-	switch img := src.(type) {
-	case *image.Gray:
-		if fast {
-			return img
-		}
-	case *image.YCbCr:
-		switch img.SubsampleRatio {
-		case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440:
-			if fast {
-				return img
-			}
-			return newPhotoRowCache(ctx, img)
-		case image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410:
-			// x/image/draw has no specialized loop for these layouts.
-		}
+	if img, ok := src.(*image.YCbCr); ok {
+		src = newPhotoRowCache(ctx, img)
+	} else {
+		src = photoContextImage{src, ctx}
 	}
-	return photoContextImage{src, ctx}
+	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
+	return ctx.Err()
 }
 
 // CatmullRom reads overlapping spans of one row at a time. Convert each
