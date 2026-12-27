@@ -76,8 +76,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 			service, err := setup.Candidate("local", name)
 			return service, nil, err
 		}
-		setup.DownloadSize = func(_ context.Context, model string) (int64, error) {
-			assert.Equal(t, "synthetic-model", model)
+		deps.TextDownloadBytes = func(_ context.Context, models ...string) (int64, error) {
+			assert.Equal(t, []string{"synthetic-model"}, models)
 			return 274000000, nil
 		}
 		deps.LocalText = setup

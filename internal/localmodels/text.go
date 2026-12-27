@@ -736,11 +736,19 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	return status, err
 }
 
-// TextDownloadBytes reports how much the built-in server still has to download to run model.
-func TextDownloadBytes(ctx context.Context, model string) (int64, error) {
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
-	if err != nil {
-		return 0, fmt.Errorf("inspect local embeddings: %w", err)
+// TextDownloadBytes reports how much the built-in server still has to download to
+// run the text models among models. Models it doesn't serve need no download.
+func TextDownloadBytes(ctx context.Context, models ...string) (int64, error) {
+	var total int64
+	for _, model := range models {
+		if _, ok := embedlocal.TextInfoFor(model); !ok {
+			continue
+		}
+		files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
+		if err != nil {
+			return 0, fmt.Errorf("inspect local embeddings: %w", err)
+		}
+		total += files.DownloadBytes
 	}
-	return files.DownloadBytes, nil
+	return total, nil
 }

@@ -74,7 +74,7 @@ type LocalTextResult struct {
 }
 
 func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
-	return LocalTextPlan{DownloadBytes: p.DownloadBytes, Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
+	return LocalTextPlan{Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
 		ProfileFingerprint: p.ProfileFingerprint, Models: p.Models, VectorEffect: p.VectorEffect,
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
 }
@@ -131,7 +131,16 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: fromLocalTextPlan(plan)}, nil
+			body := fromLocalTextPlan(plan)
+			// A kept index can need another model than the one the status read sizes.
+			if plan.Target == nil && d.TextDownloadBytes != nil {
+				bytes, err := d.TextDownloadBytes(ctx, plan.Models...)
+				if err != nil {
+					return nil, fromProcessingError(err)
+				}
+				body.DownloadBytes = &bytes
+			}
+			return &output{Body: body}, nil
 		})
 	type lanesOutput struct {
 		Body struct {

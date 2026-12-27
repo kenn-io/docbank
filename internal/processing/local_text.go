@@ -146,9 +146,6 @@ type LocalTextPlan struct {
 	Target   *LocalTextTarget       `json:"target,omitempty"`
 	Profiles []LocalTextProfilePlan `json:"profiles,omitempty"`
 	Retained []string               `json:"retained,omitempty"`
-	// DownloadBytes is what the plan's own models still need. It is nil when
-	// setup can't tell, and is not part of the reviewed plan.
-	DownloadBytes *int64 `json:"-"`
 	// Skipped is filled by Apply and ApplyTarget, and is not part of the
 	// reviewed plan.
 	Skipped []LocalTextSkipped `json:"-"`
@@ -162,7 +159,6 @@ type LocalTextSetup struct {
 	Candidate        func(mode, name string) (*Service, error)
 	Selected         string
 	Startup          func(context.Context, bool, string) error
-	DownloadSize     func(ctx context.Context, model string) (int64, error)
 	Save             func(string, string) error
 	CheckLocal       func() error
 	PhotoTextConsent func(context.Context) (bool, *time.Time, error)
@@ -270,23 +266,16 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 }
 
 func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, profile configuredProfile) error {
-	for _, model := range setup.textModels(profile) {
-		if err := setup.Startup(ctx, managed, model); err != nil {
-			return err
+	seen := make(map[string]bool)
+	for _, binding := range profile.portable.Embeddings {
+		if (binding.InputKind == document.EmbeddingInputRenditionChunk || setup.Selected == config.LocalPhotosProfile && binding.InputKind == document.EmbeddingInputImage) && !seen[binding.Model] {
+			seen[binding.Model] = true
+			if err := setup.Startup(ctx, managed, binding.Model); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
-}
-
-// textModels names, once each, the models setup starts for a profile.
-func (setup *LocalTextSetup) textModels(profile configuredProfile) []string {
-	var models []string
-	for _, binding := range profile.portable.Embeddings {
-		if (binding.InputKind == document.EmbeddingInputRenditionChunk || setup.Selected == config.LocalPhotosProfile && binding.InputKind == document.EmbeddingInputImage) && !slices.Contains(models, binding.Model) {
-			models = append(models, binding.Model)
-		}
-	}
-	return models
 }
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
@@ -633,17 +622,6 @@ func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPl
 		return plan, err
 	}
 	defer service.Stop()
-	if setup.DownloadSize != nil {
-		var total int64
-		for _, model := range setup.textModels(service.profiles[plan.Profile]) {
-			bytes, err := setup.DownloadSize(ctx, model)
-			if err != nil {
-				return plan, err
-			}
-			total += bytes
-		}
-		plan.DownloadBytes = &total
-	}
 	if plan.Profile != config.LocalTextProfile {
 		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
 		if err != nil {
