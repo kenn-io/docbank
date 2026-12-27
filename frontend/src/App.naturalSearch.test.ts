@@ -169,6 +169,7 @@ interface HarnessOptions {
     plan?: () => unknown;
     apply?: () => Promise<Response>;
     restart?: () => Response;
+    enabled?: () => Response;
   };
 }
 
@@ -213,6 +214,7 @@ function installHarness(options: HarnessOptions) {
   let legacyCalls = 0;
   const localSetups: unknown[] = [];
   const restarts: unknown[] = [];
+  const localSwitches: unknown[] = [];
   const nodeCalls = new Map<number, number>();
   const rerankPending = new Promise<Response>((resolve) => {
     rerankResolve = resolve;
@@ -373,6 +375,10 @@ function installHarness(options: HarnessOptions) {
       localSetups.push(JSON.parse(String(init?.body)));
       return options.localText.apply?.() ?? Response.json(localPlan);
     }
+    if (options.localText && url === "/api/v1/processing/local/enabled") {
+      localSwitches.push(JSON.parse(String(init?.body)));
+      return options.localText.enabled?.() ?? Response.json({ restart_required: true });
+    }
     if (options.localText && url === "/api/v1/settings/restart") {
       restarts.push(JSON.parse(String(init?.body)));
       return options.localText.restart?.() ?? Response.json({ open_window: true }, { status: 202 });
@@ -398,6 +404,7 @@ function installHarness(options: HarnessOptions) {
     legacyCalls: () => legacyCalls,
     localSetups,
     restarts,
+    localSwitches,
   };
 }
 
@@ -1407,6 +1414,77 @@ it.each([
     expect(harness.localSetups).toHaveLength(1);
     expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
+  },
+);
+
+const localOn = { ...localOff, active: true, provider: "local", download_bytes: 0 };
+
+it("turns off search by meaning and restarts", async () => {
+  let status: unknown = localOn;
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    enabled: () => {
+      status = { ...localOn, restart_required: true };
+      return Response.json({ restart_required: true });
+    },
+  });
+  render(App);
+  await submitSearch("notes");
+  const settings = await openSearchByMeaningSettings();
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn off" }));
+  expect(await within(settings).findByText("Restarting")).toBeTruthy();
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
+  expect(harness.localSwitches).toEqual([{ enabled: false }]);
+  expect(within(settings).queryByRole("button", { name: "Turn off" })).toBeNull();
+});
+
+it("keeps a failed Turn off's error without restarting", async () => {
+  const harness = searchWithMeaningOff({
+    status: () => localOn,
+    enabled: () => Response.json({ detail: "Couldn't save" }, { status: 500 }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const settings = await openSearchByMeaningSettings();
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn off" }));
+  expect((await within(settings).findByRole("alert")).textContent).toBe("Couldn't save");
+  // A status read would report search still on and clear the error.
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(within(settings).getByRole("alert").textContent).toBe("Couldn't save");
+  expect(within(settings).getByRole("button", { name: "Turn off" })).toBeTruthy();
+  expect(harness.restarts).toEqual([]);
+});
+
+it.each(["Settings", "the search hint"])(
+  "turns search by meaning back on from %s without setting it up again",
+  async (from) => {
+    const turnedOff = {
+      ...localOff,
+      state: "off",
+      reason: "turned_off",
+      provider: "configured",
+      download_bytes: 0,
+    };
+    let status: unknown = turnedOff;
+    const harness = searchWithMeaningOff({
+      status: () => status,
+      plan: () => {
+        throw new Error("Turn on must not plan a setup");
+      },
+      enabled: () => {
+        status = localSaved;
+        return Response.json({ restart_required: true });
+      },
+    });
+    render(App);
+    await submitSearch("notes");
+    let view = await meaningHint();
+    expect(await within(view).findByText(/No\s+download\s+needed/)).toBeTruthy();
+    if (from === "Settings") view = await openSearchByMeaningSettings();
+    await fireEvent.click(await within(view).findByRole("button", { name: "Turn on" }));
+    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
+    expect(harness.localSwitches).toEqual([{ enabled: true }]);
+    expect(harness.localSetups).toEqual([]);
   },
 );
 

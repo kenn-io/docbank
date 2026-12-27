@@ -97,6 +97,7 @@ function open(
     onauthfailure,
     onreadsearchbymeaning: vi.fn(() => vi.fn()),
     onturnonsearchbymeaning: vi.fn(),
+    onturnoffsearchbymeaning: vi.fn(),
   };
   render(SettingsPage, props);
   return props;
@@ -116,6 +117,7 @@ it.each<
     Partial<SearchByMeaningSetup>,
     string,
     boolean,
+    boolean,
     ((props: ReturnType<typeof open>) => Promise<void>)?,
   ]
 >([
@@ -124,6 +126,7 @@ it.each<
     { status: localOff },
     offLine,
     true,
+    false,
     async (props) => {
       await fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
       expect(props.onturnonsearchbymeaning).toHaveBeenCalledOnce();
@@ -134,14 +137,51 @@ it.each<
     { status: { ...localOff, download_bytes: 0 } },
     "Already on this computer",
     true,
+    false,
   ],
-  ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],
-  ["status reading", { status: localOff, reading: true }, "Reading search status…", false],
-  ["turning on", { status: localOff, pending: true }, "Turning on", false],
+  [
+    "off after a failed setup",
+    { status: localOff, error: "Download failed" },
+    offLine,
+    true,
+    false,
+  ],
+  [
+    "off after a failed setup of a chosen provider",
+    { status: { ...localOff, state: "failed", provider: "local" } },
+    offLine,
+    true,
+    true,
+  ],
+  [
+    "turned off with the built-in model deleted",
+    { status: { ...localOff, state: "off", reason: "turned_off", provider: "local" } },
+    offLine,
+    true,
+    false,
+  ],
+  [
+    "turned off with a configured provider",
+    {
+      status: {
+        ...localOff,
+        state: "off",
+        reason: "turned_off",
+        provider: "configured",
+        download_bytes: 0,
+      },
+    },
+    "No download needed",
+    true,
+    false,
+  ],
+  ["status reading", { status: localOff, reading: true }, "Reading search status…", false, false],
+  ["turning on", { status: localOff, pending: true }, "Turning on", false, false],
   [
     "restart required",
     { status: restartPending },
     "Restart required",
+    false,
     false,
     async () => {
       const row = screen.getByText("Restart required").closest(".row");
@@ -156,12 +196,44 @@ it.each<
     { status: { ...localOff, active: true, provider: "local", download_bytes: 0 } },
     "On",
     false,
+    true,
+    async (props) => {
+      await fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+      expect(props.onturnoffsearchbymeaning).toHaveBeenCalledOnce();
+    },
+  ],
+  [
+    "turning off",
+    {
+      status: { ...localOff, active: true, provider: "local", download_bytes: 0 },
+      turningOff: true,
+    },
+    "On",
+    false,
+    true,
+    async () => {
+      expect(screen.getByRole("button", { name: "Turn off" }).getAttribute("aria-busy")).toBe(
+        "true",
+      );
+    },
+  ],
+  [
+    "on after a failed Turn off",
+    {
+      status: { ...localOff, active: true, provider: "local", download_bytes: 0 },
+      error: "Couldn't save",
+      turnOffFailed: true,
+    },
+    "On",
+    false,
+    true,
   ],
   [
     "on Ollama",
     { status: { ...localOff, active: true, provider: "ollama", download_bytes: 0 } },
     "On · Ollama",
     false,
+    true,
   ],
   [
     "on a server",
@@ -176,21 +248,24 @@ it.each<
     },
     "On · embed.example.test:4600",
     false,
+    true,
   ],
   [
     "as rebuilding",
     { status: { ...localOff, active: true, provider: "local", rebuilding: true } },
     "Rebuilding",
     false,
+    true,
     async () => {
       expect(screen.getByText("Keyword search works meanwhile")).toBeTruthy();
       expect(screen.queryByText("On")).toBeNull();
     },
   ],
-])("shows Search by meaning %s", async (_name, setup, text, turnOn, check) => {
+])("shows Search by meaning %s", async (_name, setup, text, turnOn, turnOff, check) => {
   const props = open("search-by-meaning", setup);
   expect(await screen.findByText(text)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Turn on" }) !== null).toBe(turnOn);
+  expect(screen.queryByRole("button", { name: "Turn off" }) !== null).toBe(turnOff);
   expect(screen.queryByRole("button", { name: "Restart Docbank" }) !== null).toBe(
     !!setup.status?.restart_required,
   );

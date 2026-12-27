@@ -2798,20 +2798,18 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
-  async function turnOnLocalText(): Promise<void> {
+  // Turn on and Turn off each save a choice that the next start applies.
+  async function saveLocalText(
+    save: (session: string) => Promise<void>,
+    onfailure: () => void,
+  ): Promise<void> {
     const session = webSession;
-    localText.pending = true;
     localText.error = "";
+    localText.turnOffFailed = false;
     localText.skipped = [];
     let error = "";
     try {
-      const plan = await generated.planLocalText({ server: "auto" }, { session });
-      const applied = await generated.applyLocalText(
-        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
-        { session },
-      );
-      if (session === webSession) localText.skipped = applied.skipped ?? [];
+      await save(session);
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2819,8 +2817,9 @@
     }
     if (session !== webSession) return;
     localText.pending = false;
+    localText.turningOff = false;
     localText.error = error;
-    if (error) return readLocalTextStatus();
+    if (error) return onfailure();
     // Saving always leaves a restart pending. A read still in flight predates the save, and
     // another would reach Docbank as it shuts down.
     localTextRead?.abort();
@@ -2828,6 +2827,35 @@
     localText.readError = "";
     if (localText.status) localText.status.restart_required = true;
     restartOwed = true;
+  }
+
+  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
+  // After Turn off, the provider is still chosen and needs no plan.
+  async function turnOnLocalText(): Promise<void> {
+    localText.pending = true;
+    await saveLocalText(async (session) => {
+      if (localText.status?.reason === "turned_off") {
+        await generated.setLocalTextEnabled({ enabled: true }, { session });
+        return;
+      }
+      const plan = await generated.planLocalText({ server: "auto" }, { session });
+      const applied = await generated.applyLocalText(
+        { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
+        { session },
+      );
+      if (session === webSession) localText.skipped = applied.skipped ?? [];
+    }, readLocalTextStatus);
+  }
+
+  async function turnOffLocalText(): Promise<void> {
+    localText.turningOff = true;
+    await saveLocalText(
+      async (session) => {
+        await generated.setLocalTextEnabled({ enabled: false }, { session });
+      },
+      // Search is still on, so reading the status again would clear the error.
+      () => (localText.turnOffFailed = true),
+    );
   }
 
   // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
@@ -5726,6 +5754,7 @@
                 onauthfailure={handleFailure}
                 onreadsearchbymeaning={readLocalTextStatus}
                 onturnonsearchbymeaning={turnOnLocalText}
+                onturnoffsearchbymeaning={turnOffLocalText}
               />
             {/if}
           </ToolPage>
@@ -6126,13 +6155,17 @@
                           labels={{
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
-                              : "Already on this computer"
+                              : status.reason === "turned_off" && status.provider === "configured"
+                                ? "No download needed"
+                                : "Already on this computer"
                             ).replaceAll(" ", "\u00a0")}`,
                           }}
                           onturnon={turnOnLocalText}
                         />
                       {/if}
-                      {#if localText.error}<span class="error" role="alert"
+                      {#if localText.error && !localText.turnOffFailed}<span
+                          class="error"
+                          role="alert"
                           ><span>Couldn't turn on search by meaning:</span>
                           <span>{localText.error}</span></span
                         >{/if}
