@@ -47,6 +47,10 @@ func ValidateSourceEvidenceV1(source SourceEvidenceV1) error {
 	return err
 }
 
+// ErrEvidenceDocumentTooLong reports source text over the evidence policy's
+// document character limit.
+var ErrEvidenceDocumentTooLong = errors.New("canonical text exceeds the remaining character budget")
+
 func validateSourceEvidenceV1(source SourceEvidenceV1, maxDocumentChars int) ([]evidenceTextMap, error) {
 	if source.ContractVersion != SourceEvidenceContractV1 {
 		return nil, fmt.Errorf("source evidence contract version must be %q", SourceEvidenceContractV1)
@@ -88,6 +92,9 @@ func validateSourceEvidenceV1(source SourceEvidenceV1, maxDocumentChars int) ([]
 			unit.Text, collectSourceRangeOffsets(unit, documentRangeOffsets[index]), remainingChars,
 		)
 		if err != nil {
+			if errors.Is(err, ErrEvidenceDocumentTooLong) {
+				err = &EvidenceTooLongError{Characters: canonicalRunes(source.Units), Limit: maxDocumentChars}
+			}
 			return nil, fmt.Errorf("source evidence unit %d exceeds policy character limit: %w", index, err)
 		}
 		textMaps[index] = textMap
@@ -490,7 +497,7 @@ func validateFamilyUnitKindForCompleteness(
 		if unitKind != EvidenceUnitGeneric {
 			return errors.New("degraded-provenance evidence must use generic units")
 		}
-		if !validEvidenceFamily(family) {
+		if !ValidEvidenceFamily(family) {
 			return fmt.Errorf("unknown document family %q", family)
 		}
 		return nil
@@ -502,7 +509,7 @@ func validateFamilyUnitKindForCompleteness(
 }
 
 func validateFamilyUnitKind(family string, unitKind EvidenceUnitKind) error {
-	if !validEvidenceFamily(family) {
+	if !ValidEvidenceFamily(family) {
 		return fmt.Errorf("unknown document family %q", family)
 	}
 	var allowed bool
@@ -530,7 +537,8 @@ func validateFamilyUnitKind(family string, unitKind EvidenceUnitKind) error {
 	return nil
 }
 
-func validEvidenceFamily(family string) bool {
+// ValidEvidenceFamily reports whether evidence can identify this document family.
+func ValidEvidenceFamily(family string) bool {
 	switch family {
 	case "audio", "image", "video", "pdf", "word", "presentation", "spreadsheet", "ebook", "structured", "source", "text", "mail":
 		return true
@@ -1866,6 +1874,28 @@ func partitionSourceOmissionRangeOffsets(omissions []SourceEvidenceOmissionV1, u
 	return result
 }
 
+// EvidenceTooLongError is ErrEvidenceDocumentTooLong with both sizes.
+type EvidenceTooLongError struct{ Characters, Limit int }
+
+func (e *EvidenceTooLongError) Error() string {
+	return fmt.Sprintf("%s: %d characters, limit %d", ErrEvidenceDocumentTooLong, e.Characters, e.Limit)
+}
+
+func (e *EvidenceTooLongError) Unwrap() error { return ErrEvidenceDocumentTooLong }
+
+// canonicalRunes counts the characters a document over its limit would keep.
+func canonicalRunes(units []SourceEvidenceUnitV1) int {
+	total := 0
+	for _, unit := range units {
+		textMap, err := newEvidenceTextMap(unit.Text, nil, -1)
+		if err != nil {
+			continue
+		}
+		total += textMap.normalizedRunes
+	}
+	return total
+}
+
 func newEvidenceTextMap(source string, offsets []int, maxRunes int) (evidenceTextMap, error) {
 	requested := make(map[int]struct{}, len(offsets))
 	for _, offset := range offsets {
@@ -1902,7 +1932,7 @@ func newEvidenceTextMap(source string, offsets []int, maxRunes int) (evidenceTex
 		}
 		segmentRunes := utf8.RuneCount(segment)
 		if maxRunes >= 0 && segmentRunes > maxRunes-normalizedOffset {
-			return evidenceTextMap{}, errors.New("canonical text exceeds the remaining character budget")
+			return evidenceTextMap{}, ErrEvidenceDocumentTooLong
 		}
 		normalized.Write(segment)
 		normalizedOffset += segmentRunes

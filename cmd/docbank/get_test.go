@@ -23,12 +23,10 @@ import (
 func TestGetPublishesVerifiedCurrentVersion(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "statement.bin", "synthetic binary\x00content")
-	_, err := runCLI(t, "add", source, "--dest", "/inbox", "--json")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox", "--json")
 
 	output := filepath.Join(t.TempDir(), "retrieved.bin")
-	out, err := runCLI(t, "get", "/inbox/statement.bin", output, "--json")
-	require.NoError(t, err)
+	out := mustCLI(t, "get", "/inbox/statement.bin", output, "--json")
 	var receipt getReceipt
 	require.NoError(t, json.Unmarshal([]byte(out), &receipt), out)
 	assert.Positive(t, receipt.NodeID)
@@ -48,21 +46,19 @@ func TestGetPublishesVerifiedCurrentVersion(t *testing.T) {
 func TestGetRefusesExistingDestinationUnlessOverwriteIsExplicit(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "report.txt", "authoritative")
-	_, err := runCLI(t, "add", source, "--dest", "/inbox", "--json")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox", "--json")
 
 	assertDownloadRequiresFilename(t, "document", "get", "/inbox/report.txt")
 	output := filepath.Join(t.TempDir(), "report.txt")
 	require.NoError(t, os.WriteFile(output, []byte("keep me"), 0o600))
-	_, err = runCLI(t, "get", "/inbox/report.txt", output)
+	_, err := runCLI(t, "get", "/inbox/report.txt", output)
 	require.ErrorContains(t, err, "pass --overwrite")
 	bytes, readErr := os.ReadFile(output)
 	require.NoError(t, readErr)
 	assert.Equal(t, "keep me", string(bytes))
 	assertNoGetStaging(t, filepath.Dir(output))
 
-	out, err := runCLI(t, "get", "/inbox/report.txt", output, "--overwrite", "--json")
-	require.NoError(t, err)
+	out := mustCLI(t, "get", "/inbox/report.txt", output, "--overwrite", "--json")
 	assert.True(t, jsontext.Value([]byte(out)).IsValid(), out)
 	bytes, readErr = os.ReadFile(output)
 	require.NoError(t, readErr)
@@ -96,18 +92,12 @@ func assertDownloadRequiresFilename(t *testing.T, command ...string) {
 func TestGetCanRetrieveTrashedFileByStableID(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "archived.txt", "retained bytes")
-	_, err := runCLI(t, "add", source, "--dest", "/inbox", "--json")
-	require.NoError(t, err)
-	statJSON, err := runCLI(t, "stat", "/inbox/archived.txt", "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(statJSON), &node))
-	_, err = runCLI(t, "rm", formatNodeSelector(node.ID), "--json")
-	require.NoError(t, err)
+	mustCLI(t, "add", source, "--dest", "/inbox", "--json")
+	node := cliJSON[api.Node](t, "stat", "/inbox/archived.txt", "--json")
+	mustCLI(t, "rm", formatNodeSelector(node.ID), "--json")
 
 	output := filepath.Join(t.TempDir(), "recovered.txt")
-	_, err = runCLI(t, "get", formatNodeSelector(node.ID), output, "--json")
-	require.NoError(t, err)
+	mustCLI(t, "get", formatNodeSelector(node.ID), output, "--json")
 	bytes, err := os.ReadFile(output)
 	require.NoError(t, err)
 	assert.Equal(t, "retained bytes", string(bytes))

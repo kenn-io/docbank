@@ -11,14 +11,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // BenchmarkQuerySnapshotScale records large synthetic projection measurements
 // without making ordinary test runs pay the fixture cost.
 func BenchmarkQuerySnapshotScale(b *testing.B) {
 	s := newTestStore(b)
-	run, err := s.BeginIngest(b.Context(), "cli", "Synthetic snapshot scale")
-	require.NoError(b, err)
+	run := mustIngestRun(b, s, "cli", "Synthetic snapshot scale")
 	const sourceCount = 1024
 	hashes := make([]string, sourceCount)
 	for i := range hashes {
@@ -52,7 +52,7 @@ func BenchmarkQuerySnapshotScale(b *testing.B) {
 							return err
 						}
 						fact := metadataProvenance{
-							Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
+							Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 							OriginalPath: "/synthetic/" + name,
 						}
 						identity, err := provenanceIdentity(fact)

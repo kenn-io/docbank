@@ -144,6 +144,10 @@
       ? selectedDetail
       : (selectedRow?.node ?? null),
   );
+  // A result belongs to the version it checked, whichever arrives first: it or newer details.
+  const shownVerification = $derived(
+    verification?.version_id === inspectedNode?.current_version_id ? verification : null,
+  );
   function liveSourceFor(node: Node | null, path: string): LiveSelectedSource | null {
     if (
       !node ||
@@ -399,7 +403,7 @@
         { "If-Match": `"${node.revision}"` },
         hostedSessionOptions(session, vault, controller.signal),
       );
-      if (controller.signal.aborted || inspectedNode?.id !== node.id) return;
+      if (controller.signal.aborted) return;
       verification = result;
     } catch (cause) {
       if (controller.signal.aborted) return;
@@ -803,15 +807,15 @@
                   <ShieldCheckIcon size="14" aria-hidden="true" />
                 </Button>
               {/if}
-              {#if verification}
+              {#if shownVerification}
                 <Chip
                   size="xs"
-                  tone={verification.verified ? "success" : "danger"}
+                  tone={shownVerification.verified ? "success" : "danger"}
                   uppercase={false}
                 >
-                  {verification.verified
+                  {shownVerification.verified
                     ? "Integrity verified"
-                    : `Integrity failed (${verification.problem || "mismatch"})`}
+                    : `Integrity failed (${shownVerification.problem || "mismatch"})`}
                 </Chip>
               {:else if verifyError}
                 <Chip size="xs" tone="danger" uppercase={false}>{verifyError}</Chip>

@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/ingest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func photoXMPResolveFixture(t *testing.T, caption string) (*httptest.Server, string, string, string) {
@@ -45,14 +46,12 @@ func photoXMPResolveFixture(t *testing.T, caption string) (*httptest.Server, str
 	require.NoError(t, err)
 	prepared, err := s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: []string{asset.ID}})
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(5)}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, store.PhotoAuthoredBatch{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 	require.NoError(t, err)
 
 	require.NoError(t, processing.SyncPhotoXMPBackground(ctx, &ingest.Ingester{Store: s.Store, Blobs: s.Blobs}, file.ID))
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", nil, api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var preparation api.PhotoAuthoredPreparation
-	require.NoError(t, json.Unmarshal([]byte(body), &preparation))
+	preparation := decodeReply[api.PhotoAuthoredPreparation](t, http.StatusOK, response, body)
 	return ts, "/api/v1/photos/authored/" + file.ID + "/xmp", preparation.Targets[0].XMP.ConflictID, body
 }
 
@@ -89,17 +88,11 @@ func TestPhotoAuthoredRoutes(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(t.Context(), strings.NewReader("synthetic JPEG"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "synthetic.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "synthetic.jpg", "synthetic JPEG", "image/jpeg")
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
-	preparedResponse, preparedBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", nil, api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}})
-	require.Equal(t, http.StatusOK, preparedResponse.StatusCode, preparedBody)
-	var preparation api.PhotoAuthoredPreparation
-	require.NoError(t, json.Unmarshal([]byte(preparedBody), &preparation))
-	invalidResponse, invalidBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(6)}})
+	preparation := doJSON[api.PhotoAuthoredPreparation](t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", nil, api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}}, http.StatusOK)
+	invalidResponse, invalidBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(6)}})
 	require.Equal(t, http.StatusUnprocessableEntity, invalidResponse.StatusCode, invalidBody)
 	require.Contains(t, invalidBody, "body.patch.rating")
 	editResponse, editBody := do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(preparation.Targets), RotationDelta: new(90)})
@@ -186,13 +179,11 @@ func TestPhotoAuthoredRouteRefusesStaleContentVersion(t *testing.T) {
 
 	// Use fresh metadata revisions so only the viewed content binding is stale.
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", nil, api.PhotoAuthoredPrepareRequest{AssetIDs: []string{asset.ID}})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var prepared api.PhotoAuthoredPreparation
-	require.NoError(t, json.Unmarshal([]byte(body), &prepared))
+	prepared := decodeReply[api.PhotoAuthoredPreparation](t, http.StatusOK, resp, body)
 	targets := apiEditTargets(prepared.Targets)
 	require.Len(t, targets, 1)
 	targets[0].ContentVersionID = node.CurrentVersionID
-	request := api.PhotoAuthoredEditRequest{Targets: targets, Patch: store.PhotoAuthoredPatch{Flag: new("pick")}}
+	request := api.PhotoAuthoredEditRequest{Targets: targets, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, request)
 	require.Equal(t, http.StatusPreconditionFailed, resp.StatusCode, body)
 	require.Equal(t, "stale_revision", decodeProblem(t, body).Code)
@@ -247,7 +238,7 @@ func TestPhotoAuthoredReceiptsRetainFlagOwner(t *testing.T) {
 	require.Contains(t, body, `"flag_owner":"return"`)
 	prepared, err = s.PreparePhotoAuthored(ctx, store.PhotoSetSelection{AssetIDs: ids})
 	require.NoError(t, err)
-	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(prepared.Targets), Patch: store.PhotoAuthoredPatch{Rating: new(4)}})
+	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/edit", nil, api.PhotoAuthoredEditRequest{Targets: apiEditTargets(prepared.Targets), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(4)}})
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	require.Contains(t, body, `"flag_owner":"return"`)
 	require.Contains(t, body, `"rating":4`)
@@ -276,13 +267,9 @@ func TestPhotoBestShotBrowserBatch(t *testing.T) {
 	}
 	browser := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/authored/prepare", browser, api.PhotoAuthoredPrepareRequest{AssetIDs: ids, Stack: true})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var prepared api.PhotoAuthoredPreparation
-	require.NoError(t, json.Unmarshal([]byte(body), &prepared))
+	prepared := decodeReply[api.PhotoAuthoredPreparation](t, http.StatusOK, response, body)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", browser, api.PhotoBrowseRequest{Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`), Stacks: true, PageSize: 10})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	require.Len(t, page.Stacks, 1)
 	require.Equal(t, prepared.Proposals, page.Stacks[0].Proposals)
 	offers := prepared.Proposals
@@ -292,9 +279,7 @@ func TestPhotoBestShotBrowserBatch(t *testing.T) {
 		request.Responses = append(request.Responses, store.PhotoBestShotResponse{AssetID: p.AssetID, Flag: p.Flag, Response: "accepted"})
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/authored/stack", browser, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var receipt store.PhotoAuthoredReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+	receipt := decodeReply[store.PhotoAuthoredReceipt](t, http.StatusOK, response, body)
 	require.NotEmpty(t, receipt.ReceiptID)
 	require.Len(t, receipt.After, 2)
 	require.ElementsMatch(t, []string{"pick", "reject"}, []string{receipt.After[0].Values.Flag, receipt.After[1].Values.Flag})

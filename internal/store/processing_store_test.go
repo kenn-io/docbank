@@ -17,10 +17,8 @@ import (
 func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first.txt", fakeHash("first"), 5, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second.txt", fakeHash("second"), 6, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("first"), 5, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("second"), 6, "text/plain")
 
 	resolved, err := s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{second.CurrentVersionID, first.CurrentVersionID},
@@ -31,16 +29,14 @@ func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testi
 	slices.Sort(want)
 	assert.Equal(t, want, resolved.ContentVersionIDs)
 
-	replaced, replacement, err := s.ReplaceContent(t.Context(), first.ID, first.Revision,
+	replaced, replacement := mustReplace(t, s, first.ID, first.Revision,
 		fakeHash("replacement"), 11, "text/plain")
-	require.NoError(t, err)
 	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{first.CurrentVersionID},
 	})
 	require.ErrorIs(t, err, ErrProcessingSourceFenceStaleVersion)
 
-	_, _, err = s.Trash(t.Context(), replaced.ID, replaced.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, replaced.ID, replaced.Revision)
 	_, err = s.ResolveProcessingSourceFence(t.Context(), ProcessingSourceFenceRequest{
 		ContentVersionIDs: []string{replacement.ID},
 	})
@@ -55,17 +51,13 @@ func TestResolveProcessingSourceFenceExplicitIDsAreSortedAndCurrentLive(t *testi
 func TestResolveProcessingSourceFenceMetadataFiltersReuseSearchNormalization(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	scope, err := s.Mkdir(t.Context(), s.RootID(), "scope")
-	require.NoError(t, err)
-	inside, err := s.CreateFile(t.Context(), scope.ID, "inside.txt", fakeHash("inside"), 6,
+	scope := mustDir(t, s, s.RootID(), "scope")
+	inside := mustFile(t, s, scope.ID, "inside.txt", fakeHash("inside"), 6,
 		"Text/Plain; Charset=UTF-8")
-	require.NoError(t, err)
-	outside, err := s.CreateFile(t.Context(), s.RootID(), "outside.pdf", fakeHash("outside"), 7,
+	outside := mustFile(t, s, s.RootID(), "outside.pdf", fakeHash("outside"), 7,
 		"application/pdf")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "selected")
-	require.NoError(t, err)
-	inside, err = func() (Node, error) {
+	tag := mustTag(t, s, "selected")
+	inside, err := func() (Node, error) {
 		change, assignErr := s.AssignTag(t.Context(), tag.ID, inside.ID, inside.Revision)
 		return change.Node, assignErr
 	}()
@@ -139,13 +131,10 @@ func TestResolveProcessingSourceFenceRejectsInvalidModesAndIDs(t *testing.T) {
 func TestResolveProcessingSourceFenceUsesOneReadSnapshot(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	created, err := s.CreateFile(t.Context(), s.RootID(), "snapshot.txt", fakeHash("old"), 3, "text/plain")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "snapshot.txt", fakeHash("old"), 3, "text/plain")
 
-	tag, err := s.CreateTag(t.Context(), "snapshot-tag")
-	require.NoError(t, err)
-	change, err := s.AssignTag(t.Context(), tag.ID, created.ID, created.Revision)
-	require.NoError(t, err)
+	tag := mustTag(t, s, "snapshot-tag")
+	change := mustAssignTag(t, s, tag.ID, created.ID, created.Revision)
 	created = change.Node
 	filters := SearchOptions{TagID: tag.ID}
 
@@ -153,9 +142,8 @@ func TestResolveProcessingSourceFenceUsesOneReadSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = snapshot.Close() })
 
-	replaced, replacement, err := s.ReplaceContent(t.Context(), created.ID, created.Revision,
+	replaced, replacement := mustReplace(t, s, created.ID, created.Revision,
 		fakeHash("new"), 3, "text/plain")
-	require.NoError(t, err)
 	assert.Equal(t, replacement.ID, replaced.CurrentVersionID)
 
 	_, err = s.DeleteTag(t.Context(), tag.ID, change.Tag.Revision)
@@ -231,8 +219,7 @@ func setProcessingFenceModifiedAt(ctx context.Context, s *Store, nodeID int64, v
 func TestProcessingSourceFencePreservesCanceledQuery(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	tag, err := s.CreateTag(t.Context(), "cancelled-scope")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "cancelled-scope")
 	tx, err := s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()

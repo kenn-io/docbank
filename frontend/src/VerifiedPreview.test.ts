@@ -531,3 +531,40 @@ it("keeps completed tabs mounted and loads an unvisited tab only when opened", a
     fetcher.mock.calls.filter(([input]) => String(input) !== "/api/v1/renditions/text"),
   ).toHaveLength(completedRequests);
 });
+
+it("lists a stored ZIP's entries in Preview instead of offering no preview", async () => {
+  const selected = source(
+    new Uint8Array(64),
+    "11111111-1111-4111-8111-111111111111",
+    "application/zip",
+  );
+  const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).includes("/zip-entries?"))
+      return Response.json({
+        items: [
+          {
+            path: "notes/a.txt",
+            size: 5,
+            modified: "2026-09-10T12:00:00Z",
+            directory: false,
+            encrypted: false,
+            unsupported: false,
+            ambiguous: false,
+          },
+        ],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      });
+    throw new Error(`Unexpected request ${String(input)}`);
+  });
+  render(VerifiedPreview, {
+    session: "session",
+    source: selected,
+    authorizationRevision: 8,
+    onauthfailure: vi.fn(),
+  });
+  expect(await screen.findByRole("button", { name: /notes\/a\.txt/ })).toBeTruthy();
+  expect(screen.queryByText(/has no preview/)).toBeNull();
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+});

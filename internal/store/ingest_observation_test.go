@@ -13,13 +13,11 @@ func TestOperationalReimportKeepsVersionAndAddsMembership(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	firstRun, err := s.BeginIngest(ctx, "cli", "First synthetic import")
-	require.NoError(t, err)
+	firstRun := mustIngestRun(t, s, "cli", "First synthetic import")
 	first, _, err := s.IngestFile(ctx, firstRun, s.RootID(), "note.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/note.txt", "")
 	require.NoError(t, err)
-	secondRun, err := s.BeginIngest(ctx, "cli", "Second synthetic import")
-	require.NoError(t, err)
+	secondRun := mustIngestRun(t, s, "cli", "Second synthetic import")
 	second, added, err := s.IngestFileWithMembership(ctx, secondRun, s.RootID(), "note.txt",
 		fakeHash("a1"), 4, "text/plain", "/synthetic/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
@@ -53,8 +51,7 @@ func TestMembershipIngestSourceKinds(t *testing.T) {
 			t.Run(kind+"/"+operation, func(t *testing.T) {
 				s := newTestStore(t)
 				ctx := t.Context()
-				seed, err := s.BeginIngest(ctx, kind, "synthetic-initial-import")
-				require.NoError(t, err)
+				seed := mustIngestRun(t, s, kind, "synthetic-initial-import")
 				prior, _, err := s.IngestFile(ctx, seed, s.RootID(), "note.txt", fakeHash("a1"),
 					4, "text/plain", "note.txt", "")
 				require.NoError(t, err)
@@ -103,14 +100,12 @@ func TestReplaceContentForIngestPublishesContentAndMembershipAtomically(t *testi
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	firstRun, err := s.BeginIngest(ctx, "cli", "First synthetic import")
-	require.NoError(t, err)
+	firstRun := mustIngestRun(t, s, "cli", "First synthetic import")
 	first, _, err := s.IngestFile(ctx, firstRun, s.RootID(), "note.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/note.txt", "")
 	require.NoError(t, err)
 
-	secondRun, err := s.BeginIngest(ctx, "cli", "Replacement import")
-	require.NoError(t, err)
+	secondRun := mustIngestRun(t, s, "cli", "Replacement import")
 	receipt, changed, err := s.ReplaceContentForIngest(
 		ctx, secondRun, first.ID, first.Revision, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/note.txt", "",
@@ -121,8 +116,7 @@ func TestReplaceContentForIngestPublishesContentAndMembershipAtomically(t *testi
 	assert.Equal(t, receipt.Version.ID, receipt.Node.CurrentVersionID)
 	assert.Equal(t, first.Revision+2, receipt.Node.Revision)
 
-	thirdRun, err := s.BeginIngest(ctx, "cli", "Unchanged import")
-	require.NoError(t, err)
+	thirdRun := mustIngestRun(t, s, "cli", "Unchanged import")
 	confirmed, changed, err := s.ReplaceContentForIngest(
 		ctx, thirdRun, first.ID, receipt.Node.Revision, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/note.txt", "2025-01-01T00:00:00Z",
@@ -153,8 +147,7 @@ func TestReplaceContentForIngestRollsBackOnLabelConflict(t *testing.T) {
 		"text/markdown", "/synthetic/note.txt", "",
 	)
 	require.ErrorIs(t, err, ErrExists)
-	unchanged, err := s.NodeByID(ctx, first.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, first.ID)
 	assert.Equal(t, first, unchanged)
 	var versions, ingests int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
@@ -168,23 +161,20 @@ func TestReplaceContentForIngestRejectsStaleRevisionBeforePublishingRun(t *testi
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	firstRun, err := s.BeginIngest(ctx, "cli", "First")
-	require.NoError(t, err)
+	firstRun := mustIngestRun(t, s, "cli", "First")
 	first, _, err := s.IngestFile(
 		ctx, firstRun, s.RootID(), "note.txt", fakeHash("a1"), 4,
 		"text/plain", "/synthetic/note.txt", "",
 	)
 	require.NoError(t, err)
-	run, err := s.BeginIngest(ctx, "cli", "Stale")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "Stale")
 
 	_, _, err = s.ReplaceContentForIngest(
 		ctx, run, first.ID, first.Revision-1, fakeHash("b2"), 8,
 		"text/markdown", "/synthetic/note.txt", "",
 	)
 	require.ErrorIs(t, err, ErrStaleRevision)
-	unchanged, err := s.NodeByID(ctx, first.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, first.ID)
 	assert.Equal(t, first, unchanged)
 	var ingests, facts int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
@@ -311,11 +301,10 @@ func TestIngestRepeatedScanOfIdenticalInputsIsNoOp(t *testing.T) {
 	ctx := t.Context()
 	const mtime = "2025-01-01T00:00:00Z"
 	scan := func(desc string, paths ...string) (stored bool, revision uint64) {
-		run, err := s.BeginIngest(ctx, "cli", desc)
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", desc)
 		before := s.WriteRevision()
 		for _, path := range paths {
-			_, _, err = s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", path, mtime)
+			_, _, err := s.IngestFileWithMembership(ctx, run, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", path, mtime)
 			require.NoError(t, err)
 		}
 		return run.Stored(), before
@@ -362,8 +351,7 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	desc := DescribeSourceSet([]string{"/a", "/b"})
-	first, err := s.BeginIngest(ctx, "cli", desc)
-	require.NoError(t, err)
+	first := mustIngestRun(t, s, "cli", desc)
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/a/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
 	for _, input := range []struct{ path, mtime string }{
@@ -371,8 +359,7 @@ func TestIngestSourceSetReturnsToEarlierMtime(t *testing.T) {
 		{"/b/note.txt", "2025-01-01T00:00:00Z"},
 		{"/a/note.txt", "2025-01-01T00:00:00Z"},
 	} {
-		run, err := s.BeginIngest(ctx, "cli", desc)
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", desc)
 		receipt, _, err := s.ReplaceContentForIngest(ctx, run, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", input.path, input.mtime)
 		require.NoError(t, err)
 		require.True(t, run.Stored(), "observation %s %s", input.path, input.mtime)
@@ -384,15 +371,12 @@ func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testi
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
+	first := mustIngestRun(t, s, "cli", "Synthetic import")
 	first.record.StartedAt = "2020-01-01T00:00:00.000000000Z"
 	node, _, err := s.IngestFileWithMembership(ctx, first, s.RootID(), "note.txt", fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-01T00:00:00Z")
 	require.NoError(t, err)
-	older, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	newer, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
+	older := mustIngestRun(t, s, "cli", "Synthetic import")
+	newer := mustIngestRun(t, s, "cli", "Synthetic import")
 	older.record.StartedAt = "2021-01-01T00:00:00.000000000Z"
 	newer.record.StartedAt = "2022-01-01T00:00:00.000000000Z"
 	for _, input := range []struct {
@@ -411,8 +395,7 @@ func checkIngestOverlappingRunsObserveCommitOrder(t *testing.T, open func(*testi
 	require.NoError(t, err)
 	require.NotNil(t, view.SourceMetadata)
 	assert.Equal(t, "2025-01-01T00:00:00Z", view.SourceMetadata.Attachment.FilesystemMTime)
-	again, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
+	again := mustIngestRun(t, s, "cli", "Synthetic import")
 	_, _, err = s.ReplaceContentForIngest(ctx, again, node.ID, node.Revision, fakeHash("a1"), 4, "text/plain", "/source/note.txt", "2025-01-02T00:00:00Z")
 	require.NoError(t, err)
 	require.True(t, again.Stored())

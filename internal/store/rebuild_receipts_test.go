@@ -27,8 +27,7 @@ func TestDocumentPeopleRebuildConflictKeepsErrExists(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.RebuildDocumentPeople(t.Context(), operationID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_people_builds SET request_sha256=? WHERE operation_id=?`, fakeHash("f1"), operationID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE document_people_builds SET request_sha256=? WHERE operation_id=?`, fakeHash("f1"), operationID)
 	epoch := peopleBindingEpoch(t, s)
 
 	_, err = s.RebuildDocumentPeople(t.Context(), operationID)
@@ -40,9 +39,8 @@ func TestDocumentPeopleRebuildConflictKeepsErrExists(t *testing.T) {
 func TestDocumentPeopleRebuildRollsBackEpochWhenReceiptInsertFails(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_document_people_build
+	mustExec(t, s.db, `CREATE TRIGGER reject_document_people_build
 		BEFORE INSERT ON document_people_builds BEGIN SELECT RAISE(ABORT, 'reject build'); END`)
-	require.NoError(t, err)
 	epoch := peopleBindingEpoch(t, s)
 	operationID, err := newUUIDv4()
 	require.NoError(t, err)
@@ -81,8 +79,7 @@ func TestRebuildReceiptsKeepFinishedAtConventions(t *testing.T) {
 	t.Run("events", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStore(t)
-		node, err := s.CreateFile(t.Context(), s.RootID(), "conventions.txt", fakeHash("c1"), 1, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), "conventions.txt", fakeHash("c1"), 1, "text/plain")
 		build, err := s.StartDocumentEventRebuild(t.Context(), "40000000-0000-4000-8000-000000000001", fakeHash("c1"))
 		require.NoError(t, err)
 		updatedAt, finishedAt := rawRebuildTimes(t, s, "document_event_builds", build.OperationID)
@@ -136,8 +133,7 @@ func TestRebuildReceiptsKeepProgressRules(t *testing.T) {
 		s := newTestStore(t)
 		var targets []DocumentEventTarget
 		for i, seed := range []string{"d1", "d2", "d3"} {
-			node, err := s.CreateFile(t.Context(), s.RootID(), []string{"indexed.txt", "failed.txt", "unavailable.txt"}[i], fakeHash(seed), 1, "text/plain")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), []string{"indexed.txt", "failed.txt", "unavailable.txt"}[i], fakeHash(seed), 1, "text/plain")
 			targets = append(targets, DocumentEventTarget{ContentVersionID: node.CurrentVersionID})
 		}
 		build, err := s.StartDocumentEventRebuild(t.Context(), "40000000-0000-4000-8000-000000000002", fakeHash("d1"))
@@ -212,15 +208,13 @@ func TestRebuildReceiptsRejectCorruptRows(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.RebuildDocumentPeople(t.Context(), peopleID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_people_builds SET state='completed',finished_at='' WHERE operation_id=?`, peopleID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE document_people_builds SET state='completed',finished_at='' WHERE operation_id=?`, peopleID)
 	_, err = s.DocumentPeopleBuild(t.Context(), peopleID)
 	require.ErrorIs(t, err, ErrDocumentPeopleCorrupt)
 
 	events, err := s.StartDocumentEventRebuild(t.Context(), "40000000-0000-4000-8000-000000000003", fakeHash("a1"))
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_builds SET scanned=scanned+1 WHERE operation_id=?`, events.OperationID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE document_event_builds SET scanned=scanned+1 WHERE operation_id=?`, events.OperationID)
 	_, err = s.DocumentEventBuild(t.Context(), events.OperationID)
 	require.ErrorIs(t, err, errDocumentEventBuildInvalid)
 }

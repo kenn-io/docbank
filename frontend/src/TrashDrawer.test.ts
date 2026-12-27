@@ -7,7 +7,6 @@ afterEach(() => {
   cleanup();
   clearToasts();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 function serveTrash(ids: () => number[]) {
@@ -196,21 +195,17 @@ it.each([1, 3])(
       path: "/Reports/quarterly-report (2).txt",
     };
     let restoredOnServer = false;
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
-      async (input) =>
-        new Response(
-          JSON.stringify(
-            String(input).startsWith("/api/v1/trash?")
-              ? {
-                  items: restoredOnServer ? [] : [trashed],
-                  total: restoredOnServer ? 0 : 1,
-                  limit: 1000,
-                  offset: 0,
-                }
-              : ((restoredOnServer = true), restored),
-          ),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
+      Response.json(
+        String(input).startsWith("/api/v1/trash?")
+          ? {
+              items: restoredOnServer ? [] : [trashed],
+              total: restoredOnServer ? 0 : 1,
+              limit: 1000,
+              offset: 0,
+            }
+          : ((restoredOnServer = true), restored),
+      ),
     );
     const onrestored = vi.fn();
 
@@ -258,13 +253,13 @@ it("drops stale trash rows when the refresh after a successful restore fails", a
   const receipt = { ...photo, revision: 4, trashed_at: undefined, path: "/Photos/capture.jpg" };
   const remaining = { ...folder, id: 44, name: "Remaining folder" };
   const listing = (items: (typeof folder)[]) =>
-    new Response(JSON.stringify({ items, total: items.length, limit: 1000, offset: 0 }));
+    Response.json({ items, total: items.length, limit: 1000, offset: 0 });
   let finishRead!: (response: Response) => void;
   vi.spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [photo, folder], total: 2, limit: 1000, offset: 0 })),
+      Response.json({ items: [photo, folder], total: 2, limit: 1000, offset: 0 }),
     )
-    .mockResolvedValueOnce(new Response(JSON.stringify(receipt)))
+    .mockResolvedValueOnce(Response.json(receipt))
     .mockImplementationOnce(() => new Promise((resolve) => (finishRead = resolve)))
     .mockResolvedValueOnce(listing([remaining]));
   const onrestored = vi.fn();
@@ -283,9 +278,7 @@ it("drops stale trash rows when the refresh after a successful restore fails", a
   await waitFor(() => expect(screen.queryByText("capture.jpg")).toBeNull());
   expect(screen.queryByText("Companions")).toBeNull();
   expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
-  finishRead(
-    new Response(JSON.stringify({ detail: "Trash refresh unavailable" }), { status: 503 }),
-  );
+  finishRead(Response.json({ detail: "Trash refresh unavailable" }, { status: 503 }));
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
     "Trash refresh unavailable",
@@ -312,17 +305,14 @@ it("keeps stale restore authority visible for a fresh decision", async () => {
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input).startsWith("/api/v1/trash?")) {
-      return new Response(JSON.stringify({ items: [trashed], total: 1, limit: 1000, offset: 0 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
+      return Response.json({ items: [trashed], total: 1, limit: 1000, offset: 0 });
     }
-    return new Response(
-      JSON.stringify({
+    return Response.json(
+      {
         status: 412,
         code: "stale_revision",
         detail: "node changed; refresh trash before restoring it",
-      }),
+      },
       {
         status: 412,
         headers: { "Content-Type": "application/problem+json" },
@@ -370,9 +360,7 @@ it.each([
   let finishRestore!: (response: Response) => void;
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(
-      new Response(JSON.stringify({ items: [trashed], total: 1, limit: 1000, offset: 0 })),
-    )
+    .mockResolvedValueOnce(Response.json({ items: [trashed], total: 1, limit: 1000, offset: 0 }))
     .mockImplementationOnce(() => new Promise((resolve) => (finishRestore = resolve)));
   const onauthfailure = vi.fn();
   const onrestored = vi.fn();

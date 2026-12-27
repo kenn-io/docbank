@@ -11,14 +11,15 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // PackageIngestRun recovers the original source collection identity admitted
 // with a received package. A worker must never allocate a fresh ingest run on
 // lease reclaim.
 func (s *Store) PackageIngestRun(ctx context.Context, packageID string) (IngestRun, error) {
-	var record metadataIngest
-	record.Type = metadataIngestType
+	var record vaultrecord.MetadataIngest
+	record.Type = vaultrecord.MetadataIngestType
 	err := s.db.QueryRowContext(ctx, `SELECT i.id,i.started_at,i.source_kind,i.source_desc
 		FROM packages p JOIN ingests i ON i.id=p.ingest_id
 		WHERE p.package_id=$1 AND p.direction='received'`, packageID).Scan(
@@ -294,7 +295,7 @@ func (s *Store) PackageImportProgress(ctx context.Context, packageID string) (_ 
 	return progress, tx.Commit()
 }
 
-// ClaimPackageImportJob atomically replaces an expired lease with a new epoch.
+// ClaimPackageImportJob claims queued jobs, jobs with expired leases, and the worker's own running jobs.
 func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease time.Duration) (PackageImportJob, error) {
 	if worker == "" || len(worker) > 256 || lease < time.Second || lease > time.Hour {
 		return PackageImportJob{}, ErrPackageConflict
@@ -304,8 +305,8 @@ func (s *Store) ClaimPackageImportJob(ctx context.Context, worker string, lease 
 		now := nowRFC3339()
 		var id string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM package_import_jobs
-			WHERE state='queued' OR state='running' AND lease_expires_at<=$1
-			ORDER BY id LIMIT 1`, now).Scan(&id)
+			WHERE state='queued' OR state='running' AND (lease_expires_at<=$1 OR claim_owner=$2)
+			ORDER BY id LIMIT 1`, now, storedString(s.postgresSchema != "", worker)).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

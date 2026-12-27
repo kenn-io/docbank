@@ -20,13 +20,12 @@ func checkResolveRenditionTextReportsExactFailedAttempts(t *testing.T, open func
 			s := open(t)
 			seedRenditionCatalogVersions(t, s)
 			profile := catalogProcessingProfile(t, false)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "failed-source.pdf", catalogSourceHash, 20, "application/pdf")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "failed-source.pdf", catalogSourceHash, 20, "application/pdf")
 			collectionCoverageFail(t, s, node, profile, operator)
 			binding := RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
 				ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash,
 				SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint}
-			_, err = s.ResolveRenditionText(t.Context(), binding)
+			_, err := s.ResolveRenditionText(t.Context(), binding)
 			require.ErrorIs(t, err, ErrRenditionTextFailed)
 
 			otherProfile := binding
@@ -38,8 +37,7 @@ func checkResolveRenditionTextReportsExactFailedAttempts(t *testing.T, open func
 			_, err = s.ResolveRenditionText(t.Context(), binding)
 			require.NoError(t, err, "retained readable text takes precedence over a failed attempt")
 
-			replaced, version, err := s.ReplaceContent(t.Context(), node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
-			require.NoError(t, err)
+			replaced, version := mustReplace(t, s, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
 			binding.NodeRevision, binding.ContentVersionID = replaced.Revision, version.ID
 			_, err = s.ResolveRenditionText(t.Context(), binding)
 			require.ErrorIs(t, err, ErrNotFound, "same bytes in a new version must not inherit the old failure")
@@ -63,8 +61,7 @@ func checkResolveRenditionTextBindsLiveNodeSourceHeadAndGeneration(t *testing.T,
 	require.NoError(t, publishRenditionForTest(
 		t, s, attachment, "2026-08-22T10:01:00.000000000Z", generationID,
 	))
-	node, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 
 	view, err := s.ResolveRenditionText(t.Context(), RenditionTextBinding{
 		NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: versions[0],
@@ -97,8 +94,7 @@ func TestResolveRenditionTextRejectsEveryChangedAuthority(t *testing.T) {
 	require.NoError(t, publishRenditionForTest(
 		t, s, attachment, "2026-08-22T10:01:00.000000000Z", generationID,
 	))
-	node, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 	valid := RenditionTextBinding{
 		NodeID: node.ID, NodeRevision: node.Revision, ContentVersionID: versions[0],
 		SourceSHA256: node.BlobHash, SourceSize: node.Size,
@@ -135,9 +131,8 @@ func TestResolveRenditionTextDoesNotTreatMissingSegmentsAsVerifiedEmptyMarkdown(
 		AttachedAt: "2026-08-22T10:00:00.000000000Z"}
 	require.NoError(t, publishRenditionForTest(t, s, attachment,
 		"2026-08-22T10:01:00.000000000Z", testSHA256([]byte("empty-check-generation"))))
-	node, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
-	_, err = s.ResolveRenditionText(t.Context(), RenditionTextBinding{NodeID: node.ID,
+	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
+	_, err := s.ResolveRenditionText(t.Context(), RenditionTextBinding{NodeID: node.ID,
 		NodeRevision: node.Revision, ContentVersionID: versions[0], SourceSHA256: node.BlobHash,
 		SourceSize: node.Size, ProfileFingerprint: profile.Fingerprint})
 	require.ErrorIs(t, err, ErrRenditionTextUnavailable)
@@ -148,15 +143,14 @@ func TestResolveRenditionTextIgnoresFailedPhotoDescriptions(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	asset := albumAsset(t, s, "described.jpg")
-	node, err := s.NodeByID(ctx, asset.Files[0].NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, asset.Files[0].NodeID)
 	request := photoDescriptionJobRequest(t, s, node.CurrentVersionID, producerB, false)
 	grantRenditionJobConsent(t, s, request)
 	at := time.Now().UTC().Add(time.Minute)
 	_, _, claim := startPhotoDescription(t, s, request, at)
 	require.NoError(t, s.MarkRenditionJobFailed(ctx, claim, RenditionFailureTerminal, at.Add(time.Second)))
 
-	_, err = s.ResolveRenditionText(ctx, RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
+	_, err := s.ResolveRenditionText(ctx, RenditionTextBinding{NodeID: node.ID, NodeRevision: node.Revision,
 		ContentVersionID: node.CurrentVersionID, SourceSHA256: node.BlobHash, SourceSize: node.Size,
 		ProfileFingerprint: request.Profile.Fingerprint})
 	require.ErrorIs(t, err, ErrNotFound, "a description never produces text, so its failure is not a text failure")
@@ -190,8 +184,7 @@ func checkResolveRenditionTextOmissionOnlyPDF(t *testing.T, open func(*testing.T
 func seedOmissionOnlyPDF(t *testing.T, s *Store, corrupt bool) (Node, ProcessingProfileRecord, int64) {
 	t.Helper()
 	seedRenditionCatalogVersions(t, s)
-	node, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
+	node := mustNodeAt(t, s, "/synthetic-source-a.pdf")
 	profile := embeddingCatalogProfile(t)
 	build := catalogRenditionBuild(s, profile)
 	build.Units = nil
@@ -240,8 +233,7 @@ func checkEmptyPDFChunkSettlement(t *testing.T, open func(*testing.T) *Store) {
 	targets, err = s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 2, 100)
 	require.NoError(t, err)
 	require.NotContains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "both chunk bindings have a retained empty outcome")
-	node, _, err = s.ReplaceContent(t.Context(), node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
-	require.NoError(t, err)
+	node, _ = mustReplace(t, s, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
 	targets, err = s.MissingProcessingTargetsAfter(t.Context(), profileFingerprint, "", 2, 100)
 	require.NoError(t, err)
 	require.Contains(t, targets, DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}, "a new source version needs its own outcome")

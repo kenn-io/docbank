@@ -56,7 +56,7 @@ var trashListCmd = &cobra.Command{
 				return err
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-				formatNodeSelector(n.ID), trashedAt, n.Name)
+				formatNodeSelector(n.ID), trashedAt, displayName(n.Name))
 		}
 		return w.Flush()
 	},
@@ -78,14 +78,18 @@ they are unreachable and an explicit gc run removes their authority; packed
 space then requires repack.`,
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if _, err := api.ParseAge(trashOlderThan); err != nil {
+		var olderThan *string
+		if cmd.Flags().Changed("older-than") {
+			olderThan = new(trashOlderThan)
+		}
+		if _, err := api.ParseOptionalAge(olderThan); err != nil {
 			return usageError(err)
 		}
 		c, err := daemonconn.Ensure(cmd.Context())
 		if err != nil {
 			return err
 		}
-		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: new(trashOlderThan), Run: new(trashRun)}})
+		rep, err := c.API().EmptyTrash(cmd.Context(), &apiclient.EmptyTrashRequestOptions{Body: &apiclient.EmptyTrashBody{OlderThan: olderThan, Run: new(trashRun)}})
 
 		if err != nil {
 			return err
@@ -96,7 +100,10 @@ space then requires repack.`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d trashed root(s) eligible for permanent deletion\n",
 			rep.CandidateRoots)
 		if rep.RetainedRoots > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retained %d trashed root(s) referenced by email publications or photo checkouts\n", rep.RetainedRoots)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"retained %d trashed root(s) still needed by recordings, imported packages, email records, photo checkouts, or exports\n"+
+					"recordings and imported packages cannot be deleted; exported documents can be, about 10 minutes after `docbank export release`\n",
+				rep.RetainedRoots)
 		}
 		if rep.HeldRoots > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),

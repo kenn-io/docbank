@@ -15,18 +15,15 @@ func TestScopedSearchPlansStartFromMatches(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	scope, err := s.Mkdir(ctx, s.RootID(), "scope")
-	require.NoError(t, err)
-	file, err := s.CreateFile(ctx, scope.ID, "mercury.txt", fakeHash("b2"), 4, "text/plain")
-	require.NoError(t, err)
+	scope := mustDir(t, s, s.RootID(), "scope")
+	file := mustFile(t, s, scope.ID, "mercury.txt", fakeHash("b2"), 4, "text/plain")
 	for i := range 8 {
-		_, err = s.CreateFile(ctx, s.RootID(), "copy-"+strconv.Itoa(i)+".txt", file.BlobHash, 4, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "copy-"+strconv.Itoa(i)+".txt", file.BlobHash, 4, "text/plain")
 	}
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
 	for _, published := range []bool{false, true} {
 		if published {
-			_, err = s.MigrateLegacyPlainText(ctx)
+			_, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 		}
 		var generationID string
@@ -52,31 +49,27 @@ func TestScopedSearchResultsFollowTopology(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	scope, err := s.Mkdir(ctx, s.RootID(), "scope")
-	require.NoError(t, err)
-	nested, err := s.Mkdir(ctx, scope.ID, "nested")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, scope.ID, "mercury.txt", fakeHash("a1"), 4, "text/plain")
-	require.NoError(t, err)
+	scope := mustDir(t, s, s.RootID(), "scope")
+	nested := mustDir(t, s, scope.ID, "nested")
+	mustFile(t, s, scope.ID, "mercury.txt", fakeHash("a1"), 4, "text/plain")
 	for i, parent := range []int64{nested.ID, nested.ID, s.RootID()} {
-		_, err = s.CreateFile(ctx, parent, "copy-"+strconv.Itoa(i)+".txt", fakeHash("b2"), 4, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, parent, "copy-"+strconv.Itoa(i)+".txt", fakeHash("b2"), 4, "text/plain")
 	}
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: fakeHash("b2"), Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
 	for _, published := range []bool{false, true} {
 		if published {
-			_, err = s.MigrateLegacyPlainText(ctx)
+			_, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 		}
 		for _, state := range []string{"live", "trash", "restore", "restored-root"} {
+			var err error
 			switch state {
 			case "trash":
 				_, _, err = s.Trash(ctx, nested.ID, UnconditionalRev)
 			case "restore":
 				_, _, err = s.Restore(ctx, nested.ID, UnconditionalRev)
 			case "restored-root":
-				_, _, err = s.Trash(ctx, scope.ID, UnconditionalRev)
-				require.NoError(t, err)
+				mustTrash(t, s, scope.ID, UnconditionalRev)
 				_, _, err = s.Restore(ctx, scope.ID, UnconditionalRev)
 			}
 			require.NoError(t, err)
@@ -108,8 +101,7 @@ func TestScopedSearchResultsFollowTopology(t *testing.T) {
 func TestRenditionAttachmentBuildIndexAddedOnReopen(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(), `DROP INDEX rendition_attachments_build`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP INDEX rendition_attachments_build`)
 	require.NoError(t, s.Close())
 	reopened, err := Open(t.Context(), s.path)
 	require.NoError(t, err)
@@ -122,15 +114,13 @@ func TestPublishedSearchExcludesUnprocessedCopies(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	file, err := s.CreateFile(ctx, s.RootID(), "inside.txt", fakeHash("b2"), 4, "text/plain")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "inside.txt", fakeHash("b2"), 4, "text/plain")
 	require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury"}))
-	_, err = s.MigrateLegacyPlainText(ctx)
+	_, err := s.MigrateLegacyPlainText(ctx)
 	require.NoError(t, err)
 	// Copies imported after publication have no rendition attachment.
 	for i := range 8 {
-		_, err = s.CreateFile(ctx, s.RootID(), "copy-"+strconv.Itoa(i)+".txt", file.BlobHash, 4, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "copy-"+strconv.Itoa(i)+".txt", file.BlobHash, 4, "text/plain")
 	}
 	hits, more, err := s.SearchPage(ctx, "mercury", 50)
 	require.NoError(t, err)
@@ -154,8 +144,7 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 		if i == 0 {
 			name = "mercury-0.txt"
 		}
-		file, err := s.CreateFile(ctx, s.RootID(), name, fakeHash("f"+strconv.Itoa(i)), 16, "text/plain")
-		require.NoError(t, err)
+		file := mustFile(t, s, s.RootID(), name, fakeHash("f"+strconv.Itoa(i)), 16, "text/plain")
 		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
 			BlobHash: file.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "mercury common",
 		}))
@@ -177,8 +166,7 @@ func TestFencedLexicalSearchPlansAvoidAttachmentFenceLoop(t *testing.T) {
 		}))
 		for _, analyzed := range []bool{false, true} {
 			if analyzed {
-				_, err = s.db.ExecContext(ctx, `ANALYZE`)
-				require.NoError(t, err)
+				mustExec(t, s.db, `ANALYZE`)
 			}
 			for _, explained := range []bool{false, true} {
 				var queries []string
@@ -242,29 +230,19 @@ func TestFencedLexicalSearchReturnsOnlyFencedMatches(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	scope, err := s.Mkdir(ctx, s.RootID(), "mercury-dir")
-	require.NoError(t, err)
-	tag, err := s.CreateTag(ctx, "important")
-	require.NoError(t, err)
+	scope := mustDir(t, s, s.RootID(), "mercury-dir")
+	tag := mustTag(t, s, "important")
 
 	sharedHash := fakeHash("c1")
-	fencedShared, err := s.CreateFile(ctx, scope.ID, "shared-in.txt", sharedHash, 8, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, scope.ID, "shared-out.txt", sharedHash, 8, "text/plain")
-	require.NoError(t, err)
-	fencedName, err := s.CreateFile(ctx, s.RootID(), "mercury-name.txt", fakeHash("c2"), 8, "text/plain")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, scope.ID, "trashed.txt", fakeHash("c3"), 8, "text/plain")
-	require.NoError(t, err)
-	replaced, err := s.CreateFile(ctx, scope.ID, "replaced.txt", fakeHash("c4"), 8, "text/plain")
-	require.NoError(t, err)
+	fencedShared := mustFile(t, s, scope.ID, "shared-in.txt", sharedHash, 8, "text/plain")
+	mustFile(t, s, scope.ID, "shared-out.txt", sharedHash, 8, "text/plain")
+	fencedName := mustFile(t, s, s.RootID(), "mercury-name.txt", fakeHash("c2"), 8, "text/plain")
+	trashed := mustFile(t, s, scope.ID, "trashed.txt", fakeHash("c3"), 8, "text/plain")
+	replaced := mustFile(t, s, scope.ID, "replaced.txt", fakeHash("c4"), 8, "text/plain")
 	oldReplacedVersion := replaced.CurrentVersionID
-	_, _, err = s.ReplaceContent(ctx, replaced.ID, UnconditionalRev, fakeHash("c5"), 8, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, trashed.ID, UnconditionalRev)
-	require.NoError(t, err)
-	_, err = s.AssignTag(ctx, tag.ID, fencedShared.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustReplace(t, s, replaced.ID, UnconditionalRev, fakeHash("c5"), 8, "text/plain")
+	mustTrash(t, s, trashed.ID, UnconditionalRev)
+	mustAssignTag(t, s, tag.ID, fencedShared.ID, UnconditionalRev)
 
 	for _, hash := range []string{sharedHash, fakeHash("c2"), fakeHash("c3"), fakeHash("c4"), fakeHash("c5")} {
 		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{
@@ -282,7 +260,7 @@ func TestFencedLexicalSearchReturnsOnlyFencedMatches(t *testing.T) {
 
 	for _, published := range []bool{false, true} {
 		if published {
-			_, err = s.MigrateLegacyPlainText(ctx)
+			_, err := s.MigrateLegacyPlainText(ctx)
 			require.NoError(t, err)
 		}
 		opts := SearchOptions{ContentVersionIDs: fence}

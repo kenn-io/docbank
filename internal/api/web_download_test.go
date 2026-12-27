@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -285,6 +286,10 @@ func TestWebPreviewDetectedTextMediaTypes(t *testing.T) {
 		mimeType string
 		content  string
 	}{
+		{name: "utf-16le", fileName: "notes.log", mimeType: "text/plain; charset=utf-16le", content: "\xff\xfea\x00"},
+		{name: "utf-16be", fileName: "notes.log", mimeType: "text/plain; charset=utf-16be", content: "\xfe\xff\x00a"},
+		{name: "iso-8859-1", fileName: "notes.log", mimeType: "text/plain; charset=iso-8859-1", content: "caf\xe9"},
+		{name: "windows-1252", fileName: "notes.log", mimeType: "text/plain; charset=windows-1252", content: "\x93hello\x94"},
 		{name: "ndjson", fileName: "events.jsonl", mimeType: "application/x-ndjson", content: "{\"seq\":1}\n"},
 		{name: "jsonl", fileName: "legacy.jsonl", mimeType: "application/jsonl", content: "{\"seq\":1}\n"},
 		{name: "xml", fileName: "feed.xml", mimeType: "application/xml", content: "<?xml version=\"1.0\"?><root/>\n"},
@@ -604,4 +609,113 @@ func cancelWebDownload(
 	response, err := ts.Client().Do(request)
 	require.NoError(t, err)
 	return response
+}
+
+func TestWebZIPEntryPreview(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	const text = "synthetic meeting notes\n"
+	n := createFileWithChecksum(t, s, "preview.zip", string(zipFixture(t, text)))
+	session := issueWebSession(t, ts)
+
+	request := map[string]any{
+		"node_id": n.ID, "revision": n.Revision, "version_id": n.CurrentVersionID,
+		"blob_hash": n.BlobHash, "size": n.Size, "purpose": "preview", "zip_entry": zipTextPath,
+	}
+	resp := prepareWebDownload(t, ts, session, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	decoder := jsontext.NewDecoder(resp.Body)
+	var ready struct {
+		Phase     string `json:"phase"`
+		Received  int64  `json:"received"`
+		Total     int64  `json:"total"`
+		URL       string `json:"url"`
+		Name      string `json:"name"`
+		VersionID string `json:"version_id"`
+		BlobHash  string `json:"blob_hash"`
+	}
+	for {
+		require.NoError(t, json.UnmarshalDecode(decoder, &ready))
+		require.Equal(t, int64(len(text)), ready.Total)
+		if ready.Phase != "progress" {
+			break
+		}
+	}
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, "ready", ready.Phase)
+	require.Equal(t, "a+b & c.txt", ready.Name)
+	require.Equal(t, n.CurrentVersionID, ready.VersionID)
+	require.Equal(t, ready.Total, ready.Received)
+	sum := sha256.Sum256([]byte(text))
+	require.Equal(t, hex.EncodeToString(sum[:]), ready.BlobHash)
+	resp, body := get(t, ts, ready.URL, map[string]string{"X-Api-Key": ""})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	require.Equal(t, text, body)
+	require.Equal(t, ready.BlobHash, resp.Header.Get(api.BlobHashHeader))
+	require.Equal(t, ready.VersionID, resp.Header.Get(api.ContentVersionHeader))
+	require.Equal(t, strconv.Itoa(len(text)), resp.Header.Get(api.BlobSizeHeader))
+	require.Equal(t, "sha-256=:"+base64.StdEncoding.EncodeToString(sum[:])+":", resp.Header.Get("Content-Digest"))
+	require.Contains(t, resp.Header.Get("Content-Type"), "text/plain")
+
+	request["zip_entry"] = "nested.zip"
+	resp = prepareWebDownload(t, ts, session, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Contains(t, string(data), `"code":"preview_unsupported"`)
+	require.NotContains(t, string(data), `"phase":"ready"`)
+}
+
+func TestWebZIPEntryRefusals(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	raw := zipFixtureNames(t, "data", zipTextPath)
+	central := bytes.Index(raw, []byte("PK\x01\x02"))
+	binary.LittleEndian.PutUint32(raw[central+24:], (64<<20)+1)
+	n := createFileWithChecksum(t, s, "large.zip", string(raw))
+	request := map[string]any{
+		"node_id": n.ID, "revision": n.Revision, "version_id": n.CurrentVersionID,
+		"blob_hash": n.BlobHash, "size": n.Size, "purpose": "preview", "zip_entry": zipTextPath,
+	}
+	check := func(status int, code string) {
+		t.Helper()
+		resp := prepareWebDownload(t, ts, "", request)
+		defer func() { _ = resp.Body.Close() }()
+		var problem api.Error
+		require.NoError(t, json.UnmarshalRead(resp.Body, &problem))
+		require.Equal(t, status, resp.StatusCode, problem.Detail)
+		require.Equal(t, code, problem.Code)
+	}
+	check(413, "preview_too_large")
+	request["provider"] = "hosted"
+	check(422, "validation")
+	delete(request, "provider")
+	request["purpose"] = ""
+	check(422, "validation")
+	require.NoDirExists(t, filepath.Join(filepath.Dir(s.DBPath), "web-downloads"))
+}
+
+func TestWebZIPEntryVerificationFailure(t *testing.T) {
+	t.Parallel()
+	ts, s := newTestServer(t, nil)
+	raw := zipFixtureNames(t, "data", zipTextPath)
+	central := bytes.Index(raw, []byte("PK\x01\x02"))
+	binary.LittleEndian.PutUint32(raw[central+16:], 0)
+	n := createFileWithChecksum(t, s, "bad-crc.zip", string(raw))
+	resp := prepareWebDownload(t, ts, "", map[string]any{
+		"node_id": n.ID, "revision": n.Revision, "version_id": n.CurrentVersionID,
+		"blob_hash": n.BlobHash, "size": n.Size, "purpose": "preview", "zip_entry": zipTextPath,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	data, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Contains(t, string(data), `"phase":"error"`)
+	require.Contains(t, string(data), `"code":"zip_entry_damaged"`)
+	require.NotContains(t, string(data), "run docbank verify")
+	require.NotContains(t, string(data), `"phase":"ready"`)
+	files, err := os.ReadDir(filepath.Join(filepath.Dir(s.DBPath), "web-downloads"))
+	require.NoError(t, err)
+	require.Empty(t, files)
 }

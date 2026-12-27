@@ -118,14 +118,12 @@ func checkStorageOperationRetryPreservesEvacuationFinalization(t *testing.T, ope
 			_, err = s.ClaimStorageOperation(ctx, op.ID)
 			require.NoError(t, err)
 			hash := fakeHash("bb")
-			_, err = s.db.ExecContext(ctx, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`, hash, nowRFC3339())
-			require.NoError(t, err)
+			mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`, hash, nowRFC3339())
 			for _, location := range []struct{ storeID, generation string }{
 				{secondary.ID, "40000000-0000-4000-8000-000000000001"},
 				{primary.ID, "40000000-0000-4000-8000-000000000002"},
 			} {
-				_, err = s.db.ExecContext(ctx, `INSERT INTO blob_locations(blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible) VALUES($1,$2,$3,'loose','raw',4,1)`, hash, location.storeID, location.generation)
-				require.NoError(t, err)
+				mustExec(t, s.db, `INSERT INTO blob_locations(blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible) VALUES($1,$2,$3,'loose','raw',4,1)`, hash, location.storeID, location.generation)
 			}
 			finalized, err := s.FinalizeBlobStoreEvacuation(ctx, op.ID, secondary.ID, primary.ID)
 			require.NoError(t, err)
@@ -235,7 +233,7 @@ func checkPruneExpiredStorageOperationsPreservesPendingCleanup(t *testing.T, ope
 	atBoundary := createTerminal()
 	future := createTerminal()
 	protected := createTerminal()
-	_, err := s.db.ExecContext(ctx, `
+	mustExec(t, s.db, `
 		UPDATE storage_operations
 		SET retention_until=CASE operation_id
 			WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 WHEN $7 THEN $8 END
@@ -246,7 +244,6 @@ func checkPruneExpiredStorageOperationsPreservesPendingCleanup(t *testing.T, ope
 		protected.ID, now.Add(-time.Hour).Format(timestampLayout),
 		expired.ID, atBoundary.ID, future.ID, protected.ID,
 	)
-	require.NoError(t, err)
 	ref := packstore.ObjectRef{
 		LooseHash:     packstore.Hash(fakeHash("fb")),
 		LooseEncoding: packstore.LooseEncodingRaw,

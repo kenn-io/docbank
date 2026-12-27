@@ -16,18 +16,15 @@ import (
 func TestRedactionReviewIdentity(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{Start: 0, End: 6}}}}
-	first, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	first := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	text, err := redaction.Text(first.Resolved)
 	require.NoError(t, err)
 	require.Equal(t, "[REDACTED] KEEP SECRET\f", string(text))
 	prep.Selection.Revision += 7
-	second, err := BuildRedactionReview(prep, masks, 8, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	second := mustRedactionReview(t, prep, masks, 8, pdfproduction.QualifiedRecipe())
 	require.Equal(t, first.SHA256, second.SHA256)
 	require.Equal(t, first.PreparationSHA256, second.PreparationSHA256)
 	require.NoError(t, ValidateRedactionReview(prep, masks, first))
@@ -74,12 +71,10 @@ func TestRedactionMaskDecode(t *testing.T) {
 func TestRedactionMaskSpans(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "\xe9 KEEP") // PDF's WinAnsi source byte is é.
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	require.Equal(t, "é KEEP", prep.Map.Text)
 	mask := RedactionMask{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{Start: 0, End: 2}}}
-	review, err := BuildRedactionReview(prep, []RedactionMask{mask}, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, []RedactionMask{mask}, 1, pdfproduction.QualifiedRecipe())
 	text, err := redaction.Text(review.Resolved)
 	require.NoError(t, err)
 	require.Equal(t, "[REDACTED] KEEP\f", string(text))
@@ -94,20 +89,17 @@ func TestRedactionMaskSpans(t *testing.T) {
 func TestRedactionReviewHistoricalWriter(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{Start: 0, End: 6}}}}
 	recipe := pdfproduction.QualifiedRecipe()
 	recipe.WriterVersion = "docbank-fresh-objects/v2"
-	review, err := BuildRedactionReview(prep, masks, 1, recipe)
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, recipe)
 	require.NoError(t, ValidateRedactionReview(prep, masks, review))
 	matched, err := MatchRedactionReview(prep, masks, 1, review.SHA256)
 	require.NoError(t, err)
 	require.Equal(t, review, matched)
-	current, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	current := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	require.NotEqual(t, review.SHA256, current.SHA256)
 	matched, err = MatchRedactionReview(prep, masks, 1, current.SHA256)
 	require.NoError(t, err)

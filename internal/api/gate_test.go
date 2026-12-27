@@ -24,7 +24,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	internalconfig "go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/ingest"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -439,7 +439,7 @@ func TestScheduledPackRunnerKeepsDeferringWhenBacklogCheckFails(t *testing.T) {
 		var logOutput bytes.Buffer
 		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.NewTextHandler(&logOutput, nil)))
 		report, err := runPass(t.Context())
-		require.ErrorIs(t, err, processing.ErrPackDeferred)
+		require.ErrorIs(t, err, maintenance.ErrPackDeferred)
 		assert.True(t, report.More, "a failed backlog check must assume loose content waits")
 		assert.Contains(t, logOutput.String(), "level=WARN")
 		assert.Contains(t, logOutput.String(), `msg="automatic packing deferral backlog check failed; continuing to defer"`)
@@ -456,144 +456,93 @@ func TestScheduledPackRunnerKeepsDeferringWhenBacklogCheckFails(t *testing.T) {
 	})
 }
 
-func TestScheduledPackDefersDuringBackupCaptureAndPacksAfter(t *testing.T) {
+// holdBackupCapture pauses a backup after it has captured the metadata, the
+// point where its snapshot must still be preserved. The returned release lets
+// the backup finish.
+func holdBackupCapture(t *testing.T, d Deps, g *OperationGate) func() {
+	t.Helper()
+	repo, err := backup.Init(filepath.Join(d.VaultRoot, "backup"))
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	captured, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	go func() {
+		var pauseOnce sync.Once
+		_, captureErr := createBackupSnapshot(t.Context(), repo,
+			Deps{Store: d.Store, Blobs: d.Blobs, Cfg: d.Cfg}, g,
+			backupCreateRequest{Jobs: 1}, func(event backup.ProgressEvent) {
+				if event.Stage == backup.ProgressStageMetadata && event.Final {
+					pauseOnce.Do(func() {
+						close(captured)
+						<-release
+					})
+				}
+			})
+		done <- captureErr
+	}()
+	select {
+	case <-captured:
+	case captureErr := <-done:
+		require.NoError(t, captureErr)
+		require.FailNow(t, "backup capture finished before the preservation boundary")
+	}
+	return func() {
+		releaseOnce()
+		require.NoError(t, <-done)
+	}
+}
+
+// holdStorageLease holds one of Kit's storage leases outside OperationGate, as
+// placement and evacuation source cleanup do.
+func holdStorageLease(t *testing.T, lease func(context.Context, func() error) error) func() {
+	t.Helper()
+	done := make(chan error, 1)
+	held, release := make(chan struct{}), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	go func() {
+		done <- lease(t.Context(), func() error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	return func() {
+		releaseOnce()
+		require.NoError(t, <-done)
+	}
+}
+
+func TestScheduledPackDefersWhileStorageIsHeldAndPacksAfter(t *testing.T) {
 	t.Parallel()
 	warmPackEncoders()
 	now := time.Now()
-	synctest.Test(t, func(t *testing.T) {
-		// Backup snapshots record wall-clock times; start the fake clock at now.
-		time.Sleep(time.Until(now))
-		root := t.TempDir()
-		metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = metadata.Close() })
-		blobsDir := filepath.Join(root, "blobs")
-		require.NoError(t, os.MkdirAll(filepath.Join(blobsDir, "tmp"), 0o700))
-		blobs, err := blob.New(store.NewPackCatalog(metadata), blobsDir)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = blobs.Close() })
-
-		hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("scheduled pack capture"))
-		require.NoError(t, err)
-		_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "capture.txt", hash, size, "text/plain")
-		require.NoError(t, err)
-		repo, err := backup.Init(filepath.Join(root, "backup"))
-		require.NoError(t, err)
-
-		g := NewOperationGate()
-		cfg := internalconfig.Default()
-		cfg.Server.APIKey = "test-api-key"
-		server := NewServer(Deps{
-			Store: metadata, Blobs: blobs, VaultRoot: root, Cfg: cfg, Gate: g,
-		})
-		t.Cleanup(server.Close)
-
-		captureDone := make(chan error, 1)
-		metadataCaptured := make(chan struct{})
-		releaseCapture := make(chan struct{})
-		var releaseOnce sync.Once
-		t.Cleanup(func() { releaseOnce.Do(func() { close(releaseCapture) }) })
-		go func() {
-			var pauseOnce sync.Once
-			_, captureErr := createBackupSnapshot(t.Context(), repo,
-				Deps{Store: metadata, Blobs: blobs, Cfg: cfg}, g,
-				backupCreateRequest{Jobs: 1}, func(event backup.ProgressEvent) {
-					if event.Stage == backup.ProgressStageMetadata && event.Final {
-						pauseOnce.Do(func() {
-							close(metadataCaptured)
-							<-releaseCapture
-						})
-					}
-				})
-			captureDone <- captureErr
-		}()
-		select {
-		case <-metadataCaptured:
-		case captureErr := <-captureDone:
-			require.NoError(t, captureErr)
-			require.FailNow(t, "backup capture finished before the preservation boundary")
-		}
-
-		type passResult struct {
-			report processing.PackReport
-			err    error
-			at     time.Time
-		}
-		runPass := ScheduledPackRunner(g, metadata, blobs, 1<<20, slog.New(slog.DiscardHandler))
-		passes := make(chan passResult, 4)
-		schedulerCtx, cancelScheduler := context.WithCancel(t.Context())
-		defer cancelScheduler()
-		schedulerDone := make(chan error, 1)
-		started := time.Now()
-		go func() {
-			schedulerDone <- processing.RunPackSchedule(schedulerCtx, time.Hour,
-				func(runCtx context.Context) (processing.PackReport, error) {
-					report, err := runPass(runCtx)
-					passes <- passResult{report: report, err: err, at: time.Now()}
-					return report, err
-				}, slog.New(slog.DiscardHandler))
-		}()
-
-		deferred := <-passes
-		require.ErrorIs(t, deferred.err, processing.ErrPackDeferred)
-		assert.True(t, deferred.report.More, "the deferred pass reports the waiting loose blob")
-		assert.Zero(t, deferred.at.Sub(started), "a busy gate must defer the pass without waiting")
-
-		body := strings.NewReader(fmt.Sprintf(
-			`{"parent_id":%d,"name":"during-capture","kind":"dir"}`,
-			metadata.RootID(),
-		))
-		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/nodes", body)
-		req.RemoteAddr = "127.0.0.1:1234"
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Api-Key", cfg.Server.APIKey)
-		resp := httptest.NewRecorder()
-		server.Handler().ServeHTTP(resp, req)
-		assert.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
-
-		releaseOnce.Do(func() { close(releaseCapture) })
-		require.NoError(t, <-captureDone)
-		synctest.Wait()
-		select {
-		case pass := <-passes:
-			t.Fatalf("deferred pass retried before its delay: %+v", pass)
-		default:
-		}
-
-		packed := <-passes
-		require.NoError(t, packed.err)
-		assert.Equal(t, time.Minute, packed.at.Sub(started))
-		assert.Equal(t, 1, packed.report.Stats.BlobsPacked)
-
-		cancelScheduler()
-		require.ErrorIs(t, <-schedulerDone, context.Canceled)
-	})
-}
-
-func TestScheduledPackDefersDuringStorageLeaseAndPacksAfter(t *testing.T) {
-	t.Parallel()
-	warmPackEncoders()
-	tests := []struct {
+	for _, tt := range []struct {
 		name string
-		hold func(context.Context, *blob.Store, func() error) error
+		hold func(*testing.T, Deps, *OperationGate) func()
+		// releasesGate is set where the deferred pass must leave no maintenance
+		// request queued on the gate.
+		releasesGate bool
 	}{
-		{
-			name: "maintenance lease",
-			hold: func(ctx context.Context, blobs *blob.Store, fn func() error) error {
-				return blobs.WithMaintenance(ctx, fn)
-			},
-		},
-		{
-			name: "mutation lease",
-			hold: func(ctx context.Context, blobs *blob.Store, fn func() error) error {
-				return blobs.WithMutation(ctx, fn)
-			},
-		},
-	}
-	for _, tt := range tests {
+		{name: "backup capture", hold: holdBackupCapture},
+		{name: "maintenance lease", releasesGate: true, hold: func(t *testing.T, d Deps, _ *OperationGate) func() {
+			t.Helper()
+
+			return holdStorageLease(t, d.Blobs.WithMaintenance)
+		}},
+		{name: "mutation lease", releasesGate: true, hold: func(t *testing.T, d Deps, _ *OperationGate) func() {
+			t.Helper()
+
+			return holdStorageLease(t, d.Blobs.WithMutation)
+		}},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
+				// Backup snapshots record wall-clock times; start the fake clock at now.
+				time.Sleep(time.Until(now))
 				root := t.TempDir()
 				metadata, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
 				require.NoError(t, err)
@@ -604,37 +553,21 @@ func TestScheduledPackDefersDuringStorageLeaseAndPacksAfter(t *testing.T) {
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 
-				hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("scheduled pack lease content"))
+				hash, size, err := blobs.WriteContext(t.Context(), strings.NewReader("scheduled pack content"))
 				require.NoError(t, err)
-				_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "lease.txt", hash, size, "text/plain")
+				_, err = metadata.CreateFile(t.Context(), metadata.RootID(), "held.txt", hash, size, "text/plain")
 				require.NoError(t, err)
 
 				g := NewOperationGate()
 				cfg := internalconfig.Default()
 				cfg.Server.APIKey = "test-api-key"
-				server := NewServer(Deps{
-					Store: metadata, Blobs: blobs, VaultRoot: root, Cfg: cfg, Gate: g,
-				})
+				d := Deps{Store: metadata, Blobs: blobs, VaultRoot: root, Cfg: cfg, Gate: g}
+				server := NewServer(d)
 				t.Cleanup(server.Close)
-
-				// Hold Kit's storage lease outside OperationGate, as placement and
-				// evacuation source cleanup do.
-				leaseHeld := make(chan struct{})
-				releaseLease := make(chan struct{})
-				var releaseOnce sync.Once
-				t.Cleanup(func() { releaseOnce.Do(func() { close(releaseLease) }) })
-				leaseDone := make(chan error, 1)
-				go func() {
-					leaseDone <- tt.hold(t.Context(), blobs, func() error {
-						close(leaseHeld)
-						<-releaseLease
-						return nil
-					})
-				}()
-				<-leaseHeld
+				release := tt.hold(t, d, g)
 
 				type passResult struct {
-					report processing.PackReport
+					report maintenance.PackReport
 					err    error
 					at     time.Time
 				}
@@ -645,8 +578,8 @@ func TestScheduledPackDefersDuringStorageLeaseAndPacksAfter(t *testing.T) {
 				schedulerDone := make(chan error, 1)
 				started := time.Now()
 				go func() {
-					schedulerDone <- processing.RunPackSchedule(schedulerCtx, time.Hour,
-						func(runCtx context.Context) (processing.PackReport, error) {
+					schedulerDone <- maintenance.RunPackSchedule(schedulerCtx, time.Hour,
+						func(runCtx context.Context) (maintenance.PackReport, error) {
 							report, err := runPass(runCtx)
 							passes <- passResult{report: report, err: err, at: time.Now()}
 							return report, err
@@ -654,17 +587,18 @@ func TestScheduledPackDefersDuringStorageLeaseAndPacksAfter(t *testing.T) {
 				}()
 
 				deferred := <-passes
-				require.ErrorIs(t, deferred.err, processing.ErrPackDeferred)
+				require.ErrorIs(t, deferred.err, maintenance.ErrPackDeferred)
 				assert.True(t, deferred.report.More, "the deferred pass reports the waiting loose blob")
-				assert.Zero(t, deferred.at.Sub(started), "a busy storage lease must defer without waiting")
-
-				g.admission.RLock()
-				queued := g.maintenance
-				g.admission.RUnlock()
-				assert.Zero(t, queued, "a pass deferred by Kit's storage lease must release the gate")
+				assert.Zero(t, deferred.at.Sub(started), "busy storage must defer the pass without waiting")
+				if tt.releasesGate {
+					g.admission.RLock()
+					queued := g.maintenance
+					g.admission.RUnlock()
+					assert.Zero(t, queued, "a pass deferred by Kit's storage lease must release the gate")
+				}
 
 				body := strings.NewReader(fmt.Sprintf(
-					`{"parent_id":%d,"name":"during-storage-lease","kind":"dir"}`,
+					`{"parent_id":%d,"name":"while-held","kind":"dir"}`,
 					metadata.RootID(),
 				))
 				req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "http://127.0.0.1/api/v1/nodes", body)
@@ -675,8 +609,7 @@ func TestScheduledPackDefersDuringStorageLeaseAndPacksAfter(t *testing.T) {
 				server.Handler().ServeHTTP(resp, req)
 				assert.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
 
-				releaseOnce.Do(func() { close(releaseLease) })
-				require.NoError(t, <-leaseDone)
+				release()
 				synctest.Wait()
 				select {
 				case pass := <-passes:

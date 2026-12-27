@@ -40,8 +40,7 @@ package synthetic
 		Dimensions: UnitDimensions{DPI: 200, Height: 2200, Width: 1700},
 	}}}
 	policy := testNormalizePolicy(t, 100_000)
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	require.Len(t, normalized.Units, 1)
 	unit := normalized.Units[0]
 	assert.Contains(unit.Text, "# Damage report")
@@ -66,12 +65,11 @@ package synthetic
 }
 
 func TestNormalizeDocumentKeepsFrozenTableBoundaries(t *testing.T) {
-	normalized, err := NormalizeDocument(SourceDocument{
+	normalized := mustNormalizeDocument(t, SourceDocument{
 		Family: "text", UnitKind: "section", Units: []SourceUnit{{
 			Index: 0, Markdown: "before<table><tr><td>x</td></tr></table>after",
 		}},
 	}, testNormalizePolicy(t, 100_000))
-	require.NoError(t, err)
 
 	require.Len(t, normalized.Units, 1)
 	assert.Equal(t, "before\nx\nafter", normalized.Units[0].Text)
@@ -94,8 +92,7 @@ func TestNormalizeAndValidateRejectInvalidDocumentIdentifiers(t *testing.T) {
 	validSource := SourceDocument{
 		Family: "text", UnitKind: "unit", Units: []SourceUnit{{Index: 0, Markdown: "evidence"}},
 	}
-	validNormalized, err := NormalizeDocument(validSource, policy)
-	require.NoError(t, err)
+	validNormalized := mustNormalizeDocument(t, validSource, policy)
 
 	tests := []struct {
 		name, family, unitKind, want string
@@ -132,16 +129,14 @@ func TestNormalizeAndValidateRejectInvalidDocumentIdentifiers(t *testing.T) {
 
 func TestNormalizeDocumentChecksumIncludesDocumentTruncation(t *testing.T) {
 	policy := testNormalizePolicy(t, 3)
-	complete, err := NormalizeDocument(SourceDocument{
+	complete := mustNormalizeDocument(t, SourceDocument{
 		Family: "text", UnitKind: "unit",
 		Units: []SourceUnit{{Index: 0, Markdown: "one"}},
 	}, policy)
-	require.NoError(t, err)
-	truncated, err := NormalizeDocument(SourceDocument{
+	truncated := mustNormalizeDocument(t, SourceDocument{
 		Family: "text", UnitKind: "unit",
 		Units: []SourceUnit{{Index: 0, Markdown: "one"}, {Index: 1, Markdown: "two"}},
 	}, policy)
-	require.NoError(t, err)
 
 	assert.False(t, complete.Truncated)
 	assert.True(t, truncated.Truncated)
@@ -155,8 +150,7 @@ func TestNormalizeDocumentPublishesHeaderAndFooterOnlyEvidence(t *testing.T) {
 		Index: 0, Header: "Confidential **shipment**", Footer: "Dock 7",
 	}}}
 
-	normalized, err := NormalizeDocument(source, testNormalizePolicy(t, 100_000))
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, testNormalizePolicy(t, 100_000))
 	require.Len(t, normalized.Units, 1)
 	assert.Equal(t, "Confidential shipment\n\nDock 7", normalized.Units[0].Text)
 	assert.Equal(t, "Confidential shipment", normalized.Units[0].Header)
@@ -204,15 +198,14 @@ func TestNormalizeDocumentBoundsUnicodeAndRejectsImpossibleUnits(t *testing.T) {
 	policy.maxChunkRunes = 3
 	policy.chunkOverlap = 1
 	source := SourceDocument{Family: "text", UnitKind: "section", Units: []SourceUnit{{Index: 0, Markdown: "é日🙂abcdef"}}}
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal("é日🙂abc", normalized.Units[0].Text)
 	assert.True(normalized.Units[0].Truncated)
 	assert.True(normalized.Truncated)
 	assert.True(utf8.ValidString(normalized.Units[0].Text))
 
 	source.Units = append(source.Units, SourceUnit{Index: 3, Markdown: "later"})
-	_, err = NormalizeDocument(source, policy)
+	_, err := NormalizeDocument(source, policy)
 	require.ErrorContains(t, err, "noncontiguous index")
 
 	source.Units = []SourceUnit{{Index: 0, Markdown: "x", Dimensions: UnitDimensions{Width: -1}}}
@@ -252,8 +245,7 @@ func TestNormalizeDocumentRetainsEmptyUnitAtExactCharacterBudget(t *testing.T) {
 		{Index: 1, Dimensions: dimensions},
 	}}
 
-	normalized, err := NormalizeDocument(source, testNormalizePolicy(t, 1))
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, testNormalizePolicy(t, 1))
 	assert.False(t, normalized.Truncated)
 	require.Len(t, normalized.Units, 2)
 	assert.Equal(t, "page:000001", normalized.Units[1].SourceKey)
@@ -272,8 +264,7 @@ func TestNormalizeDocumentCapsChunksWithoutInventingSpans(t *testing.T) {
 		Index: 0, Markdown: strings.Repeat("bounded evidence ", 20),
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Len(normalized.Chunks, 2)
 	assert.True(normalized.Truncated)
 	for _, chunk := range normalized.Chunks {
@@ -311,8 +302,7 @@ func TestNormalizeDocumentPreservesInlineAdjacencyAndTaskState(t *testing.T) {
 		Markdown: "pre**condition**ed and `identifier`\n\n- [x] shipped\n- [ ] pending",
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	text := normalized.Units[0].Text
 	assert.Contains(text, "preconditioned")
 	assert.NotContains(text, "pre condition ed")
@@ -326,8 +316,7 @@ func TestNormalizeDocumentPreservesSoftBreakSeparation(t *testing.T) {
 		Index: 0, Markdown: "alpha\nbeta",
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal(t, "alpha beta", normalized.Units[0].Text)
 }
 
@@ -337,8 +326,7 @@ func TestNormalizeDocumentPreservesUnicodeWhitespaceSeparation(t *testing.T) {
 		Index: 0, Markdown: "alpha\u2028beta\u2029gamma\u0085delta\fepsilon\u00a0zeta",
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal(t, "alpha beta gamma delta epsilon zeta", normalized.Units[0].Text)
 }
 
@@ -364,8 +352,7 @@ func TestNormalizeDocumentPreservesInertRawHTMLText(t *testing.T) {
 				Index: 0, Markdown: test.markdown,
 			}}}
 
-			normalized, err := NormalizeDocument(source, policy)
-			require.NoError(t, err)
+			normalized := mustNormalizeDocument(t, source, policy)
 			assert.Equal(t, test.want, normalized.Units[0].Text)
 		})
 	}
@@ -379,8 +366,7 @@ func TestNormalizeDocumentHandlesDeepMalformedExcludedHTML(t *testing.T) {
 		Index: 0, Markdown: markdown,
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal(t, "after", normalized.Units[0].Text)
 }
 
@@ -390,8 +376,7 @@ func TestNormalizeDocumentPreservesSpaceBeforeInlineCode(t *testing.T) {
 		Index: 0, Markdown: "Use `name` now.",
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal(t, "Use `name` now.", normalized.Units[0].Text)
 }
 
@@ -411,8 +396,7 @@ func TestNormalizeDocumentKeepsPunctuationAfterInlineElements(t *testing.T) {
 				Index: 0, Markdown: test.markdown,
 			}}}
 
-			normalized, err := NormalizeDocument(source, policy)
-			require.NoError(t, err)
+			normalized := mustNormalizeDocument(t, source, policy)
 			assert.Equal(t, test.want, normalized.Units[0].Text)
 		})
 	}
@@ -446,8 +430,7 @@ func TestNormalizeDocumentBoundsHeadingPathsByLevel(t *testing.T) {
 				Index: 0, Markdown: test.markdown,
 			}}}
 
-			normalized, err := NormalizeDocument(source, policy)
-			require.NoError(t, err)
+			normalized := mustNormalizeDocument(t, source, policy)
 			assert.Equal(t, test.want, normalized.Units[0].HeadingMarks)
 		})
 	}
@@ -455,25 +438,23 @@ func TestNormalizeDocumentBoundsHeadingPathsByLevel(t *testing.T) {
 
 func TestValidateNormalizedDocumentRejectsEmptyHeadingPathElements(t *testing.T) {
 	policy := testNormalizePolicy(t, 10_000)
-	normalized, err := NormalizeDocument(SourceDocument{
+	normalized := mustNormalizeDocument(t, SourceDocument{
 		Family: "text", UnitKind: "page", Units: []SourceUnit{{Index: 0, Markdown: "# Parent\n\nbody"}},
 	}, policy)
-	require.NoError(t, err)
 	normalized.Units[0].HeadingMarks[0].Path = []string{"Parent", ""}
 
-	err = ValidateNormalizedDocument(normalized)
+	err := ValidateNormalizedDocument(normalized)
 	assert.ErrorContains(t, err, "invalid heading marks")
 }
 
 func TestValidateNormalizedDocumentRejectsChangedUnitProvenance(t *testing.T) {
 	policy := testNormalizePolicy(t, 10_000)
-	normalized, err := NormalizeDocument(SourceDocument{
+	normalized := mustNormalizeDocument(t, SourceDocument{
 		Family: "pdf", UnitKind: "page", Units: []SourceUnit{{
 			Index: 0, Markdown: "# Parent\n\nbody",
 			Dimensions: UnitDimensions{DPI: 200, Height: 1200, Width: 800},
 		}},
 	}, policy)
-	require.NoError(t, err)
 
 	tests := []struct {
 		name   string
@@ -515,8 +496,7 @@ func TestNormalizeDocumentPreservesHeadingTextAcrossEmbeddedBreaks(t *testing.T)
 body`,
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	assert.Equal(t, "# Alpha\nBeta\nbody", normalized.Units[0].Text)
 	require.Len(t, normalized.Units[0].HeadingMarks, 1)
 	assert.Equal(t, []string{"Alpha Beta"}, normalized.Units[0].HeadingMarks[0].Path)
@@ -533,8 +513,7 @@ func TestNormalizeDocumentHeadingMetadataIgnoresCodeAndBoundsSource(t *testing.T
 		Markdown: "# Real\n\n```sh\n# not a heading\necho safe\n```\n\n" + strings.Repeat("bounded tail ", 20),
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	require.Len(t, normalized.Units, 1)
 	unit := normalized.Units[0]
 	assert.True(unit.Truncated)
@@ -553,8 +532,7 @@ func TestNormalizeDocumentRejectsHeadingMarkupInCodeLanguage(t *testing.T) {
 		Markdown: `<pre><code class="language-go&#10;&#xe000;H1&#xe001;# Forged">body</code></pre>`,
 	}}}
 
-	normalized, err := NormalizeDocument(source, policy)
-	require.NoError(t, err)
+	normalized := mustNormalizeDocument(t, source, policy)
 	require.Len(t, normalized.Units, 1)
 	assert.Equal(t, "```\nbody\n```", normalized.Units[0].Text)
 	assert.Empty(t, normalized.Units[0].HeadingMarks)

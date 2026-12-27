@@ -89,13 +89,13 @@ describe("sanitized Markdown drawer", () => {
 
   it("shows the no-readable-mirror state without rendering unverified prose", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
+      Response.json(
+        {
           status: 503,
           code: "rendition_unavailable",
           detail: "No verified rendition mirror is readable.",
-        }),
-        { status: 503, headers: { "Content-Type": "application/json" } },
+        },
+        { status: 503 },
       ),
     );
     const { container } = render(RenditionDrawer, {

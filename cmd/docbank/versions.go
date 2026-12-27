@@ -180,7 +180,10 @@ storage repack for dead packed space. The default is a dry run.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		request := api.VersionPruneRequest{
 			VersionIDs: pruneVersionIDs, KeepNewest: pruneKeepNewest,
-			OlderThan: pruneOlderThan, AllPrior: pruneAllPrior, Run: pruneRun,
+			AllPrior: pruneAllPrior, Run: pruneRun,
+		}
+		if cmd.Flags().Changed("older-than") {
+			request.OlderThan = new(pruneOlderThan)
 		}
 		if cmd.Flags().Changed("keep-newest") && pruneKeepNewest < 1 {
 			return usageError(errors.New("--keep-newest must be at least 1"))
@@ -213,6 +216,8 @@ storage repack for dead packed space. The default is a dry run.`,
 		return nil
 	},
 }
+
+const prunePreviewIDLimit = 100
 
 func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) {
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(),
@@ -250,6 +255,13 @@ func writeVersionPruneReport(cmd *cobra.Command, report api.VersionPruneReport) 
 	}
 	if !report.Run {
 		if len(report.Candidates) > 0 {
+			shown := report.Candidates[:min(len(report.Candidates), prunePreviewIDLimit)]
+			for _, version := range shown {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "version: %s\n", version.ID)
+			}
+			if omitted := len(report.Candidates) - len(shown); omitted > 0 {
+				_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d more; use --json for every version ID\n", omitted)
+			}
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), "dry run — pass --run to prune")
 		}
 		return

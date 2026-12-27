@@ -229,6 +229,10 @@ func writeLoadfile(destination io.Writer, name string, write func(io.Writer) err
 	if err := bom.initialize(); err != nil {
 		return fmt.Errorf("%w: output prefix: %w", ErrUnrepresentable, err)
 	}
+	// Plain UTF-8 adds no mark, so a leading one is content a reader would drop.
+	if name == encodingNameUTF8 && len(bom.prefix) < prefix.size {
+		return fmt.Errorf("%w: output starts with a byte order mark", ErrUnrepresentable)
+	}
 	return emit(destination)
 }
 

@@ -280,7 +280,7 @@
         : draft.all_documents
           ? "All documents"
           : `${draft.collection_ids?.length ?? 0} import${draft.collection_ids?.length === 1 ? "" : "s"}`,
-      draft.profile || "Default profile",
+      draft.profile || "All text",
       draft.timezone || "UTC",
       coverageOptions.find((option) => option.value === draft.coverage_mode)?.label ?? "",
     ].join(" · "),
@@ -533,7 +533,7 @@
       [key]: {
         action: canInterpret(candidate) ? "interpret" : "select",
         candidate_id: candidate.id,
-        document: member.document,
+        document: candidate.document,
         evidence_sha256: candidate.locator.evidence_sha256 ?? "",
         reason: "",
       },
@@ -565,18 +565,24 @@
     const observed = `${rangeText(active.terms)} report run ${formatDate(active.observed_at)}`;
     const epoch = generation;
     const selected = Object.values(choices);
-    if (!selected.length || selected.some((choice) => !choice.reason.trim())) {
-      error = "Choose evidence and give a reason for each reviewed date.";
-      return;
-    }
-    if (
-      selected.some(
-        (choice) =>
+    const entries = Object.entries(choices);
+    const unexplained = entries.find(([, choice]) => !choice.reason.trim());
+    const unfinished =
+      unexplained ??
+      entries.find(
+        ([, choice]) =>
           choice.action === "interpret" &&
           (!choice.reviewed_date?.trim() || !choice.reviewed_timezone?.trim()),
-      )
-    ) {
-      error = "Enter a reviewed date and source timezone for each interpreted date.";
+      );
+    if (unfinished) {
+      // The date can come from an attachment, so name the document on the card.
+      const [key] = unfinished;
+      const node = key.split(":")[0];
+      // Review dates reloads only the first page, but keeps choices made on later ones.
+      const listed = review.some((member) => documentKey(member) === key);
+      error = `${unexplained ? "Give a reason" : "Enter a reviewed date and source timezone"} for document ${node}.${
+        listed ? "" : " Select Load more dates to show it."
+      }`;
       return;
     }
     busy = true;
@@ -699,6 +705,7 @@
               />
             </div>
             {#if !draft.all_documents}
+              <span class="tool-muted">Email attachments aren't included.</span>
               <div class="collection-list" {@attach overlayScrollbars({ axis: "both" })}>
                 {#each collectionItems as collection (collection.id)}
                   <Checkbox
@@ -733,7 +740,7 @@
             id="report-profile"
             value={draft.profile ?? ""}
             oninput={(value) => (draft.profile = value)}
-            placeholder="Default"
+            placeholder="All searchable text"
             block
           />
         </div>
@@ -1198,14 +1205,32 @@
     background: var(--bg-inset);
   }
   @media (max-width: 640px) {
+    .terms {
+      gap: var(--space-6);
+    }
     .term-row {
       grid-template-columns: minmax(0, 1fr) 28px;
     }
     .term-head {
       display: none;
     }
-    .term-row > span:first-child {
+    .term-row > span {
       grid-column: 1 / -1;
+    }
+    .term-row > span:has(~ span:nth-child(4):not(:empty)) {
+      grid-column: 1;
+    }
+    .term-row > span:nth-child(4) {
+      grid-column: 2;
+    }
+    .term-row > span:empty {
+      display: none;
+    }
+    .term-row :global(.kit-select-dropdown) {
+      max-width: none;
+    }
+    .term-row :global(.kit-date-range-picker) {
+      display: flex;
     }
   }
 </style>

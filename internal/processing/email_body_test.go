@@ -2,6 +2,7 @@ package processing
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -131,6 +132,7 @@ func TestEmailBodyStructuralText(t *testing.T) {
 	for _, tc := range []struct{ input, want string }{
 		{"<p>A &amp; B</p><div>C<br>D</div>", "A & B\n\nC\nD"},
 		{"<script>scriptsecret</script><style>stylesecret</style><noscript>nosecret</noscript><template>hidden<template>inner</template>stillhidden</template><p>visible</p>", "visible"},
+		{`<table><tr><td>A</td><td>B</td></tr><tr><td>C</td><td><img alt="D"></td></tr></table>`, "A\tB\nC\tD"},
 		{"<script/>scriptsecret<p>stillsecret</p>", ""},
 		{"<!-- commentsecret --><p>visible &lt;literal&gt;</p>", "visible <literal>"},
 	} {
@@ -138,7 +140,9 @@ func TestEmailBodyStructuralText(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.want, got)
 	}
-	_, err := emailBodyText(t.Context(), "html", []byte("≂̸"))
+	_, err := emailBodyText(t.Context(), "html", []byte(strings.Repeat("<div>", 600)))
+	require.ErrorIs(t, err, emailBodyUnavailableError("unsupported_body"))
+	_, err = emailBodyText(t.Context(), "html", []byte("≂̸"))
 	require.NoError(t, err)
 	// Each five-byte entity expands to six UTF-8 bytes, crossing the text cap.
 	_, err = emailBodyText(t.Context(), "html", []byte(strings.Repeat("&nGt;", (16<<20)/5)))
@@ -175,4 +179,39 @@ func TestEmailBodyFullUnicodeNeedsSeventeenUnits(t *testing.T) {
 		recovered.WriteString(unit.Text[first+1 : last])
 	}
 	require.Equal(t, text, recovered.String())
+}
+
+// Only the visible text of the selected body takes up room.
+func TestEmailSearchTextKeepsRoomForSelectedBody(t *testing.T) {
+	t.Parallel()
+	large, body := strings.Repeat("a", 60), strings.Repeat("b", 60)
+	for _, tc := range []struct{ name, first, selected, want string }{
+		{"no room before the body", large, body, body + "\n\nfooter"},
+		{"blank body", large, strings.Repeat(" ", 60), large + "\n\nfooter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := emailSearchTextOf(t, 1, tc.first, tc.selected, "footer")
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// emailSearchTextOf indexes plain text parts of one message, of which one is selected.
+func emailSearchTextOf(t *testing.T, selected int, texts ...string) string {
+	t.Helper()
+	f := newPublicationFixture(t)
+	message := document.EmailMessageV1{Path: "1"}
+	parts := []document.EmailPartV1{{Path: "1", MessagePath: "1"}}
+	for index, text := range texts {
+		blob := mustWriteBlob(t, f.blobs, strings.NewReader(text))
+		path := fmt.Sprintf("1.%d", index+1)
+		mustFile(t, f.catalog, f.catalog.RootID(), path, blob.Hash, blob.Size, "text/plain", processingBlobPhysical(t, blob))
+		parts = append(parts, document.EmailPartV1{Path: path, ParentPath: &message.Path, MessagePath: "1"})
+		message.Alternatives = append(message.Alternatives, document.EmailAlternativeV1{PartPath: path, Kind: "plain",
+			DisplayState: document.EmailDisplayAvailable, Display: &document.EmailArtifactRefV1{SHA256: blob.Hash, Size: blob.Size}})
+	}
+	text, err := emailSearchText(t.Context(), f.blobs, parts, message, message.Alternatives[selected], 100)
+	require.NoError(t, err)
+	return text
 }

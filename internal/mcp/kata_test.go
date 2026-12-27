@@ -32,24 +32,6 @@ func kataCiteArguments() map[string]any {
 	return map[string]any{"selector": map[string]any{"node_id": 7, "start_rune": 0, "end_rune": 3, "quote": "abc"}, "title": "Synthetic issue", "brief": "Review synthetic passage", "idempotency_key": "synthetic-action"}
 }
 
-func TestKataWritesRequireTheirOwnOptIn(t *testing.T) {
-	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errDaemonUnavailable
-	}, func(*daemonconn.Connection) error { return nil })
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
-	for _, transport := range []string{"stdio", "http"} {
-		raw := exportExchange(t, server, transport, "tools/call", map[string]any{"name": "cite_kata_evidence", "arguments": kataCiteArguments()})
-		require.NotZero(t, decodeWireError(t, raw).Code)
-	}
-	require.Zero(t, acquisitions.Load())
-	tools := catalogMap(toolCatalog(ServerOptions{AllowKataWrites: true}))
-	require.False(t, tools["cite_kata_evidence"].Annotations.ReadOnlyHint)
-	require.False(t, tools["cite_kata_evidence"].Annotations.IdempotentHint)
-	require.Equal(t, new(true), catalogMap(toolCatalog(ServerOptions{}))["get_kata_context"].Annotations.OpenWorldHint)
-}
-
 func TestKataCiteUsesFakeDaemonWithoutRetry(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(map[bool]string{false: "receipt", true: "lost reply"}[lost], func(t *testing.T) {
@@ -103,10 +85,7 @@ func TestKataCiteUsesFakeDaemonWithoutRetry(t *testing.T) {
 
 func TestKataInputValidationPrecedesDaemonAcquisition(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errDaemonUnavailable
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{AllowKataWrites: true}, lease)
 	for _, tc := range []struct {
 		tool string

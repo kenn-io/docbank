@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/store"
 )
 
 type watchObjectKey struct {
@@ -199,34 +200,38 @@ func (w *Watcher) rebindCandidates(ctx context.Context, root *watchRoot, invento
 		if w.beforeRebind != nil {
 			w.beforeRebind(candidate.newRef)
 		}
-		state, err := source.observe(false)
-		if err != nil || state.identity != entry.state.identity ||
-			!os.SameFile(state.info, entry.state.info) ||
-			!watchOldRefAbsent(root, candidate.oldRef) {
+		recheck := func() error {
+			state, err := source.observe(false)
+			if err == nil && state.identity == entry.state.identity && os.SameFile(state.info, entry.state.info) &&
+				watchOldRefAbsent(root, candidate.oldRef) {
+				return nil
+			}
 			deferred[candidate.newRef] = struct{}{}
 			retained[candidate.oldRef] = struct{}{}
+			if err != nil {
+				inventory.blockDeniedFile(candidate.newRef, err)
+				return err
+			}
+			return ErrSourceChanged
+		}
+		if recheck() != nil {
 			continue
 		}
-		stale := false
 		w.reportWork(ctx)
-		err = w.mutate(ctx, func() error {
-			current, observeErr := source.observe(false)
-			if observeErr != nil {
-				stale = true
-				return observeErr
-			}
-			if current.identity != entry.state.identity || !os.SameFile(current.info, entry.state.info) ||
-				!watchOldRefAbsent(root, candidate.oldRef) {
-				stale = true
-				return ErrSourceChanged
+		err := w.mutate(ctx, func() error {
+			if err := recheck(); err != nil {
+				return err
 			}
 			_, err := w.ing.Store.RebindWatchedSource(ctx, w.config.Name, candidate.oldRef, candidate.newRef, old.accepted.nodeID)
 			return err
 		})
 		jobs.ReportBusy(ctx, false)
-		if stale {
-			deferred[candidate.newRef] = struct{}{}
-			retained[candidate.oldRef] = struct{}{}
+		if _, stale := deferred[candidate.newRef]; stale {
+			continue
+		}
+		if errors.Is(err, store.ErrNotFound) || (errors.Is(err, store.ErrExists) && onlyHeldWatchErrors(err)) {
+			// Import the new path normally if emptying the trash removed the old
+			// binding, or if the new path already has its own document.
 			continue
 		}
 		if err != nil {

@@ -26,9 +26,7 @@ func TestRepositoryRestoreLargeExtraAfterSourceLoss(t *testing.T) {
 		r.Greater(size, int64(64<<20))
 	}
 	source := filepath.Join(t.TempDir(), "source")
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: source})
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: source})
 	repositoryPath := filepath.Join(t.TempDir(), "repository")
 	repository, err := docbank.InitBackupRepository(repositoryPath)
 	r.NoError(err)
@@ -95,9 +93,7 @@ func TestRepositoryRestoreAfterSourceLoss(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := require.New(t)
 			source := filepath.Join(t.TempDir(), "source")
-			vault, err := docbank.New(t.Context(), docbank.Config{Root: source, SQLite: tc.driver})
-			r.NoError(err)
-			t.Cleanup(func() { r.NoError(vault.Close()) })
+			vault := docbank.OpenTestVault(t, docbank.Config{Root: source, SQLite: tc.driver})
 			body := []byte("synthetic archived content\n")
 			createRangeFixture(t, vault, "/archive/document.txt", body)
 			repositoryPath := filepath.Join(t.TempDir(), "repository")
@@ -126,9 +122,7 @@ func TestRepositoryRestoreAfterSourceLoss(t *testing.T) {
 			r.True(report.Proof.ContentVerified)
 			r.True(report.Proof.SQLiteIntegrity)
 			r.Equal(1, report.ExtrasFiles)
-			recovered, err := docbank.New(t.Context(), docbank.Config{Root: report.Target, SQLite: tc.driver})
-			r.NoError(err)
-			t.Cleanup(func() { r.NoError(recovered.Close()) })
+			recovered := docbank.OpenTestVault(t, docbank.Config{Root: report.Target, SQLite: tc.driver})
 			reader, err := recovered.OpenContent(t.Context(), "/archive/document.txt")
 			r.NoError(err)
 			got, err := io.ReadAll(reader.Reader)
@@ -146,9 +140,7 @@ func TestRepositoryRestoreAfterSourceLoss(t *testing.T) {
 func TestRepositoryRestoreEnforcesTargetBoundaries(t *testing.T) {
 	t.Parallel()
 	r := require.New(t)
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "source")})
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "source")})
 	createRangeFixture(t, vault, "/archive/document.txt", []byte("archived\n"))
 	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "repository"))
 	r.NoError(err)
@@ -156,9 +148,7 @@ func TestRepositoryRestoreEnforcesTargetBoundaries(t *testing.T) {
 	r.NoError(err)
 	protected := t.TempDir()
 	activeRoot := filepath.Join(t.TempDir(), "active")
-	active, err := docbank.New(t.Context(), docbank.Config{Root: activeRoot})
-	r.NoError(err)
-	t.Cleanup(func() { r.NoError(active.Close()) })
+	docbank.OpenTestVault(t, docbank.Config{Root: activeRoot})
 	for _, test := range []struct {
 		name   string
 		target string

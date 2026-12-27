@@ -41,7 +41,7 @@ func TestEmbedInlineSendsOnlyCapabilityProvenExactBytes(t *testing.T) {
 	record := geminiCapability(t, profile, data, "synthetic.png", "image/png")
 	source := newGeminiLifecycleUpload(data, record)
 	var requests atomic.Int32
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		require.Equal(t, http.MethodPost, request.Method)
 		require.Equal(t, embedPath, request.URL.Path)
@@ -65,7 +65,7 @@ func TestEmbedInlineSendsOnlyCapabilityProvenExactBytes(t *testing.T) {
 		changed[len(changed)-1] ^= 0xff
 		changedSource := newGeminiLifecycleUpload(changed, record)
 		secrets := &countingSecrets{value: "synthetic-key"}
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			t.Fatal("changed bytes reached egress")
 			return nil, errors.New("unreachable changed-byte egress")
 		}))
@@ -94,7 +94,7 @@ func TestEmbedFilesAPIUploadsActivatesEmbedsAndDeletes(t *testing.T) {
 		active := geminiFileJSON(record, fileName, fileURI, "ACTIVE", timeline)
 		sequence := atomic.Int32{}
 		var firstPoll time.Time
-		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			step := sequence.Add(1)
 			assert.Equal(t, "synthetic-key", request.Header.Get("X-Goog-Api-Key"))
 			switch step {
@@ -175,7 +175,7 @@ func TestEmbedFilesAPIDeletesAfterValidFinalizeReceiptRejection(t *testing.T) {
 	fileURI := origin + "/v1beta/" + fileName
 	active := geminiFileJSON(record, fileName, fileURI, "ACTIVE", newGeminiFileTimeline())
 	var sequence atomic.Int32
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		switch sequence.Add(1) {
 		case 1:
 			response := geminiJSONResponse(request, `{}`)
@@ -217,7 +217,7 @@ func TestEmbedFilesAPIRejectsFailedFinalizeAndDeletesFile(t *testing.T) {
 			fileURI := origin + "/v1beta/" + fileName
 			timeline := newGeminiFileTimeline()
 			var polls, embeds, deletes atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch {
 				case request.Header.Get("X-Goog-Upload-Command") == "start":
 					response := geminiJSONResponse(request, `{}`)
@@ -266,7 +266,7 @@ func TestEmbedFilesAPITruncatesCapacityExceedingResponseID(t *testing.T) {
 	fileURI := origin + "/v1beta/" + fileName
 	active := geminiFileJSON(record, fileName, fileURI, "ACTIVE", newGeminiFileTimeline())
 	var sequence atomic.Int32
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		switch sequence.Add(1) {
 		case 1:
 			response := geminiJSONResponse(request, `{}`)
@@ -346,7 +346,7 @@ func TestEmbedFilesAPIRejectsUntrustedLifecycleTimestamps(t *testing.T) {
 				polled = geminiFileJSON(record, fileName, fileURI, "ACTIVE", *testCase.poll)
 			}
 			var sequence atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch sequence.Add(1) {
 				case 1:
 					response := geminiJSONResponse(request, `{}`)
@@ -460,7 +460,7 @@ func TestEmbedFilesAPIRejectsUnsafeUploadURLsWithoutFollowUp(t *testing.T) {
 			record := geminiCapability(t, profile, data, "synthetic.png", "image/png")
 			source := newGeminiLifecycleUpload(data, record)
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				requests.Add(1)
 				response := geminiJSONResponse(request, `{}`)
 				response.Header.Set("X-Goog-Upload-Url", testCase.uploadURL)
@@ -504,7 +504,7 @@ func TestEmbedFilesAPIRejectsMismatchedCreatedFileWithoutUnsafeCleanup(t *testin
 		t.Run(testCase.name, func(t *testing.T) {
 			source := newGeminiLifecycleUpload(data, record)
 			var sequence atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch sequence.Add(1) {
 				case 1:
 					response := geminiJSONResponse(request, `{}`)
@@ -549,7 +549,7 @@ func TestEmbedFilesAPIBoundsEveryLifecycleBody(t *testing.T) {
 			fileJSON := geminiFileJSON(record, fileName, fileURI, state, newGeminiFileTimeline())
 			oversized := strings.Repeat("x", int(profile.MaxResponseBytes)+1)
 			var sequence atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch sequence.Add(1) {
 				case 1:
 					if stage == "start" {
@@ -625,7 +625,7 @@ func TestEmbedFilesAPIAttemptsCleanupAfterPostFinalizeFailures(t *testing.T) {
 			finalized := geminiFileJSON(record, fileName, fileURI, state, timeline)
 			active := geminiFileJSON(record, fileName, fileURI, "ACTIVE", timeline)
 			var sequence atomic.Int32
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch sequence.Add(1) {
 				case 1:
 					response := geminiJSONResponse(request, `{}`)
@@ -708,7 +708,7 @@ func TestEmbedRejectsUnsupportedOrOverLimitFilesBeforeCredentialResolution(t *te
 		t.Run(testCase.name, func(t *testing.T) {
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, errors.New("egress must not start")
 			}))
@@ -744,7 +744,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 			authorization := geminiDirectAuthorization(profile.Descriptor, int64(2*len(data)))
 			testCase.mutate(sources, &authorization)
 			secrets := &countingSecrets{value: "synthetic-key"}
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, errors.New("request must not run")
 			}))
 			_, err := client.Embed(t.Context(), directInputs(sources[0], sources[1]), authorization)
@@ -760,7 +760,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		source := newGeminiLifecycleUpload(data, record)
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -779,7 +779,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		valueSource := geminiNonComparableUpload{geminiLifecycleUpload: source, identity: []byte("unsafe")}
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -798,7 +798,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		valueSource := geminiInterfaceIdentityUpload{geminiLifecycleUpload: source, identity: []byte("unsafe")}
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -817,7 +817,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		valueSource := geminiValueUpload{geminiLifecycleUpload: source}
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -836,7 +836,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		trailing := newGeminiLifecycleUpload(data, record)
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -860,7 +860,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 		valueSource := geminiNonComparableUpload{geminiLifecycleUpload: unsafe, identity: []byte("unsafe")}
 		secrets := &countingSecrets{value: "synthetic-key"}
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			requests.Add(1)
 			return nil, errors.New("request must not run")
 		}))
@@ -892,7 +892,7 @@ func TestEmbedClosesEveryEnrolledSourceExactlyOnceOnAllExitPaths(t *testing.T) {
 			trailing := newGeminiLifecycleUpload(data, record)
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, errors.New("request must not run")
 			}))
@@ -957,7 +957,7 @@ func TestEmbedEnrollsEveryAttachedSourceBeforeSemanticValidation(t *testing.T) {
 			source := newGeminiLifecycleUpload(data, record)
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, errors.New("request must not run")
 			}))
@@ -990,7 +990,7 @@ func TestEmbedClearsEarlierPreparedFileWhenLaterPreparationFails(t *testing.T) {
 			drifted.ProviderMetadataChecksum = strings.Repeat("f", 64)
 			later.metadata = append(later.metadata, drifted)
 			secrets := &countingSecrets{value: "synthetic-key"}
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, errors.New("request must not run")
 			}))
 
@@ -1015,7 +1015,7 @@ func TestEmbedFilesAPIPreflightsFileDataBeforeSecret(t *testing.T) {
 	source := newGeminiLifecycleUpload(data, record)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -1046,7 +1046,7 @@ func TestEmbedFilesAPIBoundsRawFinalizeBeforeSecret(t *testing.T) {
 	source := newGeminiLifecycleUpload(data, record)
 	secrets := &countingSecrets{value: "synthetic-key"}
 	var requests atomic.Int32
-	client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -1090,7 +1090,7 @@ func TestEmbedPreservesEverySupportedDirectMIMEAcrossTransports(t *testing.T) {
 					fileURI := origin + "/v1beta/" + fileName
 					timeline := newGeminiFileTimeline()
 					var requests atomic.Int32
-					client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 						requestNumber := requests.Add(1)
 						if transport == TransportInline {
 							require.Equal(t, int32(1), requestNumber)
@@ -1145,7 +1145,7 @@ func TestFinalizeFileUploadRejectsRawBodyOverRequestBound(t *testing.T) {
 	t.Parallel()
 	profile := geminiDirectTestProfile(t, TransportFilesAPI)
 	var requests atomic.Int32
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("request must not run")
 	}))
@@ -1172,7 +1172,7 @@ func TestEmbedCancellationStopsBlockedReadUploadAndPolling(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			result := make(chan error, 1)
-			client := newGeminiTestClient(t, profile, &countingSecrets{value: "synthetic-key"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, &countingSecrets{value: "synthetic-key"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, errors.New("request must not run")
 			}))
 			go func() {
@@ -1195,7 +1195,7 @@ func TestEmbedCancellationStopsBlockedReadUploadAndPolling(t *testing.T) {
 			uploadStarted := make(chan struct{})
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				if request.Header.Get("X-Goog-Upload-Command") == "start" {
 					response := geminiJSONResponse(request, `{}`)
 					response.Header.Set("X-Goog-Upload-Url", origin+"/upload/v1beta/files?upload_id=synthetic-session-123&upload_protocol=resumable")
@@ -1232,7 +1232,7 @@ func TestEmbedCancellationStopsBlockedReadUploadAndPolling(t *testing.T) {
 			var pollOnce sync.Once
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				switch request.Method {
 				case http.MethodPost:
 					if request.Header.Get("X-Goog-Upload-Command") == "start" {
@@ -1277,7 +1277,7 @@ func TestEmbedFilesAPIStopsAfterBoundedPollAttemptsAndCleansUp(t *testing.T) {
 		fileURI := origin + "/v1beta/" + fileName
 		processing := geminiFileJSON(record, fileName, fileURI, "PROCESSING", newGeminiFileTimeline())
 		var requests atomic.Int32
-		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			requests.Add(1)
 			switch request.Method {
 			case http.MethodPost:
@@ -1487,7 +1487,7 @@ func TestExecuteEmbeddingTimeoutInterruptsBlockedUpload(t *testing.T) {
 		source := newGeminiLifecycleUpload(data, geminiCapability(t, profile, data, "synthetic.png", "image/png"))
 		source.blockRead = true
 		secrets := &countingSecrets{value: "synthetic-key"}
-		client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("request must not run")
 		}))
 		result := make(chan error, 1)
@@ -1533,7 +1533,7 @@ func TestExecuteEmbeddingRejectsMissingOrMismatchedLocalProof(t *testing.T) {
 			}
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return nil, errors.New("egress must not start")
 			}))
@@ -1553,7 +1553,7 @@ func TestEmbedClearsInlineSourceBeforeSending(t *testing.T) {
 	data := geminiTinyPNG(t)
 	source := newGeminiLifecycleUpload(data, geminiCapability(t, profile, data, "synthetic.png", "image/png"))
 	source.captureReadBuffer = true
-	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		require.Len(t, source.capturedReadBuffer, len(data))
 		assert.Equal(t, make([]byte, len(data)), source.capturedReadBuffer)
 		payload, err := io.ReadAll(request.Body)
@@ -1592,7 +1592,7 @@ func TestExecuteEmbeddingRejectsRechecksummedInspectionForReplacementBytes(t *te
 			source := newGeminiLifecycleUpload(replacement, record)
 			secrets := &countingSecrets{value: "synthetic-key"}
 			var requests atomic.Int32
-			client := newGeminiTestClient(t, profile, secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newGeminiTestClient(t, profile, secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				requests.Add(1)
 				if transport == TransportInline {
 					body, readErr := io.ReadAll(request.Body)
@@ -1625,7 +1625,7 @@ func TestFilesAPICleanupFailureIsObservable(t *testing.T) {
 				fileName := "files/file-123"
 				active := geminiFileJSON(record, fileName, origin+"/v1beta/"+fileName, "ACTIVE", newGeminiFileTimeline())
 				var deletes atomic.Int32
-				client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				client := newGeminiTestClient(t, profile, syntheticSecrets{"secret:gemini": "synthetic-key"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					switch {
 					case request.Header.Get("X-Goog-Upload-Command") == "start":
 						response := geminiJSONResponse(request, `{}`)

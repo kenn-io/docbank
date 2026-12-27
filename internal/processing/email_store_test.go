@@ -41,8 +41,7 @@ func NewEmailStoreRestoreTestFixture(t *testing.T) EmailStoreRestoreTestFixture 
 	return EmailStoreRestoreTestFixture{
 		Catalog: f.catalog, Blobs: f.blobs, Email: f.email, Payloads: f.payloads,
 		PublishBody: func() string {
-			published, err := f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
-			require.NoError(t, err)
+			published := mustPublishRendition(t, f.publisher(t, nil), f.bodyStage(t))
 			return published.BuildID
 		},
 	}
@@ -100,8 +99,7 @@ func newEmailStoreFixture(t *testing.T) emailStoreFixture {
 	}))
 	p, err := document.EmailBodyProfileV1(f.email.Evidence.Recipe)
 	require.NoError(t, err)
-	canonical, fp, err := document.CanonicalProfile(p)
-	require.NoError(t, err)
+	canonical, fp := mustCanonicalProfile(t, p)
 	f.profile = store.ProcessingProfileRecord{Fingerprint: fp.Profile, CanonicalProfile: canonical, RenditionRequestFingerprint: fp.RenditionRequest, EvidenceLexicalFingerprint: fp.EvidenceLexical, RetentionDisclosureFingerprint: fp.RetentionDisclosure, AttachmentPolicyFingerprint: p.RetentionDisclosure.AttachmentPolicyFingerprint, ConsentFingerprint: p.RetentionDisclosure.ConsentFingerprint, RenditionDisclosureFingerprint: p.Rendition.DisclosureFingerprint, TrustBoundary: p.RetentionDisclosure.TrustBoundary}
 	f.evidencePolicy, err = document.NewEvidencePolicy(64 << 20)
 	require.NoError(t, err)
@@ -173,8 +171,7 @@ func (f emailStoreFixture) publisher(t *testing.T, adapt func(*emailStoreAdapter
 	if adapt != nil {
 		adapt(&a)
 	}
-	p, err := NewArtifactPublisher(a, f.blobs)
-	require.NoError(t, err)
+	p := mustPublisher(t, a, f.blobs)
 	return p
 }
 
@@ -217,21 +214,17 @@ func TestEmailStoreBodyPublisherAtomicRetryAndAssociation(t *testing.T) {
 			require.Equal(t, "pending", v.BodySearch.State)
 		})
 	}
-	published, err := f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
-	require.NoError(t, err)
+	published := mustPublishRendition(t, f.publisher(t, nil), f.bodyStage(t))
 	view, err = f.catalog.EmailMetadata(t.Context(), f.versionID)
 	require.NoError(t, err)
 	require.Equal(t, "available", view.BodySearch.State)
 	require.Equal(t, published.BuildID, *view.BodySearch.RenditionBuildID)
-	hits, _, err := f.catalog.SearchPage(t.Context(), "mercury", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, f.catalog, "mercury")
 	require.Len(t, hits, 1)
 	require.Equal(t, f.versionID, hits[0].Node.CurrentVersionID)
-	hits, _, err = f.catalog.SearchPage(t.Context(), "Headeronlyterm", 10)
-	require.NoError(t, err)
+	hits = mustSearchPage(t, f.catalog, "Headeronlyterm")
 	require.Empty(t, hits)
-	_, err = f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
-	require.NoError(t, err)
+	mustPublishRendition(t, f.publisher(t, nil), f.bodyStage(t))
 	require.NoError(t, f.catalog.ValidateMetadata(t.Context()))
 	var encoded bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &encoded))
@@ -302,11 +295,11 @@ func TestEmailStoreRejectsReceiptTamperingBeforeHeadPublication(t *testing.T) {
 func TestEmailStoreChangedInventoryRetiresOnlyItsServingBody(t *testing.T) {
 	t.Parallel()
 	f := newEmailStoreFixture(t)
-	_, err := f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
-	require.NoError(t, err)
+	mustPublishRendition(t, f.publisher(t, nil), f.bodyStage(t))
 	changed := f.email.Evidence
 	changed.Recipe.GoVersion += "-different"
 	p := f.inventory
+	var err error
 	p.CanonicalJSON, _, err = document.MarshalEmailV1(changed)
 	require.NoError(t, err)
 	selected, err := f.catalog.PublishEmailGeneration(t.Context(), p)
@@ -318,8 +311,7 @@ func TestEmailStoreChangedInventoryRetiresOnlyItsServingBody(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "unavailable", historical.BodySearch.State)
 	require.Equal(t, "superseded", *historical.BodySearch.Reason)
-	hits, _, err := f.catalog.SearchPage(t.Context(), "mercury", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, f.catalog, "mercury")
 	require.Empty(t, hits)
 	_, err = f.publisher(t, nil).PublishRendition(t.Context(), f.bodyStage(t))
 	require.ErrorContains(t, err, "no longer selected")

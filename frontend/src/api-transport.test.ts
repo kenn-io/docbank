@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { getZIPEntryContent } from "./generated/docbank.js";
 import {
   APIError,
   isCurrentSessionError,
@@ -212,4 +213,15 @@ it("bounds valid JSON before decoding even with an understated Content-Length", 
     sessionJSON("/api/v1/redaction/resolve", { session: "tab", responseLimit: 12 }),
   ).rejects.toThrow("response exceeds");
   expect(cancel).toHaveBeenCalled();
+});
+
+it("returns the raw bytes of a non-JSON ZIP entry", async () => {
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(
+      new Response("plain text, not JSON", { headers: { "Content-Type": "text/plain" } }),
+    );
+  const response = await getZIPEntryContent("v1", { path: "a.txt" }, { session: "tab" });
+  await expect(response.text()).resolves.toBe("plain text, not JSON");
+  expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/api/v1/versions/v1/zip-entries/content");
 });

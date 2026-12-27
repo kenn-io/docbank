@@ -50,6 +50,8 @@
     display: grid;
     gap: var(--space-4);
     justify-items: center;
+    /* left: 50% alone would size the stack to half the screen. */
+    width: max-content;
     max-width: min(560px, calc(100vw - 32px));
     transform: translateX(-50%);
   }

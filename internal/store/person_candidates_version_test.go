@@ -30,8 +30,7 @@ func checkOpenCandidatesForVersionScopesOccurrences(t *testing.T, postgres bool)
 		{ContentVersionID: first, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "first"},
 		{ContentVersionID: second, Role: "blind_copy", EvidenceKind: "email_generation", EvidenceID: "second"},
 	}))
-	person, err := s.CreatePerson(t.Context(), "Suggested", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Suggested", "operator")
 	suggested := openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example", person.PersonID, []PersonCandidateOccurrence{{ContentVersionID: first, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "suggested"}}))
 	openCandidateForTest(t, s, candidateForTest(t, "name_alias:example", "Example", "", []PersonCandidateOccurrence{{ContentVersionID: second, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "second-only"}}))
 	openCandidateForTest(t, s, candidateForTest(t, "name_alias:other", "Other", "", []PersonCandidateOccurrence{{ContentVersionID: first, Role: "author", EvidenceKind: "source_metadata", EvidenceID: "other"}}))

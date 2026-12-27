@@ -12,6 +12,7 @@ import (
 
 	"go.kenn.io/docbank/internal/pgstoretest"
 	"go.kenn.io/docbank/internal/store/pgschema"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Queries use setup-owned DDL and an explicitly granted runtime login. This
@@ -75,9 +76,9 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback() }()
-	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "snapshot-before", nodeKindDir, nil, recordedAt)
+	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "snapshot-before", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
-	childID, err := s.insertNodeTx(ctx, tx, dirID, "original", nodeKindDir, nil, recordedAt)
+	childID, err := s.insertNodeTx(ctx, tx, dirID, "original", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
 	require.NoError(t, tx.Commit())
 
@@ -101,7 +102,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET name='snapshot-after' WHERE id=$1`, dirID); err != nil {
 				return err
 			}
-			_, err := s.insertNodeTx(ctx, tx, dirID, "added", nodeKindDir, nil, recordedAt)
+			_, err := s.insertNodeTx(ctx, tx, dirID, "added", vaultrecord.NodeKindDir, nil, recordedAt)
 			return err
 		})
 	}}
@@ -153,20 +154,17 @@ func checkNodeQueries(t *testing.T, s *Store) {
 	tx, err := s.writeDB.BeginTx(ctx, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = tx.Rollback() })
-	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "café", nodeKindDir, nil, recordedAt)
+	dirID, err := s.insertNodeTx(ctx, tx, s.RootID(), "café", vaultrecord.NodeKindDir, nil, recordedAt)
 	require.NoError(t, err)
-	fileID, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", nodeKindFile, new(versionID), recordedAt)
+	fileID, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", vaultrecord.NodeKindFile, new(versionID), recordedAt)
 	require.NoError(t, err)
 	require.NotEqual(t, dirID, fileID)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
-	require.NoError(t, err)
-	_, err = tx.ExecContext(ctx, `INSERT INTO content_versions
+	mustExec(t, tx, `INSERT INTO blobs(hash, size, created_at) VALUES ($1, 17, $2)`, hash, recordedAt)
+	mustExec(t, tx, `INSERT INTO blob_checksums(blob_sha256, md5) VALUES ($1, $2)`, hash, md5)
+	mustExec(t, tx, `INSERT INTO content_versions
 		(version_id, node_id, blob_hash, size, mime_type, recorded_at, node_revision, introduced_operation_id, transition_kind)
 		VALUES ($1, $2, $3, 17, 'application/pdf', $4, 1, $5, 'content_create')`,
 		versionID, fileID, hash, recordedAt, operationID)
-	require.NoError(t, err)
 	inside, err := nodeByIDTx(t.Context(), tx, fileID)
 	require.NoError(t, err)
 	require.Equal(t, fileID, inside.ID)
@@ -174,11 +172,10 @@ func checkNodeQueries(t *testing.T, s *Store) {
 
 	dir, err := s.ChildByName(ctx, s.RootID(), "cafe\u0301")
 	require.NoError(t, err)
-	require.Equal(t, Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: nodeKindDir,
+	require.Equal(t, Node{ID: dirID, ParentID: new(s.RootID()), Name: "café", Kind: vaultrecord.NodeKindDir,
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, dir)
-	file, err := s.NodeByID(ctx, fileID)
-	require.NoError(t, err)
-	require.Equal(t, Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: nodeKindFile,
+	file := mustNode(t, s, fileID)
+	require.Equal(t, Node{ID: fileID, ParentID: new(dirID), Name: "report.pdf", Kind: vaultrecord.NodeKindFile,
 		CurrentVersionID: versionID, BlobHash: hash, MD5: md5, Size: 17, MimeType: "application/pdf",
 		Revision: 1, CreatedAt: recordedAt, ModifiedAt: recordedAt}, file)
 	t.Run("path queries", func(t *testing.T) { checkPathQueries(t, s, dir, file) })
@@ -194,12 +191,11 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		folderID, err := s.insertNodeTx(ctx, tx, dirID, "z-folder", nodeKindDir, nil, recordedAt)
+		folderID, err := s.insertNodeTx(ctx, tx, dirID, "z-folder", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		trashID, err := s.insertNodeTx(ctx, tx, dirID, "discarded-folder", nodeKindDir, nil, recordedAt)
+		trashID, err := s.insertNodeTx(ctx, tx, dirID, "discarded-folder", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		_, err = tx.ExecContext(ctx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
-		require.NoError(t, err)
+		mustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
 		require.NoError(t, tx.Commit())
 
 		first, err := s.DirectoryChildrenPage(ctx, dirID, 1, 0)
@@ -230,12 +226,12 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		var orderedDir int64
 		err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 			var err error
-			orderedDir, err = s.insertNodeTx(ctx, tx, s.RootID(), "ordered", nodeKindDir, nil, recordedAt)
+			orderedDir, err = s.insertNodeTx(ctx, tx, s.RootID(), "ordered", vaultrecord.NodeKindDir, nil, recordedAt)
 			if err != nil {
 				return err
 			}
 			for _, name := range []string{"b", "_x", "é", "Z", "a", "B"} {
-				if _, err := s.insertNodeTx(ctx, tx, orderedDir, name, nodeKindDir, nil, recordedAt); err != nil {
+				if _, err := s.insertNodeTx(ctx, tx, orderedDir, name, vaultrecord.NodeKindDir, nil, recordedAt); err != nil {
 					return err
 				}
 			}
@@ -257,9 +253,9 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		parentID, err := s.insertNodeTx(ctx, tx, s.RootID(), "before", nodeKindDir, nil, recordedAt)
+		parentID, err := s.insertNodeTx(ctx, tx, s.RootID(), "before", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
-		nodeID, err := s.insertNodeTx(ctx, tx, parentID, "old", nodeKindDir, nil, recordedAt)
+		nodeID, err := s.insertNodeTx(ctx, tx, parentID, "old", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit())
 
@@ -288,7 +284,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		id, err := s.insertNodeTx(ctx, tx, dirID, "discarded", nodeKindDir, nil, recordedAt)
+		id, err := s.insertNodeTx(ctx, tx, dirID, "discarded", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Rollback())
 		_, err = s.NodeByID(ctx, id)
@@ -301,13 +297,12 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		_, err = s.ChildByName(ctx, dirID, "report.pdf")
 		require.ErrorIs(t, err, ErrNotFound)
-		trashed, err := s.NodeByID(ctx, fileID)
-		require.NoError(t, err)
+		trashed := mustNode(t, s, fileID)
 		require.Equal(t, new(recordedAt), trashed.TrashedAt)
 		tx, err := s.writeDB.BeginTx(ctx, nil)
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
-		id, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", nodeKindDir, nil, recordedAt)
+		id, err := s.insertNodeTx(ctx, tx, dirID, "report.pdf", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.NoError(t, tx.Commit())
 		live, err := s.ChildByName(ctx, dirID, "report.pdf")

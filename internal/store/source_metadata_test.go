@@ -17,13 +17,11 @@ func TestSourceMetadataGenerationsAreImmutableAndAttachmentFactsStayJoined(t *te
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic")
-	require.NoError(t, err)
+	ingest := mustIngestRun(t, s, "cli", "/synthetic")
 	node, _, err := s.IngestFile(ctx, ingest, s.RootID(), "report.PDF", fakeHash("a1"), 12,
 		"application/pdf", "/synthetic/report.PDF", "2024-01-02T03:04:05Z")
 	require.NoError(t, err)
-	version, err := s.ContentVersionByID(ctx, node.CurrentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, node.CurrentVersionID)
 
 	metadata := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1,
 		Fields: []document.SourceMetadataFieldV1{{Key: "title", Namespace: "pdf.info", SourceField: "Title",
@@ -49,8 +47,7 @@ func TestSourceMetadataGenerationsAreImmutableAndAttachmentFactsStayJoined(t *te
 	_, err = s.PublishSourceMetadata(ctx, version.BlobHash, fakeHash("f1"), changedCanonical)
 	require.ErrorContains(t, err, "different evidence")
 
-	other, err := s.CreateFile(ctx, s.RootID(), "other.pdf", fakeHash("b2"), 4, "application/pdf")
-	require.NoError(t, err)
+	other := mustFile(t, s, s.RootID(), "other.pdf", fakeHash("b2"), 4, "application/pdf")
 	otherGeneration, err := s.PublishSourceMetadata(ctx, other.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE source_metadata_heads SET generation_id=? WHERE source_sha256=?`,
@@ -63,8 +60,7 @@ func checkSourceMetadataRepublicationSelectsRecordedGeneration(t *testing.T, ope
 	s := open(t)
 	ctx := t.Context()
 	sourceSHA256 := fakeHash("a1")
-	node, err := s.CreateFile(ctx, s.RootID(), "source-a.pdf", sourceSHA256, 1, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "source-a.pdf", sourceSHA256, 1, "application/pdf")
 	_, before, err := s.VaultChanges(ctx, "", 500)
 	require.NoError(t, err)
 	metadataA := document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1,
@@ -130,8 +126,7 @@ func TestSourceMetadataHeadAppearsWhenMissingForRecordedEvidence(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	sourceSHA256 := fakeHash("a1")
-	_, err := s.CreateFile(ctx, s.RootID(), "source-a.pdf", sourceSHA256, 1, "application/pdf")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "source-a.pdf", sourceSHA256, 1, "application/pdf")
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1,
 		Fields: []document.SourceMetadataFieldV1{{Key: "title", Namespace: "pdf.info", SourceField: "Title",
@@ -139,8 +134,7 @@ func TestSourceMetadataHeadAppearsWhenMissingForRecordedEvidence(t *testing.T) {
 	require.NoError(t, err)
 	generation, err := s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, sourceSHA256)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM source_metadata_heads WHERE source_sha256=?`, sourceSHA256)
 
 	republished, err := s.PublishSourceMetadata(ctx, sourceSHA256, fakeHash("f1"), canonical)
 	require.NoError(t, err)
@@ -154,8 +148,7 @@ func checkHistoricalSourceMetadataOmitsCurrentAttachmentFacts(t *testing.T, open
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic")
-	require.NoError(t, err)
+	ingest := mustIngestRun(t, s, "cli", "/synthetic")
 	node, _, err := s.IngestFile(ctx, ingest, s.RootID(), "original.pdf", fakeHash("a1"), 12,
 		"application/pdf", "/synthetic/original.pdf", "2024-01-02T03:04:05Z")
 	require.NoError(t, err)
@@ -166,10 +159,8 @@ func checkHistoricalSourceMetadataOmitsCurrentAttachmentFacts(t *testing.T, open
 	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
 
-	node, _, err = s.Move(ctx, node.ID, s.RootID(), "renamed.pdf", node.Revision)
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("b2"), 13, "application/pdf")
-	require.NoError(t, err)
+	node = mustMove(t, s, node.ID, s.RootID(), "renamed.pdf", node.Revision)
+	mustReplace(t, s, node.ID, node.Revision, fakeHash("b2"), 13, "application/pdf")
 
 	view, err := s.ContentVersionSourceMetadata(ctx, originalVersionID)
 	require.NoError(t, err)
@@ -187,8 +178,7 @@ func checkTrashedSourceMetadataOmitsLiveAttachmentFacts(t *testing.T, open func(
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic")
-	require.NoError(t, err)
+	ingest := mustIngestRun(t, s, "cli", "/synthetic")
 	node, _, err := s.IngestFile(ctx, ingest, s.RootID(), "report.pdf", fakeHash("a1"), 12,
 		"application/pdf", "/synthetic/report.pdf", "2024-01-02T03:04:05Z")
 	require.NoError(t, err)
@@ -197,8 +187,7 @@ func checkTrashedSourceMetadataOmitsLiveAttachmentFacts(t *testing.T, open func(
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, node.ID, node.Revision)
 
 	view, err := s.ContentVersionSourceMetadata(ctx, node.CurrentVersionID)
 	require.NoError(t, err)
@@ -216,16 +205,14 @@ func checkNodeSourceMetadataViewKeepsAttachmentCoordinatesTogether(t *testing.T,
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "before.pdf", fakeHash("a1"), 12, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "before.pdf", fakeHash("a1"), 12, "application/pdf")
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1})
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
 
-	node, _, err = s.Move(ctx, node.ID, s.RootID(), "after.pdf", node.Revision)
-	require.NoError(t, err)
+	node = mustMove(t, s, node.ID, s.RootID(), "after.pdf", node.Revision)
 
 	viewByID, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
 	require.NoError(t, err)
@@ -244,8 +231,7 @@ func TestNodeSourceMetadataViewPinsPathAndEvidenceAcrossWrites(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "before.pdf", fakeHash("a1"), 12, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "before.pdf", fakeHash("a1"), 12, "application/pdf")
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1,
 	})
@@ -258,8 +244,7 @@ func TestNodeSourceMetadataViewPinsPathAndEvidenceAcrossWrites(t *testing.T) {
 	view, err := s.nodeSourceMetadataView(ctx, func(tx *sql.Tx) (Node, error) {
 		resolved, err := nodeByIDTx(t.Context(), tx, node.ID)
 		require.NoError(t, err)
-		_, _, err = s.Move(ctx, node.ID, s.RootID(), "after.pdf", node.Revision)
-		require.NoError(t, err)
+		mustMove(t, s, node.ID, s.RootID(), "after.pdf", node.Revision)
 		_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f2"), canonical)
 		require.NoError(t, err)
 		return resolved, nil
@@ -281,8 +266,7 @@ func TestNodeSourceMetadataViewPinsPathAndEvidenceAcrossWrites(t *testing.T) {
 func TestNodeSourceMetadataViewReadsCommittedStateDuringWrite(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "committed.pdf", fakeHash("a1"), 12, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "committed.pdf", fakeHash("a1"), 12, "application/pdf")
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1})
 	require.NoError(t, err)
@@ -319,17 +303,14 @@ func TestNodeSourceMetadataViewOmitsCorruptEvidence(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "evidence.pdf", fakeHash("a1"), 12, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "evidence.pdf", fakeHash("a1"), 12, "application/pdf")
 	canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{
 		ContractVersion: document.SourceMetadataContractV1})
 	require.NoError(t, err)
 	_, err = s.PublishSourceMetadata(ctx, node.BlobHash, fakeHash("f1"), canonical)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `DROP TRIGGER source_metadata_generations_immutable_update`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TRIGGER source_metadata_generations_immutable_update`)
+	mustExec(t, s.db, `UPDATE source_metadata_generations SET checksum=?`, fakeHash("bad"))
 
 	view, err := s.NodeSourceMetadataViewByID(ctx, node.ID)
 	require.NoError(t, err, "stat survives corrupt derived evidence")
@@ -351,20 +332,18 @@ func TestSourceMetadataJSONLRoundTripsAcrossSQLiteDrivers(t *testing.T) {
 			source, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"), testCase.driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, source.Close()) }()
-			node, err := source.CreateFile(t.Context(), source.RootID(), "report.pdf", fakeHash("a1"), 4, "application/pdf")
-			require.NoError(t, err)
+			node := mustFile(t, source, source.RootID(), "report.pdf", fakeHash("a1"), 4, "application/pdf")
 			canonical, _, err := document.MarshalSourceMetadataV1(document.SourceMetadataV1{ContractVersion: document.SourceMetadataContractV1,
 				Fields: []document.SourceMetadataFieldV1{{Key: "title", Namespace: "pdf.info", SourceField: "Title", Value: document.SourceMetadataValueV1{Kind: document.SourceMetadataString, String: new("Round\u2028trip")}}}})
 			require.NoError(t, err)
 			generation, err := source.PublishSourceMetadata(t.Context(), node.BlobHash, fakeHash("f1"), canonical)
 			require.NoError(t, err)
-			var exported bytes.Buffer
-			require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-			assert.Contains(t, exported.String(), `"type":"source_metadata_generation"`)
+			exported := exportMetadata(t, source)
+			assert.Contains(t, string(exported), `"type":"source_metadata_generation"`)
 			target, err := Open(t.Context(), filepath.Join(t.TempDir(), "target.db"), testCase.driver)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, target.Close()) }()
-			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+			require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported)))
 			restored, metadata, err := target.ActiveSourceMetadata(t.Context(), node.BlobHash)
 			require.NoError(t, err)
 			assert.Equal(t, generation.GenerationID, restored.GenerationID)
@@ -377,9 +356,8 @@ func checkMissingSourceMetadataTargetsAreFingerprintScopedAndResumable(t *testin
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic")
-	require.NoError(t, err)
-	_, _, err = s.IngestFile(ctx, ingest, s.RootID(), "one.pdf", fakeHash("a1"), 3,
+	ingest := mustIngestRun(t, s, "cli", "/synthetic")
+	_, _, err := s.IngestFile(ctx, ingest, s.RootID(), "one.pdf", fakeHash("a1"), 3,
 		"application/pdf", "/synthetic/one.pdf", "")
 	require.NoError(t, err)
 
@@ -404,8 +382,7 @@ func TestMissingSourceMetadataTargetsCanAdvancePastAFailingHash(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	for index, hash := range []string{fakeHash("a1"), fakeHash("b2"), fakeHash("c3")} {
-		_, err := s.CreateFile(ctx, s.RootID(), "source-"+string(rune('a'+index))+".pdf", hash, 4, "application/pdf")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "source-"+string(rune('a'+index))+".pdf", hash, 4, "application/pdf")
 	}
 
 	first, err := s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), "", 1)
@@ -420,20 +397,14 @@ func checkMissingSourceMetadataTargetsIncludeDistinctRetainedContent(t *testing.
 	t.Helper()
 	s := open(t)
 	ctx := t.Context()
-	file, err := s.CreateFile(ctx, s.RootID(), "history.pdf", fakeHash("a1"), 3, "application/pdf")
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, file.ID, file.Revision, fakeHash("b2"), 5, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "copy.pdf", fakeHash("b2"), 5, "application/pdf")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, s.RootID(), "trash.pdf", fakeHash("c3"), 7, "application/pdf")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "history.pdf", fakeHash("a1"), 3, "application/pdf")
+	mustReplace(t, s, file.ID, file.Revision, fakeHash("b2"), 5, "application/pdf")
+	mustFile(t, s, s.RootID(), "copy.pdf", fakeHash("b2"), 5, "application/pdf")
+	trashed := mustFile(t, s, s.RootID(), "trash.pdf", fakeHash("c3"), 7, "application/pdf")
+	mustTrash(t, s, trashed.ID, trashed.Revision)
 	// Stored bytes without a retained content version are not backfill work.
-	_, err = s.db.ExecContext(ctx, `INSERT INTO blobs(hash,size,created_at) VALUES($1,$2,$3)`,
+	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,$2,$3)`,
 		fakeHash("01"), 11, nowRFC3339())
-	require.NoError(t, err)
 
 	targets, err := s.MissingSourceMetadataTargetsAfter(ctx, fakeHash("f1"), "", 3)
 	require.NoError(t, err)

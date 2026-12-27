@@ -13,6 +13,7 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/loadfile"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // Error is the wire error envelope: RFC 7807 fields plus a machine-readable
@@ -28,6 +29,8 @@ type Error struct {
 	Detail                    string              `json:"detail,omitzero"`
 	Code                      string              `json:"code,omitzero"`
 	RenditionIneligibleReason string              `json:"rendition_ineligible_reason,omitzero"`
+	FailureCharacters         int                 `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit     int                 `json:"failure_character_limit,omitzero" minimum:"0"`
 	Errors                    []string            `json:"errors,omitempty"`
 	ObservedScopeCount        int                 `json:"observed_scope_count,omitzero"`
 	FaceIDs                   []string            `json:"face_ids,omitzero" maxItems:"20"`
@@ -124,8 +127,8 @@ var storeErrCodes = []struct {
 	{store.ErrInvalidProvenanceTime, http.StatusUnprocessableEntity, "invalid_provenance_time"},
 	{store.ErrNotDir, http.StatusUnprocessableEntity, "not_dir"},
 	{store.ErrNotFile, http.StatusUnprocessableEntity, "not_file"},
-	{store.ErrInvalidName, http.StatusUnprocessableEntity, "invalid_name"},
-	{store.ErrInvalidTag, http.StatusUnprocessableEntity, "invalid_tag"},
+	{vaultrecord.ErrInvalidName, http.StatusUnprocessableEntity, "invalid_name"},
+	{vaultrecord.ErrInvalidTag, http.StatusUnprocessableEntity, "invalid_tag"},
 	{store.ErrInvalidSavedQuery, http.StatusUnprocessableEntity, "invalid_saved_query"},
 	{store.ErrInvalidCollectionLabel, http.StatusUnprocessableEntity, "invalid_collection_label"},
 	{store.ErrInvalidDuplicatePage, http.StatusUnprocessableEntity, "invalid_duplicate_page"},
@@ -161,7 +164,7 @@ var storeErrCodes = []struct {
 	{store.ErrPhotoFaceLimit, http.StatusConflict, "photo_face_limit"},
 	{store.ErrPhotoEditFileLimit, http.StatusUnprocessableEntity, "photo_edit_file_limit"},
 	{store.ErrPhotoEditReceiptLimit, http.StatusUnprocessableEntity, "photo_edit_receipt_limit"},
-	{store.ErrInvalidPhotoAsset, http.StatusUnprocessableEntity, "invalid_photo_asset"},
+	{vaultrecord.ErrInvalidPhotoAsset, http.StatusUnprocessableEntity, "invalid_photo_asset"},
 	{store.ErrInvalidPhotoCheckout, http.StatusUnprocessableEntity, "invalid_photo_checkout"},
 	{store.ErrPhotoCheckoutConflict, http.StatusConflict, "photo_checkout_conflict"},
 	{store.ErrInvalidPhotoAlbum, http.StatusUnprocessableEntity, "invalid_photo_album"},
@@ -172,6 +175,7 @@ var storeErrCodes = []struct {
 	{store.ErrProcessingConsentRequired, http.StatusPreconditionRequired, "processing_consent_required"},
 	{store.ErrProcessingConsentExpired, http.StatusPreconditionFailed, "processing_consent_expired"},
 	{store.ErrProcessingConsentRevoked, http.StatusPreconditionFailed, "processing_consent_revoked"},
+	{store.ErrRenditionJobUnfinished, http.StatusServiceUnavailable, "rendition_runtime_unavailable"},
 	{store.ErrInvalidEmailDocumentRequest, http.StatusUnprocessableEntity, "validation"},
 	{store.ErrInvalidProcessingConsentRequest, http.StatusUnprocessableEntity, "validation"},
 	{store.ErrEmailDerivativeSuppressed, http.StatusConflict, "email_derivative_suppressed"},
@@ -181,7 +185,7 @@ var storeErrCodes = []struct {
 	{store.ErrAuditMutationUnsupported, http.StatusConflict, "audit_mutation_unsupported"},
 	{store.ErrAuditAlreadyEnabled, http.StatusConflict, "audit_already_enabled"},
 	{store.ErrAuditScopeOverlap, http.StatusConflict, "audit_scope_overlap"},
-	{store.ErrAuditScopeLimit, http.StatusConflict, "audit_scope_limit"},
+	{vaultrecord.ErrAuditScopeLimit, http.StatusConflict, "audit_scope_limit"},
 	{store.ErrAuditPreviewStale, http.StatusConflict, "audit_preview_stale"},
 	{store.ErrAuditNotEnrolled, http.StatusUnprocessableEntity, "audit_not_enrolled"},
 	{store.ErrInvalidAuditCursor, http.StatusUnprocessableEntity, "invalid_audit_cursor"},
@@ -246,6 +250,22 @@ func FromStoreError(err error) error {
 		}
 	}
 	return NewError(http.StatusInternalServerError, "internal", err.Error())
+}
+
+// blobOpenError answers a failed blob open with its storage problem, such as a
+// disconnected store. A failure the API cannot name keeps the route's own code
+// and detail. A missing or damaged file says what to do next.
+func blobOpenError(err error, code, detail string) *Error {
+	if mapped, ok := errors.AsType[*Error](FromStoreError(err)); ok && mapped.Code != "internal" {
+		switch mapped.Code {
+		case "content_missing":
+			mapped.Detail += " (if its drive is connected, run docbank vault verify)"
+		case "content_corrupt":
+			mapped.Detail += " (run docbank vault verify)"
+		}
+		return mapped
+	}
+	return NewError(http.StatusInternalServerError, code, detail)
 }
 
 // FromMaintenanceError preserves the commit boundary of a deferred physical

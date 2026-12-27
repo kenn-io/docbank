@@ -12,8 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/redactiontest"
 	"go.kenn.io/docbank/internal/store"
@@ -23,33 +22,26 @@ import (
 func TestRedactionResolveSelection(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
 	request := RedactionResolveRequest{Preparation: prep, Masks: masks}
-	first, err := f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.NoError(t, err)
+	first := mustResolveNativePDF(t, f.service, request, runtime)
 	tag, err := f.catalog.CreateTag(t.Context(), "pending")
 	require.NoError(t, err)
 	_, err = f.catalog.AssignTag(t.Context(), tag.ID, prep.Selection.NodeID, store.UnconditionalRev)
 	require.NoError(t, err)
 	_, _, err = f.catalog.Move(t.Context(), prep.Selection.NodeID, f.catalog.RootID(), "renamed.pdf", store.UnconditionalRev)
 	require.NoError(t, err)
-	second, err := f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.NoError(t, err)
+	second := mustResolveNativePDF(t, f.service, request, runtime)
 	require.Equal(t, first.SHA256, second.SHA256)
 	require.Greater(t, second.ObservedNodeRevision, first.ObservedNodeRevision)
 	_, err = f.service.PrepareNativePDF(t.Context(), f.request, runtime)
 	require.ErrorIs(t, err, store.ErrStaleRevision)
-	replacement, err := f.blobs.WriteDetailedContext(t.Context(), strings.NewReader("replacement"))
-	require.NoError(t, err)
-	_, _, err = f.catalog.ReplaceContent(t.Context(), prep.Selection.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "text/plain", processingBlobPhysical(t, replacement))
-	require.NoError(t, err)
-	historical, err := f.service.ResolveNativePDF(t.Context(), request, runtime)
-	require.NoError(t, err)
+	replacement := mustWriteBlob(t, f.blobs, strings.NewReader("replacement"))
+	mustReplace(t, f.catalog, prep.Selection.NodeID, store.UnconditionalRev, replacement.Hash, replacement.Size, "text/plain", processingBlobPhysical(t, replacement))
+	historical := mustResolveNativePDF(t, f.service, request, runtime)
 	require.Equal(t, first.SHA256, historical.SHA256)
-	_, _, err = f.catalog.Trash(t.Context(), prep.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, prep.Selection.NodeID, store.UnconditionalRev)
 	_, err = f.service.ResolveNativePDF(t.Context(), request, runtime)
 	require.ErrorIs(t, err, store.ErrNotFound)
 	_, _, err = f.catalog.Restore(t.Context(), prep.Selection.NodeID, store.UnconditionalRev)
@@ -67,8 +59,7 @@ func TestRedactionResolveSelection(t *testing.T) {
 func TestRedactionResolveFreshEvidence(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	// Keep all geometry and byte lengths; reseal both observations and map.
 	encoded, err := json.Marshal(prep)
 	require.NoError(t, err)
@@ -76,8 +67,7 @@ func TestRedactionResolveFreshEvidence(t *testing.T) {
 	require.NoError(t, json.Unmarshal(encoded, &forged))
 	forged.Evidence.Pages[0].Glyphs[0].Text = "P"
 	forged.Map.Text = "P" + forged.Map.Text[1:]
-	evidenceBytes, err := canonical.Marshal(forged.Evidence)
-	require.NoError(t, err)
+	evidenceBytes := mustCanonical(t, forged.Evidence)
 	forged.EvidenceSHA256 = sha256HexBytes(evidenceBytes)
 	forged.Map.EvidenceSHA256 = forged.EvidenceSHA256
 	_, forged.Map.SHA256, err = redaction.CanonicalTextMap(forged.Map)
@@ -92,14 +82,12 @@ func TestRedactionResolveFreshEvidence(t *testing.T) {
 func TestRedactionOperationAdmittedRead(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	request := RedactionResolveRequest{Preparation: prep, Masks: []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{Kind: "page", MapSHA256: prep.Map.SHA256, Pages: []int{1}}}}}
 	entered, resume := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(resume) })
 	defer release()
-	paused, err := blob.New(&citationPausedCatalog{PackCatalog: store.NewPackCatalog(f.catalog), entered: entered, resume: resume}, filepath.Join(filepath.Dir(f.databasePath), "blobs"))
-	require.NoError(t, err)
+	paused := mustBlobs(t, &citationPausedCatalog{PackCatalog: store.NewPackCatalog(f.catalog), entered: entered, resume: resume}, filepath.Join(filepath.Dir(f.databasePath), "blobs"))
 	defer func() { require.NoError(t, paused.Close()) }()
 	f.service.blobs = paused
 	done := make(chan error, 1)
@@ -109,7 +97,7 @@ func TestRedactionOperationAdmittedRead(t *testing.T) {
 	case err := <-done:
 		t.Fatalf("not admitted: %v", err)
 	}
-	_, err = f.service.PrepareNativePDF(t.Context(), f.request, runtime)
+	_, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
 	var busy *NativePDFBusyError
 	require.ErrorAs(t, err, &busy)
 	require.Equal(t, "resolve", busy.Operation)

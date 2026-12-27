@@ -201,6 +201,10 @@ func TestPublishNumberedPDFDaemonRestart(t *testing.T) {
 				t.Cleanup(owner.Close)
 				posts := new(atomic.Int32)
 				daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodGet && r.URL.Path == "/api/v1/vault" {
+						writeDaemonJSON(t, w, api.VaultIdentity{VaultID: testBatesSnapshotID})
+						return
+					}
 					if r.Method != http.MethodPost || r.URL.Path != "/api/v1/redaction/publications" {
 						owner.Handler().ServeHTTP(w, r)
 						return

@@ -415,10 +415,13 @@ func buildPackagePreflightFromRoot(ctx context.Context, d Deps, g PackageMutatio
 		if profileErr != nil {
 			return PackagePreflight{}, profileErr
 		}
-		pageMapProfile.Encoding = request.Encoding
 		opt, openErr := resolver.Open(pageMapVolume, pageMapRel)
 		if openErr != nil {
 			return PackagePreflight{}, openErr
+		}
+		pageMapProfile.Encoding, openErr = loadfile.FileEncoding(request.Encoding, opt.SectionReader)
+		if openErr != nil {
+			return PackagePreflight{}, errors.Join(fmt.Errorf("page map %s: %w", pageMapRel, openErr), opt.Close())
 		}
 		pageMapDigest := sha256.New()
 		pageMapSource := io.TeeReader(opt, pageMapDigest)

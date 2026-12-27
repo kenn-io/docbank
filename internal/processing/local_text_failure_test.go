@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -16,6 +17,30 @@ import (
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/store"
 )
+
+// docbank#2497: one rejected key stops setup before it sends another file.
+func TestLocalTextSetupStopsAtRejectedKey(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.textForSource = true
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
+		for i := range 2 {
+			written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(append(mediatest.PDF(), []byte("\n% doc "+strconv.Itoa(i))...)))
+			mustFile(t, fixture.catalog, fixture.catalog.RootID(), "f"+strconv.Itoa(i)+".pdf", written.Hash, written.Size,
+				"application/pdf", processingBlobPhysical(t, written))
+		}
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+		saved := "previous"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		move, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
+		require.ErrorIs(t, err, ErrConversionKeyRejected)
+		require.Equal(t, 1, renderer.calls)
+		require.Equal(t, "previous", saved)
+	})
+}
 
 func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 	t.Parallel()
@@ -33,28 +58,20 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		renderer.textForSource = true
 		fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
 		source := original.Service
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		indexed, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "indexed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		indexed := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
 		selector := Selector{Profile: "pdf", NodeID: indexed.ID, ContentVersionID: indexed.CurrentVersionID}
-		plan, err := source.Plan(t.Context(), selector)
-		require.NoError(t, err)
-		_, err = source.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-		require.NoError(t, err)
+		plan := mustPlan(t, source, selector)
+		mustStart(t, source, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 		request := SearchRequest{Profile: "pdf", Query: "synthetic", Mode: "semantic", Limit: 10, AllLive: &store.SearchOptions{}}
-		before, err := source.Search(t.Context(), request)
-		require.NoError(t, err)
+		before := mustSearch(t, source, request)
 		require.Len(t, before.Results, 1)
 		saved := "previous-profile"
 		setup := newLocalTextMoveSetup(t, source, &saved)
 		move, err := setup.Plan(t.Context(), "local")
 		require.NoError(t, err)
 		require.Contains(t, move.VectorEffect, "processes 2 documents before setup returns")
-		pending, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(append(mediatest.PDF(), []byte("\n% pending document")...)))
-		require.NoError(t, err)
-		_, err = fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending.pdf", pending.Hash, pending.Size, "application/pdf", processingBlobPhysical(t, pending))
-		require.NoError(t, err)
+		pending := mustWriteBlob(t, fixture.blobs, bytes.NewReader(append(mediatest.PDF(), []byte("\n% pending document")...)))
+		mustFile(t, fixture.catalog, fixture.catalog.RootID(), "pending.pdf", pending.Hash, pending.Size, "application/pdf", processingBlobPhysical(t, pending))
 		failing.Store(true)
 		_, err = setup.Apply(t.Context(), "local", move.Fingerprint)
 		require.ErrorIs(t, err, ErrConsentSaved)
@@ -62,8 +79,7 @@ func TestLocalTextMoveWithPendingProviderFailure(t *testing.T) {
 		require.Equal(t, "previous-profile", saved)
 		require.Positive(t, attempts.Load())
 		failing.Store(false)
-		after, err := source.Search(t.Context(), request)
-		require.NoError(t, err)
+		after := mustSearch(t, source, request)
 		require.Len(t, after.Results, 1)
 		require.Equal(t, before.Results[0].Document, after.Results[0].Document)
 	})
@@ -73,12 +89,10 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 	t.Parallel()
 	descriptor := embeddingWorkerDescriptor(t)
 	descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-	descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-	require.NoError(t, err)
+	descriptor = mustEmbeddingDescriptor(t, descriptor)
 	retainedDescriptor := descriptor
 	retainedDescriptor.ModelRevision, retainedDescriptor.Fingerprint = "retained", ""
-	retainedDescriptor, err = document.NewEmbeddingDescriptor(retainedDescriptor)
-	require.NoError(t, err)
+	retainedDescriptor = mustEmbeddingDescriptor(t, retainedDescriptor)
 	var movedCalls, retainedCalls atomic.Int64
 	moved := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
 		movedCalls.Add(1)
@@ -89,12 +103,9 @@ func TestLocalTextServerProbesMovedBinding(t *testing.T) {
 		return nil
 	}}
 	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t), moved)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
+	node := mustNode(t, fixture.catalog, version.NodeID)
+	mustTrash(t, fixture.catalog, node.ID, node.Revision)
 	target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
 	saved := false
 	var consent []store.ProviderOperationAuthorizationRequest
@@ -153,8 +164,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 				}
 				descriptor := embeddingWorkerDescriptor(t)
 				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
-				descriptor, err := document.NewEmbeddingDescriptor(descriptor)
-				require.NoError(t, err)
+				descriptor = mustEmbeddingDescriptor(t, descriptor)
 				var calls atomic.Int64
 				provider := localTextEmbeddingProvider{descriptor: descriptor, embed: func(context.Context) error {
 					if calls.Add(1) > 1 || tc.probe {
@@ -163,14 +173,10 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					return nil
 				}}
 				fixture, original := newLocalTextBackfillFixture(t, renderer, provider)
-				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-				require.NoError(t, err)
-				version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-				require.NoError(t, err)
-				node, err := fixture.catalog.NodeByID(t.Context(), version.NodeID)
-				require.NoError(t, err)
-				_, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-				require.NoError(t, err)
+				written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDF()))
+				version := mustVersion(t, fixture.catalog, fixture.versionID)
+				node := mustNode(t, fixture.catalog, version.NodeID)
+				mustReplace(t, fixture.catalog, node.ID, node.Revision, written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
 				source := original.Service
 				saved := false
 				setup := &LocalTextSetup{Service: source, Selected: "pdf"}
@@ -206,6 +212,7 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 					}
 				} else if tc.rendition {
 					require.ErrorIs(t, err, ErrRenditionFailed)
+					require.ErrorIs(t, err, ErrConversionKeyRejected)
 				} else {
 					require.ErrorContains(t, err, tc.expected)
 					require.Greater(t, calls.Load(), int64(1))
@@ -217,4 +224,165 @@ func TestLocalTextServerRejectsRebuildFailure(t *testing.T) {
 			})
 		})
 	}
+}
+
+type LocalTextLimitFixture struct {
+	Setup     *LocalTextSetup
+	StoreFile func(string, []byte, string) store.Node
+	Limit     int
+	Calls     *int
+}
+
+func NewLocalTextLimitFixture(t *testing.T, saved *string, output string, formats ...document.RenditionFormatCapability) LocalTextLimitFixture {
+	t.Helper()
+	renderer := newWorkerProvider(t)
+	renderer.text = output
+	renderer.descriptor.Fingerprint = ""
+	renderer.descriptor.SupportedFormats = append(renderer.descriptor.SupportedFormats, formats...)
+	renderer.descriptor = mustRenditionDescriptor(t, renderer.descriptor)
+	fixture, original := newLocalTextBackfillFixture(t, renderer)
+	return LocalTextLimitFixture{
+		Setup: newLocalTextMoveSetup(t, original.Service, saved),
+		StoreFile: func(name string, data []byte, mime string) store.Node {
+			return storeFile(t, fixture.catalog, fixture.blobs, name, data, mime)
+		},
+		Limit: original.Service.profiles["pdf"].portable.EvidenceLexical.MaxDocumentChars,
+		Calls: &renderer.calls,
+	}
+}
+
+// A file the provider refuses is listed, and setup still finishes.
+func TestLocalTextSetupListsRefusedFile(t *testing.T) {
+	t.Parallel()
+	for _, server := range []bool{false, true} {
+		t.Run("server="+strconv.FormatBool(server), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				renderer := newWorkerProvider(t)
+				renderer.renderErr = workerProviderError(t, document.RenditionErrorUnsupportedInput)
+				descriptor := embeddingWorkerDescriptor(t)
+				descriptor.ID, descriptor.Model, descriptor.Fingerprint = openaicompat.ProviderID, "model", ""
+				descriptor = mustEmbeddingDescriptor(t, descriptor)
+				fixture, original := newLocalTextBackfillFixture(t, renderer,
+					localTextEmbeddingProvider{descriptor: descriptor})
+				source := original.Service
+				content := append(mediatest.PDF(), []byte("\n% refused")...)
+				refused := storeFile(t, fixture.catalog, fixture.blobs, "refused.pdf", content, "application/pdf")
+				folder, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "copies")
+				require.NoError(t, err)
+				written := mustWriteBlob(t, fixture.blobs, bytes.NewReader(content))
+				mustFile(t, fixture.catalog, folder.ID, refused.Name, written.Hash, written.Size,
+					"application/pdf", processingBlobPhysical(t, written))
+				saved := "previous-profile"
+				setup := newLocalTextMoveSetup(t, source, &saved)
+				if server {
+					// Both profiles move to the new server and share one conversion.
+					source.profiles["other"] = source.profiles["pdf"]
+					setup.CandidateTarget = func(target LocalTextTarget, name string) (*Service, []LocalTextRetained, error) {
+						profile := source.profiles[name]
+						portable := profile.portable
+						portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
+						portable.Embeddings[0].AuthorizationFingerprint = store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions))
+						service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{name: {Profile: portable, RenditionProvider: profile.provider, EmbeddingProviders: profile.embedders, Tokenizers: profile.tokenizers}}})
+						return service, nil, err
+					}
+					setup.SaveTarget = func([]string, LocalTextTarget) error { saved = "server"; return nil }
+				}
+				callsPerRun := 2
+				if server {
+					callsPerRun = 4
+				}
+				for run := 1; run <= 2; run++ {
+					saved = "previous-profile"
+					var applied LocalTextPlan
+					if server {
+						target := LocalTextTarget{Server: "auto", EmbeddingServer: "http://server.example/v1", EmbeddingModel: "model", EmbeddingDimensions: 2}
+						plan, err := setup.PlanTarget(t.Context(), target)
+						require.NoError(t, err)
+						require.Len(t, plan.Profiles, 2)
+						applied, err = setup.ApplyTarget(t.Context(), target, plan.Fingerprint)
+						require.NoError(t, err)
+					} else {
+						plan, err := setup.Plan(t.Context(), "local")
+						require.NoError(t, err)
+						applied, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+						require.NoError(t, err)
+					}
+					require.NotEqual(t, "previous-profile", saved)
+					require.Equal(t, run*callsPerRun, renderer.calls)
+					require.Equal(t, []LocalTextSkipped{
+						{Path: "/copies/refused.pdf", Code: "unsupported_input"},
+						{Path: "/refused.pdf", Code: "unsupported_input"},
+					}, applied.Skipped)
+				}
+			})
+		})
+	}
+}
+
+// A conversion whose result is unknown waits for an operator. Setup lists the
+// file and finishes, on the first run and every later one. A changed copy is a
+// new conversion.
+func TestLocalTextSetupListsUnresolvedFile(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAmbiguousSubmission)
+		fixture, original := newLocalTextBackfillFixture(t, renderer)
+		file := storeFile(t, fixture.catalog, fixture.blobs, "unresolved.pdf",
+			append(mediatest.PDF(), []byte("\n% unresolved")...), "application/pdf")
+		saved := "previous-profile"
+		setup := newLocalTextMoveSetup(t, original.Service, &saved)
+		for run := range 2 {
+			plan, err := setup.Plan(t.Context(), "local")
+			require.NoError(t, err)
+			applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+			require.NoError(t, err, run)
+			require.Contains(t, applied.Skipped,
+				LocalTextSkipped{Path: "/" + file.Name, Code: "operator_required"}, run)
+		}
+		require.Equal(t, 1, renderer.calls)
+		renderer.renderErr, renderer.textForSource = nil, true
+		storeFile(t, fixture.catalog, fixture.blobs, "exported-again.pdf",
+			append(mediatest.PDF(), []byte("\n% exported again")...), "application/pdf")
+		plan, err := setup.Plan(t.Context(), "local")
+		require.NoError(t, err)
+		applied, err := setup.Apply(t.Context(), "local", plan.Fingerprint)
+		require.NoError(t, err)
+		require.Equal(t, 2, renderer.calls)
+		require.Equal(t, []LocalTextSkipped{{Path: "/" + file.Name, Code: "operator_required"}}, applied.Skipped)
+	})
+}
+
+// docbank#2497: a file that failed under a wrong key converts once the key is
+// fixed and someone builds it again.
+func TestFailedConversionRunsAgainOnRequest(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		renderer := newWorkerProvider(t)
+		renderer.renderErr = workerProviderError(t, document.RenditionErrorAuthentication)
+		fixture, original := newLocalTextBackfillFixture(t, renderer,
+			&localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)})
+		source := original.Service
+		var logged bytes.Buffer
+		source.logger = slog.New(slog.NewTextHandler(&logged, nil))
+		node := storeFile(t, fixture.catalog, fixture.blobs, "wrongkey.pdf", mediatest.PDF(), "application/pdf")
+		selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+		request := StartRequest{Selector: selector, PlanFingerprint: mustPlan(t, source, selector).Fingerprint, Consent: true}
+		_, err := source.Start(t.Context(), request)
+		require.ErrorIs(t, err, ErrRenditionFailed)
+		require.ErrorContains(t, err, string(store.RenditionFailureProviderAuthentication))
+		require.Equal(t, 1, renderer.calls)
+		require.Contains(t, logged.String(), "document conversion failed")
+		renderer.renderErr = nil
+
+		background := request
+		background.runOptions = processingRunOptions{noTaskWait: true}
+		_, err = source.Start(t.Context(), background)
+		require.ErrorIs(t, err, ErrRenditionFailed)
+		require.Equal(t, 1, renderer.calls, "a background lane must not send a failed file again")
+
+		// A second build is a new request even at the same clock tick.
+		mustStart(t, source, request)
+		require.Equal(t, 2, renderer.calls)
+	})
 }

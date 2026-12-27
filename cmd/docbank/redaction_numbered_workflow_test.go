@@ -28,6 +28,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/mcp"
 	"go.kenn.io/docbank/internal/pdfproduction"
 	"go.kenn.io/docbank/internal/processing"
@@ -46,7 +47,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	}
 	const child = "DOCBANK_TEST_NUMBERED_NATIVE_PDF"
 	if os.Getenv(child) == "" {
-		for _, version := range []string{"v2", "v3"} {
+		for _, version := range []string{"v2", "v4"} {
 			t.Run(version, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 				defer cancel()
@@ -73,10 +74,9 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), out.Bytes(), 0600))
 	}
 	writeConfig()
-	stop := startServe(t)
-	waitForDaemon(t, root)
-	_, err := runCLI(t, "backup", "init")
-	require.NoError(t, err)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
+	mustCLI(t, "backup", "init")
 	pdf := fpdf.New("P", "pt", "Letter", "")
 	pdf.SetFont("Helvetica", "", 12)
 	for _, text := range []string{"SECRET KEEP SECRET", "SECRET SECOND PAGE"} {
@@ -108,6 +108,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		// Retain the reviewed recipe across the upgrade; no writer-selection flag.
 		recipe := pdfproduction.QualifiedRecipe()
 		recipe.WriterVersion = "docbank-fresh-objects/v2"
+		var err error
 		historical, err = processing.BuildRedactionReview(
 			f.prep, masks, f.prep.Selection.Revision, recipe)
 		require.NoError(t, err)
@@ -115,14 +116,12 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(f.review, data, 0600))
 	}
-	out, err := runCLI(t, "bates", "namespaces", "--create", "--prefix", "QUAL", "--padding", "6", "--json")
-	require.NoError(t, err)
-	var namespace api.BatesNamespace
-	require.NoError(t, json.Unmarshal([]byte(out), &namespace))
+	out := mustCLI(t, "bates", "namespaces", "--create", "--prefix", "QUAL", "--padding", "6", "--json")
+	namespace := decodeJSON[api.BatesNamespace](t, out)
 	reserve := []string{"redaction", "reserve", f.preparation, f.masks, f.review,
 		"--namespace", namespace.NamespaceID, "--start", "1", "--retain-original", "--json"}
 	if os.Getenv(child) == "v2" {
-		_, err = runCLI(t, reserve...)
+		_, err := runCLI(t, reserve...)
 		require.Equal(t, exitStale, commandExitCode(err, true))
 		require.ErrorContains(t, err, "resolve again")
 		plain := filepath.Join(f.dir, "obsolete.zip")
@@ -164,37 +163,26 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 		_, err = catalog.ReserveSnapshotBatesRange(t.Context(), snapshot, request)
 		require.NoError(t, err)
 		require.NoError(t, catalog.Close())
-		stop = startServe(t)
-		waitForDaemon(t, root)
+		stop = daemonservertest.Start(t)
+		daemonservertest.WaitFor(t, root)
 	}
-	out, err = runCLI(t, reserve...)
-	require.NoError(t, err, out)
-	var reservation processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(out), &reservation))
+	reservation := cliJSON[processing.NumberedReservation](t, reserve...)
 	require.Equal(t, []string{"QUAL000001", "QUAL000002"}, []string{reservation.Pages[0].Label, reservation.Pages[1].Label})
 	for _, args := range [][]string{
 		{"tag", "create", "pending"}, {"tag", "assign", "pending", "/redaction/two-pages.pdf"},
 		{"mkdir", "/reviewed"}, {"mv", "/redaction/two-pages.pdf", "/reviewed/renamed.pdf"},
 	} {
-		_, err := runCLI(t, args...)
-		require.NoError(t, err)
+		mustCLI(t, args...)
 	}
-	out, err = runCLI(t, reserve...)
-	require.NoError(t, err, out)
-	var afterMetadata processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(out), &afterMetadata))
+	afterMetadata := cliJSON[processing.NumberedReservation](t, reserve...)
 	require.Equal(t, reservation, afterMetadata)
 	stop()
-	stop = startServe(t)
-	waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	for _, args := range [][]string{{"rm", "/reviewed/renamed.pdf"}, {"trash", "empty", "--run"}, {"gc", "--run"}} {
-		_, err := runCLI(t, args...)
-		require.NoError(t, err)
+		mustCLI(t, args...)
 	}
-	out, err = runCLI(t, reserve...)
-	require.NoError(t, err, out)
-	var afterTrash processing.NumberedReservation
-	require.NoError(t, json.Unmarshal([]byte(out), &afterTrash))
+	afterTrash := cliJSON[processing.NumberedReservation](t, reserve...)
 	require.Equal(t, reservation, afterTrash)
 	// Drop the real daemon's first success after it commits. Only an explicit
 	// retry may publish again, including for a pending historical allocation.
@@ -205,7 +193,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	publicationArgs := map[string]any{"allocation_id": reservation.AllocationID.String(),
 		"review_sha256": selected.SHA256, "preparation_path": f.preparation,
 		"masks_path": f.masks, "review_path": f.review}
-	runtimeRecord := waitForDaemon(t, root)
+	runtimeRecord := daemonservertest.WaitFor(t, root)
 	publicationTarget, err := url.Parse("http://" + runtimeRecord.Address)
 	require.NoError(t, err)
 	var posts atomic.Int32
@@ -260,38 +248,27 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	archive := filepath.Join(f.dir, "delivery.zip")
 	render := []string{"redaction", "render", f.preparation, f.masks, f.review, archive,
 		"--allocation", reservation.AllocationID.String(), "--json"}
-	out, err = runCLI(t, render...)
-	require.NoError(t, err, out)
-	var rendered processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(out), &rendered))
+	rendered := cliJSON[processing.RedactionArchive](t, render...)
 	files, receipt := readNativeRedactionZIP(t, archive)
 	require.Equal(t, "docbank-fresh-objects/"+os.Getenv(child), receipt.Numbered.Reservation.Recipe.Renderer.WriterVersion)
 	require.Equal(t, "[REDACTED] KEEP SECRET\f[REDACTED] SECOND PAGE\f", string(files["redacted.txt"]))
 	require.Equal(t, reservation.AllocationID, receipt.Numbered.Reservation.AllocationID)
 	pages := readRedactionPDFPages(t, files["redacted.pdf"])
 	require.Equal(t, []string{"[REDACTED] KEEP SECRET\r\nQUAL000001", "[REDACTED] SECOND PAGE\r\nQUAL000002"}, pages)
-	_, err = runCLI(t, "redaction", "verify", f.preparation, f.masks, f.review, archive, "--json")
-	require.NoError(t, err)
+	mustCLI(t, "redaction", "verify", f.preparation, f.masks, f.review, archive, "--json")
 	checked := filepath.Join(f.dir, "full.pdf")
-	out, err = runCLI(t, "bates", "export", "download", reservation.AllocationID.String(), checked,
+	full := cliJSON[daemonconn.BatesDownloadResult](t, "bates", "export", "download", reservation.AllocationID.String(), checked,
 		"--preparation", f.preparation, "--masks", f.masks, "--review", f.review, "--json")
-	require.NoError(t, err, out)
-	var full daemonconn.BatesDownloadResult
-	require.NoError(t, json.Unmarshal([]byte(out), &full))
 	require.Equal(t, "masks_text_and_numbers", full.Verification)
 	stop()
 	assertNumberedOriginalRetained(t, root, f.prep, source.Bytes())
 	delete(configuration, "page_runtime")
 	writeConfig()
-	stop = startServe(t)
-	waitForDaemon(t, root)
-	out, err = runCLI(t, reserve...)
-	require.NoError(t, err, out)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
+	mustCLI(t, reserve...)
 	render = append(render, "--overwrite")
-	out, err = runCLI(t, render...)
-	require.NoError(t, err, out)
-	var repeated processing.RedactionArchive
-	require.NoError(t, json.Unmarshal([]byte(out), &repeated))
+	repeated := cliJSON[processing.RedactionArchive](t, render...)
 	require.Equal(t, rendered, repeated)
 	// Full agent recovery uses only retained bytes and the private review files,
 	// after source deletion and a renderer-free restart.
@@ -324,8 +301,8 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 	stop()
 	assertRedactionLeavesNoJobs(t, root)
 	t.Setenv("DOCBANK_HOME", target)
-	stop = startServe(t)
-	waitForDaemon(t, target)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, target)
 	recoverNumberedPDF(t, reservation, files["redacted.pdf"])
 	stop()
 	assertNumberedOriginalRetained(t, target, f.prep, source.Bytes())
@@ -339,8 +316,7 @@ func TestNumberedNativePDFCLI(t *testing.T) {
 
 func recoverNumberedPDF(t *testing.T, r processing.NumberedReservation, expected []byte) {
 	t.Helper()
-	c, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
+	c := daemonservertest.Client(t)
 	defer func() { require.NoError(t, c.Close()) }()
 	label := "QUAL000002"
 	page, err := c.API().FindBatesExports(t.Context(), &apiclient.FindBatesExportsRequestOptions{
@@ -349,10 +325,7 @@ func recoverNumberedPDF(t *testing.T, r processing.NumberedReservation, expected
 	require.Len(t, page.Items, 1)
 	require.Equal(t, r.AllocationID.String(), page.Items[0].AllocationID)
 	path := filepath.Join(t.TempDir(), "recovered.pdf")
-	out, err := runCLI(t, "bates", "export", "download", page.Items[0].AllocationID, path, "--json")
-	require.NoError(t, err, out)
-	var result daemonconn.BatesDownloadResult
-	require.NoError(t, json.Unmarshal([]byte(out), &result))
+	result := cliJSON[daemonconn.BatesDownloadResult](t, "bates", "export", "download", page.Items[0].AllocationID, path, "--json")
 	require.Equal(t, "recorded_bytes_and_numbers", result.Verification)
 	require.Equal(t, redactionPDFHash(expected), result.SHA256)
 	data, err := os.ReadFile(path)

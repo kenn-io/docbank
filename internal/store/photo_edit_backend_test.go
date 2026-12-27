@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/stdlib"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
@@ -22,13 +23,12 @@ func checkPhotoXMPPublication(t *testing.T, newStore func(*testing.T) *Store) {
 	asset := albumAsset(t, s, "capture.jpg")
 	file := asset.Files[0]
 	publishXMPOrientation(t, s, file.NodeID, fakeHash("ee"))
-	_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 1, Patch: PhotoAuthoredPatch{Caption: new("River"), Rating: new(3)}}})
-	require.NoError(t, err)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River"), Rating: new(3)}}})
 	work, run, err := s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.True(t, run)
 	require.Nil(t, work.Sidecar)
-	plan := PhotoXMPPlan{Work: work, Values: work.Original.Authored(), Keywords: []string{}, Packet: PhotoXMPPacket{Rating: 3, Caption: "River", Present: PhotoConfirmedRating | PhotoConfirmedCaption, Keywords: []string{}}, Write: true}
+	plan := PhotoXMPPlan{Work: work, Values: work.Original.Authored(), Keywords: []string{}, Packet: vaultrecord.PhotoXMPPacket{Rating: 3, Caption: "River", Present: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedCaption, Keywords: []string{}}, Write: true}
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("b2"), 12, BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 12})
 	require.NoError(t, err)
 	require.Equal(t, PhotoXMPStateSynced, xmpState(t, s, file.ID).State)
@@ -45,8 +45,7 @@ func checkPhotoXMPPublication(t *testing.T, newStore func(*testing.T) *Store) {
 	checkRetentionMetadata(t, s)
 
 	// A later edit replaces the sidecar; the previous packet stays retained.
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: settled.Original.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
-	require.NoError(t, err)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: settled.Original.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 	work, run, err = s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.True(t, run)
@@ -57,23 +56,18 @@ func checkPhotoXMPPublication(t *testing.T, newStore func(*testing.T) *Store) {
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("c3"), 13, BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 13})
 	require.NoError(t, err)
 	require.Empty(t, xmpTargets(t, s))
-	prior, err := s.ContentVersionByID(ctx, settled.Sidecar.Node.CurrentVersionID)
-	require.NoError(t, err)
+	prior := mustVersion(t, s, settled.Sidecar.Node.CurrentVersionID)
 	require.Equal(t, fakeHash("b2"), prior.BlobHash)
 
 	// A detached generated sidecar is reused after an edit, without a second node.
-	asset, err = s.PhotoAssetByID(ctx, asset.ID)
-	require.NoError(t, err)
-	_, err = s.DetachPhotoFile(ctx, asset.ID, asset.Revision, settled.Sidecar.FileID, PhotoDetachOptions{})
-	require.NoError(t, err)
+	asset = mustAsset(t, s, asset.ID)
+	mustDetach(t, s, asset.ID, asset.Revision, settled.Sidecar.FileID, PhotoDetachOptions{})
 	_, run, err = s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.False(t, run)
 	require.Empty(t, xmpTargets(t, s))
-	current, err := photoFileByIDQuery(ctx, s.db, file.ID)
-	require.NoError(t, err)
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Caption: new("Harbor")}}})
-	require.NoError(t, err)
+	current := mustPhotoFile(t, s, file.ID)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Harbor")}}})
 	resumed, run, err := s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.True(t, run)
@@ -89,21 +83,18 @@ func checkPhotoXMPConflictResolution(t *testing.T, newStore func(*testing.T) *St
 		t.Run(choice, func(t *testing.T) {
 			s, _, file := xmpSidecarPhoto(t, newStore(t))
 			ctx := t.Context()
-			importXMP(t, s, file.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "Travel")
-			current, err := photoFileByIDQuery(ctx, s.db, file.ID)
-			require.NoError(t, err)
-			_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
-			require.NoError(t, err)
+			importXMP(t, s, file.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
+			current := mustPhotoFile(t, s, file.ID)
+			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 			prior, _, err := s.ClassifyPhotoXMP(ctx, file.ID)
 			require.NoError(t, err)
-			_, _, err = s.ReplaceContent(ctx, prior.Sidecar.Node.ID, prior.Sidecar.Node.Revision, fakeHash("d4"), 50, "application/rdf+xml")
-			require.NoError(t, err)
+			mustReplace(t, s, prior.Sidecar.Node.ID, prior.Sidecar.Node.Revision, fakeHash("d4"), 50, "application/rdf+xml")
 			work, run, err := s.ClassifyPhotoXMP(ctx, file.ID)
 			require.NoError(t, err)
 			require.True(t, run)
-			packet := PhotoXMPPacket{Rating: 4, Present: PhotoConfirmedRating, Keywords: []string{"Travel"}}
+			packet := vaultrecord.PhotoXMPPacket{Rating: 4, Present: vaultrecord.PhotoConfirmedRating, Keywords: []string{"Travel"}}
 			plan, _ := planXMP(work, packet, "")
-			require.Equal(t, PhotoConfirmedRating, plan.Conflicts)
+			require.Equal(t, vaultrecord.PhotoConfirmedRating, plan.Conflicts)
 			_, err = s.PublishPhotoXMP(ctx, plan, "", 0, BlobPhysical{})
 			require.NoError(t, err)
 			conflict := xmpState(t, s, file.ID)
@@ -124,8 +115,7 @@ func checkPhotoXMPConflictResolution(t *testing.T, newStore func(*testing.T) *St
 			require.NoError(t, err)
 			require.Equal(t, PhotoXMPStateSynced, xmpState(t, s, file.ID).State)
 			require.Empty(t, xmpTargets(t, s))
-			current, err = photoFileByIDQuery(ctx, s.db, file.ID)
-			require.NoError(t, err)
+			current = mustPhotoFile(t, s, file.ID)
 			require.Equal(t, rating, current.Rating)
 			_, err = s.PhotoXMPConflict(ctx, file.ID, conflict.ConflictID)
 			require.ErrorIs(t, err, ErrStaleRevision)
@@ -141,26 +131,22 @@ func checkPhotoEditRollbackPostgres(t *testing.T) {
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
 	s, _, file := xmpSidecarPhoto(t, s)
-	importXMP(t, s, file.ID, PhotoAuthored{Rating: 3, Confirmed: PhotoConfirmedRating}, "Travel")
-	prepared, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{file.AssetID}})
-	require.NoError(t, err)
+	importXMP(t, s, file.ID, vaultrecord.PhotoAuthored{Rating: 3, Confirmed: vaultrecord.PhotoConfirmedRating}, "Travel")
+	prepared := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{file.AssetID}})
 	var role string
 	require.NoError(t, s.db.QueryRowContext(ctx, "SELECT current_user").Scan(&role))
 	role = pgx.Identifier{role}.Sanitize()
-	_, err = setup.ExecContext(ctx, "REVOKE INSERT ON documents.photo_change_receipts FROM "+role)
+	_, err := setup.ExecContext(ctx, "REVOKE INSERT ON documents.photo_change_receipts FROM "+role)
 	require.NoError(t, err)
-	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{file.AssetID}}), Patch: PhotoAuthoredPatch{Rating: new(5)}})
+	_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, PhotoSetSelection{AssetIDs: []string{file.AssetID}}), Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}})
 	require.ErrorContains(t, err, "permission denied for table photo_change_receipts")
-	after, err := s.PreparePhotoAuthored(ctx, PhotoSetSelection{AssetIDs: []string{file.AssetID}})
-	require.NoError(t, err)
+	after := mustPrepareAuthored(t, s, PhotoSetSelection{AssetIDs: []string{file.AssetID}})
 	require.Equal(t, prepared, after)
 	require.Empty(t, xmpTargets(t, s), "failed edits leave no export work")
 	_, err = setup.ExecContext(ctx, "GRANT INSERT ON documents.photo_change_receipts TO "+role)
 	require.NoError(t, err)
-	current, err := photoFileByIDQuery(ctx, s.db, file.ID)
-	require.NoError(t, err)
-	_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: PhotoAuthoredPatch{Rating: new(5)}}})
-	require.NoError(t, err)
+	current := mustPhotoFile(t, s, file.ID)
+	mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: file.ID, Revision: current.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5)}}})
 	work, run, err := s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.True(t, run)
@@ -172,8 +158,7 @@ func checkPhotoEditRollbackPostgres(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.PublishPhotoXMP(ctx, plan, fakeHash("e7"), 20, BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 20})
 	require.ErrorContains(t, err, "permission denied for table photo_change_receipts")
-	node, err := s.NodeByID(ctx, work.Sidecar.Node.ID)
-	require.NoError(t, err)
+	node := mustNode(t, s, work.Sidecar.Node.ID)
 	require.Equal(t, work.Sidecar.Node, node)
 	var count int
 	require.NoError(t, s.db.QueryRowContext(ctx, `SELECT count(*) FROM blobs WHERE hash=$1`, fakeHash("e7")).Scan(&count))
@@ -198,11 +183,9 @@ func checkPhotoEditRetainedSuggestionsPostgres(t *testing.T) {
 	require.NoError(t, source.ValidateMetadata(ctx))
 	target, _ := copyRetentionStore(t, source)
 	selection := PhotoSetSelection{AssetIDs: []string{asset.ID}}
-	before, err := source.PreparePhotoAuthored(ctx, selection)
-	require.NoError(t, err)
+	before := mustPrepareAuthored(t, source, selection)
 	require.NotEmpty(t, before.Suggestions)
-	actual, err := target.PreparePhotoAuthored(ctx, selection)
-	require.NoError(t, err)
+	actual := mustPrepareAuthored(t, target, selection)
 	require.Equal(t, before, actual)
 	for _, s := range []*Store{source, target} {
 		tag, err := s.TagByName(ctx, "Travel")
@@ -210,10 +193,8 @@ func checkPhotoEditRetainedSuggestionsPostgres(t *testing.T) {
 			tag, err = s.CreateTag(ctx, "Travel")
 		}
 		require.NoError(t, err)
-		_, err = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, selection), Patch: PhotoAuthoredPatch{Caption: new("River"), Rotation: new(90)}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
-		require.NoError(t, err)
-		prepared, err := s.PreparePhotoAuthored(ctx, selection)
-		require.NoError(t, err)
+		mustEditBatch(t, s, PhotoAuthoredBatch{Targets: preparedPhotoTargets(ctx, t, s, selection), Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River"), Rotation: new(90)}, Keywords: []PhotoKeywordEdit{{TagID: tag.ID, Assign: true}}})
+		prepared := mustPrepareAuthored(t, s, selection)
 		require.Empty(t, prepared.Suggestions, "authored values suppress retained suggestions")
 		checkRetentionMetadata(t, s)
 	}
@@ -226,8 +207,7 @@ func checkPhotoPreparationSnapshotPostgres(t *testing.T) {
 	ctx := t.Context()
 	asset := authoredPair(t, s)
 	selection := PhotoSetSelection{AssetIDs: []string{asset.ID}}
-	before, err := s.PreparePhotoAuthored(ctx, selection)
-	require.NoError(t, err)
+	before := mustPrepareAuthored(t, s, selection)
 	targets := preparedPhotoTargets(ctx, t, s, selection)
 	conn, err := s.db.Conn(ctx)
 	require.NoError(t, err)
@@ -245,7 +225,7 @@ func checkPhotoPreparationSnapshotPostgres(t *testing.T) {
 	var changed bool
 	var mutationErr error
 	cfg.Tracer = &afterFirstSelect{run: func() {
-		_, mutationErr = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: PhotoAuthoredPatch{Caption: new("Later caption")}})
+		_, mutationErr = s.EditPhotoAuthoredBatch(ctx, PhotoAuthoredBatch{Targets: targets, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Later caption")}})
 		changed = true
 	}}
 	db := stdlib.OpenDB(*cfg)
@@ -256,8 +236,7 @@ func checkPhotoPreparationSnapshotPostgres(t *testing.T) {
 	require.True(t, changed)
 	require.NoError(t, err)
 	require.Equal(t, before, during)
-	after, err := s.PreparePhotoAuthored(ctx, selection)
-	require.NoError(t, err)
+	after := mustPrepareAuthored(t, s, selection)
 	for _, target := range after.Targets {
 		require.Equal(t, "Later caption", target.Values.Caption)
 	}
@@ -269,22 +248,17 @@ func checkPhotoXMPEmbeddedSourceClaim(t *testing.T, newStore func(*testing.T) *S
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "Embedded:agent", "synthetic source observation")
-	require.NoError(t, err)
-	photo, err := s.IngestFileExact(ctx, run, s.RootID(), "capture.jpg", fakeHash("a5"), 4, "image/jpeg", "/camera/unrelated.png", "")
-	require.NoError(t, err)
-	sidecar, err := s.IngestFileExact(ctx, run, s.RootID(), "capture.jpg.xmp", fakeHash("b5"), 4, "application/rdf+xml", "/camera/unrelated.png.xmp", "")
-	require.NoError(t, err)
-	asset, err := s.PhotoAssetForNode(ctx, photo.ID)
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "Embedded:agent", "synthetic source observation")
+	photo := mustIngestExact(t, s, run, s.RootID(), "capture.jpg", fakeHash("a5"), 4, "image/jpeg", "/camera/unrelated.png", "")
+	sidecar := mustIngestExact(t, s, run, s.RootID(), "capture.jpg.xmp", fakeHash("b5"), 4, "application/rdf+xml", "/camera/unrelated.png.xmp", "")
+	asset := mustAssetOf(t, s, photo.ID)
 	file := asset.Files[0]
-	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &file.ID)
-	require.NoError(t, err)
+	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &file.ID)
 	publishXMPOrientation(t, s, photo.ID, fakeHash("ee"))
 	work, _, err := s.ClassifyPhotoXMP(ctx, file.ID)
 	require.NoError(t, err)
 	require.NoError(t, s.CheckPhotoXMPClaim(ctx, work, "/camera/unrelated.png.xmp", "jpg"))
-	require.ErrorIs(t, s.CheckPhotoXMPClaim(ctx, work, "/camera/unrelated.png.xmp", "png"), ErrInvalidPhotoAsset)
+	require.ErrorIs(t, s.CheckPhotoXMPClaim(ctx, work, "/camera/unrelated.png.xmp", "png"), vaultrecord.ErrInvalidPhotoAsset)
 	require.NoError(t, s.CheckPhotoXMPPairing(ctx, work, "jpg"))
-	require.ErrorIs(t, s.CheckPhotoXMPPairing(ctx, work, "png"), ErrInvalidPhotoAsset)
+	require.ErrorIs(t, s.CheckPhotoXMPPairing(ctx, work, "png"), vaultrecord.ErrInvalidPhotoAsset)
 }

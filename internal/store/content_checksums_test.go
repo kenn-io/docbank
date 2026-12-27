@@ -17,17 +17,15 @@ func TestAuxiliaryChecksumPersistsByAuthoritativeSHA256Identity(t *testing.T) {
 	physical := BlobPhysical{
 		Encoding: "raw", StoredBytes: 9, PackEligible: true, Created: true, MD5: md5sum,
 	}
-	node, err := s.CreateFile(t.Context(), s.RootID(), "source.bin", hash, 9, "", physical)
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "source.bin", hash, 9, "", physical)
 
 	record, err := s.BlobChecksums(t.Context(), hash)
 	require.NoError(t, err)
 	assert.Equal(t, BlobChecksumRecord{BlobSHA256: hash, MD5: md5sum}, record)
 	assert.Equal(t, hash, node.BlobHash, "MD5 must not replace SHA-256 identity")
 
-	_, err = s.CreateFile(t.Context(), s.RootID(), "deduplicated.bin", hash, 9, "",
+	mustFile(t, s, s.RootID(), "deduplicated.bin", hash, 9, "",
 		BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true, MD5: md5sum})
-	require.NoError(t, err)
 	_, err = s.CreateFile(t.Context(), s.RootID(), "disagreement.bin", hash, 9, "",
 		BlobPhysical{Encoding: "raw", StoredBytes: 9, PackEligible: true,
 			MD5: "00000000000000000000000000000000"})
@@ -38,9 +36,8 @@ func TestAuxiliaryChecksumValidationAndMissingBackfillTargets(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	hash := fakeHash("b8")
-	_, err := s.CreateFile(t.Context(), s.RootID(), "legacy.bin", hash, 4, "")
-	require.NoError(t, err)
-	_, err = s.BlobChecksums(t.Context(), hash)
+	mustFile(t, s, s.RootID(), "legacy.bin", hash, 4, "")
+	_, err := s.BlobChecksums(t.Context(), hash)
 	require.ErrorIs(t, err, ErrNotFound)
 
 	targets, err := s.MissingBlobChecksumTargetsAfter(t.Context(), "", 10)
@@ -65,8 +62,7 @@ func TestMissingBlobChecksumTargetsCanAdvancePastAFailingHash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	for index, hash := range []string{fakeHash("a1"), fakeHash("b2"), fakeHash("c3")} {
-		_, err := s.CreateFile(t.Context(), s.RootID(), "source-"+string(rune('a'+index))+".bin", hash, 4, "")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "source-"+string(rune('a'+index))+".bin", hash, 4, "")
 	}
 
 	first, err := s.MissingBlobChecksumTargetsAfter(t.Context(), "", 1)

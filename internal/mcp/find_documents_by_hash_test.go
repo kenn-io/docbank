@@ -40,9 +40,7 @@ func TestMCPFindDocumentsByHashMediaTypes(t *testing.T) {
 				otherID = f.addFile(t, "other.txt", content).NodeID
 			}
 			server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, f.lease)
-			result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-				"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": hash},
-			})))
+			result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": hash})
 			encoded, err := json.Marshal(result)
 			require.NoError(t, err)
 			require.LessOrEqual(t, len(encoded), maxToolResponseBytes)
@@ -144,9 +142,7 @@ func TestMCPFindDocumentsByHash(t *testing.T) {
 	require.Equal(t, selected.SHA256, item["blob_hash"])
 
 	// A size mismatch is an empty page, not a tool error.
-	result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": selected.SHA256, "size": 0},
-	})))
+	result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": selected.SHA256, "size": 0})
 	require.NotEqual(t, true, result["isError"], "a size mismatch must not be a tool error")
 	out = objectField(t, result, "structuredContent")
 	items, ok = out["items"].([]any)
@@ -176,9 +172,7 @@ func TestMCPFindDocumentsByHashPagesLongPaths(t *testing.T) {
 	seen := make(map[int64]bool)
 	offset := 0
 	for {
-		result := decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-			"name": "find_documents_by_hash", "arguments": map[string]any{"sha256": hash, "offset": offset},
-		})))
+		result := callToolResult(t, server, "find_documents_by_hash", map[string]any{"sha256": hash, "offset": offset})
 		encoded, err := json.Marshal(result)
 		require.NoError(t, err)
 		require.LessOrEqual(t, len(encoded), maxToolResponseBytes)

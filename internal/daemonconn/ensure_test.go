@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,13 +98,43 @@ func recordProcessExitWaits(t *testing.T) *processExitWaits {
 	return waits
 }
 
-func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
+func TestDaemonStartProblemIgnoresQuotedNames(t *testing.T) {
+	var output strings.Builder
+	quoted := fmt.Errorf("reading %q: %w", "file is not a database", io.ErrUnexpectedEOF)
+	require.NoError(t, WriteDaemonStartProblem(&output, errors.Join(quoted)))
+	require.NoError(t, WriteDaemonStartProblem(&output, quoted))
+	assert.Empty(t, output.String())
+}
+
+func TestDaemonStartFailureDiagnostic(t *testing.T) {
+	held, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = held.Close() })
+	_, portErr := (&net.ListenConfig{}).Listen(t.Context(), "tcp", held.Addr().String())
+	require.Error(t, portErr)
+	// childOutput is what a background daemon leaves when it fails with err.
+	childOutput := func(err error) string {
+		var output strings.Builder
+		require.NoError(t, WriteDaemonStartProblem(&output, err))
+		return output.String() + "error: " + err.Error() + "\nhint: run \"docbank daemon run --help\"\n"
+	}
+	damagedErr := errors.New("opening metadata store: file is not a database (26)")
+	malformedErr := errors.New("opening metadata store: database disk image is malformed (11)")
+
+	schemaErr := errors.New("opening metadata store: malformed database schema (nodes) (11)")
+
 	for _, test := range []struct {
 		name, output, want string
+		cause              error
 	}{
-		{"trailing blank lines", "bootstrap log\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\nerror: daemon config invalid: [web] session_lifetime is too short\n\n", "daemon config invalid: [web] session_lifetime is too short"},
-		{"multiline diagnostic", "bootstrap log\nremoving web bootstrap: permission denied\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\nerror: daemon config invalid: [credential_bindings.bad\nname] name is invalid\n", "daemon config invalid: [credential_bindings.bad\nname] name is invalid"},
-		{"no diagnostic", "bootstrap log\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\n", "daemon exited before becoming ready"},
+		{"trailing blank lines", "bootstrap log\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\nerror: daemon config invalid: [web] session_lifetime is too short\n\n", "daemon config invalid: [web] session_lifetime is too short", ErrDaemonConfigInvalid},
+		{"multiline diagnostic", "bootstrap log\nremoving web bootstrap: permission denied\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\nerror: daemon config invalid: [credential_bindings.bad\nname] name is invalid\n", "daemon config invalid: [credential_bindings.bad\nname] name is invalid", ErrDaemonConfigInvalid},
+		{"no diagnostic", "bootstrap log\nDOCBANK_DAEMON_START_PROBLEM=config_invalid\n", "daemon exited before becoming ready", ErrDaemonConfigInvalid},
+		{"port in use", childOutput(portErr), "daemon exited before becoming ready: error: " + portErr.Error(), ErrDaemonPortInUse},
+		{"not a database", childOutput(damagedErr), "daemon exited before becoming ready: error: " + damagedErr.Error(), ErrDaemonDatabaseDamaged},
+		{"malformed database", childOutput(malformedErr), "daemon exited before becoming ready: error: " + malformedErr.Error(), ErrDaemonDatabaseDamaged},
+		{"malformed schema", childOutput(schemaErr), "daemon exited before becoming ready: error: " + schemaErr.Error(), ErrDaemonDatabaseDamaged},
+		{"joined close error", childOutput(errors.Join(fmt.Errorf("opening database: %w", damagedErr), io.ErrClosedPipe)), "daemon exited before becoming ready: error: opening database: " + damagedErr.Error() + "\n" + io.ErrClosedPipe.Error(), ErrDaemonDatabaseDamaged},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			output, err := os.CreateTemp(t.TempDir(), "bootstrap")
@@ -112,7 +143,7 @@ func TestDaemonStartFailureConfigDiagnostic(t *testing.T) {
 			_, err = output.WriteString(test.output)
 			require.NoError(t, err)
 			err = daemonStartFailure(output, "daemon exited before becoming ready")
-			require.ErrorIs(t, err, ErrDaemonConfigInvalid)
+			require.ErrorIs(t, err, test.cause)
 			require.EqualError(t, err, test.want)
 		})
 	}
@@ -126,7 +157,7 @@ func TestStartWaitsPastTheOldDeadline(t *testing.T) {
 	child, err := os.FindProcess(rec.PID)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = child.Release() })
-	server := daemonTestServer(t, rec, version.Version)
+	server := daemonTestServer(t, rec, version.Version, nil)
 	rec.Address = strings.TrimPrefix(server.URL, "http://")
 	previous := startDetached
 	startDetached = func(_ context.Context, opts kitdaemon.StartDetachedOptions) error {
@@ -315,6 +346,9 @@ func TestEnsureDiscoveryRejectsProtocolMismatch(t *testing.T) {
 	rec.Metadata[metaProtocolVersion] = "144" // Before package receipt routes.
 	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons without package receipt routes must be replaced")
 	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 144 daemons")
+	rec.Metadata[metaProtocolVersion] = "146" // Before moves refused a missing folder.
+	assert.False(t, discoverOptions(true).Accept(rec, info), "daemons that rename on a trailing slash must be replaced")
+	assert.True(t, discoverOptions(false).Accept(rec, info), "status/stop discovery must still see protocol 146 daemons")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion
 	assert.True(t, discoverOptions(true).Accept(rec, info), "the current protocol must be accepted")
 	rec.Metadata[metaProtocolVersion] = daemonProtocolVersion + "-other"
@@ -421,7 +455,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 			root, rec := startUnresponsiveRuntime(t)
 			rec.Version = tc.daemon
 			if !tc.pingless {
-				server := daemonTestServer(t, rec, tc.daemon)
+				server := daemonTestServer(t, rec, tc.daemon, nil)
 				rec.Address = strings.TrimPrefix(server.URL, "http://")
 			}
 			_, err := RuntimeStore(root).Write(rec)
@@ -457,7 +491,7 @@ func TestEnsureLeavesNewerDaemonRunning(t *testing.T) {
 	}
 }
 
-func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string) *httptest.Server {
+func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion string, vault http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -466,6 +500,12 @@ func daemonTestServer(t *testing.T, rec kitdaemon.RuntimeRecord, daemonVersion s
 			_ = json.MarshalWrite(w, kitdaemon.PingInfo{OK: true, Service: Service, Version: daemonVersion, PID: rec.PID})
 		case config.DaemonChallengePath:
 			_, _ = w.Write(challengeResponse(t, r, rec.Metadata[metaShutdownToken]))
+		case "/api/v1/vault":
+			if vault == nil {
+				http.NotFound(w, r)
+				return
+			}
+			vault(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -550,6 +590,40 @@ func TestEnsureReplacesIncompatibleDaemon(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, assetID, asset.ID)
 	assert.Equal(t, int64(2), asset.Revision)
+}
+
+func TestEnsureWebWaitsForVaultUpgrade(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	var probes atomic.Int32
+	rec := NewRecord("", "key", "token", "")
+	server := daemonTestServer(t, rec, version.Version, func(w http.ResponseWriter, r *http.Request) {
+		if probe := probes.Add(1); probe <= 3 {
+			code := api.ProblemVaultUpgrading
+			if probe == 1 {
+				code = "vault_upgrade_failed"
+			}
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.MarshalWrite(w, api.Error{Status: http.StatusServiceUnavailable, Code: code})
+			return
+		}
+		_, _ = io.WriteString(w, "{}")
+	})
+	addr := server.Listener.Addr().String()
+	_, err := RuntimeStore(root).Write(NewRecord(addr, "key", "token", addr))
+	require.NoError(t, err)
+
+	_, err = EnsureWeb(t.Context())
+	code, _ := ProblemCode(err)
+	require.Equal(t, "vault_upgrade_failed", code)
+
+	// The verified TCP connection must stay open across retries. Its idle
+	// read prevents synctest's clock from advancing.
+	ready, err := EnsureWeb(t.Context())
+	require.NoError(t, err)
+	require.NoError(t, ready.Close())
+	assert.Equal(t, int32(4), probes.Load())
 }
 
 func TestEnsureWebReplacesWebIncapableDaemon(t *testing.T) {
@@ -787,7 +861,7 @@ func TestProvenClientCloseBeforeFirstRequest(t *testing.T) {
 	ts.Start()
 	t.Cleanup(ts.Close)
 	rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-	c, err := newProvenClientFor(t.Context(), rec)
+	c, err := NewProvenClientFor(t.Context(), rec)
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
 	select {
@@ -857,7 +931,7 @@ func TestProvenClientRejectsIncompleteProofHandoff(t *testing.T) {
 			}))
 			t.Cleanup(ts.Close)
 			rec := NewRecord(strings.TrimPrefix(ts.URL, "http://"), "synthetic-api-key", token, "")
-			c, err := newProvenClientFor(ctx, rec)
+			c, err := NewProvenClientFor(ctx, rec)
 			require.Error(t, err)
 			require.Nil(t, c)
 			switch scenario {

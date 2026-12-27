@@ -181,12 +181,11 @@ func TestCanonicalProfileModelInputRotatesInputAndVectorSpace(t *testing.T) {
 	_, before, err := document.CanonicalProfile(base)
 	require.NoError(t, err)
 
-	modelInput, err := document.NewModelInputContract(document.ModelInputContractConfig{
+	modelInput := mustInputContract(t, document.ModelInputContractConfig{
 		Profile: document.ModelInputProfileCustom, CompatibilityID: "voyage-3-large/1024",
 		Document: document.ModelInputEncoder{Mode: document.ModelInputModeDocument, Template: "document: {{content}}"},
 		Query:    document.ModelInputEncoder{Mode: document.ModelInputModeQuery, Template: "query: {{content}}"},
 	})
-	require.NoError(t, err)
 	changed := cloneProcessingProfile(base)
 	changed.Embeddings[1].ModelInput = modelInput
 	_, after, err := document.CanonicalProfile(changed)
@@ -361,7 +360,7 @@ func TestRenditionExecutionPoliciesTruncateUnitsAtProfileLimit(t *testing.T) {
 		MaxDocumentChars: 100_000, MaxUnitRunes: 100, MaxSegmentRunes: 40,
 	}, renditionPolicy.Limits())
 
-	evidence, err := document.NormalizeEvidenceV1(document.SourceEvidenceV1{
+	evidence := mustNormalizeEvidence(t, document.SourceEvidenceV1{
 		ContractVersion: document.SourceEvidenceContractV1, Completeness: document.EvidenceComplete,
 		Family: "text", UnitKind: document.EvidenceUnitSection,
 		Units: []document.SourceEvidenceUnitV1{{
@@ -370,7 +369,6 @@ func TestRenditionExecutionPoliciesTruncateUnitsAtProfileLimit(t *testing.T) {
 				Kind: document.EvidenceLocatorSection, IndexOrigin: document.EvidenceIndexOriginNone},
 		}},
 	}, evidencePolicy)
-	require.NoError(t, err)
 	rendered, err := document.BuildRenditionV1(evidence, renditionPolicy)
 	require.NoError(t, err)
 	require.Len(t, rendered.Units, 1)

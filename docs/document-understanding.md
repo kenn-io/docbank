@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-10-10
+last_edited: 2026-12-23
 title: Document understanding in Go
 description: Choose Go packages for document extraction, canonical evidence, renditions, and embeddings without opening a Docbank vault.
 ---
@@ -139,12 +139,12 @@ ordinary decoded streams, page counts, text, and result bytes remain bounded.
 You can set page limits from 1 through 100,000. Parser, limit, and cancellation
 errors fail the build, while omissions describe absent or unreadable text.
 Daemon processing authorizations expire after ten minutes, so a PDF can exceed
-its processing time budget within the configured page limit. For each page, the
-provider opens a seekable view of the verified source in a fresh runtime with a
-512 MiB WASM memory cap, a 60-second execution deadline, and the existing
-process RSS watchdog. Waiting for the shared engine uses the job context and
-authorization expiry, and each completed page releases the engine so a waiting
-redaction job can acquire it.
+its processing time budget within the configured page limit. Consecutive pages
+reuse one engine and open document, with a 512 MiB WASM memory cap, a 60-second
+execution deadline per page, and the existing process RSS watchdog. Waiting for
+the shared engine uses the job context and authorization expiry. The provider
+releases the engine after about a second, or after the page in progress if that
+takes longer, so a waiting redaction job can acquire it.
 
 ## Extract EPUB locally
 
@@ -159,9 +159,10 @@ binds both limits to its policy identity.
 
 To use the provider with an embedded vault, pass it through
 `ProcessingProfileConfig.RenditionProvider` along with its processing profile.
-In the daemon, select it with the `docbank-epub-rendition/v1` adapter and set
-`max_document_bytes` and `max_units` to match the limits you used to construct
-the descriptor. Use the public planning and consent flow before processing.
+In the daemon, select it with the `docbank-epub-rendition/v1` adapter; to set
+the limits and find the descriptor fingerprint, see
+[configuration](usage/configuration.md#local-epub-rendition). Use the public
+planning and consent flow before processing.
 Filename disclosure follows the profile's `disclose_filename` setting, and
 extraction works with the filename disclosed or withheld.
 
@@ -213,9 +214,10 @@ and [renditions](https://github.com/kenn-io/docbank/blob/main/document/rendition
 
 If you only need text normalization for ordered source units such as pages, use
 `document.NormalizeDocument`. It turns those units into consistent text and
-returns heading paths, chunks, checksums, and source spans that locate each
-result in the original input. The same input and policy always produce the same
-result.
+returns heading paths, chunks, checksums, and spans. Each chunk's span names a
+unit (`UnitIndex`) and a character range in that unit's normalized `Text`, not
+in your input. `CharStart` and `CharEnd` count Unicode characters, and `CharEnd`
+is exclusive. The same input and policy always produce the same result.
 
 ```go
 policy, err := document.NewNormalizePolicy(2_000_000)
@@ -901,20 +903,21 @@ if err != nil {
 ```
 
 The DOCX, DOC, ODT, and RTF profiles emit FODT, PPT emits FODP, and XLS, ODS,
-and XLSX emit FODS. Normalization strips unsafe external and active constructs
-where LibreOffice can remove them, and the normalized scan rejects any such
-constructs that survive. It rejects every `xml:base` attribute, so local
-fragment links cannot inherit an external base URI. Local formulas, internal
-fragment links, and embedded raster images remain valid. The scanner rejects
-ordinary hyperlinks to external sites or relative files if they survive
-normalization. It also rejects embedded OLE objects, plugins, applets, and
-nested documents. The scanner admits two LibreOffice metadata forms: an empty Basic
-script container whose library list is empty or contains only the Standard
-embedded-library marker, and presentation layout placeholders for all ODF
-object types. Local spreadsheet filter and sort ranges are also admitted. The
-scanner still rejects script code, event handlers, external or relative links,
-DDE, external formulas, database sources, charts, OLE, plugins, embedded
-documents, and other active objects. The render policy limits normalized bytes,
+and XLSX emit FODS. Ordinary web and email links on text or shapes can pass
+when they require a click. Local formulas, fragment links, and embedded
+raster images remain valid.
+
+If `errors.Is(err, renderpdf.ErrOfficeExternalReference)` is true, ask the
+user whether to convert this file with its linked images or hyperlinks.
+After approval, call `policy.WithOfficeExternalReferences(source.SHA256)`
+and retry `Convert` with the returned policy and a fresh source reader.
+The exception applies only to those exact bytes. The sandbox still blocks
+network access, so linked images may be missing from the PDF.
+
+The scanner rejects XML Base, scripts, event handlers, DDE, external
+formulas, database sources, charts, OLE, plugins, and nested documents.
+It accepts empty Basic script metadata, presentation layout placeholders,
+and local spreadsheet filter and sort ranges. The render policy limits normalized bytes,
 PDF bytes, work bytes, XML depth and elements, and generated PDF pages.
 `MaxPages` sets the limit for generated PDF pages.
 

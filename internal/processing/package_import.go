@@ -69,11 +69,6 @@ type packageImageFile struct {
 	File  loadfile.FileRef
 }
 
-type packageFrozenField struct {
-	Field     loadfile.Field `json:"field"`
-	Sensitive bool           `json:"sensitive"`
-}
-
 func NewPackageImportWorker(cfg PackageImportConfig) (*PackageImportWorker, error) {
 	if cfg.Catalog == nil || cfg.Blobs == nil || cfg.Owner == "" || len(cfg.Owner) > 256 {
 		return nil, errors.New("package import worker requires a catalog, blobs, and owner")
@@ -316,7 +311,7 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 	}
 	var stager *packageStager
 	var inputs [][]packageFileInput
-	committed, gaps := 0, 0
+	committed, rejected, gaps := 0, 0, 0
 	committedDocuments := make(map[string]bool, len(manifest.Records))
 	for index, record := range manifest.Records {
 		if err := ctx.Err(); err != nil {
@@ -378,11 +373,16 @@ func (w *PackageImportWorker) processClaim(ctx context.Context, job store.Packag
 			}
 			committed++
 			committedDocuments[record.DocID] = true
-		} else if len(data.Gaps) == 0 {
-			gaps++
+		} else {
+			rejected++
+			if len(data.Gaps) == 0 {
+				gaps++
+			}
 		}
 	}
-	if committed == 0 || gaps > 0 && !work.AcceptPartial {
+	// Only a partial import may drop a record. A strict import refuses missing
+	// files before commit but keeps locked PDFs and text it cannot index.
+	if committed == 0 || rejected > 0 && !work.AcceptPartial {
 		return store.ErrPackageConflict
 	}
 	familyIDs, err = packageFamilyIDs(pkg.PackageID, manifest.Records, keys, committedDocuments)
@@ -713,24 +713,26 @@ func packageImportSnapshotID(packageID string) string {
 	return id.String()
 }
 
+// indexPackageSuppliedText returns one gap for each text file it cannot index.
 func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, packageID,
-	occurrenceID, encoding string, member *store.CollectionSnapshotMember,
-) error {
+	occurrenceID, encoding string, record loadfile.Record, member *store.CollectionSnapshotMember,
+) ([]string, error) {
+	var gaps []string
 	for index := range member.Representations {
 		rep := &member.Representations[index]
 		if rep.Role != "supplied_text" || rep.Status != packageStateAvailable {
 			continue
 		}
 		if rep.ContentVersionID == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		sourceVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, member.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		textVersion, err := w.cfg.Catalog.ContentVersionByID(ctx, rep.ContentVersionID)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		var generation string
 		if err := w.cfg.Mutate(ctx, func() error {
@@ -739,18 +741,24 @@ func (w *PackageImportWorker) indexPackageSuppliedText(ctx context.Context, pack
 				packageID, occurrenceID, sourceVersion, textVersion, encoding)
 			return publishErr
 		}); err != nil {
-			if errors.Is(err, store.ErrLexicalGenerationStale) {
-				return err
+			if errors.Is(err, errSuppliedTextUnindexed) {
+				// A representation's ordinal is its file's position in the record.
+				ref := record.Files[rep.Ordinal]
+				gaps = append(gaps, fmt.Sprintf("%s/%s: %v", ref.Volume, ref.RelPath, err))
+				continue
 			}
-			return fmt.Errorf("%w: %w", errPackageSuppliedText, err)
+			if errors.Is(err, store.ErrLexicalGenerationStale) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("%w: %w", errPackageSuppliedText, err)
 		}
 		if generation == "" {
-			return store.ErrPackageConflict
+			return nil, store.ErrPackageConflict
 		}
 		rep.TextAuthority = "supplied"
 		rep.LexicalGenerationID = generation
 	}
-	return nil
+	return gaps, nil
 }
 
 func (w *PackageImportWorker) importRecord(ctx context.Context, job store.PackageImportJob, pkg store.Package,
@@ -783,6 +791,8 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 		member.ParentOccurrenceID = store.PackageOccurrenceID(pkg.PackageID, parentKey)
 	}
 	var gaps []string
+	hasNative := false
+	stager.pdfs = make(map[string]store.ContentWriteReceipt)
 	for i := range files {
 		input := &files[i]
 		ref := *input.ref
@@ -814,7 +824,8 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 				representation.Size = staged.Version.Size
 				representation.MediaType = staged.Version.MimeType
 				if member.ContentVersionID == "" || representation.Role == "produced_pdf" && ref.VerifiedPageCount > 0 ||
-					representation.Role == "native" && member.SourcePageCount == 0 {
+					representation.Role == "native" && !hasNative && member.SourcePageCount == 0 {
+					hasNative = representation.Role == "native"
 					member.NodeID = staged.Node.ID
 					member.ContentVersionID = staged.Version.ID
 					member.BlobSHA256 = staged.Version.BlobHash
@@ -851,15 +862,22 @@ func (w *PackageImportWorker) importRecord(ctx context.Context, job store.Packag
 	if len(gaps) > 0 && !acceptPartial {
 		return store.PackageImportReceipt{}, fmt.Errorf("package record %s has missing declared files: %w", record.DocID, errPackageSourceChanged)
 	}
+	for i, input := range files {
+		if input.ref.PasswordLocked && member.Representations[i].Status == packageStateAvailable {
+			gaps = append(gaps, input.ref.PasswordLockedDetail())
+		}
+	}
 	state := "committed"
 	var contentVersionID string
 	var frozen *store.CollectionSnapshotMember
 	if member.ContentVersionID != "" {
 		contentVersionID = member.ContentVersionID
 		if indexSuppliedText {
-			if err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, &member); err != nil {
+			unindexed, err := w.indexPackageSuppliedText(ctx, pkg.PackageID, occurrence, encoding, record, &member)
+			if err != nil {
 				return store.PackageImportReceipt{}, err
 			}
+			gaps = append(gaps, unindexed...)
 		}
 		frozen = &member
 	} else {
@@ -963,6 +981,7 @@ type packageStager struct {
 	destination store.Node
 	pending     []*packageFileInput
 	ready       []stagedPackageFile
+	pdfs        map[string]store.ContentWriteReceipt
 }
 
 func (s *packageStager) enqueue(occurrence string, record loadfile.Record, pages []packageImageFile) []packageFileInput {
@@ -1019,6 +1038,14 @@ func (s *packageStager) locked(ctx context.Context, fn func()) error {
 // finds documents for later records. Maintenance can remove uncataloged bytes
 // between the two leases, so missing bytes are saved again.
 func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error {
+	// Only share a document after verifying this copy's own bytes.
+	pdf := f.mediaType == "application/pdf"
+	if pdf {
+		if receipt, ok := s.pdfs[f.written.Hash]; ok {
+			f.receipt = receipt
+			return nil
+		}
+	}
 	stored, err := s.worker.cfg.Blobs.HasLoose(f.written.Hash, f.written.Size)
 	if err != nil {
 		return err
@@ -1032,7 +1059,13 @@ func (s *packageStager) publish(ctx context.Context, f *stagedPackageFile) error
 			return err
 		}
 	}
-	return s.catalog(ctx, f)
+	if err := s.catalog(ctx, f); err != nil {
+		return err
+	}
+	if pdf {
+		s.pdfs[f.written.Hash] = f.receipt
+	}
+	return nil
 }
 
 func (s *packageStager) stage(ctx context.Context) {
@@ -1082,7 +1115,7 @@ func (s *packageStager) save(ctx context.Context, f *stagedPackageFile, source *
 		return store.ErrPackageConflict
 	}
 	original := ref.Volume + "/" + ref.RelPath
-	head := make([]byte, 512)
+	head := make([]byte, ingest.MIMESniffBytes(ref.RelPath))
 	n, readErr := io.ReadFull(source, head)
 	if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrUnexpectedEOF) {
 		return fmt.Errorf("reading package source %s for MIME detection: %w", original, readErr)
@@ -1164,22 +1197,22 @@ func packageImportDocumentKind(ref loadfile.FileRef) string {
 	}
 }
 
-func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []packageFrozenField {
+func frozenPackageFields(record loadfile.Record, mapping loadfile.Mapping) []store.PackageFrozenField {
 	explicit := make(map[int]bool, len(mapping.Columns))
 	for _, column := range mapping.Columns {
 		if column.SourceOrdinal != nil && column.Sensitive {
 			explicit[*column.SourceOrdinal] = true
 		}
 	}
-	result := make([]packageFrozenField, len(record.Fields))
+	result := make([]store.PackageFrozenField, len(record.Fields))
 	for index, field := range record.Fields {
-		result[index] = packageFrozenField{Field: field,
+		result[index] = store.PackageFrozenField{Field: field,
 			Sensitive: loadfile.PackageFieldSensitive(field.Canonical, explicit[field.Ordinal])}
 	}
 	return result
 }
 
-func packageRowSensitive(fields []packageFrozenField) bool {
+func packageRowSensitive(fields []store.PackageFrozenField) bool {
 	for _, field := range fields {
 		if field.Sensitive {
 			return true

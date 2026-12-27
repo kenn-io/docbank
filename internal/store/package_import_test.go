@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"testing"
@@ -31,8 +30,7 @@ func TestPackageRecordKeysSeparateStructuredInputs(t *testing.T) {
 func prepareReceivedPackage(t *testing.T, s *Store, name string) (PackageRequest, IngestRun, Node) {
 	t.Helper()
 	request := validPackageRequest(t, s)
-	run, err := s.BeginIngest(t.Context(), "package:loadfile", name)
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "package:loadfile", name)
 	content := []byte("Synthetic imported record " + name)
 	digest := sha256.Sum256(content)
 	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), name+".txt",
@@ -167,18 +165,15 @@ func TestAssignPackageLabelsIsIdempotentAndSeparateFromReceivedAuthority(t *test
 	labels, err := s.PackageLabels(t.Context(), pkg.PackageID, occurrence)
 	require.NoError(t, err)
 	require.Equal(t, []PackageLabelRow{assigned, pageOne, pageTwo, received}, labels)
-	var original bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &original))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(original.Bytes())))
+	original := exportMetadata(t, s)
+	restored := restoreMetadata(t, original)
 	require.NoError(t, restored.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
 		node.CurrentVersionID, []PackageLabelRow{pageTwo, pageOne, assigned}))
 	restoredLabels, err := restored.PackageLabels(t.Context(), pkg.PackageID, occurrence)
 	require.NoError(t, err)
 	require.Equal(t, labels, restoredLabels)
-	var exported bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &exported))
-	require.Equal(t, original.Bytes(), exported.Bytes())
+	exported := exportMetadata(t, restored)
+	require.Equal(t, original, exported)
 	changed := assigned
 	changed.Label = "CASE000002"
 	require.ErrorIs(t, s.AssignPackageLabels(t.Context(), pkg.PackageID, occurrence,
@@ -228,8 +223,7 @@ func commitReceivedLabel(t *testing.T, s *Store, pkg Package, versionID, label s
 		ReceiptJSON: []byte(`{}`),
 	})
 	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), versionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, versionID)
 	members := streamSnapshotMembers(t, CollectionSnapshotMember{Ordinal: 1, OccurrenceID: occurrence, NodeID: version.NodeID,
 		ContentVersionID: versionID, BlobSHA256: version.BlobHash, Size: version.Size,
 		FamilyID: occurrence, FamilyOrder: 1, DocumentKind: "other", FrozenFieldsJSON: "{}"})
@@ -243,8 +237,7 @@ func checkReceivedLabelLookupRequiresScopeWhenSenderReusesIt(t *testing.T, newSt
 	s := newStore(t)
 	first, firstNode := seedReceivedPackage(t, s, "alpha")
 	commitReceivedLabel(t, s, first, firstNode.CurrentVersionID, "EXT000001")
-	run, err := s.BeginIngest(t.Context(), "package:loadfile", "beta")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "package:loadfile", "beta")
 	content := []byte("Second imported record")
 	digest := sha256.Sum256(content)
 	secondNode, err := s.IngestFileExact(t.Context(), run, s.RootID(), "beta.txt",
@@ -308,10 +301,8 @@ func TestPackageImportReceiptsAndLabelsSurviveMetadataRestore(t *testing.T) {
 	s := newTestStore(t)
 	pkg, node := seedReceivedPackage(t, s, "portable")
 	commitReceivedLabel(t, s, pkg, node.CurrentVersionID, "EXT000001")
-	var original bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &original))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(original.Bytes())))
+	original := exportMetadata(t, s)
+	restored := restoreMetadata(t, original)
 	rows, err := restored.LookupPackageLabel(t.Context(), "EXT000001", pkg.PackageID, "", packageDirectionReceived)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
@@ -321,9 +312,8 @@ func TestPackageImportReceiptsAndLabelsSurviveMetadataRestore(t *testing.T) {
 	head, err := restored.PackageImportHead(t.Context(), pkg.PackageID, key)
 	require.NoError(t, err)
 	require.Equal(t, PackageOccurrenceID(pkg.PackageID, key), head.OccurrenceID)
-	var replay bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &replay))
-	require.Equal(t, original.Bytes(), replay.Bytes())
+	replay := exportMetadata(t, restored)
+	require.Equal(t, original, replay)
 }
 
 func checkPackageRecordRejectsVersionOutsideItsIngest(t *testing.T, newStore func(*testing.T) *Store) {
@@ -333,8 +323,7 @@ func checkPackageRecordRejectsVersionOutsideItsIngest(t *testing.T, newStore fun
 	pkg, _ := seedReceivedPackage(t, s, "owned")
 	job, err := s.ClaimPackageImportJob(t.Context(), "record-worker", time.Minute)
 	require.NoError(t, err)
-	foreign, err := s.CreateFile(t.Context(), s.RootID(), "foreign.txt", fakeHash("fe"), 10, "text/plain")
-	require.NoError(t, err)
+	foreign := mustFile(t, s, s.RootID(), "foreign.txt", fakeHash("fe"), 10, "text/plain")
 	key, err := PackageRecordKey("VOL001.dat", 2, "DOC-B")
 	require.NoError(t, err)
 	occurrence := PackageOccurrenceID(pkg.PackageID, key)

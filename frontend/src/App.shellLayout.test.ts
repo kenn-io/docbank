@@ -158,14 +158,6 @@ it("shows Productions after creating a Bates export without reloading", async ()
 
 function start(sets: "empty" | "package" | "bates" = "empty", failedListing?: string) {
   history.replaceState(null, "", "/#web_session=synthetic&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     if (url === failedListing) return new Response("listing unavailable", { status: 500 });
@@ -184,7 +176,7 @@ function start(sets: "empty" | "package" | "bates" = "empty", failedListing?: st
           : url.includes("/children?")
             ? { directory: root, items: [], total: 0, limit: 1000, offset: 0 }
             : { items: [], total: 0, limit: 1000, offset: 0 };
-    return new Response(JSON.stringify(value));
+    return Response.json(value);
   });
   render(App);
 }

@@ -3,6 +3,7 @@ package processing
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,6 +16,20 @@ import (
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
 )
+
+//nolint:paralleltest // Replaces the process-wide default logger.
+func TestDocumentEventRestoreCancellationDoesNotWarnAboutRetries(t *testing.T) {
+	catalog := openDocumentEventTestStore(t)
+	var logged strings.Builder
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.ErrorIs(t, drainRestoreEvents(ctx, catalog), context.Canceled)
+	require.NotContains(t, logged.String(), "retrying pending timeline entries individually")
+}
 
 func TestDocumentEventRestoreDrainPublishesAnEmptyVault(t *testing.T) {
 	t.Parallel()
@@ -715,5 +730,55 @@ func TestWideEmailOffsetSearchUsesWrittenDate(t *testing.T) {
 		} else {
 			require.Empty(t, page.Rows, date)
 		}
+	}
+}
+
+type restoreFailureCatalog struct {
+	*store.Store
+
+	failList bool
+	pages    int
+}
+
+func (c *restoreFailureCatalog) MissingDocumentEventTargetsAfter(ctx context.Context, fingerprint, after string, limit int) ([]store.DocumentEventTarget, error) {
+	if c.failList {
+		c.failList = false
+		return nil, errors.New("temporary listing failure")
+	}
+	return c.Store.MissingDocumentEventTargetsAfter(ctx, fingerprint, after, limit)
+}
+
+func (c *restoreFailureCatalog) PublishDocumentEventPage(ctx context.Context, fingerprint string, page []store.DocumentEventPublication) error {
+	c.pages++
+	if c.pages == 1 {
+		return errors.New("temporary page failure")
+	}
+	return c.Store.PublishDocumentEventPage(ctx, fingerprint, page)
+}
+
+func TestDocumentEventRestoreRetries(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"listing", "page"} {
+		t.Run(name, func(t *testing.T) {
+			c := &restoreFailureCatalog{Store: openDocumentEventTestStore(t), failList: name == "listing"}
+			if c.failList {
+				node, err := c.CreateFile(t.Context(), c.RootID(), "pending.txt", testDigest("pending"), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, "pending", nil)
+				require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+				view, err := c.DocumentEventsForVersion(t.Context(), node.CurrentVersionID)
+				require.NoError(t, err)
+				requireEventKind(t, view.Events.Events, "vault_recorded")
+				return
+			}
+			for i := range 26 {
+				file := string(rune('a'+i)) + ".txt"
+				node, err := c.CreateFile(t.Context(), c.RootID(), file, testDigest(file), 1, "text/plain")
+				require.NoError(t, err)
+				publishDocumentEventTestMetadata(t, c.Store, node.BlobHash, file, nil)
+			}
+			require.NoError(t, RebuildDocumentEvents(t.Context(), c))
+			require.Equal(t, 2, c.pages)
+		})
 	}
 }

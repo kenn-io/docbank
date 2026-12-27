@@ -1,8 +1,6 @@
 package zeroentropy
 
 import (
-	"context"
-	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -13,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
@@ -20,8 +19,8 @@ func TestNewRequiresFixedZembedProfile(t *testing.T) {
 	for _, dimension := range []int{2560, 1280, 640, 320, 160, 80, 40} {
 		for _, encoding := range []EncodingFormat{EncodingFloat, EncodingBase64} {
 			profile := testProfile(t, dimension, encoding, LatencyAuto)
-			client, err := New(profile, testSecrets{"secret:zeroentropy": "synthetic-key"},
-				testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+			client, err := New(profile, mediatest.Secrets{"secret:zeroentropy": "synthetic-key"},
+				mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 			require.NoError(t, err)
 			assert.Equal(t, profile.Descriptor, client.Descriptor())
 		}
@@ -124,22 +123,6 @@ func descriptorFor(t *testing.T, profile Profile) document.EmbeddingDescriptor {
 	descriptor, err := document.NewEmbeddingDescriptor(profile.Descriptor)
 	require.NoError(t, err)
 	return descriptor
-}
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, binding string) (string, error) {
-	value, ok := secrets[binding]
-	if !ok {
-		return "", errors.New("missing synthetic secret")
-	}
-	return value, nil
-}
-
-type testResolver []netip.Addr
-
-func (resolver testResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return append([]netip.Addr(nil), resolver...), nil
 }
 
 func TestPolicyFingerprintPreservesCanonicalIdentity(t *testing.T) {

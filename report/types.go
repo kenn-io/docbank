@@ -142,6 +142,8 @@ type CollectionWitness struct {
 // Member is one frozen document with retained evidence and one bit per term in
 // RawMatches, Eligible, and Hits. Calculate derives the latter two slices.
 type Member struct {
+	RecordID            string              `json:"record_id,omitempty"`
+	RequiredText        bool                `json:"required_text,omitzero"`
 	Coverage            MemberCoverage      `json:"coverage"`
 	Identity            Identity            `json:"identity"`
 	Kind                string              `json:"kind"`
@@ -154,12 +156,14 @@ type Member struct {
 	Hits                []bool              `json:"hits,omitempty"`
 }
 
-// Relation retains the authority for a parent-child document family edge.
+// Relation retains the authority for a document family link.
 type Relation struct {
 	Parent         Identity `json:"parent"`
 	Child          Identity `json:"child"`
 	EvidenceID     string   `json:"evidence_id"`
 	EvidenceSHA256 string   `json:"evidence_sha256"`
+	// SharedFamily marks two members of one family where neither is the other's parent.
+	SharedFamily bool `json:"shared_family,omitzero"`
 }
 
 // CoverageSelection identifies the processing configuration used for the observation.
@@ -261,8 +265,9 @@ type Counts struct {
 
 // Result combines a frozen frame with calculated term counts and coverage.
 type Result struct {
-	Frame  Frame    `json:"frame"`
-	Counts []Counts `json:"counts"`
+	FallbackLeftOut int64    `json:"fallback_left_out,omitempty"`
+	Frame           Frame    `json:"frame"`
+	Counts          []Counts `json:"counts"`
 }
 
 // Artifact owns the downloadable CSV and bundle for a retained run.
@@ -278,6 +283,7 @@ type Artifact struct {
 type Summary struct {
 	ID              string     `json:"id"`
 	ParentID        string     `json:"parent_id,omitempty"`
+	ImportsOnly     bool       `json:"imports_only,omitempty"` // Scoped by CollectionIDs.
 	State           string     `json:"state"`
 	ObservedAt      time.Time  `json:"observed_at"`
 	ExpiresAt       time.Time  `json:"expires_at"`

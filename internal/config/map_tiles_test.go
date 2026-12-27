@@ -65,8 +65,7 @@ func TestLoadMapTilesMaxZoom(t *testing.T) {
 			t.Parallel()
 			dir := privateTestConfigDir(t)
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[web.map_tiles]\ntile_url = \"https://tiles.example.org/{z}/{x}/{y}\"\nattribution = \"Example\"\n"+tc.setting+"\n"), 0o600))
-			loaded, err := Load(dir)
-			require.NoError(t, err)
+			loaded := mustLoad(t, dir)
 			assert.Equal(t, tc.want, loaded.Web.MapTiles.MaxZoom)
 		})
 	}

@@ -50,7 +50,7 @@ func alignNative(frames []document.PageFrameV1, inspected []NativeTextPage, page
 			if glyph.Text == "" || !ok {
 				continue
 			}
-			span := redaction.Span{Start: int64(text.Len()), End: int64(text.Len() + len(glyph.Text))}
+			span := redaction.Span{Start: int64(text.Len()), End: int64(text.Len() + len(strings.TrimSuffix(glyph.Text, "\n")))}
 			text.WriteString(glyph.Text)
 			result.Atoms = append(result.Atoms, redaction.Atom{Span: span, Boxes: []redaction.Box{box}})
 		}

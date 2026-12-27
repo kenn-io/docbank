@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -23,8 +22,7 @@ func TestPlannedIngestRejectsConcurrentLabelWithoutDirectoryAuthority(t *testing
 		"text/plain", "/synthetic/winner.txt", "",
 	)
 	require.NoError(t, err)
-	beforeRoot, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
+	beforeRoot := mustNode(t, s, s.RootID())
 	before := exportStoreMetadata(t, s)
 
 	loser, err := s.BeginIngestWithLabel(ctx, "cli", "loser", &label)
@@ -38,8 +36,7 @@ func TestPlannedIngestRejectsConcurrentLabelWithoutDirectoryAuthority(t *testing
 	assert.Zero(t, resolution)
 	assert.True(t, IsInitialIngestAdmissionError(err))
 	assert.Equal(t, before, exportStoreMetadata(t, s))
-	afterRoot, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
+	afterRoot := mustNode(t, s, s.RootID())
 	assert.Equal(t, beforeRoot, afterRoot)
 	_, err = s.NodeByPath(ctx, "/new")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -56,8 +53,7 @@ func TestPlannedIngestRejectsAuditActivatedAfterPreparation(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.EnableInitialAudit(ctx, baseline)
 	require.NoError(t, err)
-	beforeRoot, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
+	beforeRoot := mustNode(t, s, s.RootID())
 	before := exportStoreMetadata(t, s)
 
 	run, err := s.BeginIngestWithLabel(ctx, "cli", "audited", &label)
@@ -71,8 +67,7 @@ func TestPlannedIngestRejectsAuditActivatedAfterPreparation(t *testing.T) {
 	assert.Zero(t, resolution)
 	assert.True(t, IsInitialIngestAdmissionError(err))
 	assert.Equal(t, before, exportStoreMetadata(t, s))
-	afterRoot, err := s.NodeByID(ctx, s.RootID())
-	require.NoError(t, err)
+	afterRoot := mustNode(t, s, s.RootID())
 	assert.Equal(t, beforeRoot, afterRoot)
 	_, err = s.NodeByPath(ctx, "/new")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -143,8 +138,7 @@ func TestFinalizePlannedIngestDirectoriesLeavesNoZeroDocumentReceipt(t *testing.
 
 	err = s.FinalizeIngestDirectories(ctx, run, []IngestDirectoryPlan{plan})
 	require.NoError(t, err)
-	_, err = s.NodeByPath(ctx, "/new/inbox/empty")
-	require.NoError(t, err)
+	mustNodeAt(t, s, "/new/inbox/empty")
 	_, err = s.CollectionByID(ctx, run.ID())
 	require.ErrorIs(t, err, ErrNotFound)
 	var ingests, labels, provenance int
@@ -220,8 +214,7 @@ func TestPlannedExactConflictIsNotLabelAdmissionRejection(t *testing.T) {
 	require.NoError(t, err)
 	parent, err := s.MkdirAll(ctx, "/new/inbox")
 	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, parent.ID, "note.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, parent.ID, "note.txt", fakeHash("a1"), 1, "text/plain")
 	label := "Exact create"
 	run, err := s.BeginIngestWithLabel(ctx, "cli", "exact", &label)
 	require.NoError(t, err)
@@ -263,8 +256,7 @@ func TestIngestDirectoryResolutionKeepsSharedParentIdentity(t *testing.T) {
 			require.True(t, ok)
 			emptyPlan = resolution.Rebase(emptyPlan)
 			siblingPlan = resolution.Rebase(siblingPlan)
-			parent, err := s.NodeByID(ctx, parentID)
-			require.NoError(t, err)
+			parent := mustNode(t, s, parentID)
 			if mutation == "move" {
 				_, _, err = s.Move(ctx, parent.ID, s.RootID(), "moved-source", parent.Revision)
 			} else {
@@ -278,10 +270,8 @@ func TestIngestDirectoryResolutionKeepsSharedParentIdentity(t *testing.T) {
 			)
 			if mutation == "move" {
 				require.NoError(t, err)
-				_, err = s.NodeByPath(ctx, "/moved-source/a-empty")
-				require.NoError(t, err)
-				_, err = s.NodeByPath(ctx, "/moved-source/sibling")
-				require.NoError(t, err)
+				mustNodeAt(t, s, "/moved-source/a-empty")
+				mustNodeAt(t, s, "/moved-source/sibling")
 			} else {
 				require.ErrorIs(t, err, ErrNotFound)
 				assert.Equal(t, beforeFinalize, exportStoreMetadata(t, s))
@@ -294,7 +284,6 @@ func TestIngestDirectoryResolutionKeepsSharedParentIdentity(t *testing.T) {
 
 func exportStoreMetadata(t *testing.T, s *Store) string {
 	t.Helper()
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	return exported.String()
+	exported := exportMetadata(t, s)
+	return string(exported)
 }

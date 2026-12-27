@@ -18,9 +18,8 @@ func BenchmarkDirectoryChildrenPage(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			for i := range children {
-				_, err := s.CreateFile(b.Context(), s.RootID(), fmt.Sprintf("file-%06d.bin", i),
+				mustFile(b, s, s.RootID(), fmt.Sprintf("file-%06d.bin", i),
 					fmt.Sprintf("%064x", i+1), 8192, "application/octet-stream")
-				require.NoError(b, err)
 			}
 			for _, offset := range slices.Compact([]int{0, children - 100}) {
 				b.Run(fmt.Sprintf("offset=%d", offset), func(b *testing.B) {

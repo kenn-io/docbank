@@ -30,9 +30,7 @@ func (w deadlineRecorder) SetReadDeadline(time.Time) error { return nil }
 
 func TestHTTPServiceUploadDecisionSQLite(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	checkHTTPServiceUploadDecision(t, vault)
 }
 

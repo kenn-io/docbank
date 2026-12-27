@@ -218,9 +218,7 @@ func TestVaultChangesCurrentCheckpoint(t *testing.T) {
 		ids = append(ids, node.ID)
 	}
 	response, body := get(t, ts, "/api/v1/changes?limit=0", nil)
-	require.Equal(t, http.StatusOK, response.StatusCode)
-	var checkpoint api.ChangeEvent
-	require.NoError(t, json.Unmarshal([]byte(body), &checkpoint))
+	checkpoint := decodeReply[api.ChangeEvent](t, http.StatusOK, response, body)
 	require.Equal(t, "result", checkpoint.Type)
 	require.NotEmpty(t, checkpoint.Cursor)
 	require.Nil(t, checkpoint.Change)

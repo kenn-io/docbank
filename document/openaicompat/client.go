@@ -520,7 +520,7 @@ func (policy responsePolicy) RoundTrip(request *http.Request) (*http.Response, e
 	if response.StatusCode == http.StatusRequestEntityTooLarge {
 		return nil, &ProviderError{Kind: ErrCapacityResponse, StatusCode: response.StatusCode}
 	}
-	if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+	if response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
 		delay, set := openAIRetryAfter(response.Header.Get("Retry-After"), time.Now().UTC())
 		return nil, &ProviderError{Kind: ErrTransientResponse, StatusCode: response.StatusCode,
 			RetryDelay: delay, RetrySet: set}

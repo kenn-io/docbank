@@ -89,6 +89,7 @@ export default defineConfig({
               "streamIngest",
               "getNodeContent",
               "getContentVersionBytes",
+              "getZIPEntryContent",
               "getEmailPart",
               "downloadEmailPDF",
               "readDocumentRenditionBySelector",

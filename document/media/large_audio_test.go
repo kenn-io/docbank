@@ -34,8 +34,7 @@ func TestInspectGeneratedAudioStreamingAndBounds(t *testing.T) {
 			policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
 			policy.MaxDurationMS = 24 * 60 * 60 * 1000
 
-			record, err := media.InspectCapability(t.Context(), test.generate(size), policy)
-			require.NoError(t, err)
+			record := mustInspect(t, test.generate(size), policy)
 			require.True(t, record.Eligible, record.Reason)
 			require.NoError(t, media.ValidateCapabilityRecord(record))
 			require.Equal(t, size, record.SourceBytes)
@@ -77,8 +76,7 @@ func BenchmarkInspectFourGiBGeneratedAudio(b *testing.B) {
 			b.SetBytes(size)
 			b.ReportAllocs()
 			for b.Loop() {
-				record, err := media.InspectCapability(b.Context(), test.generate(size), policy)
-				require.NoError(b, err)
+				record := mustInspect(b, test.generate(size), policy)
 				require.True(b, record.Eligible, record.Reason)
 				require.Equal(b, size, record.SourceBytes)
 				require.Equal(b, policy.ExpectedSHA256, record.SourceSHA256)
@@ -113,11 +111,10 @@ func TestAudioFourGiBPolicyKeepsDocumentBounds(t *testing.T) {
 	policy := inspectionPolicy(raw, "source.wav", "audio/wav")
 	policy.MaxSourceBytes = 4 << 30
 	policy.MaxDurationMS = 24 * 60 * 60 * 1000
-	record, err := media.InspectCapability(t.Context(), bytes.NewReader(raw), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, bytes.NewReader(raw), policy)
 	require.True(t, record.Eligible)
 	policy.Filename, policy.DeclaredMediaType = "source.txt", "text/plain"
-	_, err = media.InspectCapability(t.Context(), bytes.NewReader(raw), policy)
+	_, err := media.InspectCapability(t.Context(), bytes.NewReader(raw), policy)
 	require.ErrorContains(t, err, "source byte bounds")
 }
 
@@ -131,14 +128,12 @@ func TestInspectMP4AudioTrackStreaming(t *testing.T) {
 	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
 	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
 	policy.MaxDurationMS, policy.VideoAudioTrack = 300000, true
-	record, err := media.InspectCapability(t.Context(), mediatest.SizedMP4Video(size), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, mediatest.SizedMP4Video(size), policy)
 	require.True(t, record.Eligible, record.Reason)
 	require.Equal(t, "video", record.MediaFamily)
 	require.Equal(t, size, record.SourceBytes)
 	policy.VideoAudioTrack = false
-	record, err = media.InspectCapability(t.Context(), mediatest.SizedMP4Video(size), policy)
-	require.NoError(t, err)
+	record = mustInspect(t, mediatest.SizedMP4Video(size), policy)
 	require.False(t, record.Eligible, "visual inspection retains its own bounds")
 }
 
@@ -156,8 +151,7 @@ func BenchmarkInspectMP4AudioTrack(b *testing.B) {
 	b.SetBytes(size)
 	b.ReportAllocs()
 	for b.Loop() {
-		record, err := media.InspectCapability(b.Context(), mediatest.SizedMP4Video(size), policy)
-		require.NoError(b, err)
+		record := mustInspect(b, mediatest.SizedMP4Video(size), policy)
 		require.True(b, record.Eligible, record.Reason)
 		require.Equal(b, size, record.SourceBytes)
 	}
@@ -173,8 +167,7 @@ func TestInspectQuickTimeAudioTrackStreaming(t *testing.T) {
 	policy.ExpectedBytes, policy.MaxSourceBytes = size, size
 	policy.ExpectedSHA256 = hex.EncodeToString(hash.Sum(nil))
 	policy.MaxDurationMS, policy.QuickTimeAudioTrack = 24*60*60*1000, true
-	record, err := media.InspectCapability(t.Context(), mediatest.SizedMOV(size), policy)
-	require.NoError(t, err)
+	record := mustInspect(t, mediatest.SizedMOV(size), policy)
 	require.True(t, record.Eligible, record.Reason)
 	require.Equal(t, "video/quicktime", record.MediaType)
 	require.Equal(t, size, record.SourceBytes)
@@ -194,8 +187,7 @@ func BenchmarkInspectQuickTimeAudioTrack(b *testing.B) {
 	b.SetBytes(size)
 	b.ReportAllocs()
 	for b.Loop() {
-		record, err := media.InspectCapability(b.Context(), mediatest.SizedMOV(size), policy)
-		require.NoError(b, err)
+		record := mustInspect(b, mediatest.SizedMOV(size), policy)
 		require.True(b, record.Eligible, record.Reason)
 		require.Equal(b, size, record.SourceBytes)
 	}

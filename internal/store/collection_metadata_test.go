@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -23,13 +22,11 @@ func TestCollectionLabelMetadataRoundTripsNullAndNonNull(t *testing.T) {
 	_, err = source.SetCollectionLabel(t.Context(), cleared.ID(), set.Revision, nil)
 	require.NoError(t, err)
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	assert.Contains(t, exported.String(), `{"type":"collection_label","ingest_id":"`+named.ID()+`","label":"Portable label","revision":2,`)
-	assert.Contains(t, exported.String(), `{"type":"collection_label","ingest_id":"`+cleared.ID()+`","label":null,"revision":3,`)
+	exported := exportMetadata(t, source)
+	assert.Contains(t, string(exported), `{"type":"collection_label","ingest_id":"`+named.ID()+`","label":"Portable label","revision":2,`)
+	assert.Contains(t, string(exported), `{"type":"collection_label","ingest_id":"`+cleared.ID()+`","label":null,"revision":3,`)
 
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	target := restoreMetadata(t, exported)
 	namedLabel, err := target.CollectionLabel(t.Context(), named.ID())
 	require.NoError(t, err)
 	require.Equal(t, name, *namedLabel.Label)
@@ -37,9 +34,8 @@ func TestCollectionLabelMetadataRoundTripsNullAndNonNull(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, clearedLabel.Label)
 	assert.Equal(t, int64(3), clearedLabel.Revision)
-	var restored bytes.Buffer
-	require.NoError(t, target.ExportMetadata(t.Context(), &restored))
-	assert.Equal(t, exported.Bytes(), restored.Bytes())
+	restored := exportMetadata(t, target)
+	assert.Equal(t, exported, restored)
 }
 
 func TestCollectionLabelMetadataRoundTripsAfterFinalMemberPurge(t *testing.T) {
@@ -79,11 +75,10 @@ func TestCollectionLabelMetadataRoundTripsAfterFinalMemberPurge(t *testing.T) {
 	require.Equal(t, namedLabel, mustCollectionLabel(t, source, named.ID()))
 	require.Equal(t, clearedLabel, mustCollectionLabel(t, source, cleared.ID()))
 
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	require.Contains(t, exported.String(),
+	exported := exportMetadata(t, source)
+	require.Contains(t, string(exported),
 		`"type":"collection_label","ingest_id":"`+named.ID()+`"`)
-	require.Contains(t, exported.String(),
+	require.Contains(t, string(exported),
 		`"type":"collection_label","ingest_id":"`+cleared.ID()+`"`)
 	var backup bytes.Buffer
 	snapshot, err := source.BeginMetadataSnapshot(t.Context())
@@ -94,8 +89,7 @@ func TestCollectionLabelMetadataRoundTripsAfterFinalMemberPurge(t *testing.T) {
 		`"type":"collection_label","ingest_id":"`+named.ID()+`"`)
 	require.Contains(t, backup.String(),
 		`"type":"collection_label","ingest_id":"`+cleared.ID()+`"`)
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(backup.Bytes())))
+	target := restoreMetadata(t, backup.Bytes())
 	require.Equal(t, namedLabel, mustCollectionLabel(t, target, named.ID()))
 	require.Equal(t, clearedLabel, mustCollectionLabel(t, target, cleared.ID()))
 	collections, total, err := target.Collections(t.Context(), 100, 0)
@@ -115,8 +109,7 @@ func TestCollectionLabelMetadataRejectsMalformedAndCollidingRecordsAtomically(t 
 	other := "Second label"
 	_, err = source.SetCollectionLabel(t.Context(), second.ID(), 1, &other)
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 
 	tests := []struct {
 		name   string
@@ -138,7 +131,7 @@ func TestCollectionLabelMetadataRejectsMalformedAndCollidingRecordsAtomically(t 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			target := newTestStore(t)
-			err := target.ImportMetadata(t.Context(), strings.NewReader(test.mutate(exported.String())))
+			err := target.ImportMetadata(t.Context(), strings.NewReader(test.mutate(string(exported))))
 			require.Error(t, err)
 			var ingests, labels int
 			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT
@@ -155,11 +148,10 @@ func TestCollectionLabelMetadataRejectsMaterializedVirtualState(t *testing.T) {
 	run := createCollectionRun(t, source, "note.txt", "a1")
 	_, err := source.SetCollectionLabel(t.Context(), run.ID(), 1, new("Temporary"))
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	malformed := strings.Replace(exported.String(),
+	exported := exportMetadata(t, source)
+	malformed := strings.Replace(string(exported),
 		`"label":"Temporary","revision":2`, `"label":null,"revision":1`, 1)
-	require.NotEqual(t, exported.String(), malformed)
+	require.NotEqual(t, string(exported), malformed)
 
 	target := newTestStore(t)
 	err = target.ImportMetadata(t.Context(), strings.NewReader(malformed))
@@ -173,9 +165,8 @@ func TestReleasedMetadataWithoutCollectionLabelsImports(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
 	createCollectionRun(t, source, "note.txt", "a1")
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	lines := bytes.Split(bytes.TrimSpace(exported.Bytes()), []byte{'\n'})
+	exported := exportMetadata(t, source)
+	lines := bytes.Split(bytes.TrimSpace(exported), []byte{'\n'})
 	filtered := make([][]byte, 0, len(lines))
 	for _, line := range lines {
 		if !bytes.Contains(line, []byte(`"type":"collection_label"`)) {
@@ -183,9 +174,7 @@ func TestReleasedMetadataWithoutCollectionLabelsImports(t *testing.T) {
 		}
 	}
 	legacy := append(bytes.Join(filtered, []byte{'\n'}), '\n')
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "legacy-target.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	target := newTestStore(t)
 	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(legacy)))
 	var labels int
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM collection_labels`).Scan(&labels))

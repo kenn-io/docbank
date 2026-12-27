@@ -207,7 +207,7 @@ func TestProcessingMetadataRejectsRestoredAttachmentWithForbiddenArtifact(t *tes
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return ensureProcessingProfileTx(t.Context(), tx, profile, s.postgresSchema != "")
 	}))
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO rendition_attachments(
+	mustExec(t, s.db, `INSERT INTO rendition_attachments(
 		attachment_id,vault_uid,content_version_id,build_id,profile_fingerprint,
 		retention_disclosure_fingerprint,attachment_policy_fingerprint,
 		consent_fingerprint,rendition_disclosure_fingerprint,trust_boundary,attached_at
@@ -216,7 +216,6 @@ func TestProcessingMetadataRejectsRestoredAttachmentWithForbiddenArtifact(t *tes
 		profile.RetentionDisclosureFingerprint, profile.AttachmentPolicyFingerprint,
 		profile.ConsentFingerprint, profile.RenditionDisclosureFingerprint, profile.TrustBoundary,
 		"2026-08-25T15:10:00.000000000Z")
-	require.NoError(t, err)
 
 	require.ErrorContains(t, s.ValidateMetadata(t.Context()), "artifact role")
 }
@@ -755,12 +754,11 @@ func TestRenditionCatalogFailedReplacementKeepsOldHead(t *testing.T) {
 		ID: catalogAttachmentSecond, VaultID: s.VaultID(), ContentVersionID: versions[0],
 		BuildID: replacement.ID, Profile: profile, AttachedAt: "2026-08-22T11:01:00.000000000Z",
 	}
-	_, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER synthetic_reject_rendition_head_update
+	mustExec(t, s.db, `CREATE TRIGGER synthetic_reject_rendition_head_update
 		BEFORE UPDATE ON rendition_heads BEGIN
 			SELECT RAISE(ABORT, 'synthetic head publication failure');
 		END`)
-	require.NoError(t, err)
-	err = publishRenditionForTest(
+	err := publishRenditionForTest(
 		t, s, newAttachment, "2026-08-22T11:02:00.000000000Z", fakeHash("c7"),
 	)
 	require.ErrorContains(t, err, "synthetic head publication failure")
@@ -792,6 +790,24 @@ func publishRenditionForTest(
 	}, generation.ID)
 }
 
+// publishCatalogHead stages the synthetic build and publishes it as one
+// version's rendition and lexical head.
+func publishCatalogHead(
+	t *testing.T, s *Store, versionID string, profile ProcessingProfileRecord, generationID string,
+) (RenditionBuildRecord, LexicalGeneration) {
+	t.Helper()
+	build := catalogRenditionBuild(s, profile)
+	require.NoError(t, s.StageRenditionBuild(t.Context(), build))
+	attachment := RenditionAttachmentRecord{
+		ID: catalogAttachmentFirst, VaultID: s.VaultID(), ContentVersionID: versionID,
+		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
+	}
+	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), generationID))
+	generation, err := s.ActiveLexicalGeneration(t.Context())
+	require.NoError(t, err)
+	return build, generation
+}
+
 func publishAttachmentForTest(
 	t *testing.T, s *Store, attachment RenditionAttachmentRecord,
 ) error {
@@ -821,10 +837,8 @@ func lexicalReplacementGenerationIDForTest(t *testing.T, s *Store) string {
 
 func seedRenditionCatalogVersions(tb testing.TB, s *Store) []string {
 	tb.Helper()
-	first, err := s.CreateFile(tb.Context(), s.RootID(), "synthetic-source-a.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(tb, err)
-	second, err := s.CreateFile(tb.Context(), s.RootID(), "synthetic-source-b.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(tb, err)
+	first := mustFile(tb, s, s.RootID(), "synthetic-source-a.pdf", catalogSourceHash, 20, "application/pdf")
+	second := mustFile(tb, s, s.RootID(), "synthetic-source-b.pdf", catalogSourceHash, 20, "application/pdf")
 	seedRenditionCatalogArtifactBlobs(tb, s)
 	return []string{first.CurrentVersionID, second.CurrentVersionID}
 }

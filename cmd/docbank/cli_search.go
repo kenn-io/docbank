@@ -44,6 +44,12 @@ func init() {
 	clisearch.SetKeywords(addCmd, "import PDF")
 	clisearch.SetKeywords(getCmd, "download verified copy")
 	clisearch.SetKeywords(statCmd, "inspect metadata")
+	clisearch.SetKeywords(backupCreateCmd, "back up vault")
+	clisearch.SetKeywords(mkdirCmd, "create new folder")
+	clisearch.SetKeywords(restoreCmd, "undelete recover deleted file")
+	for _, cmd := range []*cobra.Command{trashEmptyCmd, gcCmd, storageRepackCmd} {
+		clisearch.SetKeywords(cmd, "free disk space")
+	}
 	// Discovery reads only Cobra metadata. Keep the root's validation hook;
 	// config and daemon access belong to the data commands' handlers.
 	cli := clisearch.NewCommand(rootCmd, cliSearchOptions())

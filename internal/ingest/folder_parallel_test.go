@@ -26,7 +26,7 @@ func TestFolderScanJoinsCanceledProcessorBeforeClosingSource(t *testing.T) {
 		defer cancel()
 		entered, release := make(chan struct{}), make(chan struct{})
 		var source *os.File
-		scanner, err := NewFolderScanner(config.WatchConfig{
+		scanner := mustFolderScanner(t, config.WatchConfig{
 			Name: "synthetic", Source: dir, Destination: "/archive",
 			SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 		}, func(ctx context.Context, file FolderFile) error {
@@ -37,7 +37,6 @@ func TestFolderScanJoinsCanceledProcessorBeforeClosingSource(t *testing.T) {
 			_, err := file.File.ReadAt(make([]byte, 1), 0)
 			return errors.Join(ctx.Err(), err)
 		}, failOnReject(t))
-		require.NoError(t, err)
 		scanner.watcher.beforeObserve = func(ref string) {
 			if ref == "b.txt" {
 				<-entered
@@ -50,6 +49,7 @@ func TestFolderScanJoinsCanceledProcessorBeforeClosingSource(t *testing.T) {
 		<-entered
 		synctest.Wait()
 		returned := false
+		var err error
 		select {
 		case err = <-done:
 			returned = true
@@ -92,7 +92,7 @@ func TestFolderScanOrdersConflictingNormalizedPaths(t *testing.T) {
 				entered := make(chan string, 2)
 				release := make(chan struct{})
 				secondObserved := make(chan struct{})
-				scanner, err := NewFolderScanner(config.WatchConfig{
+				scanner := mustFolderScanner(t, config.WatchConfig{
 					Name: "synthetic", Source: dir, Destination: "/archive",
 					SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second),
 				}, func(_ context.Context, file FolderFile) error {
@@ -106,7 +106,6 @@ func TestFolderScanOrdersConflictingNormalizedPaths(t *testing.T) {
 					}
 					return err
 				}, failOnReject(t))
-				require.NoError(t, err)
 				scanner.watcher.beforeObserve = func(ref string) {
 					if ref == refs[1] {
 						close(secondObserved)

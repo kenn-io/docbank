@@ -24,9 +24,7 @@ func TestCreateDirectory(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/nodes", nil,
 		map[string]any{"parent_id": s.RootID(), "name": "taxes", "kind": "dir"})
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var n api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &n))
+	n := decodeReply[api.Node](t, http.StatusCreated, resp, body)
 	assert.Equal(t, "/taxes", n.Path)
 
 	// Name collision → 409 exists; kind=file uses the dedicated upload route.
@@ -47,9 +45,7 @@ func TestCreateDirectoryByExactPath(t *testing.T) {
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/path/mkdir", nil,
 		map[string]any{"path": "/projects/2026/"})
-	require.Equal(t, http.StatusCreated, resp.StatusCode, body)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &node))
+	node := decodeReply[api.Node](t, http.StatusCreated, resp, body)
 	assert.Equal(t, "/projects/2026", node.Path)
 	assert.Equal(t, "2026", node.Name)
 	assert.Equal(t, parent.ID, *node.ParentID)
@@ -107,9 +103,7 @@ func TestMoveRequiresIfMatch(t *testing.T) {
 	_, etag := etagOf(t, ts, f.ID)
 	resp, body = do(t, ts, http.MethodPatch, fmt.Sprintf("/api/v1/nodes/%d", f.ID),
 		map[string]string{"If-Match": etag}, map[string]any{"new_name": "b.txt"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var n api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &n))
+	n := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	assert.Equal(t, "/b.txt", n.Path)
 
 	_, etag = etagOf(t, ts, f.ID)
@@ -147,16 +141,12 @@ func TestMovePathAndTrashPath(t *testing.T) {
 
 	resp, body := do(t, ts, http.MethodPost, "/api/v1/path/move", nil,
 		map[string]any{"src_path": "/docs/a.txt", "dest_path": "/filed"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var moved api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &moved))
+	moved := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	assert.Equal(t, "/filed/a.txt", moved.Path)
 
 	resp, body = do(t, ts, http.MethodPost, "/api/v1/path/trash", nil,
 		map[string]any{"path": "/filed/a.txt"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var trashed api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &trashed))
+	trashed := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	assert.Equal(t, moved.ID, trashed.ID)
 	assert.NotEmpty(t, trashed.TrashedAt)
 	// Pre-trash location, not the post-trash "/a.txt" the store's
@@ -285,9 +275,7 @@ func TestTrashAndRestoreRoundTripHTTP(t *testing.T) {
 	_, etag := etagOf(t, ts, f.ID)
 	resp, body := do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/trash", f.ID),
 		map[string]string{"If-Match": etag}, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var n api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &n))
+	n := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	assert.NotEmpty(t, n.TrashedAt)
 	// Pre-trash location: the store re-parents trash roots to the vault
 	// root, which would misreport this as "/doc.txt".
@@ -296,12 +284,7 @@ func TestTrashAndRestoreRoundTripHTTP(t *testing.T) {
 	_, etag = etagOf(t, ts, f.ID)
 	resp, body = do(t, ts, http.MethodPost, fmt.Sprintf("/api/v1/nodes/%d/restore", f.ID),
 		map[string]string{"If-Match": etag}, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	// Fresh variable: trashed_at is omitempty, so the restore response omits
-	// the key entirely on success, and unmarshaling into the already-set n
-	// from above would silently leave its stale value in place.
-	var restored api.Node
-	require.NoError(t, json.Unmarshal([]byte(body), &restored))
+	restored := decodeReply[api.Node](t, http.StatusOK, resp, body)
 	assert.Empty(t, restored.TrashedAt)
 	assert.Equal(t, "/inbox/doc.txt", restored.Path)
 }
@@ -325,13 +308,10 @@ func TestMutationReceiptsRemainBoundDuringCompetingMutation(t *testing.T) {
 		competing := compete(func() mutationRequestResult {
 			return moveRequest(t, ts, file.ID, file.Revision+1, left.ID)
 		})
-		resp, body := do(t, ts, http.MethodPatch,
+		moved := doJSON[api.Node](t, ts, http.MethodPatch,
 			fmt.Sprintf("/api/v1/nodes/%d", file.ID),
 			map[string]string{"If-Match": strconv.FormatInt(file.Revision, 10)},
-			map[string]any{"new_parent_id": right.ID})
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var moved api.Node
-		require.NoError(t, json.Unmarshal([]byte(body), &moved))
+			map[string]any{"new_parent_id": right.ID}, http.StatusOK)
 		assert.Equal(t, right.ID, *moved.ParentID)
 		assert.Equal(t, "/right/item.txt", moved.Path)
 
@@ -366,12 +346,9 @@ func TestMutationReceiptsRemainBoundDuringCompetingMutation(t *testing.T) {
 		competing := compete(func() mutationRequestResult {
 			return moveRequest(t, ts, file.ID, trashed.Revision+1, right.ID)
 		})
-		resp, body := do(t, ts, http.MethodPost,
+		restored := doJSON[api.Node](t, ts, http.MethodPost,
 			fmt.Sprintf("/api/v1/nodes/%d/restore", file.ID),
-			map[string]string{"If-Match": strconv.FormatInt(trashed.Revision, 10)}, nil)
-		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		var restored api.Node
-		require.NoError(t, json.Unmarshal([]byte(body), &restored))
+			map[string]string{"If-Match": strconv.FormatInt(trashed.Revision, 10)}, nil, http.StatusOK)
 		assert.Equal(t, left.ID, *restored.ParentID)
 		assert.Equal(t, "/left/item.txt", restored.Path)
 

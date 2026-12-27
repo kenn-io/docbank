@@ -116,16 +116,13 @@ func TestReadRenditionBlobWindowPreservesCancellationAndCleanupErrors(t *testing
 func TestRenditionTextWindowBindsTheCurrentLiveTuple(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
-	published, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+	published := mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"window-build", "window-attachment"},
 		"alpha écho 界🙂 omega", "Synthetic heading",
 	))
-	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
-	require.NoError(t, err)
 
 	full, err := service.RenditionByAttachment(t.Context(), published.AttachmentID, 1<<20)
 	require.NoError(t, err)
@@ -171,10 +168,8 @@ func TestRenditionTextWindowBindsTheCurrentLiveTuple(t *testing.T) {
 		})
 	}
 
-	node, err := fixture.catalog.NodeByID(t.Context(), full.NodeID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), node.ID, node.Revision)
-	require.NoError(t, err)
+	node := mustNode(t, fixture.catalog, full.NodeID)
+	mustTrash(t, fixture.catalog, node.ID, node.Revision)
 	_, err = service.RenditionTextWindow(t.Context(), RenditionWindowRequest{
 		VaultUID: fixture.catalog.VaultID(), NodeID: full.NodeID,
 		ContentVersionID: fixture.versionID, AttachmentID: published.AttachmentID, MaxChars: 1,
@@ -187,16 +182,13 @@ func TestRenditionTextWindowRejectsInactiveAndSupersededAuthority(t *testing.T) 
 	newPublishedWindow := func(t *testing.T) (publicationFixture, *Service, RenditionTextWindow, string) {
 		t.Helper()
 		fixture := newPublicationFixture(t)
-		publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-		require.NoError(t, err)
-		published, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+		publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+		published := mustPublishRendition(t, publisher, fixture.stage(t,
 			publicationIDs{"authority-build", "authority-attachment"},
 			"synthetic authority", "Synthetic authority",
 		))
-		require.NoError(t, err)
-		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 			Gate: newWorkerTestGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
-		require.NoError(t, err)
 		node, err := fixture.catalog.NodeByPath(t.Context(), "/source.pdf")
 		require.NoError(t, err)
 		window, err := service.RenditionTextWindow(t.Context(), RenditionWindowRequest{
@@ -224,14 +216,11 @@ func TestRenditionTextWindowRejectsInactiveAndSupersededAuthority(t *testing.T) 
 	t.Run("superseded source", func(t *testing.T) {
 		fixture, service, baseline, attachmentID := newPublishedWindow(t)
 		replacement := []byte("synthetic replacement source")
-		receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), strings.NewReader(string(replacement)))
-		require.NoError(t, err)
-		node, err := fixture.catalog.NodeByID(t.Context(), baseline.NodeID)
-		require.NoError(t, err)
-		_, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision,
+		receipt := mustWriteBlob(t, fixture.blobs, strings.NewReader(string(replacement)))
+		node := mustNode(t, fixture.catalog, baseline.NodeID)
+		mustReplace(t, fixture.catalog, node.ID, node.Revision,
 			receipt.Hash, receipt.Size, "application/pdf")
-		require.NoError(t, err)
-		_, err = service.RenditionTextWindow(t.Context(), RenditionWindowRequest{
+		_, err := service.RenditionTextWindow(t.Context(), RenditionWindowRequest{
 			VaultUID: fixture.catalog.VaultID(), NodeID: node.ID,
 			ContentVersionID: fixture.versionID, AttachmentID: attachmentID, MaxChars: 1,
 		})
@@ -246,8 +235,7 @@ func TestRenditionTextWindowAcceptsAnEmptyActiveMarkdownArtifact(t *testing.T) {
 		publicationIDs{"empty-build", "empty-attachment"},
 		"synthetic searchable evidence", "Synthetic heading",
 	)
-	empty, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(nil))
-	require.NoError(t, err)
+	empty := mustWriteBlob(t, fixture.blobs, bytes.NewReader(nil))
 	require.NoError(t, fixture.catalog.RecordRenditionBlob(t.Context(), empty.Hash, empty.Size,
 		processingBlobPhysical(t, empty)))
 	for index := range staged.Build.Artifacts {
@@ -277,11 +265,10 @@ func TestRenditionTextWindowAcceptsAnEmptyActiveMarkdownArtifact(t *testing.T) {
 			processingBlobPhysical(t, receipt)))
 	}
 	require.NoError(t, fixture.catalog.StageRenditionBuild(t.Context(), staged.Build))
-	_, err = fixture.catalog.PublishRendition(t.Context(), staged.Attachment, staged.Head)
+	_, err := fixture.catalog.PublishRendition(t.Context(), staged.Attachment, staged.Head)
 	require.NoError(t, err)
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
 		Gate: newWorkerTestGate(), SpoolDirectory: filepath.Join(t.TempDir(), "spool")})
-	require.NoError(t, err)
 	node, err := fixture.catalog.NodeByPath(t.Context(), "/source.pdf")
 	require.NoError(t, err)
 

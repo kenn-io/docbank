@@ -69,8 +69,7 @@ func TestDetectBytesRecognizesSupportedContainers(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := media.DetectBytes(tt.data, tt.declared)
-			require.NoError(t, err)
+			got := mustDetect(t, tt.data, tt.declared)
 			assert.Equal(t, tt.wantFormat, got.Format)
 			assert.Equal(t, tt.wantKind, got.Kind)
 			assert.Equal(t, tt.wantType, got.MediaType)
@@ -110,8 +109,7 @@ func TestDetectBytesReadsMP4CreationTime(t *testing.T) {
 	const mp4EpochToUnix = int64(2_082_844_800)
 	binary.BigEndian.PutUint32(payload[mvhd+8:mvhd+12], uint32(want.Unix()+mp4EpochToUnix))
 
-	metadata, err := media.DetectBytes(payload, "video/mp4")
-	require.NoError(t, err)
+	metadata := mustDetect(t, payload, "video/mp4")
 	require.NotNil(t, metadata.CreatedAt)
 	assert.Equal(t, want, *metadata.CreatedAt)
 }
@@ -131,8 +129,7 @@ func TestDetectReportsVerifiedMP4CodecAndQuickTimeContainer(t *testing.T) {
 		{name: "MP4 AV1", codec: "av1", container: "mp4", data: mediatest.AV1MP4()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			metadata, err := media.DetectBytes(tt.data, "video/mp4")
-			require.NoError(t, err)
+			metadata := mustDetect(t, tt.data, "video/mp4")
 			assert.Equal(t, tt.container, metadata.Container)
 			assert.Equal(t, tt.codec, metadata.Codec)
 			assert.Equal(t, int64(1_000), metadata.DurationMS)
@@ -259,8 +256,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 		binary.BigEndian.PutUint32(tkhd[76:80], 16<<16|1)
 		binary.BigEndian.PutUint32(tkhd[80:84], 16<<16|1)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.Equal(t, int64(17), metadata.Width)
 		assert.Equal(t, int64(17), metadata.Height)
 		_, reason := media.InspectBytes(data, "", media.Policy{MaxBytes: media.MaxBytes, MaxPixels: 256, AllowVideo: true})
@@ -270,8 +266,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 	t.Run("missing movie timescale leaves duration unknown", func(t *testing.T) {
 		data := mp4WithoutMovieHeader(9000)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.False(t, metadata.DurationKnown)
 		_, reason := media.InspectBytes(data, "", media.Policy{
 			MaxBytes: media.MaxBytes, MaxPixels: media.DefaultMaxPixels, MaxDurationMS: 1000, AllowVideo: true,
@@ -282,8 +277,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 	t.Run("edit list presentation duration enforces the policy cap", func(t *testing.T) {
 		data := mp4WithEditListDuration(16, 16, 500, 1500)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.Equal(t, int64(1500), metadata.DurationMS)
 		_, reason := media.InspectBytes(data, "", media.Policy{
 			MaxBytes: media.MaxBytes, MaxPixels: media.DefaultMaxPixels, MaxDurationMS: 1000, AllowVideo: true,
@@ -292,15 +286,13 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 	})
 
 	t.Run("cropped AVC bounds the uncropped coded frame", func(t *testing.T) {
-		metadata, err := media.DetectBytes(mediatest.MP4(18, 18, 500), "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, mediatest.MP4(18, 18, 500), "")
 		assert.Equal(t, int64(32), metadata.Width)
 		assert.Equal(t, int64(32), metadata.Height)
 	})
 
 	t.Run("cropped HEVC bounds the uncropped coded frame", func(t *testing.T) {
-		metadata, err := media.DetectBytes(mp4WithHEVCDimensions(18, 18, 32, 32), "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, mp4WithHEVCDimensions(18, 18, 32, 32), "")
 		assert.Equal(t, int64(32), metadata.Width)
 		assert.Equal(t, int64(32), metadata.Height)
 	})
@@ -318,8 +310,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 		binary.BigEndian.PutUint16(data[avc1+28:avc1+30], 1)
 		binary.BigEndian.PutUint16(data[avc1+30:avc1+32], 1)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.Equal(t, int64(16), metadata.Width)
 		assert.Equal(t, int64(16), metadata.Height)
 		_, reason := media.InspectBytes(data, "", media.Policy{MaxBytes: media.MaxBytes, MaxPixels: 4, AllowVideo: true})
@@ -332,8 +323,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 		binary.BigEndian.PutUint32(mp4TestBoxPayload(t, data, "tkhd")[20:24], 1)
 		binary.BigEndian.PutUint32(mp4TestBoxPayload(t, data, "mdhd")[16:20], 1)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.Equal(t, int64(1000), metadata.DurationMS)
 		assert.True(t, metadata.DurationKnown)
 		_, reason := media.InspectBytes(data, "", media.Policy{
@@ -353,8 +343,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 		t.Run(tt.name+" leave duration unknown", func(t *testing.T) {
 			data := mp4WithCTTS(tt.version, 1, tt.offset)
 
-			metadata, err := media.DetectBytes(data, "")
-			require.NoError(t, err)
+			metadata := mustDetect(t, data, "")
 			assert.False(t, metadata.DurationKnown)
 			_, reason := media.InspectBytes(data, "", media.Policy{
 				MaxBytes: media.MaxBytes, MaxPixels: media.DefaultMaxPixels, MaxDurationMS: 500, AllowVideo: true,
@@ -376,8 +365,7 @@ func TestDetectBoundsDecodableMP4FromCodecAndSampleTiming(t *testing.T) {
 		binary.BigEndian.PutUint16(data[hvc1+28:hvc1+30], 1)
 		binary.BigEndian.PutUint16(data[hvc1+30:hvc1+32], 1)
 
-		metadata, err := media.DetectBytes(data, "")
-		require.NoError(t, err)
+		metadata := mustDetect(t, data, "")
 		assert.Equal(t, int64(16), metadata.Width)
 		assert.Equal(t, int64(16), metadata.Height)
 	})

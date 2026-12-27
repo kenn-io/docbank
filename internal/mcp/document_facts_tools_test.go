@@ -17,7 +17,7 @@ func TestDocumentFactsToolsRejectAmbiguousSelection(t *testing.T) {
 		for _, args := range []map[string]any{{}, {"node_id": 1, "content_version_id": "00000000-0000-4000-8000-000000000000"}} {
 			wireErr := decodeWireError(t, callToolWire(t, name, args))
 			require.EqualValues(t, jsonrpc.CodeInvalidParams, wireErr.Code)
-			require.Equal(t, "invalid tool arguments", wireErr.Message)
+			require.Equal(t, "invalid tool arguments: "+name+" needs either node_id or content_version_id, not both", wireErr.Message)
 		}
 	}
 }

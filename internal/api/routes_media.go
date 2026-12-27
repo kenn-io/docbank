@@ -586,6 +586,8 @@ func fromMediaError(err error) *Error {
 		{store.ErrMediaOperationConflict, http.StatusConflict, "operation_conflict"},
 		{store.ErrMediaOccurrenceConflict, http.StatusConflict, "occurrence_conflict"},
 		{store.ErrMediaSourceConflict, http.StatusConflict, "source_conflict"},
+		{store.ErrMediaRecordingTrashed, http.StatusConflict, "source_conflict"},
+		{processing.ErrMediaFileRefused, http.StatusUnprocessableEntity, "validation"},
 		{processing.ErrMediaTranscriptInvalid, http.StatusUnprocessableEntity, "validation"},
 	} {
 		if errors.Is(err, item.target) {

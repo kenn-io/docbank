@@ -21,8 +21,7 @@ func TestCreateFile(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	f, err := s.CreateFile(ctx, s.RootID(), "report.pdf", fakeHash("a1"), 1234, "application/pdf")
-	require.NoError(t, err)
+	f := mustFile(t, s, s.RootID(), "report.pdf", fakeHash("a1"), 1234, "application/pdf")
 	assert.Equal(t, "file", f.Kind)
 	assert.Equal(t, fakeHash("a1"), f.BlobHash)
 	assert.Equal(t, int64(1234), f.Size)
@@ -52,8 +51,7 @@ func TestCreateFile(t *testing.T) {
 	require.ErrorIs(t, err, ErrExists)
 
 	// Same blob twice under different names: one blob row, two nodes.
-	copyNode, err := s.CreateFile(ctx, s.RootID(), "copy.pdf", fakeHash("a1"), 1234, "application/pdf")
-	require.NoError(t, err)
+	copyNode := mustFile(t, s, s.RootID(), "copy.pdf", fakeHash("a1"), 1234, "application/pdf")
 	assert.NotEqual(t, f.CurrentVersionID, copyNode.CurrentVersionID,
 		"deduplicated bytes still belong to distinct document versions")
 	var blobCount int
@@ -66,10 +64,9 @@ func TestCreateFileRejectsBlobSizeMismatch(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	_, err := s.CreateFile(ctx, s.RootID(), "a.txt", fakeHash("a1"), 10, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 10, "text/plain")
 
-	_, err = s.CreateFile(ctx, s.RootID(), "b.txt", fakeHash("a1"), 11, "text/plain")
+	_, err := s.CreateFile(ctx, s.RootID(), "b.txt", fakeHash("a1"), 11, "text/plain")
 	require.ErrorContains(t, err, "does not match")
 }
 
@@ -78,9 +75,8 @@ func TestCreateFileRejectsFileParent(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 
-	f, err := s.CreateFile(ctx, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, f.ID, "b.txt", fakeHash("b2"), 1, "text/plain")
+	f := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
+	_, err := s.CreateFile(ctx, f.ID, "b.txt", fakeHash("b2"), 1, "text/plain")
 	assert.ErrorIs(t, err, ErrNotDir)
 }
 
@@ -88,20 +84,17 @@ func TestCurrentVersionMustBelongToItsNode(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", fakeHash("b2"), 1, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("a1"), 1, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("b2"), 1, "text/plain")
 
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		_, updateErr := tx.ExecContext(t.Context(), `UPDATE nodes SET current_version_id = ? WHERE id = ?`,
 			second.CurrentVersionID, first.ID)
 		return updateErr
 	})
 	require.Error(t, err)
 
-	unchanged, err := s.NodeByID(ctx, first.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, first.ID)
 	assert.Equal(t, first.CurrentVersionID, unchanged.CurrentVersionID)
 }
 
@@ -109,13 +102,9 @@ func TestReplaceContentCreatesImmutableHead(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	created, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
 
-	updated, replacement, err := s.ReplaceContent(
-		ctx, created.ID, created.Revision, fakeHash("b2"), 4, "text/markdown",
-	)
-	require.NoError(t, err)
+	updated, replacement := mustReplace(t, s, created.ID, created.Revision, fakeHash("b2"), 4, "text/markdown")
 	assert.Equal(t, created.ID, updated.ID)
 	assert.Equal(t, created.Revision+1, updated.Revision)
 	assert.Equal(t, replacement.ID, updated.CurrentVersionID)
@@ -139,10 +128,7 @@ func TestReplaceContentCreatesImmutableHead(t *testing.T) {
 
 	// Replacing with the same bytes is still an explicit versioned mutation;
 	// storage deduplicates the blob while history records the operation.
-	sameBytes, sameVersion, err := s.ReplaceContent(
-		ctx, updated.ID, updated.Revision, updated.BlobHash, updated.Size, updated.MimeType,
-	)
-	require.NoError(t, err)
+	sameBytes, sameVersion := mustReplace(t, s, updated.ID, updated.Revision, updated.BlobHash, updated.Size, updated.MimeType)
 	assert.NotEqual(t, replacement.ID, sameVersion.ID)
 	assert.Equal(t, replacement.BlobHash, sameVersion.BlobHash)
 	assert.Equal(t, updated.Revision+1, sameBytes.Revision)
@@ -155,17 +141,14 @@ func TestReplaceContentRejectsInvalidTargetAndStaleRevision(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	file, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
-	require.NoError(t, err)
-	dir, err := s.Mkdir(ctx, s.RootID(), "folder")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
+	dir := mustDir(t, s, s.RootID(), "folder")
 
-	_, _, err = s.ReplaceContent(ctx, file.ID, file.Revision+1, fakeHash("b2"), 4, "text/plain")
+	_, _, err := s.ReplaceContent(ctx, file.ID, file.Revision+1, fakeHash("b2"), 4, "text/plain")
 	require.ErrorIs(t, err, ErrStaleRevision)
 	_, _, err = s.ReplaceContent(ctx, dir.ID, dir.Revision, fakeHash("b2"), 4, "text/plain")
 	require.ErrorIs(t, err, ErrNotFile)
-	trashed, _, err := s.Trash(ctx, file.ID, file.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, file.ID, file.Revision)
 	_, _, err = s.ReplaceContent(ctx, trashed.ID, trashed.Revision, fakeHash("b2"), 4, "text/plain")
 	require.ErrorIs(t, err, ErrNotFound)
 
@@ -184,12 +167,8 @@ func TestRevertContentCreatesNewHeadFromPriorAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	created, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
-	require.NoError(t, err)
-	replaced, replacement, err := s.ReplaceContent(
-		ctx, created.ID, created.Revision, fakeHash("b2"), 4, "text/markdown",
-	)
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 3, "text/plain")
+	replaced, replacement := mustReplace(t, s, created.ID, created.Revision, fakeHash("b2"), 4, "text/markdown")
 
 	reverted, revertVersion, source, err := s.RevertContent(
 		ctx, created.ID, replaced.Revision, created.CurrentVersionID,
@@ -233,31 +212,22 @@ func TestRevertContentAcceptsSecondaryOnlyAuthority(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	oldHash := fakeHash("a2")
-	created, err := s.CreateFile(
-		ctx, s.RootID(), "report.txt", oldHash, 3, "text/plain",
-	)
-	require.NoError(t, err)
-	replaced, _, err := s.ReplaceContent(
-		ctx, created.ID, created.Revision, fakeHash("b3"), 4, "text/markdown",
-	)
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "report.txt", oldHash, 3, "text/plain")
+	replaced, _ := mustReplace(t, s, created.ID, created.Revision, fakeHash("b3"), 4, "text/markdown")
 	secondary, err := s.PrepareSecondaryBlobStore(
 		"archive", "filesystem", "archive",
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	_, err = s.db.ExecContext(ctx, `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		oldHash, secondary.ID, "30000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
 		oldHash, s.primaryStoreID,
 	)
-	require.NoError(t, err)
 
 	reverted, version, _, err := s.RevertContent(
 		ctx, created.ID, replaced.Revision, created.CurrentVersionID,
@@ -272,25 +242,21 @@ func TestEnsureBlobTxAdoptsVerifiedPrimaryForSecondaryOnlyBlob(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("a3")
-	_, err := s.CreateFile(ctx, s.RootID(), "report.txt", hash, 3, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "report.txt", hash, 3, "text/plain")
 	secondary, err := s.PrepareSecondaryBlobStore(
 		"archive", "filesystem", "archive",
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	_, err = s.db.ExecContext(ctx, `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		hash, secondary.ID, "30000000-0000-4000-8000-000000000002",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
 		hash, s.primaryStoreID,
 	)
-	require.NoError(t, err)
 
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
@@ -310,25 +276,21 @@ func TestEnsureBlobTxPreservesSecondaryAuthorityForDeduplicatedPrimary(t *testin
 	s := newTestStore(t)
 	ctx := t.Context()
 	hash := fakeHash("a4")
-	_, err := s.CreateFile(ctx, s.RootID(), "report.txt", hash, 3, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "report.txt", hash, 3, "text/plain")
 	secondary, err := s.PrepareSecondaryBlobStore(
 		"archive", "filesystem", "archive",
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	_, err = s.db.ExecContext(ctx, `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',3,1)`,
 		hash, secondary.ID, "30000000-0000-4000-8000-000000000003",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
 		hash, s.primaryStoreID,
 	)
-	require.NoError(t, err)
 
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
@@ -347,28 +309,23 @@ func TestReplaceContentReceiptAcceptsDeduplicatedSecondaryAuthority(t *testing.T
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	target, err := s.CreateFile(ctx, s.RootID(), "target.txt", fakeHash("a5"), 3, "text/plain")
-	require.NoError(t, err)
+	target := mustFile(t, s, s.RootID(), "target.txt", fakeHash("a5"), 3, "text/plain")
 	remoteHash := fakeHash("b5")
-	_, err = s.CreateFile(ctx, s.RootID(), "remote.txt", remoteHash, 4, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "remote.txt", remoteHash, 4, "text/plain")
 	secondary, err := s.PrepareSecondaryBlobStore(
 		"archive", "filesystem", "archive",
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(ctx, secondary))
-	_, err = s.db.ExecContext(ctx, `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES(?,?,?,'loose','raw',4,1)`,
 		remoteHash, secondary.ID, "30000000-0000-4000-8000-000000000004",
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=? AND store_id=?`,
 		remoteHash, s.primaryStoreID,
 	)
-	require.NoError(t, err)
 
 	receipt, err := s.ReplaceContentWithReceipt(
 		ctx, target.ID, target.Revision, remoteHash, 4, "text/plain",
@@ -391,22 +348,20 @@ func TestEnsureBlobTxRetiresDeadPackMappingBeforeLooseReingest(t *testing.T) {
 	ctx := t.Context()
 	hash := fakeHash("a5")
 	packID := pack.NewPackID()
-	_, err := s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_packs(
 			store_id,pack_id,entry_count,stored_bytes,created_at
 		) VALUES(?,?,1,32,?)`,
 		s.primaryStoreID, packID, nowRFC3339(),
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_pack_entries(
 			blob_hash,store_id,pack_id,pack_offset,stored_len,raw_len,flags,crc32c
 		) VALUES(?,?,?,?,3,3,0,0)`,
 		hash, s.primaryStoreID, packID, pack.MinEntryOffset,
 	)
-	require.NoError(t, err)
 
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, hash, 3, BlobPhysical{
 			Encoding: looseEncodingRaw, StoredBytes: 3,
 			PackEligible: true, Created: true,
@@ -429,12 +384,9 @@ func TestRevertContentRejectsInvalidSourceAndTarget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	first, err := s.CreateFile(ctx, s.RootID(), "first.txt", fakeHash("a1"), 3, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.txt", fakeHash("b2"), 4, "text/plain")
-	require.NoError(t, err)
-	dir, err := s.Mkdir(ctx, s.RootID(), "folder")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("a1"), 3, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("b2"), 4, "text/plain")
+	dir := mustDir(t, s, s.RootID(), "folder")
 
 	rejectedNode, rejectedVersion, rejectedSource, err := s.RevertContent(
 		ctx, first.ID, first.Revision, first.CurrentVersionID,
@@ -480,10 +432,9 @@ func TestRevertContentRejectsInvalidSourceAndTarget(t *testing.T) {
 func TestContentVersionsRequiresBoundedPage(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	file, err := s.CreateFile(t.Context(), s.RootID(), "bounded.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "bounded.txt", fakeHash("a1"), 1, "text/plain")
 
-	_, _, err = s.ContentVersions(t.Context(), file.ID, 0, 0)
+	_, _, err := s.ContentVersions(t.Context(), file.ID, 0, 0)
 	require.ErrorContains(t, err, "between 1 and 1000")
 	_, _, err = s.ContentVersions(t.Context(), file.ID, 1001, 0)
 	require.ErrorContains(t, err, "between 1 and 1000")

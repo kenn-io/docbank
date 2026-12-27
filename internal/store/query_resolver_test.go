@@ -15,8 +15,7 @@ func TestQueryResolverStableReferences(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	tag, err := s.CreateTag(ctx, "Café review")
-	require.NoError(t, err)
+	tag := mustTag(t, s, "Café review")
 	run := createCollectionRun(t, s, "synthetic.txt", "a1")
 	label, err := s.SetCollectionLabel(ctx, run.ID(), 1, new("Café documents"))
 	require.NoError(t, err)
@@ -56,9 +55,8 @@ func TestQueryResolverCollectionEligibilityAndSavedKind(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	r := queryResolver{q: s.db}
-	empty, err := s.BeginIngest(ctx, "cli", "Synthetic empty run")
-	require.NoError(t, err)
-	_, err = r.Resolve(ctx, query.ReferenceCollection, empty.ID(), true)
+	empty := mustIngestRun(t, s, "cli", "Synthetic empty run")
+	_, err := r.Resolve(ctx, query.ReferenceCollection, empty.ID(), true)
 	require.ErrorIs(t, err, query.ErrUnknownReference)
 	active := createCollectionRun(t, s, "active.txt", "b2")
 	got, err := r.Resolve(ctx, query.ReferenceCollection, active.ID(), true)
@@ -84,8 +82,7 @@ func TestQueryResolverUsesSuppliedReadSnapshotAndPreservesBackendErrors(t *testi
 	})
 	// Store mutations default to IMMEDIATE; match the generation reader's
 	// explicit DEFERRED transaction so a writer can advance concurrently.
-	_, err = conn.ExecContext(ctx, "BEGIN DEFERRED")
-	require.NoError(t, err)
+	mustExec(t, conn, "BEGIN DEFERRED")
 	r := queryResolver{q: conn}
 	first, err := r.Resolve(ctx, query.ReferenceSaved, "Original", false)
 	require.NoError(t, err)
@@ -96,8 +93,7 @@ func TestQueryResolverUsesSuppliedReadSnapshotAndPreservesBackendErrors(t *testi
 	require.Equal(t, first, second)
 	_, err = (queryResolver{q: s.db}).Resolve(ctx, query.ReferenceSaved, "Original", false)
 	require.ErrorIs(t, err, query.ErrUnknownReference)
-	_, err = conn.ExecContext(ctx, "ROLLBACK")
-	require.NoError(t, err)
+	mustExec(t, conn, "ROLLBACK")
 	require.NoError(t, conn.Close())
 	_, err = r.Resolve(ctx, query.ReferenceSaved, saved.ID, true)
 	require.ErrorIs(t, err, sql.ErrConnDone)
@@ -139,9 +135,8 @@ func TestQueryResolverExpansionFailsClosedAgainstRealStore(t *testing.T) {
 	require.Zero(t, resolved.Query.Filters.SizeMin)
 
 	// Corrupt persisted authority must not be mistaken for an unknown operand.
-	_, err = s.db.ExecContext(ctx, `UPDATE saved_queries SET fingerprint=? WHERE id=?`,
+	mustExec(t, s.db, `UPDATE saved_queries SET fingerprint=? WHERE id=?`,
 		"sha256:0000000000000000000000000000000000000000000000000000000000000000", saved.ID)
-	require.NoError(t, err)
 	_, err = query.ResolveQuery(ctx, input, r)
 	require.Error(t, err)
 	var positioned *query.ExpressionError

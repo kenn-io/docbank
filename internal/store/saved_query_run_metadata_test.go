@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"strings"
 	"testing"
 	"time"
@@ -30,15 +29,13 @@ func TestSavedQueryRunMetadataImportRequiresReachableComparisonChain(t *testing.
 	photoRun, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{Photos: true}, nil)
 	require.NoError(t, err)
 	require.NoError(t, service.Close())
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 
-	valid := newTestStore(t)
-	require.NoError(t, valid.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	restoreMetadata(t, exported)
 
 	// Keep the root, but make the other two receipts a cycle with matching
 	// previous hashes, counts, and fingerprints.
-	cyclic := mutateSavedQueryRunMetadataRecordByID(t, exported.String(), second.RunID,
+	cyclic := mutateSavedQueryRunMetadataRecordByID(t, string(exported), second.RunID,
 		func(record metadataSavedQueryRun) metadataSavedQueryRun {
 			record.PreviousRunID = new(third.RunID)
 			record.PreviousMemberHash = new(third.MemberHash)
@@ -52,7 +49,7 @@ func TestSavedQueryRunMetadataImportRequiresReachableComparisonChain(t *testing.
 	_, err = target.SavedQueryByID(t.Context(), definition.ID)
 	require.ErrorIs(t, err, ErrNotFound, "invalid chain must roll back the complete import")
 
-	crossMode := mutateSavedQueryRunMetadataRecordByID(t, exported.String(), photoRun.RunID,
+	crossMode := mutateSavedQueryRunMetadataRecordByID(t, string(exported), photoRun.RunID,
 		func(record metadataSavedQueryRun) metadataSavedQueryRun {
 			record.PreviousRunID = new(first.RunID)
 			record.PreviousMemberHash = new(first.MemberHash)
@@ -67,8 +64,7 @@ func TestSavedQueryRunMetadataImportRequiresReachableComparisonChain(t *testing.
 func TestSavedQueryRunBackupRestorePreservesReceipts(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	_, err := source.CreateFile(t.Context(), source.RootID(), "member.txt", browseHash("saved-run-backup-doc"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, source, source.RootID(), "member.txt", browseHash("saved-run-backup-doc"), 1, "text/plain")
 	browsePhotoNode(t, source, "member.jpg", browseHash("saved-run-backup-photo"), "image/jpeg")
 	definition, err := source.CreateSavedQuery(t.Context(), "root", "", SavedQueryKindQuery, []byte(`{}`))
 	require.NoError(t, err)
@@ -91,8 +87,7 @@ func TestSavedQueryRunBackupRestorePreservesReceipts(t *testing.T) {
 	require.NoError(t, snapshot.Close())
 	assert.Contains(t, exported.String(), `"type":"saved_query_run"`)
 
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	restored := restoreMetadata(t, exported.Bytes())
 	assert.Equal(t, 2, savedQueryRunCount(t, restored, definition.ID, false))
 	restoredRun := persistedSavedQueryRun(t, restored, run.RunID)
 	assert.Equal(t, run, restoredRun)
@@ -100,9 +95,8 @@ func TestSavedQueryRunBackupRestorePreservesReceipts(t *testing.T) {
 	assert.Equal(t, 2, savedQueryRunCount(t, restored, definition.ID, true))
 	assert.Equal(t, photoRun, persistedSavedQueryRun(t, restored, photoRun.RunID))
 	assert.Equal(t, photoFirst, persistedSavedQueryRun(t, restored, photoFirst.RunID))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, exported.Bytes(), roundTrip)
 	restoredService := NewQuerySnapshotService(restored)
 	t.Cleanup(func() { require.NoError(t, restoredService.Close()) })
 	_, restoredSnapshotErr := restoredService.Page(t.Context(), "owner", restoredRun.SnapshotID, "")
@@ -118,9 +112,8 @@ func TestSavedQueryRunMetadataImportRejectsMalformedReceiptTransactionally(t *te
 	_, _, err = service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, service.Close())
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	malformed := mutateSavedQueryRunMetadataRecord(t, exported.String(), func(record metadataSavedQueryRun) metadataSavedQueryRun {
+	exported := exportMetadata(t, source)
+	malformed := mutateSavedQueryRunMetadataRecord(t, string(exported), func(record metadataSavedQueryRun) metadataSavedQueryRun {
 		record.MemberHash = "not-a-hash"
 		return record
 	})
@@ -142,10 +135,9 @@ func TestSavedQueryRunMetadataImportRejectsInventedPreviousReceipt(t *testing.T)
 	_, _, err = service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, service.Close())
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 	inventedID := "99999999-9999-4999-8999-999999999999"
-	invented := mutateSavedQueryRunMetadataRecord(t, exported.String(), func(record metadataSavedQueryRun) metadataSavedQueryRun {
+	invented := mutateSavedQueryRunMetadataRecord(t, string(exported), func(record metadataSavedQueryRun) metadataSavedQueryRun {
 		record.PreviousRunID = &inventedID
 		record.PreviousMemberHash = new(record.MemberHash)
 		record.PreviousTotal = new(record.Total)
@@ -169,9 +161,8 @@ func TestSavedQueryRunMetadataImportRejectsDisconnectedComparisonChain(t *testin
 	second, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, service.Close())
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	disconnected := mutateSavedQueryRunMetadataRecordByID(t, exported.String(), second.RunID,
+	exported := exportMetadata(t, source)
+	disconnected := mutateSavedQueryRunMetadataRecordByID(t, string(exported), second.RunID,
 		func(record metadataSavedQueryRun) metadataSavedQueryRun {
 			record.PreviousRunID = nil
 			record.PreviousMemberHash = nil
@@ -219,8 +210,7 @@ func TestSavedQueryRunMetadataValidationRejectsCorruptStoredRows(t *testing.T) {
 			run, _, err := service.RunSaved(t.Context(), "owner", definition.ID, definition.Revision, SnapshotRequest{}, nil)
 			require.NoError(t, err)
 			require.NoError(t, service.Close())
-			_, err = s.db.ExecContext(t.Context(), test.query, run.RunID)
-			require.NoError(t, err)
+			mustExec(t, s.db, test.query, run.RunID)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), test.wantErr)
 		})
 	}
@@ -230,41 +220,15 @@ func mutateSavedQueryRunMetadataRecord(
 	t *testing.T, input string, mutate func(metadataSavedQueryRun) metadataSavedQueryRun,
 ) string {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace([]byte(input)), []byte{'\n'})
-	for index, line := range lines {
-		var identity struct {
-			Type string `json:"type"`
-		}
-		require.NoError(t, json.Unmarshal(line, &identity))
-		if identity.Type != metadataSavedQueryRunType {
-			continue
-		}
-		var record metadataSavedQueryRun
-		require.NoError(t, json.Unmarshal(line, &record))
-		encoded, err := json.Marshal(mutate(record))
-		require.NoError(t, err)
-		lines[index] = encoded
-		return string(append(bytes.Join(lines, []byte{'\n'}), '\n'))
-	}
-	require.FailNow(t, "saved query run metadata record not found")
-	return ""
+	return string(editMetadataRecord(t, []byte(input), metadataSavedQueryRunType,
+		func(record *metadataSavedQueryRun) { *record = mutate(*record) }))
 }
 
 func mutateSavedQueryRunMetadataRecordByID(
 	t *testing.T, input, id string, mutate func(metadataSavedQueryRun) metadataSavedQueryRun,
 ) string {
 	t.Helper()
-	lines := bytes.Split(bytes.TrimSpace([]byte(input)), []byte{'\n'})
-	for index, line := range lines {
-		var record metadataSavedQueryRun
-		if err := json.Unmarshal(line, &record); err != nil || record.Type != metadataSavedQueryRunType || record.RunID != id {
-			continue
-		}
-		encoded, err := json.Marshal(mutate(record))
-		require.NoError(t, err)
-		lines[index] = encoded
-		return string(append(bytes.Join(lines, []byte{'\n'}), '\n'))
-	}
-	require.FailNow(t, "saved query run metadata record not found", id)
-	return ""
+	return string(editMetadataRecord(t, []byte(input), metadataSavedQueryRunType,
+		func(record *metadataSavedQueryRun) { *record = mutate(*record) },
+		func(record metadataSavedQueryRun) bool { return record.RunID == id }))
 }

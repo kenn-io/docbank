@@ -61,10 +61,13 @@ it("Escape dismisses only the inner discard dialog, then closing aborts preparat
 
 it("routes an expired session to the app and never presents an empty successful editor", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ title: "Session expired", status: 401, code: "unauthorized" }), {
-      status: 401,
-      headers: { "Content-Type": "application/problem+json" },
-    }),
+    Response.json(
+      { title: "Session expired", status: 401, code: "unauthorized" },
+      {
+        status: 401,
+        headers: { "Content-Type": "application/problem+json" },
+      },
+    ),
   );
   const onauthfailure = vi.fn();
   render(RedactionReview, {
@@ -137,26 +140,18 @@ it("loads, saves, refuses mismatched files, and confirms before replacing masks"
     if (init?.method === "DELETE") return Promise.resolve(new Response(null, { status: 204 }));
     if (path.includes(`/nodes/${fixtureSource.nodeID}`))
       return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            id: fixtureSource.nodeID,
-            kind: "file",
-            name: fixtureSource.name,
-            revision: fixtureSource.mutationRevision,
-            current_version_id: fixtureSource.versionID,
-            blob_hash: fixtureSource.blobHash,
-            size: fixtureSource.size,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      );
-    if (path.endsWith("/api/v1/redaction/prepare"))
-      return Promise.resolve(
-        new Response(JSON.stringify(preparationFixture), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
+        Response.json({
+          id: fixtureSource.nodeID,
+          kind: "file",
+          name: fixtureSource.name,
+          revision: fixtureSource.mutationRevision,
+          current_version_id: fixtureSource.versionID,
+          blob_hash: fixtureSource.blobHash,
+          size: fixtureSource.size,
         }),
       );
+    if (path.endsWith("/api/v1/redaction/prepare"))
+      return Promise.resolve(Response.json(preparationFixture));
     return new Promise((_resolve, reject) => {
       const signal = init?.signal as AbortSignal | undefined;
       signal?.addEventListener("abort", () => reject(signal.reason), { once: true });

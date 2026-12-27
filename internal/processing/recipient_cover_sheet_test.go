@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/canonical"
 )
 
 func TestFormatRecipientCoverSheet(t *testing.T) {
@@ -26,8 +25,7 @@ func TestFormatRecipientCoverSheet(t *testing.T) {
 	})
 	require.NoError(t, err)
 	archiveSum := sha256.Sum256(zipBuf.Bytes())
-	rawReceipt, err := canonical.Marshal(receipt)
-	require.NoError(t, err)
+	rawReceipt := mustCanonical(t, receipt)
 	receiptSum := sha256.Sum256(rawReceipt)
 
 	in := RecipientCoverSheetInput{

@@ -21,18 +21,13 @@ func TestMissingProcessingTargetsPostgres(t *testing.T) {
 func checkMissingProcessingTargets(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	directory, err := s.Mkdir(t.Context(), s.RootID(), "temporary")
-	require.NoError(t, err)
+	directory := mustDir(t, s, s.RootID(), "temporary")
 	for i := range 3 {
-		_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("text-%02d.txt", i), fakeHash("a1"), 12, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), fmt.Sprintf("text-%02d.txt", i), fakeHash("a1"), 12, "text/plain")
 	}
-	hidden, err := s.CreateFile(t.Context(), directory.ID, "hidden.txt", fakeHash("a1"), 12, "text/plain")
-	require.NoError(t, err)
-	directory, err = s.NodeByID(t.Context(), directory.ID)
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), directory.ID, directory.Revision)
-	require.NoError(t, err)
+	hidden := mustFile(t, s, directory.ID, "hidden.txt", fakeHash("a1"), 12, "text/plain")
+	directory = mustNode(t, s, directory.ID)
+	mustTrash(t, s, directory.ID, directory.Revision)
 	first, err := s.MissingProcessingTargetsAfter(t.Context(), fakeHash("f1"), "", 1, 2)
 	require.NoError(t, err)
 	require.Len(t, first, 2)
@@ -43,21 +38,17 @@ func checkMissingProcessingTargets(t *testing.T, open func(*testing.T) *Store) {
 	require.Less(t, first[1].ContentVersionID, last[0].ContentVersionID)
 	for _, item := range append(first, last...) {
 		require.NotEqual(t, hidden.CurrentVersionID, item.ContentVersionID)
-		node, err := s.NodeByID(t.Context(), item.NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, s, item.NodeID)
 		require.Equal(t, node.Name, item.Name)
 	}
-	node, err := s.NodeByID(t.Context(), last[0].NodeID)
-	require.NoError(t, err)
-	_, _, err = s.Move(t.Context(), node.ID, *node.ParentID, "renamed.pdf", node.Revision)
-	require.NoError(t, err)
+	node := mustNode(t, s, last[0].NodeID)
+	mustMove(t, s, node.ID, *node.ParentID, "renamed.pdf", node.Revision)
 	last, err = s.MissingProcessingTargetsAfter(t.Context(), fakeHash("f1"), first[1].ContentVersionID, 1, 2)
 	require.NoError(t, err)
 	require.Equal(t, "renamed.pdf", last[0].Name)
 	require.Equal(t, node.CurrentVersionID, last[0].ContentVersionID)
 	key := EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: "local-text", InputKind: document.EmbeddingInputRenditionChunk}
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO derivative_purge_suppressions(source_sha256,profile_fingerprint,build_id,purged_at,active) VALUES($1,$2,$3,$4,1)`, fakeHash("a1"), derivativeBuildSuppressionProfile, embeddingPurgeScope(key, fakeHash("f1")), "2026-01-01T00:00:00.000000000Z")
-	require.NoError(t, err)
+	mustExec(t, s.db, `INSERT INTO derivative_purge_suppressions(source_sha256,profile_fingerprint,build_id,purged_at,active) VALUES($1,$2,$3,$4,1)`, fakeHash("a1"), derivativeBuildSuppressionProfile, embeddingPurgeScope(key, fakeHash("f1")), "2026-01-01T00:00:00.000000000Z")
 	suppressed, err := s.EmbeddingPurgeSuppressedVersions(t.Context(), fakeHash("f1"), []EmbeddingHeadKey{key})
 	require.NoError(t, err)
 	require.Equal(t, map[string]bool{node.CurrentVersionID: true}, suppressed)
@@ -72,8 +63,7 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 	retained, err := s.HasEmbeddingHeads(t.Context(), profile.Fingerprint, "chunk")
 	require.NoError(t, err)
 	require.False(t, retained)
-	plain, err := s.CreateFile(t.Context(), s.RootID(), "unrendered.txt", fakeHash("a1"), 12, "text/plain")
-	require.NoError(t, err)
+	plain := mustFile(t, s, s.RootID(), "unrendered.txt", fakeHash("a1"), 12, "text/plain")
 	publish := func(record EmbeddingSetRecord) {
 		t.Helper()
 		require.NoError(t, s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
@@ -101,25 +91,20 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 		return items
 	}
 	require.Empty(t, watched("inbox"), "a version no watch recorded is not a watched target")
-	content, err := s.ContentVersionByID(t.Context(), version)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
+	content := mustVersion(t, s, version)
+	mustExec(t, s.db, `INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size) VALUES($1,$2,$3,$4,$5)`,
 		storedString(s.postgresSchema != "", "inbox"), storedString(s.postgresSchema != "", "nested/report.pdf"),
 		content.NodeID, content.BlobHash, content.Size)
-	require.NoError(t, err)
 	require.Empty(t, watched(), "no routed watch selects nothing")
 	require.Empty(t, watched("other"), "another watch's source does not admit the version")
-	node, err := s.NodeByID(t.Context(), content.NodeID)
-	require.NoError(t, err)
+	node := mustNode(t, s, content.NodeID)
 	require.Equal(t, []WatchedRenditionTarget{{
 		NodeID: node.ID, ContentVersionID: version, Name: node.Name,
 		WatchName: "inbox", SourceRef: "nested/report.pdf", MediaType: content.MimeType,
 	}}, watched("other", "inbox"), "a whole-file head does not settle chunk work")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE watch_sources SET size=size+1 WHERE node_id=$1`, content.NodeID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE watch_sources SET size=size+1 WHERE node_id=$1`, content.NodeID)
 	require.Empty(t, watched("inbox"), "the watch's latest bytes must be the current version")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE watch_sources SET size=$1 WHERE node_id=$2`, content.Size, content.NodeID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE watch_sources SET size=$1 WHERE node_id=$2`, content.Size, content.NodeID)
 	publish(record)
 	require.Empty(t, watched("inbox"))
 	retained, err = s.HasEmbeddingHeads(t.Context(), profile.Fingerprint, "chunk")
@@ -130,8 +115,7 @@ func checkLocalTextEmbeddingHeads(t *testing.T, open func(*testing.T) *Store) {
 		require.NoError(t, err)
 		require.False(t, retained)
 	}
-	_, _, err = s.Trash(t.Context(), content.NodeID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, s, content.NodeID, UnconditionalRev)
 	retained, err = s.HasEmbeddingHeads(t.Context(), profile.Fingerprint, "chunk")
 	require.NoError(t, err)
 	require.True(t, retained, "trashed documents retain reusable vectors")
@@ -171,8 +155,7 @@ func checkPDFTextDiscovery(t *testing.T, open func(*testing.T) *Store) {
 	request := renditionJobTestRequest(versions[0], profile)
 	request.ExecutionIdentity.Authorization.ProviderID = document.PDFTextProviderID
 	grantRenditionJobConsent(t, s, request)
-	_, _, err = s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueRendition(t, s, request)
 	items, err := s.PDFTextTargetsAfter(t.Context(), profile.Fingerprint, "", 500<<20, 50, false)
 	require.NoError(t, err)
 	require.NotContains(t, versionIDsForLocalText(items), versions[0])

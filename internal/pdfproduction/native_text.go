@@ -349,8 +349,29 @@ func inspectNativeGlyph(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAG
 		g.GapReason = "transparent_text"
 		return g, object.TextObject, key, nil
 	}
-	g.Text = string(rune(value.Unicode))
+	char, err := nativeTextRune(instance, textPage, index, rune(value.Unicode))
+	if err != nil {
+		return g, "", nativeObjectKey{}, err
+	}
+	g.Text = string(char)
+	if char == '-' && value.Unicode == 0x02 {
+		g.Text += "\n"
+	}
 	return g, object.TextObject, key, nil
+}
+
+func nativeTextRune(instance pdfium.Pdfium, textPage references.FPDF_TEXTPAGE, index int, char rune) (rune, error) {
+	// PDFium substitutes U+0002 for a hyphen at a line break.
+	if char == 0x02 {
+		hyphen, err := instance.FPDFText_IsHyphen(&requests.FPDFText_IsHyphen{TextPage: textPage, Index: index})
+		if err != nil {
+			return 0, fmt.Errorf("inspect native line-break hyphen: %w", err)
+		}
+		if hyphen.IsHyphen {
+			return '-', nil
+		}
+	}
+	return char, nil
 }
 
 func validNativeWhitespace(value uint) bool {

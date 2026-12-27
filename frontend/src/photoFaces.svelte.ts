@@ -16,6 +16,7 @@ export class PhotoFaces {
   faces = $state.raw<PhotoFace[]>([]);
   assertions = $state.raw<PhotoPersonAssertion[]>([]);
   people = $state.raw<PhotoFacePerson[]>([]);
+  earlier = $state.raw<PhotoFacePerson[]>([]);
   version = $state("");
   loading = $state(false);
   concealed = $state(true);
@@ -72,6 +73,7 @@ export class PhotoFaces {
     this.faces = [];
     this.assertions = [];
     this.people = [];
+    this.earlier = [];
   }
   private reloading() {
     if (!this.loading && !this.concealed) return false;
@@ -96,6 +98,7 @@ export class PhotoFaces {
       this.faces = [];
       this.assertions = [];
       this.people = [];
+      this.earlier = [];
     }
     this.error = "";
     this.loading = !!version && (!live || changed || concealed);
@@ -109,6 +112,7 @@ export class PhotoFaces {
         this.faces = page.faces;
         this.assertions = page.assertions;
         this.people = page.people;
+        this.earlier = page.earlier_people ?? [];
         if (this.pending && page.faces.some((face) => face.face_id === this.pending?.face_id))
           this.pending = undefined;
       }

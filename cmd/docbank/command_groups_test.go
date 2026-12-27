@@ -59,8 +59,7 @@ func TestCommandGroupsCompletion(t *testing.T) {
 		{[]string{"document", "versions", ""}, "prune", "versions"},
 	} {
 		t.Run(strings.Join(tc.args, "/"), func(t *testing.T) {
-			out, err := runCLI(t, append([]string{"__complete"}, tc.args...)...)
-			require.NoError(t, err)
+			out := mustCLI(t, append([]string{"__complete"}, tc.args...)...)
 			var names []string
 			for line := range strings.SplitSeq(out, "\n") {
 				name, _, _ := strings.Cut(line, "\t")
@@ -126,8 +125,7 @@ func TestCommandGroupsRemoveGuidanceMatchesInvokedSpelling(t *testing.T) {
 		{[]string{"rm", "/synthetic/note.txt"}, "docbank restore"},
 		{[]string{"document", "remove", "/synthetic/note.txt"}, "docbank document restore"},
 	} {
-		out, err := runCLI(t, tc.args...)
-		require.NoError(t, err)
+		out := mustCLI(t, tc.args...)
 		assert.Equal(t, "trashed [id:12] /synthetic/note.txt (restore with: "+tc.restore+" id:12)\n", out)
 	}
 }
@@ -223,8 +221,7 @@ func TestCommandGroupsReportGuidanceMatchesInvokedSpelling(t *testing.T) {
 		t.Run(args[0], func(t *testing.T) {
 			var canonical string
 			for _, spelling := range []string{"report", "search-export"} {
-				out, err := runCLI(t, append([]string{spelling}, args...)...)
-				require.NoError(t, err)
+				out := mustCLI(t, append([]string{spelling}, args...)...)
 				assert.Contains(t, out, "docbank "+spelling+" ")
 				if spelling == "report" {
 					assert.NotContains(t, out, "search-export")
@@ -264,24 +261,18 @@ func TestCommandGroupsSearchStillAcceptsActionWords(t *testing.T) {
 func TestCommandGroupsDocumentWorkflow(t *testing.T) {
 	_ = setupVaultHome(t)
 	source := writeSourceFile(t, "notes.txt", "synthetic grouped content\n")
-	_, err := runCLI(t, "document", "add", source, "--dest", "/grouped")
-	require.NoError(t, err)
-	out, err := runCLI(t, "document", "list", "/grouped")
-	require.NoError(t, err)
+	mustCLI(t, "document", "add", source, "--dest", "/grouped")
+	out := mustCLI(t, "document", "list", "/grouped")
 	assert.Contains(t, out, "notes.txt")
-	_, err = runCLI(t, "document", "move", "/grouped/notes.txt", "/grouped/moved.txt")
-	require.NoError(t, err)
-	out, err = runCLI(t, "document", "cat", "/grouped/moved.txt")
-	require.NoError(t, err)
+	mustCLI(t, "document", "move", "/grouped/notes.txt", "/grouped/moved.txt")
+	out = mustCLI(t, "document", "cat", "/grouped/moved.txt")
 	assert.Equal(t, "synthetic grouped content\n", out)
 	destination := filepath.Join(t.TempDir(), "download.txt")
-	_, err = runCLI(t, "document", "get", "/grouped/moved.txt", destination, "--json")
-	require.NoError(t, err)
+	mustCLI(t, "document", "get", "/grouped/moved.txt", destination, "--json")
 	content, err := os.ReadFile(destination)
 	require.NoError(t, err)
 	assert.Equal(t, out, string(content))
-	out, err = runCLI(t, "document", "stat", "/grouped/moved.txt", "--json")
-	require.NoError(t, err)
+	out = mustCLI(t, "document", "stat", "/grouped/moved.txt", "--json")
 	var node struct {
 		ID int64 `json:"id"`
 	}

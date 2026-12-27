@@ -16,18 +16,6 @@ function setup(
   state: { vectors: boolean; runtimeFailures?: number } = { vectors: true },
 ) {
   history.replaceState(null, "", "/#web_session=short-lived&web_upload_secret=proof");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   const versionID = "11111111-1111-4111-8111-111111111111";
   const fingerprint = "a".repeat(64);
   const root = {
@@ -53,27 +41,27 @@ function setup(
     created_at: "2026-08-28T00:00:00Z",
     modified_at: "2026-08-28T00:00:00Z",
   };
-  const json = (value: unknown) => Response.json(value);
   let extracted = false;
   let runtimeFailures = state.runtimeFailures ?? 0;
   let finishProcessing!: () => void;
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
+    if (url === "/api/v1/path?path=%2F") return Response.json(root);
     if (url === "/api/v1/pages/runtime") {
       if (runtimeFailures-- > 0) throw new TypeError("Failed to fetch");
-      return json({ runtime_available: true });
+      return Response.json({ runtime_available: true });
     }
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/2") return json({ ...file, path: "/report.pdf" });
+      return Response.json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
+    if (url === "/api/v1/nodes/2") return Response.json({ ...file, path: "/report.pdf" });
     if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/audit/status?node_id=2") return json({ enabled: false, scopes: [] });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (url === "/api/v1/audit/status?node_id=2")
+      return Response.json({ enabled: false, scopes: [] });
     if (url === "/api/v1/nodes/2/tags?limit=1000&offset=0")
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/renditions/text")
-      return json({
+      return Response.json({
         state: extracted ? "verified_empty" : "unprocessed",
         source: {
           node_id: 2,
@@ -136,7 +124,7 @@ function setup(
       );
     }
     if (url === "/api/v1/processing/profiles")
-      return json([
+      return Response.json([
         {
           name: "private",
           fingerprint,
@@ -145,7 +133,7 @@ function setup(
         },
       ]);
     if (url === "/api/v1/processing/plans")
-      return json({
+      return Response.json({
         fingerprint,
         vault_uid: versionID,
         selector: { node_id: 2, content_version_id: versionID, profile: "private" },
@@ -159,7 +147,7 @@ function setup(
         backup_consequence: "retained derivatives enter future backups",
       });
     if (url.startsWith("/api/v1/coverage?"))
-      return json({
+      return Response.json({
         vault_uid: versionID,
         profile_fingerprint: fingerprint,
         state: "missing",

@@ -1,7 +1,6 @@
 package processing
 
 import (
-	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -103,14 +102,12 @@ func TestEmbeddingHoldSkipsPreparation(t *testing.T) {
 	require.NoError(t, err)
 	counter := &countingAuthorizationRuntime{EmbeddingRuntime: runtime}
 	config.Runtime = counter
-	worker, err := NewEmbeddingWorker(config)
-	require.NoError(t, err)
+	worker := mustEmbeddingWorker(t, config)
 	var p document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(request.Profile.CanonicalProfile, &p))
 	key := worker.holds.credentialForBinding(p.Embeddings[0])
 	worker.holds.hold(key, worker.clock().Add(time.Hour))
-	processed, err := worker.ScanOnce(t.Context())
-	require.NoError(t, err)
+	processed := mustScanOnce(t, worker)
 	require.Equal(t, 1, processed)
 	require.Zero(t, counter.prepares, "held documents should not load and prepare input")
 }
@@ -128,8 +125,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 			good := f.work("good", document.EmbeddingInputRenditionChunk, "allowed")
 			otherDescriptor := good.Descriptor
 			otherDescriptor.Model = "allowed-model"
-			otherDescriptor, err := document.NewEmbeddingDescriptor(otherDescriptor)
-			require.NoError(t, err)
+			otherDescriptor = mustEmbeddingDescriptor(t, otherDescriptor)
 			adjust := func(work EmbeddingWork) EmbeddingWork {
 				work = mutateEmbeddingWorkerBinding(t, work, func(b *document.EmbeddingBindingV1) {
 					b.Model = otherDescriptor.Model
@@ -149,8 +145,7 @@ func TestEmbeddingHoldScopesProviderRefusal(t *testing.T) {
 			}
 			worker.holds.registerEndpoint(good.Binding.Descriptor.Fingerprint, endpoint)
 			worker.descriptorFingerprints = append(worker.descriptorFingerprints, otherDescriptor.Fingerprint)
-			_, err = worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			_, found := f.catalog.heads[headKey(good)]
 			require.Equal(t, tc.otherEndpoint, found)
 		})
@@ -237,14 +232,14 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 						return nil
 					}
 				}
-				worker, err := NewEmbeddingWorker(config)
-				require.NoError(t, err)
+				worker := mustEmbeddingWorker(t, config)
 				supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 				require.NoError(t, supervisor.StartWorker("process:embeddings", worker.Run))
 				synctest.Wait()
 				require.Equal(t, 1, fake.runtime.callCount(request.BindingID))
 				require.Contains(t, supervisor.Snapshot()[0].ErrorSummary, "embedding provider")
 				require.True(t, service.PendingEmbeddingRetries(), "a rejected key keeps the daemon alive for its retry")
+				var err error
 				if revoked {
 					_, err = fixture.catalog.RevokeConsent(t.Context(), store.ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
 				} else {
@@ -262,17 +257,13 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 					require.NoError(t, supervisor.Shutdown(t.Context()))
 					return
 				}
-				receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PNG(3, 3, color.Black)))
-				require.NoError(t, err)
-				node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "new.png", receipt.Hash, receipt.Size, "image/png", processingBlobPhysical(t, receipt))
-				require.NoError(t, err)
+				node := storeFile(t, fixture.catalog, fixture.blobs, "new.png", mediatest.PNG(3, 3, color.Black), "image/png")
 				request.ContentVersionID = node.CurrentVersionID
 				request.InputGeneration.ID = workerHash("new-generation")
 				request.InputGeneration.SourceVersionID = node.CurrentVersionID
-				request.InputGeneration.GenerationChecksum = receipt.Hash
-				request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: receipt.Hash}}
-				job, err := fixture.catalog.EnqueueEmbeddingJob(t.Context(), request)
-				require.NoError(t, err)
+				request.InputGeneration.GenerationChecksum = node.BlobHash
+				request.InputGeneration.Inputs = []store.EmbeddingInputReference{{ID: node.CurrentVersionID, RenderedChecksum: node.BlobHash}}
+				job := mustEnqueueEmbedding(t, fixture.catalog, request)
 				wake <- struct{}{}
 				synctest.Wait()
 				require.Equal(t, 1, fake.runtime.callCount(request.BindingID), "a new document must respect the existing hold")
@@ -282,8 +273,7 @@ func checkEmbeddingHoldSurvivesAnEmptyQueue(t *testing.T, makeFixture publicatio
 				wake <- struct{}{}
 				synctest.Wait()
 				require.Equal(t, 2, fake.runtime.callCount(request.BindingID))
-				status, err := fixture.catalog.EmbeddingJobByID(t.Context(), job.ID)
-				require.NoError(t, err)
+				status := mustEmbeddingJob(t, fixture.catalog, job.ID)
 				require.Equal(t, "completed", status.State)
 				require.False(t, service.PendingEmbeddingRetries(), "a successful retry permits idle shutdown")
 				require.NoError(t, supervisor.Shutdown(t.Context()))

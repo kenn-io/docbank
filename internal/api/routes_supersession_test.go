@@ -23,9 +23,7 @@ func TestSupersessionEndpoints(t *testing.T) {
 	resp, body := do(t, ts, http.MethodPut, link, nil, map[string]any{"note": "replacement"})
 	require.Equal(t, http.StatusPreconditionRequired, resp.StatusCode, body)
 	resp, body = do(t, ts, http.MethodPut, link, map[string]string{"If-Match": `"1"`}, map[string]any{"note": "replacement"})
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var receipt api.ValidityReceipt
-	require.NoError(t, json.Unmarshal([]byte(body), &receipt))
+	receipt := decodeReply[api.ValidityReceipt](t, http.StatusOK, resp, body)
 	assert.Equal(t, "/old.txt", receipt.Node.Path)
 	assert.Equal(t, `"2"`, resp.Header.Get("ETag"))
 	resp, body = do(t, ts, http.MethodPut, link, map[string]string{"If-Match": `"1"`}, map[string]any{})
@@ -36,9 +34,7 @@ func TestSupersessionEndpoints(t *testing.T) {
 	assert.False(t, receipt.Changed)
 	assert.Equal(t, `"2"`, resp.Header.Get("ETag"))
 	resp, body = get(t, ts, validity, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	var view api.NodeValidity
-	require.NoError(t, json.Unmarshal([]byte(body), &view))
+	view := decodeReply[api.NodeValidity](t, http.StatusOK, resp, body)
 	require.Len(t, view.Successors, 1)
 	assert.Equal(t, "replacement", view.Successors[0].Note)
 	assert.True(t, view.Undated)

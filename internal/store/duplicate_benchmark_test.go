@@ -3,7 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
-	"path/filepath"
+
 	"sort"
 	"strings"
 	"testing"
@@ -16,9 +16,7 @@ import (
 func BenchmarkDuplicates(b *testing.B) {
 	for _, unrelated := range []int{0, 10000} {
 		b.Run(fmt.Sprintf("unrelated=%d", unrelated), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-			require.NoError(b, err)
-			b.Cleanup(func() { require.NoError(b, s.Close()) })
+			s := newTestStore(b)
 			ctx := b.Context()
 			hash := strings.Repeat("a1", 32)
 			var first, second Node
@@ -71,15 +69,12 @@ func BenchmarkDuplicateReferencePages(b *testing.B) {
 		for _, groups := range []int{1, 50} {
 			for _, depth := range []int{0, 16} {
 				b.Run(fmt.Sprintf("references=%d/groups=%d/depth=%d", references, groups, depth), func(b *testing.B) {
-					s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-					require.NoError(b, err)
-					b.Cleanup(func() { require.NoError(b, s.Close()) })
+					s := newTestStore(b)
 					ctx := b.Context()
 					prefix := strings.Repeat("/folder", depth)
 					parent, err := s.MkdirAll(ctx, prefix)
 					require.NoError(b, err)
-					run, err := s.BeginIngest(ctx, "cli", "Synthetic duplicates")
-					require.NoError(b, err)
+					run := mustIngestRun(b, s, "cli", "Synthetic duplicates")
 					nodes := make([][]Node, groups)
 					paths := make([][]string, groups)
 					require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -133,20 +128,15 @@ func BenchmarkDuplicateReferencePages(b *testing.B) {
 func BenchmarkDuplicateCollectionPreviews(b *testing.B) {
 	for _, count := range []int{0, 1, 16, 17, 128} {
 		b.Run(fmt.Sprintf("collections=%d", count), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-			require.NoError(b, err)
-			b.Cleanup(func() { require.NoError(b, s.Close()) })
+			s := newTestStore(b)
 			ctx := b.Context()
 			hash := strings.Repeat("a1", 32)
-			first, err := s.CreateFile(ctx, s.RootID(), "first.txt", hash, 12, "text/plain")
-			require.NoError(b, err)
-			second, err := s.CreateFile(ctx, s.RootID(), "second.txt", hash, 12, "text/plain")
-			require.NoError(b, err)
+			first := mustFile(b, s, s.RootID(), "first.txt", hash, 12, "text/plain")
+			second := mustFile(b, s, s.RootID(), "second.txt", hash, 12, "text/plain")
 			nodeIDs := []int64{first.ID, second.ID}
 			ids := make([]string, 0, count)
 			for range count {
-				run, err := s.BeginIngest(ctx, "cli", "Synthetic collection")
-				require.NoError(b, err)
+				run := mustIngestRun(b, s, "cli", "Synthetic collection")
 				addCollectionMembership(b, s, run, first.ID, "/synthetic/first.txt", nil)
 				addCollectionMembership(b, s, run, second.ID, "/synthetic/second.txt", nil)
 				ids = append(ids, run.ID())
@@ -179,12 +169,9 @@ func BenchmarkDuplicateCollectionPreviews(b *testing.B) {
 func BenchmarkDuplicateGroupWithUnrelatedCollections(b *testing.B) {
 	for _, unrelated := range []int{0, 10000} {
 		b.Run(fmt.Sprintf("unrelated=%d", unrelated), func(b *testing.B) {
-			s, err := Open(b.Context(), filepath.Join(b.TempDir(), "docbank.db"))
-			require.NoError(b, err)
-			b.Cleanup(func() { require.NoError(b, s.Close()) })
+			s := newTestStore(b)
 			ctx := b.Context()
-			run, err := s.BeginIngest(ctx, "cli", "Synthetic collection")
-			require.NoError(b, err)
+			run := mustIngestRun(b, s, "cli", "Synthetic collection")
 			hash := strings.Repeat("a1", 32)
 			require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 				for i := range 16 + unrelated {

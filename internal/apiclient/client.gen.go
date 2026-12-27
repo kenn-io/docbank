@@ -26,6 +26,7 @@ import (
 	processing "go.kenn.io/docbank/internal/processing"
 	query "go.kenn.io/docbank/internal/query"
 	store "go.kenn.io/docbank/internal/store"
+	vaultrecord "go.kenn.io/docbank/internal/vaultrecord"
 	report "go.kenn.io/docbank/report"
 )
 
@@ -4942,6 +4943,51 @@ func (c *Client) RegisterMailboxArchive(ctx context.Context, options *RegisterMa
 	return responseParser(ctx, resp)
 }
 
+// ListUnfinishedMailboxContainers List owned uploads that can still be finished
+func (c *Client) ListUnfinishedMailboxContainers(ctx context.Context, reqEditors ...runtime.RequestEditorFn) (*ListUnfinishedMailboxContainersResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL: c.apiClient.GetBaseURL() + "/api/v1/mailbox/containers",
+		Method:     "GET",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListUnfinishedMailboxContainersResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListUnfinishedMailboxContainersResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListUnfinishedMailboxContainersResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListUnfinishedMailboxContainersErrorResponse](resp, "ListUnfinishedMailboxContainersErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/mailbox/containers")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // BeginMailboxContainer Declare an immutable mailbox container
 func (c *Client) BeginMailboxContainer(ctx context.Context, options *BeginMailboxContainerRequestOptions, reqEditors ...runtime.RequestEditorFn) (*BeginMailboxContainerResponse, error) {
 	var err error
@@ -8466,7 +8512,7 @@ func (c *Client) CancelPackageImport(ctx context.Context, options *CancelPackage
 	return responseParser(ctx, resp)
 }
 
-// ListPackageLabelCandidates Find every package-scoped candidate for an exact label
+// ListPackageLabelCandidates Find every candidate for an exact label, with or without a package
 func (c *Client) ListPackageLabelCandidates(ctx context.Context, options *ListPackageLabelCandidatesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListPackageLabelCandidatesResponse, error) {
 	var err error
 
@@ -18010,6 +18056,109 @@ func (c *Client) GetVersionPeople(ctx context.Context, options *GetVersionPeople
 	}
 
 	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/people")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// ListZIPEntries List sanitized ZIP entries in central directory order
+func (c *Client) ListZIPEntries(ctx context.Context, options *ListZIPEntriesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListZIPEntriesResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"limit":  {Style: "form", Explode: &[]bool{false}[0]},
+		"offset": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/zip-entries",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*ListZIPEntriesResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(ListZIPEntriesResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "ListZIPEntriesResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[ListZIPEntriesErrorResponse](resp, "ListZIPEntriesErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/zip-entries")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
+// GetZIPEntryContent Stream one ZIP entry by its unique sanitized path
+func (c *Client) GetZIPEntryContent(ctx context.Context, options *GetZIPEntryContentRequestOptions, reqEditors ...runtime.RequestEditorFn) (*GetZIPEntryContentResponse, error) {
+	var err error
+
+	queryEncoding := map[string]runtime.QueryEncoding{
+		"path": {Style: "form", Explode: &[]bool{false}[0]},
+	}
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:    c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/zip-entries/content",
+		Method:        "GET",
+		Options:       options,
+		QueryEncoding: queryEncoding,
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*GetZIPEntryContentResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(GetZIPEntryContentResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "GetZIPEntryContentResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[GetZIPEntryContentErrorResponse](resp, "GetZIPEntryContentErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/zip-entries/content")
 	if err != nil {
 		return nil, fmt.Errorf("error executing request: %w", err)
 	}
@@ -29550,6 +29699,82 @@ func (o *GetVersionPeopleRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// ListZIPEntriesRequestOptions is the options needed to make a request to ListZIPEntries.
+type ListZIPEntriesRequestOptions struct {
+	PathParams *ListZIPEntriesPath
+	Query      *ListZIPEntriesQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *ListZIPEntriesRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *ListZIPEntriesRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *ListZIPEntriesRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *ListZIPEntriesRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
+// GetZIPEntryContentRequestOptions is the options needed to make a request to GetZIPEntryContent.
+type GetZIPEntryContentRequestOptions struct {
+	PathParams *GetZIPEntryContentPath
+	Query      *GetZIPEntryContentQuery
+}
+
+// GetPathParams returns the path params as a map.
+func (o *GetZIPEntryContentRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *GetZIPEntryContentRequestOptions) GetQuery() (map[string]any, error) {
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *GetZIPEntryContentRequestOptions) GetBody() any {
+	return nil
+}
+
+// GetHeader returns the headers as a map.
+func (o *GetZIPEntryContentRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // CreateWorkspaceQueryRequestOptions is the options needed to make a request to CreateWorkspaceQuery.
 type CreateWorkspaceQueryRequestOptions struct {
 	Body *CreateWorkspaceQueryBody
@@ -30804,6 +31029,14 @@ type GetVersionPeoplePath struct {
 	VersionID uuid.UUID `json:"version_id"`
 }
 
+type ListZIPEntriesPath struct {
+	VersionID string `json:"version_id"`
+}
+
+type GetZIPEntryContentPath struct {
+	VersionID string `json:"version_id"`
+}
+
 type ReadWorkspaceQueryPagePath struct {
 	ID string `json:"id"`
 }
@@ -30834,6 +31067,7 @@ type PrepareWebDownloadBody struct {
 	Size               int64   `json:"size"`
 	VaultID            *string `json:"vault_id,omitempty"`
 	VersionID          string  `json:"version_id"`
+	ZipEntry           *string `json:"zip_entry,omitempty"`
 }
 
 type EnableAuditBody = EnableAuditRequest
@@ -31698,6 +31932,15 @@ type GetVersionPeopleQuery struct {
 	Disclosure *GetVersionPeopleQueryDisclosure `json:"disclosure,omitempty"`
 }
 
+type ListZIPEntriesQuery struct {
+	Limit  *int64 `json:"limit,omitempty"`
+	Offset *int64 `json:"offset,omitempty"`
+}
+
+type GetZIPEntryContentQuery struct {
+	Path string `json:"path"`
+}
+
 type ChallengeDaemonResponse struct {
 	Proof string `json:"proof"`
 }
@@ -32013,6 +32256,8 @@ type GetExportJobEventsErrorResponse struct {
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	FailureCharacterLimit     *int64               `json:"failure_character_limit,omitempty"`
+	FailureCharacters         *int64               `json:"failure_characters,omitempty"`
 	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
 	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
 	More                      *bool                `json:"more,omitempty"`
@@ -32153,6 +32398,10 @@ type GetKataContextErrorResponseApplicationProblemPlusJSON504 api.Error
 type RegisterMailboxArchiveResponse = store.MailboxArchive
 
 type RegisterMailboxArchiveErrorResponse = Error
+
+type ListUnfinishedMailboxContainersResponse []MailboxContainer
+
+type ListUnfinishedMailboxContainersErrorResponse = Error
 
 type BeginMailboxContainerResponse = store.MailboxContainer
 
@@ -32920,7 +33169,7 @@ type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
 
-type ApplyLocalTextResponse = api.LocalTextPlan
+type ApplyLocalTextResponse = api.LocalTextResult
 
 type ApplyLocalTextErrorResponse = Error
 
@@ -33474,6 +33723,14 @@ type GetVersionPeopleResponse = api.VersionPeople
 
 type GetVersionPeopleErrorResponse = Error
 
+type ListZIPEntriesResponse = api.ZIPEntryPage
+
+type ListZIPEntriesErrorResponse = Error
+
+type GetZIPEntryContentResponse = runtime.File
+
+type GetZIPEntryContentErrorResponse = Error
+
 type ListWatchedInboxesResponse = api.WatchedInboxList
 
 type ListWatchedInboxesErrorResponse = Error
@@ -33491,6 +33748,8 @@ type HealthResponse struct {
 	UptimeSeconds int64  `json:"uptime_seconds"`
 	Version       string `json:"version"`
 }
+
+type ArchiveEntry = mailbox.ArchiveEntry
 
 type AssignTagPathRequest struct {
 	// Schema A URL to the JSON Schema for this object.
@@ -34147,6 +34406,10 @@ type LocalTextPlanRequest = api.LocalTextPlanRequest
 
 type LocalTextProfilePlan = processing.LocalTextProfilePlan
 
+type LocalTextResult = api.LocalTextResult
+
+type LocalTextSkipped = processing.LocalTextSkipped
+
 type LocalTextStatus = api.LocalTextStatus
 
 type LocalTextTarget = processing.LocalTextTarget
@@ -34486,13 +34749,13 @@ type PhotoAlbumSummary = api.PhotoAlbumSummary
 
 type PhotoAsset = api.PhotoAsset
 
-type PhotoAuthored = store.PhotoAuthored
+type PhotoAuthored = vaultrecord.PhotoAuthored
 
 type PhotoAuthoredEditRequest = api.PhotoAuthoredEditRequest
 
 type PhotoAuthoredEditTarget = store.PhotoAuthoredEditTarget
 
-type PhotoAuthoredPatch = store.PhotoAuthoredPatch
+type PhotoAuthoredPatch = vaultrecord.PhotoAuthoredPatch
 
 type PhotoAuthoredPreparation = api.PhotoAuthoredPreparation
 
@@ -34500,7 +34763,7 @@ type PhotoAuthoredPrepareRequest = api.PhotoAuthoredPrepareRequest
 
 type PhotoAuthoredReceipt = store.PhotoAuthoredReceipt
 
-type PhotoAuthoredSnapshot = store.PhotoAuthoredSnapshot
+type PhotoAuthoredSnapshot = vaultrecord.PhotoAuthoredSnapshot
 
 type PhotoBestShotProposal = document.PhotoBestShotProposal
 
@@ -34624,7 +34887,7 @@ type PhotoRepresentativeChange = store.PhotoRepresentativeChange
 
 type PhotoSettings = api.PhotoSettings
 
-type PhotoSidecarProvenance = store.PhotoSidecarProvenance
+type PhotoSidecarProvenance = vaultrecord.PhotoSidecarProvenance
 
 type PhotoStack = api.PhotoStack
 
@@ -34915,10 +35178,11 @@ type RenditionResolutionPage = processing.RenditionResolutionPage
 type RenditionSelectorRequest = api.RenditionSelectorRequest
 
 type RenditionTextArtifact struct {
-	ID        string `json:"id"`
-	MediaType string `json:"media_type"`
-	Sha256    string `json:"sha256"`
-	Size      int64  `json:"size"`
+	ID        string  `json:"id"`
+	MediaType string  `json:"media_type"`
+	Pages     []int64 `json:"pages,omitempty"`
+	Sha256    string  `json:"sha256"`
+	Size      int64   `json:"size"`
 }
 
 type RenditionTextObserved struct {
@@ -34946,6 +35210,7 @@ type RenditionTextReceipt struct {
 	PageCoverage     *RenditionTextReceiptPageCoverage `json:"page_coverage,omitempty"`
 	PagesWithoutText []int64                           `json:"pages_without_text,omitempty"`
 	Profile          RenditionTextProfile              `json:"profile"`
+	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
 }
@@ -34963,6 +35228,13 @@ type RenditionTextRequest struct {
 	Revision       int64                  `json:"revision"`
 	Size           int64                  `json:"size"`
 	VersionID      uuid.UUID              `json:"version_id"`
+}
+
+type RenditionTextScanned struct {
+	Artifact           RenditionTextArtifact `json:"artifact"`
+	AttachmentID       string                `json:"attachment_id"`
+	BuildID            string                `json:"build_id"`
+	ProfileFingerprint string                `json:"profile_fingerprint"`
 }
 
 type RenditionTextSource struct {
@@ -35405,3 +35677,5 @@ type WorkspaceQueryResponse = api.WorkspaceQueryResponse
 type WorkspaceQueryRow = api.WorkspaceQueryRow
 
 type WorkspaceQueryTag = api.WorkspaceQueryTag
+
+type ZIPEntryPage = api.ZIPEntryPage

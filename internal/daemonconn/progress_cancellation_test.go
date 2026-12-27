@@ -2,9 +2,6 @@ package daemonconn_test
 
 import (
 	"context"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -44,15 +41,11 @@ func TestProgressStreamsHonorCancellationWithBufferedResult(t *testing.T) {
 			body := "{\"type\":\"progress\",\"progress\":{}}\n" +
 				"{\"type\":\"progress\",\"progress\":{}}\n" +
 				"{\"type\":\"result\",\"" + tt.result + "\":{}}\n"
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/x-ndjson")
-				_, _ = io.WriteString(w, body)
-			}))
-			t.Cleanup(server.Close)
+			client := fixedDaemon(t, "application/x-ndjson", rawReply(body))
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			calls := 0
-			err := tt.call(ctx, daemonconn.New(server.URL, serverKey), func() {
+			err := tt.call(ctx, client, func() {
 				calls++
 				cancel()
 			})

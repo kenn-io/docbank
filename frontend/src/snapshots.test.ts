@@ -77,20 +77,13 @@ async function page(overrides: Record<string, unknown> = {}): Promise<Record<str
   });
 }
 
-function jsonResponse(value: unknown): Response {
-  return new Response(JSON.stringify(value), {
-    status: 200,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
 afterEach(() => vi.restoreAllMocks());
 
 describe("snapshot transport and receipt validation", () => {
   it("rejects a photo snapshot row without its flag", async () => {
     const photoRow = { ...row(2, version2, blob2, 20), asset_id: tagID, flag: "" as const };
     const fetcher = vi.spyOn(globalThis, "fetch");
-    fetcher.mockResolvedValueOnce(jsonResponse(await page({ rows: [photoRow], facets: [] })));
+    fetcher.mockResolvedValueOnce(Response.json(await page({ rows: [photoRow], facets: [] })));
     const accepted = await createSnapshot(
       "session",
       query,
@@ -99,7 +92,7 @@ describe("snapshot transport and receipt validation", () => {
     );
     expect(accepted.rows[0]!.flag).toBe("");
     const { flag: _flag, ...missingFlag } = photoRow;
-    fetcher.mockResolvedValueOnce(jsonResponse(await page({ rows: [missingFlag], facets: [] })));
+    fetcher.mockResolvedValueOnce(Response.json(await page({ rows: [missingFlag], facets: [] })));
     await expect(
       createSnapshot(
         "session",
@@ -113,7 +106,7 @@ describe("snapshot transport and receipt validation", () => {
   it("accepts a person dependency", async () => {
     const dependencies = [{ kind: "person", id: tagID, revision: 4 }];
     const receipt = await page({ dependencies });
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(receipt));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
     const result = await createSnapshot(
       "session",
       query,
@@ -127,7 +120,7 @@ describe("snapshot transport and receipt validation", () => {
   it("posts the complete canonical create request and maps the real wire shape", async () => {
     const controller = new AbortController();
     const receipt = await page();
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(receipt));
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(receipt));
 
     const { $schema: _schema, ...expected } = receipt;
     await expect(
@@ -236,7 +229,7 @@ describe("snapshot transport and receipt validation", () => {
       "rows[0] has missing or unknown fields",
     ],
   ])("rejects %s", async (_name, makeReceipt, error) => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(await makeReceipt()));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(await makeReceipt()));
     await expect(
       createSnapshot(
         "session",
@@ -252,7 +245,7 @@ describe("snapshot transport and receipt validation", () => {
     ["timezone_defaulted without a zone", { timezone_defaulted: false }],
     ["a zone without timezone_defaulted", { timezone: "UTC" }],
   ])("shows a plain retry message for a receipt with %s", async (_name, zone) => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(await page(zone)));
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(await page(zone)));
     await expect(
       createSnapshot(
         "session",
@@ -267,7 +260,7 @@ describe("snapshot transport and receipt validation", () => {
     "keeps a dated receipt's zone when timezone_defaulted is %s",
     async (defaulted) => {
       vi.spyOn(globalThis, "fetch").mockResolvedValue(
-        jsonResponse(await page({ timezone: "America/Toronto", timezone_defaulted: defaulted })),
+        Response.json(await page({ timezone: "America/Toronto", timezone_defaulted: defaulted })),
       );
       const snapshot = await createSnapshot(
         "session",
@@ -285,7 +278,7 @@ describe("snapshot transport and receipt validation", () => {
   it("rejects a receipt for a different query", async () => {
     const other = parseQuery('{"text":"different"}');
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      jsonResponse(
+      Response.json(
         await page({
           query: other,
           query_fingerprint: await queryFingerprint(other),
@@ -324,7 +317,7 @@ describe("snapshot transport and receipt validation", () => {
       next_cursor: "next-1",
     })) as unknown as SnapshotPage;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      jsonResponse(
+      Response.json(
         await page({
           total: 2,
           total_bytes: 30,
@@ -364,7 +357,7 @@ describe("snapshot transport and receipt validation", () => {
       next_cursor: "next-1",
     })) as unknown as SnapshotPage;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      jsonResponse(
+      Response.json(
         await page({
           total: 2,
           total_bytes: 30,
@@ -444,7 +437,9 @@ describe("exact snapshot target capture", () => {
 
   it("copies and verifies every member before returning mutation-ready targets", async () => {
     const first = await twoPageFirst();
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(jsonResponse(await second()));
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json(await second()));
     const progress = vi.fn();
     const result = await captureSnapshotTargets(
       "session",
@@ -520,7 +515,7 @@ describe("exact snapshot target capture", () => {
     const first = await twoPageFirst();
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValue(jsonResponse(await makeSecond(first)));
+      .mockResolvedValue(Response.json(await makeSecond(first)));
     await expect(
       captureSnapshotTargets("session", first, new AbortController().signal),
     ).rejects.toThrow(error);
@@ -568,7 +563,7 @@ it("decodes photo timeline counts without accepting snapshot authority", async (
       { dimension: "capture_day", available: true, total: 122, missing: 2, other: 0, values },
     ],
   };
-  const fetcher = vi.fn().mockResolvedValue(jsonResponse(counts));
+  const fetcher = vi.fn().mockResolvedValue(Response.json(counts));
   vi.stubGlobal("fetch", fetcher);
   const result = await fetchPhotoTimeline("session", query, new AbortController().signal);
   expect(result.facets[0].values).toHaveLength(120);
@@ -580,7 +575,7 @@ it("decodes photo timeline counts without accepting snapshot authority", async (
       index === 0 ? { ...value, key, label: key } : value,
     );
     fetcher.mockResolvedValue(
-      jsonResponse({ ...counts, facets: [{ ...counts.facets[0], values: dated }] }),
+      Response.json({ ...counts, facets: [{ ...counts.facets[0], values: dated }] }),
     );
     await expect(
       fetchPhotoTimeline("session", query, new AbortController().signal),
@@ -588,22 +583,22 @@ it("decodes photo timeline counts without accepting snapshot authority", async (
   }
   for (const change of [{ total: 123 }, { missing: 3 }, { other: 1 }]) {
     fetcher.mockResolvedValue(
-      jsonResponse({ ...counts, facets: [{ ...counts.facets[0], ...change }] }),
+      Response.json({ ...counts, facets: [{ ...counts.facets[0], ...change }] }),
     );
     await expect(
       fetchPhotoTimeline("session", query, new AbortController().signal),
     ).rejects.toThrow("inconsistent capture-day counts");
   }
-  fetcher.mockResolvedValue(jsonResponse({ ...counts, snapshot_id: "123" }));
+  fetcher.mockResolvedValue(Response.json({ ...counts, snapshot_id: "123" }));
   await expect(fetchPhotoTimeline("session", query, new AbortController().signal)).rejects.toThrow(
     "unknown fields",
   );
-  fetcher.mockResolvedValue(jsonResponse(counts));
+  fetcher.mockResolvedValue(Response.json(counts));
   await expect(createSnapshot("session", query, {}, new AbortController().signal)).rejects.toThrow(
     "unknown fields",
   );
   fetcher.mockResolvedValue(
-    jsonResponse({
+    Response.json({
       ...full,
       facets: [{ dimension: "tags", available: true, total: 120, missing: 0, other: 0, values }],
     }),
@@ -640,7 +635,7 @@ it("retains photo ranking status on snapshot continuation pages", async () => {
   })) as unknown as SnapshotPage;
   const fetcher = vi.spyOn(globalThis, "fetch");
   fetcher.mockResolvedValue(
-    jsonResponse(
+    Response.json(
       await page({
         query: meaning,
         query_fingerprint: await queryFingerprint(meaning),
@@ -680,7 +675,7 @@ it("accepts selected people on unavailable facets without counts", async () => {
       { page_size: 50, facets: ["person_role"] },
       new AbortController().signal,
     );
-  fetcher.mockResolvedValueOnce(jsonResponse(await page({ facets: [facet] })));
+  fetcher.mockResolvedValueOnce(Response.json(await page({ facets: [facet] })));
   expect((await read()).facets[0]!.values).toEqual([person]);
   for (const invalid of [
     { ...facet, missing: 0 },
@@ -689,7 +684,7 @@ it("accepts selected people on unavailable facets without counts", async () => {
     { ...facet, values: [{ ...person, selected: false }] },
     { ...facet, dimension: "tags" },
   ]) {
-    fetcher.mockResolvedValueOnce(jsonResponse(await page({ facets: [invalid] })));
+    fetcher.mockResolvedValueOnce(Response.json(await page({ facets: [invalid] })));
     await expect(read()).rejects.toThrow("facets[0] fabricates unavailable counts");
   }
 });
@@ -726,7 +721,7 @@ it("parses people evidence and rejects an invalid matched role", async () => {
     other: 0,
   };
   const fetcher = vi.spyOn(globalThis, "fetch");
-  fetcher.mockResolvedValueOnce(jsonResponse(await page({ rows: [good], facets: [facet] })));
+  fetcher.mockResolvedValueOnce(Response.json(await page({ rows: [good], facets: [facet] })));
   const receipt = await createSnapshot(
     "session",
     query,
@@ -737,7 +732,7 @@ it("parses people evidence and rejects an invalid matched role", async () => {
   expect(receipt.facets[0]!.values[0]!.roles).toEqual(safeRoles);
   expect(receipt.facets[0]!.values[0]!.selected_person_ids).toEqual([version2, tagID]);
   fetcher.mockResolvedValueOnce(
-    jsonResponse(await page({ rows: [{ ...good, matched_roles: ["bogus"] }], facets: [facet] })),
+    Response.json(await page({ rows: [{ ...good, matched_roles: ["bogus"] }], facets: [facet] })),
   );
   await expect(
     createSnapshot(

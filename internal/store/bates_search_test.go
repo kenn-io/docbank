@@ -12,7 +12,16 @@ import (
 func seedBatesSearchArtifact(t *testing.T, s *Store) (BatesArtifact, CollectionSnapshotMember) {
 	t.Helper()
 	snapshot, inputs := batesFixture(t, s)
-	namespace, err := s.EnsureBatesNamespace(t.Context(), "HIST", "", 6)
+	artifact := publishBatesStamps(t, s, snapshot, inputs, "HIST")
+	members, err := s.SnapshotMembers(t.Context(), snapshot.SnapshotID, 0, 10)
+	require.NoError(t, err)
+	return artifact, members[0]
+}
+
+// publishBatesStamps reserves and publishes prefix-numbered pages for a sealed snapshot.
+func publishBatesStamps(t *testing.T, s *Store, snapshot CollectionSnapshot, inputs []BatesPageInput, prefix string) BatesArtifact {
+	t.Helper()
+	namespace, err := s.EnsureBatesNamespace(t.Context(), prefix, "", 6)
 	require.NoError(t, err)
 	recipe, err := canonical.Marshal(map[string]any{"contract": "bates-stamp/v1"})
 	require.NoError(t, err)
@@ -30,9 +39,7 @@ func seedBatesSearchArtifact(t *testing.T, s *Store) (BatesArtifact, CollectionS
 		AllocationID: allocation.AllocationID, BlobSHA256: strings.Repeat("f", 64), Size: 10,
 		PageCount: len(pages), RecipeJSON: recipe, Pages: pages}, BlobPhysical{Encoding: "raw", StoredBytes: 10, Created: true})
 	require.NoError(t, err)
-	members, err := s.SnapshotMembers(t.Context(), snapshot.SnapshotID, 0, 10)
-	require.NoError(t, err)
-	return artifact, members[0]
+	return artifact
 }
 
 func checkFindBatesArtifactsReturnsCandidatesForExactlyOneSelector(t *testing.T, newStore func(*testing.T) *Store) {
@@ -40,8 +47,7 @@ func checkFindBatesArtifactsReturnsCandidatesForExactlyOneSelector(t *testing.T,
 	t.Parallel()
 	s := newStore(t)
 	artifact, member := seedBatesSearchArtifact(t, s)
-	person, err := s.CreatePerson(t.Context(), "Synthetic Keeper", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Synthetic Keeper", "operator")
 	assignment, err := s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document",
 		NodeID: member.NodeID, ContentVersionID: member.ContentVersionID}, PersonID: person.PersonID,
 		RawLabel: "Synthetic Keeper", Rank: "primary", Basis: "operator_assigned", SourceRef: "test", IfMatchRevision: 1})

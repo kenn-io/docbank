@@ -156,14 +156,7 @@ func checkEmbeddingCatalogLeasedStageAndPublishAreAtomicallyFenced(t *testing.T,
 		InputClasses:            []string{string(document.EmbeddingInputOriginalFile)},
 		RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
-	_, err := s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope,
-		ProfileFingerprint:      consent.ProfileFingerprint,
-		DisclosureFingerprint:   consent.DisclosureFingerprint,
-		InputClasses:            consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	grantConsentFor(t, s, consent)
 	prior, err := s.AuthorizeProviderOperation(t.Context(), consent)
 	require.NoError(t, err)
 	head := EmbeddingHeadRecord{
@@ -184,10 +177,7 @@ func checkEmbeddingCatalogLeasedStageAndPublishAreAtomicallyFenced(t *testing.T,
 	require.NoError(t, err)
 	assert.Equal(t, record.ID, embeddingHeadSetIDForTest(t, s, versionID, profile.Fingerprint, record.BindingID, record.InputKind))
 
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{
-		Principal: consent.Principal, Scope: consent.Scope,
-	})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, consent)
 	_, err = s.PublishEmbeddingHeadWithLease(t.Context(), head, consent, prior,
 		root.ID, root.FencingToken, at.Add(time.Second))
 	require.ErrorIs(t, err, ErrProcessingConsentRevoked)
@@ -200,17 +190,7 @@ func TestEmbeddingJobCatalogClaimsRetriesAndResumesDurably(t *testing.T) {
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	binding := workerOptionalEmbeddingBinding(t, profile)
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:embedding-worker", Scope: "embedding:optional",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err := s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, s, profile, binding, "operator:embedding-worker")
 	job, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
 		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration,
@@ -273,10 +253,8 @@ func checkEmbeddingJobCatalogClaimsExactRequestedJob(t *testing.T, open func(*te
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	firstRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-first")
 	secondRequest := embeddingJobTestRequest(t, s, versionID, profile, "target-second")
-	first, err := s.EnqueueEmbeddingJob(t.Context(), firstRequest)
-	require.NoError(t, err)
-	second, err := s.EnqueueEmbeddingJob(t.Context(), secondRequest)
-	require.NoError(t, err)
+	first := mustEnqueueEmbedding(t, s, firstRequest)
+	second := mustEnqueueEmbedding(t, s, secondRequest)
 
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), second.ID,
 		"target-worker", time.Now().UTC(), 5*time.Minute, []string{secondRequest.Descriptor.Fingerprint})
@@ -295,34 +273,20 @@ func TestEmbeddingJobsRebuildFromPortableAuthorityAfterMetadataRestore(t *testin
 	record := embeddingSetFixture(t.Context(), source, versionID, profile.Fingerprint,
 		document.EmbeddingInputOriginalFile, "optional", "")
 	binding := workerOptionalEmbeddingBinding(t, profile)
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:embedding-rebuild", Scope: "embedding:optional",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err := source.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, source, profile, binding, "operator:embedding-rebuild")
 	request := EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent}
-	_, err = source.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, source, request)
 	at := time.Now().UTC()
 	_, _, found, err := source.ClaimNextEmbeddingWork(t.Context(), "worker-before-backup", at, 5*time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 
-	var metadata bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &metadata))
-	assert.NotContains(t, metadata.String(), `"type":"embedding_job"`,
+	metadata := exportMetadata(t, source)
+	assert.NotContains(t, string(metadata), `"type":"embedding_job"`,
 		"jobs are rebuildable operational state, not portable authority")
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "embedding-job-restore.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+	target := newTestStore(t)
+	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(metadata)))
 	var jobs int
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_jobs`).Scan(&jobs))
 	assert.Zero(t, jobs)
@@ -340,9 +304,7 @@ func TestEmbeddingJobsRebuildFromPortableAuthorityAfterMetadataRestore(t *testin
 	assert.Positive(t, reconciled.Enqueued)
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_jobs`).Scan(&jobs))
 	assert.Equal(t, reconciled.Enqueued, jobs, "reconciliation deterministically rebuilds operational jobs")
-	resumed, _, found, err := target.ClaimNextEmbeddingWork(t.Context(), "worker-after-restore", at.Add(6*time.Minute), 5*time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	resumed, _ := claimEmbeddingWork(t, target, "worker-after-restore", at.Add(6*time.Minute), 5*time.Minute, request.Descriptor.Fingerprint)
 	assert.Positive(t, resumed.Epoch,
 		"restore rebuilds both the operational job and its vault-local lease sequence")
 }
@@ -352,10 +314,8 @@ func checkEmbeddingJobReconciliationRequiresCurrentAuthorityAndFreshConsent(t *t
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "reconcile")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs WHERE job_id=$1`, job.ID)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
+	mustExec(t, s.db, `DELETE FROM embedding_jobs WHERE job_id=$1`, job.ID)
 
 	result, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation,
 		At: time.Now().UTC(), Limit: 1,
@@ -365,12 +325,8 @@ func checkEmbeddingJobReconciliationRequiresCurrentAuthorityAndFreshConsent(t *t
 	assert.Equal(t, 1, result.Examined)
 	assert.Equal(t, 2, result.Enqueued)
 
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-	require.NoError(t, err)
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{
-		Principal: request.Authorization.Principal, Scope: request.Authorization.Scope,
-	})
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM embedding_jobs`)
+	revokeConsentFor(t, s, request.Authorization)
 	result, err = s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation,
 		At: time.Now().UTC(), Limit: 1,
 		DescriptorFingerprints: []string{request.Descriptor.Fingerprint},
@@ -389,23 +345,12 @@ func checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t *testing.T
 	record, err = normalizeEmbeddingSetRecord(record)
 	require.NoError(t, err)
 	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:chunk-reconcile", Scope: "embedding:chunk",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, s, profile, binding, "operator:chunk-reconcile")
 	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: versionID,
 		Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor,
 		InputGeneration: record.InputGeneration, Authorization: consent})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM embedding_jobs`)
 
 	result, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation,
 		At: time.Now().UTC(), Limit: 100,
@@ -421,8 +366,7 @@ func checkEmbeddingJobReconciliationRequiresExactChunkBindingPolicy(t *testing.T
 	assert.Equal(t, "chunk", bindingID)
 
 	// Purge can also win after discovery, while the caller hydrates E2 bytes.
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM embedding_jobs`)
 	hydrated := false
 	result, err = s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation,
 		At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
@@ -445,8 +389,7 @@ func checkEmbeddingJobLeaseCannotRenewAfterExpiry(t *testing.T, open func(*testi
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "lease-expiry")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-expiry", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
@@ -457,9 +400,7 @@ func checkEmbeddingJobLeaseCannotRenewAfterExpiry(t *testing.T, open func(*testi
 	err = s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureInputRejected,
 		EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at.Add(time.Minute))
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced)
-	resumed, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-resume", at.Add(time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	resumed, _ := claimEmbeddingWork(t, s, "worker-resume", at.Add(time.Minute), time.Minute, request.Descriptor.Fingerprint)
 	assert.Greater(t, resumed.Epoch, claim.Epoch)
 }
 
@@ -467,13 +408,12 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 	t.Helper()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, version, profile, "stale-retry-lookup")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	idExpression := "printf('%064x',i)"
 	if s.postgresSchema != "" {
 		idExpression = "lpad(to_hex(i),64,'0')"
 	}
-	_, err = s.db.ExecContext(t.Context(), `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10)
+	mustExec(t, s.db, `WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<10)
 		INSERT INTO embedding_jobs (job_id,vault_uid,content_version_id,profile_fingerprint,binding_id,input_kind,generation_id,
 			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence,
 			state,available_at,failure_code,created_at,updated_at)
@@ -481,20 +421,16 @@ func checkEmbeddingRetryLookupSkipsStaleVectorSpaces(t *testing.T, open func(*te
 			vector_space_id,principal,scope,authorization_grant_id,authorization_incarnation_id,authorization_revocation_fence+i,
 			'failed',available_at,'provider_unavailable',created_at,updated_at
 		FROM seq CROSS JOIN embedding_jobs WHERE job_id=$1`, job.ID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET failure_code='input_rejected'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE embedding_jobs SET failure_code='input_rejected'`)
 	current := []string{request.Descriptor.Fingerprint}
 	pending, err := s.EmbeddingProviderRetryPending(t.Context(), current)
 	require.NoError(t, err)
 	require.False(t, pending)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='retry_wait',failure_code='provider_unavailable' WHERE job_id=$1`, job.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE embedding_jobs SET state='retry_wait',failure_code='provider_unavailable' WHERE job_id=$1`, job.ID)
 	pending, err = s.EmbeddingProviderRetryPending(t.Context(), current)
 	require.NoError(t, err)
 	require.True(t, pending)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',failure_code='provider_unavailable'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE embedding_jobs SET state='failed',failure_code='provider_unavailable'`)
 	fingerprints := []string{testSHA256([]byte("different runtime"))}
 	pending, err = s.EmbeddingProviderRetryPending(t.Context(), fingerprints)
 	require.NoError(t, err)
@@ -566,8 +502,7 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "durable-retry-budget")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	fingerprints := []string{request.Descriptor.Fingerprint}
 	unavailable := func(claim EmbeddingJobClaim, work EmbeddingJobWork, at time.Time) {
 		t.Helper()
@@ -598,18 +533,15 @@ func checkEmbeddingJobProviderUnavailableRetryBudgetIsDurable(t *testing.T, open
 		require.False(t, found)
 		at = at.Add(delay)
 	}
-	_, err = s.db.ExecContext(t.Context(), `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE embedding_jobs SET state='failed',available_at=$1 WHERE job_id=$2`, at.Format(timestampLayout), job.ID)
 	require.True(t, pending())
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "recovered-worker", at, time.Minute, fingerprints)
 	require.NoError(t, err)
 	require.True(t, found)
 	assert.True(t, pending(), "the warning stays while the retry runs")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$2)`, time.Now().UTC().Format(timestampLayout), versionID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET trashed_at=$1 WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$2)`, time.Now().UTC().Format(timestampLayout), versionID)
 	assert.False(t, pending(), "trashed work must not keep the daemon running")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET trashed_at=NULL WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, versionID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET trashed_at=NULL WHERE id=(SELECT node_id FROM content_versions WHERE version_id=$1)`, versionID)
 	waiting, err := s.EmbeddingProviderRetryPending(t.Context(), []string{testSHA256([]byte("another descriptor"))})
 	require.NoError(t, err)
 	assert.False(t, waiting, "a worker without the descriptor cannot run this job")
@@ -637,8 +569,7 @@ func checkEmbeddingJobExistingStaleHeadDoesNotSuppressReplacement(t *testing.T, 
 		ProcessingProfileFingerprint: profile.Fingerprint, PublishedAt: embeddingCatalogTime,
 	}))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "replacement-generation")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-replacement",
 		time.Now().UTC(), time.Minute, []string{request.Descriptor.Fingerprint})
@@ -655,8 +586,7 @@ func TestVersionPruneRemovesQueuedEmbeddingJobGenerationAndRoot(t *testing.T) {
 	t.Parallel()
 	s, firstVersion, profile, _ := newEmbeddingCatalogFixture(t)
 	request := embeddingJobTestRequest(t, s, firstVersion, profile, "queued-prune")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	_, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-prune",
 		time.Now().UTC(), time.Hour, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
@@ -667,8 +597,7 @@ func TestVersionPruneRemovesQueuedEmbeddingJobGenerationAndRoot(t *testing.T) {
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, replacementHash, 24)
 	}))
-	updated, _, err := s.ReplaceContent(t.Context(), nodeID, revision, replacementHash, 24, "application/pdf")
-	require.NoError(t, err)
+	updated, _ := mustReplace(t, s, nodeID, revision, replacementHash, 24, "application/pdf")
 	_, err = s.PruneContentVersions(t.Context(), nodeID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{firstVersion}}, true)
 	require.NoError(t, err)
@@ -697,14 +626,42 @@ func embeddingJobTestRequest(tb testing.TB, s *Store, versionID string,
 		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
 		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
 	}
-	_, err := s.GrantConsent(tb.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(tb, err)
+	grantConsentFor(tb, s, consent)
 	return EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: bindingID,
 		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent}
+}
+
+// grantEmbeddingConsent consents to one configured embedding binding.
+func grantEmbeddingConsent(
+	tb testing.TB, s *Store, profile ProcessingProfileRecord,
+	binding document.EmbeddingBindingV1, principal string,
+) ProviderOperationAuthorizationRequest {
+	tb.Helper()
+	consent := ProviderOperationAuthorizationRequest{
+		Principal: principal, Scope: "embedding:" + binding.Name,
+		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
+		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
+	}
+	grantConsentFor(tb, s, consent)
+	return consent
+}
+
+func mustEnqueueEmbedding(tb testing.TB, s *Store, request EmbeddingJobRequest) EmbeddingJob {
+	tb.Helper()
+	job, err := s.EnqueueEmbeddingJob(tb.Context(), request)
+	require.NoError(tb, err)
+	return job
+}
+
+// claimEmbeddingWork claims the next queued job of one runtime, which must exist.
+func claimEmbeddingWork(
+	tb testing.TB, s *Store, owner string, at time.Time, lease time.Duration, fingerprint string,
+) (EmbeddingJobClaim, EmbeddingJobWork) {
+	tb.Helper()
+	claim, work, found, err := s.ClaimNextEmbeddingWork(tb.Context(), owner, at, lease, []string{fingerprint})
+	require.NoError(tb, err)
+	require.True(tb, found)
+	return claim, work
 }
 
 func workerOptionalEmbeddingBinding(tb testing.TB, profile ProcessingProfileRecord) document.EmbeddingBindingV1 {
@@ -845,9 +802,8 @@ func TestEmbeddingCatalogMetadataRoundTripsDeterministically(t *testing.T) {
 			require.Equal(t, want.VectorSpace.ID, got.VectorSpace.ID)
 		}
 	})
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, first.Bytes(), roundTrip.Bytes())
+	roundTrip := exportMetadata(t, restored)
+	assert.Equal(t, first.Bytes(), roundTrip)
 	assert.Equal(t, record.ID, embeddingHeadSetIDForTest(t, restored, versionID, profile.Fingerprint,
 		"optional", document.EmbeddingInputOriginalFile))
 	assert.Equal(t, chunk.ID, embeddingHeadSetIDForTest(t, restored, versionID, profile.Fingerprint,
@@ -880,8 +836,7 @@ func TestEmbeddingCatalogDerivativePurgeAndGCLeaveOriginalAuthority(t *testing.T
 	}))
 	var nodeID, revision int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
-	_, _, err = s.Trash(t.Context(), nodeID, revision)
-	require.NoError(t, err)
+	mustTrash(t, s, nodeID, revision)
 	plan, err = s.DerivativeGCPlan(t.Context())
 	require.NoError(t, err)
 	require.Len(t, plan.EmbeddingSets, 1)
@@ -923,8 +878,7 @@ func TestEmbeddingCatalogRootsRetainEveryAuthorityTransitively(t *testing.T) {
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 			var nodeID, revision int64
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
-			_, _, err := s.Trash(t.Context(), nodeID, revision)
-			require.NoError(t, err)
+			mustTrash(t, s, nodeID, revision)
 			root := CurrentRenditionRoot{
 				ID: "embedding-root-" + strings.ReplaceAll(testCase.name, " ", "-"), Kind: testCase.kind,
 				TargetKind: testCase.targetKind, TargetID: testCase.target(record), FencingToken: 1,
@@ -955,8 +909,7 @@ func TestEmbeddingCatalogRootsRetainEveryAuthorityTransitively(t *testing.T) {
 		require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 		var nodeID, revision int64
 		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
-		_, _, err := s.Trash(t.Context(), nodeID, revision)
-		require.NoError(t, err)
+		mustTrash(t, s, nodeID, revision)
 		root := CurrentRenditionRoot{
 			ID: "expired-embedding-reader", Kind: RenditionRootReaderLease,
 			TargetKind: RenditionRootEmbeddingSet, TargetID: record.ID, FencingToken: 1,
@@ -1001,8 +954,7 @@ func TestEmbeddingCatalogVersionPruneDeletesDirectAndChunkAuthority(t *testing.T
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
 	replacementHash := fakeHash("e3")
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error { return s.EnsureBlobTx(t.Context(), tx, replacementHash, 24) }))
-	updated, _, err := s.ReplaceContent(t.Context(), nodeID, revision, replacementHash, 24, "application/pdf")
-	require.NoError(t, err)
+	updated, _ := mustReplace(t, s, nodeID, revision, replacementHash, 24, "application/pdf")
 	result, err := s.PruneContentVersions(t.Context(), nodeID, updated.Revision, VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 1, result.DeletedVersions)
@@ -1041,21 +993,19 @@ func TestEmbeddingCatalogVersionPrunePreservesSharedAuthorityRoots(t *testing.T)
 	s, sourceVersion, profile, _ := newEmbeddingCatalogFixture(t)
 	var deletedVersion string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>? AND blob_hash=? ORDER BY version_id LIMIT 1`, sourceVersion, catalogSourceHash).Scan(&deletedVersion))
-	third, err := s.CreateFile(t.Context(), s.RootID(), "shared-embedding-consumer.pdf", catalogSourceHash, int64(len(catalogBlobContents[catalogSourceHash])), "application/pdf")
-	require.NoError(t, err)
+	third := mustFile(t, s, s.RootID(), "shared-embedding-consumer.pdf", catalogSourceHash, int64(len(catalogBlobContents[catalogSourceHash])), "application/pdf")
 	record := embeddingSetFixture(t.Context(), s, sourceVersion, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 	deletedSetID := fakeHash("deleted-shared-version-embedding-set")
 	survivingSetID := fakeHash("surviving-shared-version-embedding-set")
 	for setID, versionID := range map[string]string{deletedSetID: deletedVersion, survivingSetID: third.CurrentVersionID} {
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO embedding_sets(
+		mustExec(t, s.db, `INSERT INTO embedding_sets(
 		embedding_set_id,vault_uid,binding_id,input_kind,content_version_id,
 		profile_fingerprint,embedding_input_fingerprint,vector_space_id,
 		input_generation_id,vector_set_id,created_at)
 		SELECT ?,vault_uid,binding_id,input_kind,?,profile_fingerprint,
 		embedding_input_fingerprint,vector_space_id,input_generation_id,vector_set_id,created_at
 		FROM embedding_sets WHERE embedding_set_id=?`, setID, versionID, record.ID)
-		require.NoError(t, err)
 	}
 
 	roots := []CurrentRenditionRoot{
@@ -1072,9 +1022,8 @@ func TestEmbeddingCatalogVersionPrunePreservesSharedAuthorityRoots(t *testing.T)
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, deletedVersion).Scan(&deletedNodeID, &deletedRevision))
 	replacementHash := fakeHash("shared-authority-replacement")
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error { return s.EnsureBlobTx(t.Context(), tx, replacementHash, 24) }))
-	updated, _, err := s.ReplaceContent(t.Context(), deletedNodeID, deletedRevision, replacementHash, 24, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.PruneContentVersions(t.Context(), deletedNodeID, updated.Revision, VersionPruneSelector{VersionIDs: []string{deletedVersion}}, true)
+	updated, _ := mustReplace(t, s, deletedNodeID, deletedRevision, replacementHash, 24, "application/pdf")
+	_, err := s.PruneContentVersions(t.Context(), deletedNodeID, updated.Revision, VersionPruneSelector{VersionIDs: []string{deletedVersion}}, true)
 	require.NoError(t, err)
 
 	var survivingAuthorities, survivingRoots, deletedSetRoots int
@@ -1093,8 +1042,7 @@ func TestEmbeddingCatalogVersionPrunePreservesSharedAuthorityRoots(t *testing.T)
 	for _, versionID := range []string{sourceVersion, third.CurrentVersionID} {
 		var nodeID, revision int64
 		require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=?`, versionID).Scan(&nodeID, &revision))
-		_, _, err = s.Trash(t.Context(), nodeID, revision)
-		require.NoError(t, err)
+		mustTrash(t, s, nodeID, revision)
 	}
 	plan, err := s.DerivativeGCPlan(t.Context())
 	require.NoError(t, err)
@@ -1106,8 +1054,7 @@ func TestEmbeddingCatalogMetadataRejectsCorruptionAndOversizedCounts(t *testing.
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, "optional", "")
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, s)
 
 	for _, testCase := range []struct {
 		name   string
@@ -1132,7 +1079,7 @@ func TestEmbeddingCatalogMetadataRejectsCorruptionAndOversizedCounts(t *testing.
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			target := newTestStore(t)
-			err := target.ImportMetadata(t.Context(), strings.NewReader(testCase.mutate(exported.String())))
+			err := target.ImportMetadata(t.Context(), strings.NewReader(testCase.mutate(string(exported))))
 			require.ErrorContains(t, err, testCase.want)
 			var sets int
 			require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_sets`).Scan(&sets))
@@ -1152,8 +1099,7 @@ func TestEmbeddingCatalogSchemaCorruptionFailsClosedOnOpen(t *testing.T) {
 		Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `ALTER TABLE embedding_sets ADD COLUMN unexpected TEXT`)
-	require.NoError(t, err)
+	mustExec(t, db, `ALTER TABLE embedding_sets ADD COLUMN unexpected TEXT`)
 	require.NoError(t, db.Close())
 
 	_, err = Open(t.Context(), path, driver)
@@ -1474,9 +1420,8 @@ func checkEmbeddingJobsRetainQueuedInputsUntilExplicitPurge(t *testing.T, open f
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "queued-retention")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{})
+	job := mustEnqueueEmbedding(t, s, request)
+	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{})
 	require.NoError(t, err)
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "retention-worker", time.Now().UTC(), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
@@ -1501,8 +1446,7 @@ func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Stor
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "release")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	first, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
@@ -1534,9 +1478,7 @@ func checkEmbeddingJobReleaseSemantics(t *testing.T, open func(*testing.T) *Stor
 	at = at.Add(2 * time.Minute)
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), successor, at))
 	require.Equal(t, 0, claimCount())
-	last, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	last, _ := claimEmbeddingWork(t, s, "worker", at, time.Minute, request.Descriptor.Fingerprint)
 	require.Equal(t, 1, claimCount())
 	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), last, at))
 	require.NoError(t, s.ReleaseEmbeddingWork(t.Context(), last, at))
@@ -1551,17 +1493,14 @@ func checkEmbeddingJobAbandonmentPreservesSuccessorClaim(t *testing.T, open func
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "abandonment")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	first, _, found, err := s.ClaimNextEmbeddingWork(t.Context(), "first-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	at = at.Add(2 * time.Minute)
 	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), first, at))
-	successor, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "successor-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	successor, work := claimEmbeddingWork(t, s, "successor-worker", at, time.Minute, request.Descriptor.Fingerprint)
 	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), first, at))
 	require.NoError(t, s.ValidateEmbeddingWork(t.Context(), successor, work, at))
 	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), successor, at))
@@ -1579,12 +1518,9 @@ func checkEmbeddingEgressKeepsOriginalConsentAcrossBatches(t *testing.T, open fu
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "egress-consent")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "embedding-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	claim, work := claimEmbeddingWork(t, s, "embedding-worker", at, time.Minute, request.Descriptor.Fingerprint)
 	first, fence, err := s.BeginEmbeddingProviderEgress(t.Context(), claim, work, nil, at)
 	require.NoError(t, err)
 	fence.Close()
@@ -1593,14 +1529,8 @@ func checkEmbeddingEgressKeepsOriginalConsentAcrossBatches(t *testing.T, open fu
 	fence.Close()
 	require.Equal(t, first.GrantID, second.GrantID)
 	consent := request.Authorization
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: consent.Principal, Scope: consent.Scope})
-	require.NoError(t, err)
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, consent)
+	grantConsentFor(t, s, consent)
 	_, fence, err = s.BeginEmbeddingProviderEgress(t.Context(), claim, work, &second, at)
 	require.ErrorIs(t, err, ErrProcessingConsentRevoked)
 	require.Nil(t, fence)
@@ -1617,14 +1547,14 @@ func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, o
 		t.Run(state, func(t *testing.T) {
 			s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 			request := embeddingJobTestRequest(t, s, version, profile, "replacement-consent")
-			job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			job := mustEnqueueEmbedding(t, s, request)
 			at := time.Now().UTC()
 			var claim EmbeddingJobClaim
 			var work EmbeddingJobWork
 			count := 0
 			if state != "queued" {
 				var found bool
+				var err error
 				claim, work, found, err = s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 				require.NoError(t, err)
 				require.True(t, found)
@@ -1637,16 +1567,13 @@ func checkEmbeddingJobReplacementConsentCannotRebindAdmittedWork(t *testing.T, o
 					require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, code, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 				}
 			}
-			_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
-			require.NoError(t, err)
+			revokeConsentFor(t, s, request.Authorization)
 			replacement := request
 			replacement.Authorization.Principal = "operator:replacement"
 			replacement.Authorization.Scope = "embedding:replacement"
 			consent := replacement.Authorization
-			_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint, DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses})
-			require.NoError(t, err)
-			successor, err := s.EnqueueEmbeddingJob(t.Context(), replacement)
-			require.NoError(t, err)
+			grantConsentFor(t, s, consent)
+			successor := mustEnqueueEmbedding(t, s, replacement)
 			require.NotEqual(t, job.ID, successor.ID)
 			var claims int
 			require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&claims))
@@ -1696,18 +1623,15 @@ func checkEmbeddingJobReconciliationCreatesSuccessorForFreshGrant(t *testing.T, 
 	t.Parallel()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, version, profile, "fresh-grant")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	consent := request.Authorization
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: consent.Principal, Scope: consent.Scope})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, consent)
 	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureAuthorization, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint, DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses})
-	require.NoError(t, err)
+	grantConsentFor(t, s, consent)
 	_, err = s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{request.Descriptor.Fingerprint}})
 	require.NoError(t, err)
 	_, _, found, err = s.ClaimEmbeddingWork(t.Context(), job.ID, "next-worker",
@@ -1738,15 +1662,13 @@ func checkEmbeddingAuthorizationRequeueResetsClaimCount(t *testing.T, open func(
 	t.Parallel()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, version, profile, "authorization-retry")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
 	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureAuthorization, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
-	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	var count int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT claim_count FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&count))
 	require.Zero(t, count)
@@ -1756,13 +1678,10 @@ func TestEmbeddingValidationPreservesReadErrors(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	request := embeddingJobTestRequest(t, s, versionID, profile, "validation-read-error")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "worker-read-error", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
-	err = s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+	claim, work := claimEmbeddingWork(t, s, "worker-read-error", at, time.Minute, request.Descriptor.Fingerprint)
+	err := s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 		readErr := requireEmbeddingWorkerLeaseTx(ctx, tx, claim.AttemptID, claim.Epoch, work.InputGeneration.ID, at, s.postgresSchema != "")
@@ -1789,15 +1708,10 @@ func checkEmbeddingGCReleasesTerminalJobArtifacts(t *testing.T, open func(*testi
 			require.NoError(t, normalizeErr)
 			record = normalized
 			binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-			consent := ProviderOperationAuthorizationRequest{Principal: "operator:gc-probe", Scope: "embedding:chunk", ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}
-			_, err := s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint, DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses})
-			require.NoError(t, err)
-			job, err := s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent})
-			require.NoError(t, err)
+			consent := grantEmbeddingConsent(t, s, profile, binding, "operator:gc-probe")
+			job := mustEnqueueEmbedding(t, s, EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent})
 			at := time.Now().UTC()
-			claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "gc-worker", at, time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
-			require.NoError(t, err)
-			require.True(t, found)
+			claim, work := claimEmbeddingWork(t, s, "gc-worker", at, time.Minute, record.VectorSpace.Descriptor.Fingerprint)
 			if hasSet {
 				require.NoError(t, s.StageEmbeddingSetWithLease(t.Context(), record, claim.AttemptID, claim.Epoch, at))
 			}
@@ -1816,11 +1730,10 @@ func checkEmbeddingGCReleasesTerminalJobArtifacts(t *testing.T, open func(*testi
 				require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureProviderUnavailable, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
 			case "queued":
 				require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureAuthorization, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
-				_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent})
-				require.NoError(t, err)
+				mustEnqueueEmbedding(t, s, EmbeddingJobRequest{ContentVersionID: versionID, Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent})
 			}
 			if !hasSet {
-				_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{})
+				_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{})
 				require.NoError(t, err)
 				var retained int
 				require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM embedding_jobs WHERE job_id=$1`, job.ID).Scan(&retained))
@@ -1886,27 +1799,22 @@ func checkEmbeddingJobsResumeAfterSourceRestoration(t *testing.T, open func(*tes
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "restore-abandoned")
-	original, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	original := mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "first-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	claim, work := claimEmbeddingWork(t, s, "first-worker", at, time.Minute, request.Descriptor.Fingerprint)
 	var nodeID, revision int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT id,revision FROM nodes WHERE current_version_id=$1`, versionID).Scan(&nodeID, &revision))
-	trashed, _, err := s.Trash(t.Context(), nodeID, revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, nodeID, revision)
 	require.ErrorIs(t, s.ValidateEmbeddingWork(t.Context(), claim, work, at), ErrEmbeddingJobFenced)
 	require.NoError(t, s.AbandonEmbeddingWork(t.Context(), claim, at))
-	_, err = s.EnqueueEmbeddingJob(t.Context(), request)
+	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced)
 	reconciled, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{request.Descriptor.Fingerprint}})
 	require.NoError(t, err)
 	require.Zero(t, reconciled.Enqueued, "trashed sources must not reopen jobs")
 	_, _, err = s.Restore(t.Context(), trashed.ID, trashed.Revision)
 	require.NoError(t, err)
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: request.Authorization.Principal, Scope: request.Authorization.Scope})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, request.Authorization)
 	reconciled, err = s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{request.Descriptor.Fingerprint}})
 	require.NoError(t, err)
 	require.Zero(t, reconciled.Enqueued, "restoration alone must not replace consent")
@@ -1949,8 +1857,7 @@ func checkEmbeddingReconciliationSkipsSuppressedRetainedGeneration(t *testing.T,
 	t.Parallel()
 	s, versionID, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, versionID, profile, "suppressed-retained")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	require.NoError(t, s.PutCurrentRenditionRoot(t.Context(), CurrentRenditionRoot{
 		ID: "retained-input", Kind: RenditionRootRetention, TargetKind: RenditionRootEmbeddingGeneration,
 		TargetID: request.InputGeneration.ID, FencingToken: 1, RecordedAt: embeddingCatalogTime,
@@ -1958,9 +1865,8 @@ func checkEmbeddingReconciliationSkipsSuppressedRetainedGeneration(t *testing.T,
 	var siblingVersion string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT version_id FROM content_versions WHERE version_id<>$1 LIMIT 1`, versionID).Scan(&siblingVersion))
 	sibling := embeddingJobTestRequest(t, s, siblingVersion, profile, "other-source")
-	_, err = s.EnqueueEmbeddingJob(t.Context(), sibling)
-	require.NoError(t, err)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{versionID}})
+	mustEnqueueEmbedding(t, s, sibling)
+	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{versionID}})
 	require.NoError(t, err)
 	for pass := range 3 {
 		result, err := s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{Mutate: embeddingTestMutation, At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{request.Descriptor.Fingerprint}})
@@ -1969,9 +1875,7 @@ func checkEmbeddingReconciliationSkipsSuppressedRetainedGeneration(t *testing.T,
 			require.Zero(t, result.Enqueued, "existing sibling jobs do not need enqueueing again")
 		}
 	}
-	_, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "sibling-worker", time.Now().UTC(), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	_, work := claimEmbeddingWork(t, s, "sibling-worker", time.Now().UTC(), time.Minute, request.Descriptor.Fingerprint)
 	require.Equal(t, siblingVersion, work.ContentVersionID)
 }
 
@@ -1979,12 +1883,9 @@ func TestEmbeddingPublicationAndJobCompletionAreAtomic(t *testing.T) {
 	t.Parallel()
 	s, versionID, profile, _ := newEmbeddingCatalogFixture(t)
 	request := embeddingJobTestRequest(t, s, versionID, profile, "atomic-completion")
-	job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "atomic-worker", at, time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	claim, work := claimEmbeddingWork(t, s, "atomic-worker", at, time.Minute, request.Descriptor.Fingerprint)
 	record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint, document.EmbeddingInputOriginalFile, request.BindingID, "")
 	record.InputGeneration = request.InputGeneration
 	require.NoError(t, s.StageEmbeddingSetWithLease(t.Context(), record, claim.AttemptID, claim.Epoch, at))
@@ -2026,13 +1927,7 @@ func TestEmbeddingSatisfiedHeadDoesNotMutateQueuedWork(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
 	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:satisfied-head", Scope: "embedding:chunk",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(consent, nil))
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, s, profile, binding, "operator:satisfied-head")
 	request := EmbeddingReconcileRequest{
 		At: time.Now().UTC(), Limit: 100, DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
 		Mutate: embeddingTestMutation,
@@ -2045,8 +1940,7 @@ func TestEmbeddingSatisfiedHeadDoesNotMutateQueuedWork(t *testing.T) {
 	require.Equal(t, 1, result.Enqueued)
 	secondConsent := consent
 	secondConsent.Principal = "operator:satisfied-head-duplicate"
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(secondConsent, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, secondConsent)
 	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{
 		ContentVersionID: versionID, Profile: profile, BindingID: binding.Name,
 		Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: secondConsent,
@@ -2098,25 +1992,13 @@ func checkEmbeddingReconciliationSkipsExistingTerminalJob(t *testing.T, open fun
 	record, err = normalizeEmbeddingSetRecord(record)
 	require.NoError(t, err)
 	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:chunk-reconcile", Scope: "embedding:chunk",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, s, profile, binding, "operator:chunk-reconcile")
 	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: versionID,
 		Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor,
 		InputGeneration: record.InputGeneration, Authorization: consent})
 	require.NoError(t, err)
 	at := time.Now().UTC()
-	claim, work, found, err := s.ClaimNextEmbeddingWork(t.Context(), "failed-worker", at, time.Minute, []string{record.VectorSpace.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	claim, work := claimEmbeddingWork(t, s, "failed-worker", at, time.Minute, record.VectorSpace.Descriptor.Fingerprint)
 	require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, EmbeddingFailureInputRejected, EmbeddingAttemptReceipt{AttemptID: claim.AttemptID}, at))
 	for range 2 {
 		mutations := 0
@@ -2146,27 +2028,15 @@ func checkEmbeddingReconciliationAdvancesPastUnreadableGeneration(t *testing.T, 
 	record, err = normalizeEmbeddingSetRecord(record)
 	require.NoError(t, err)
 	binding := workerProfileEmbeddingBinding(t, profile, "chunk")
-	consent := ProviderOperationAuthorizationRequest{
-		Principal: "operator:chunk-reconcile", Scope: "embedding:chunk",
-		ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint,
-		InputClasses: []string{string(binding.InputKind)}, RetainedArtifactClasses: []string{"embedding_vector_set"},
-	}
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{
-		Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint,
-		DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses,
-		RetainedArtifactClasses: consent.RetainedArtifactClasses,
-	})
-	require.NoError(t, err)
+	consent := grantEmbeddingConsent(t, s, profile, binding, "operator:chunk-reconcile")
 	_, err = s.EnqueueEmbeddingJob(t.Context(), EmbeddingJobRequest{ContentVersionID: versionID,
 		Profile: profile, BindingID: binding.Name, Descriptor: record.VectorSpace.Descriptor,
 		InputGeneration: record.InputGeneration, Authorization: consent})
 	require.NoError(t, err)
 	sibling := embeddingJobTestRequest(t, s, versionID, profile, "after-unreadable")
 	sibling.InputGeneration.ID = strings.Repeat("f", 64)
-	_, err = s.EnqueueEmbeddingJob(t.Context(), sibling)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, sibling)
+	mustExec(t, s.db, `DELETE FROM embedding_jobs`)
 	inMutation := false
 	request := EmbeddingReconcileRequest{At: time.Now().UTC(), Limit: 1, DescriptorFingerprints: []string{record.VectorSpace.Descriptor.Fingerprint},
 		Mutate: func(_ context.Context, fn func() error) error {
@@ -2205,8 +2075,7 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	t.Parallel()
 	s, version, profile, _ := seedEmbeddingCatalog(t, open(t))
 	request := embeddingJobTestRequest(t, s, version, profile, "expired-budget")
-	_, err := s.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	mustEnqueueEmbedding(t, s, request)
 	at := time.Now().UTC()
 	var last EmbeddingJobClaim
 	for range 3 {
@@ -2234,9 +2103,7 @@ func checkEmbeddingJobExpiredClaimsPastBudgetAreReclaimed(t *testing.T, open fun
 	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute-time.Second), time.Minute, []string{request.Descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.False(t, found)
-	_, _, found, err = s.ClaimNextEmbeddingWork(t.Context(), "fourth-worker", at.Add(4*time.Minute), time.Minute, []string{request.Descriptor.Fingerprint})
-	require.NoError(t, err)
-	require.True(t, found)
+	claimEmbeddingWork(t, s, "fourth-worker", at.Add(4*time.Minute), time.Minute, request.Descriptor.Fingerprint)
 	_, err = s.RenewEmbeddingWork(t.Context(), last, at, time.Minute)
 	require.ErrorIs(t, err, ErrEmbeddingJobFenced)
 }
@@ -2247,8 +2114,7 @@ func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 		t.Run(string(failure), func(t *testing.T) {
 			s, version, profile, _ := newEmbeddingCatalogFixture(t)
 			request := embeddingJobTestRequest(t, s, version, profile, "local-retry")
-			job, err := s.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			job := mustEnqueueEmbedding(t, s, request)
 			at := time.Now().UTC()
 			claims := 1
 			if failure == EmbeddingFailureProviderUnavailable {
@@ -2261,8 +2127,7 @@ func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 				require.NoError(t, s.FailEmbeddingWork(t.Context(), claim, work, failure, EmbeddingAttemptReceipt{AttemptID: job.ID}, at))
 				at = at.Add(2 * time.Minute)
 			}
-			_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			mustEnqueueEmbedding(t, s, request)
 			status, err := s.EmbeddingJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
 			if failure == EmbeddingFailureInputRejected {
@@ -2274,8 +2139,7 @@ func TestEmbeddingJobRetryUnavailableByFailure(t *testing.T) {
 				require.False(t, found)
 			}
 			request.RetryUnavailable = true
-			_, err = s.EnqueueEmbeddingJob(t.Context(), request)
-			require.NoError(t, err)
+			mustEnqueueEmbedding(t, s, request)
 			status, err = s.EmbeddingJobByID(t.Context(), job.ID)
 			require.NoError(t, err)
 			if failure == EmbeddingFailureInputRejected {
@@ -2311,8 +2175,7 @@ func seedImageEmbeddingCatalog(t *testing.T, s *Store, inputKinds ...document.Em
 	t.Helper()
 	s, _, profile, _ := seedEmbeddingCatalog(t, s)
 	bindingID := "optional"
-	node, err := s.CreateFile(t.Context(), s.RootID(), "coverage.jpg", testSHA256([]byte("image-coverage")), 20, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "coverage.jpg", testSHA256([]byte("image-coverage")), 20, "image/jpeg")
 	version := node.CurrentVersionID
 	recipe, err := document.BuiltInVisualPreviewRecipe("grid")
 	require.NoError(t, err)
@@ -2363,8 +2226,7 @@ func seedImageEmbeddingCatalog(t *testing.T, s *Store, inputKinds ...document.Em
 		}
 	}
 	consent := ProviderOperationAuthorizationRequest{Principal: "operator:coverage", Scope: "embedding:coverage", ProfileFingerprint: profile.Fingerprint, DisclosureFingerprint: binding.DisclosureFingerprint, InputClasses: []string{string(document.EmbeddingInputImage)}, RetainedArtifactClasses: []string{"embedding_vector_set"}}
-	_, err = s.GrantConsent(t.Context(), ProcessingConsentGrantRequest{Principal: consent.Principal, Scope: consent.Scope, ProfileFingerprint: consent.ProfileFingerprint, DisclosureFingerprint: consent.DisclosureFingerprint, InputClasses: consent.InputClasses, RetainedArtifactClasses: consent.RetainedArtifactClasses})
-	require.NoError(t, err)
+	grantConsentFor(t, s, consent)
 	request := EmbeddingJobRequest{ContentVersionID: version, Profile: profile, BindingID: bindingID, Descriptor: record.VectorSpace.Descriptor, InputGeneration: record.InputGeneration, Authorization: consent}
 
 	return imageEmbeddingCatalogFixture{s, node, request, binding}
@@ -2373,8 +2235,7 @@ func seedImageEmbeddingCatalog(t *testing.T, s *Store, inputKinds ...document.Em
 func (f imageEmbeddingCatalogFixture) publish(t *testing.T, values ...[]float64) (EmbeddingSetRecord, document.VectorSetV1) {
 	t.Helper()
 	s, version, profile, bindingID, descriptor, consent, binding := f.s, f.node.CurrentVersionID, f.request.Profile, f.request.BindingID, f.request.Descriptor, f.request.Authorization, f.binding
-	job, err := s.EnqueueEmbeddingJob(t.Context(), f.request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, s, f.request)
 	claim, work, found, err := s.ClaimEmbeddingWork(t.Context(), job.ID, "photo-vectors", time.Now(), time.Minute, []string{descriptor.Fingerprint})
 	require.NoError(t, err)
 	require.True(t, found)
@@ -2424,8 +2285,7 @@ func TestEmbeddingJobUnavailableRequeuePostgres(t *testing.T) {
 	t.Parallel()
 	source, version, profile, _ := newEmbeddingCatalogFixture(t)
 	request := embeddingJobTestRequest(t, source, version, profile, "postgres-retry")
-	job, err := source.EnqueueEmbeddingJob(t.Context(), request)
-	require.NoError(t, err)
+	job := mustEnqueueEmbedding(t, source, request)
 	at := time.Now().UTC()
 	for range 3 {
 		claim, work, found, err := source.ClaimEmbeddingWork(t.Context(), job.ID, "retry-test", at, time.Minute, []string{request.Descriptor.Fingerprint})
@@ -2437,7 +2297,7 @@ func TestEmbeddingJobUnavailableRequeuePostgres(t *testing.T) {
 	target, setup := copyRetentionStore(t, source)
 	var role string
 	require.NoError(t, target.db.QueryRowContext(t.Context(), `SELECT current_user`).Scan(&role))
-	_, err = setup.ExecContext(t.Context(), `GRANT UPDATE(state,claim_owner,lease_expires_at,available_at,failure_code,updated_at) ON documents.embedding_jobs TO "`+role+`"`)
+	_, err := setup.ExecContext(t.Context(), `GRANT UPDATE(state,claim_owner,lease_expires_at,available_at,failure_code,updated_at) ON documents.embedding_jobs TO "`+role+`"`)
 	require.NoError(t, err)
 	now := at.Format(timestampLayout)
 	require.NoError(t, target.withStorageTx(t.Context(), func(tx *sql.Tx) error {
@@ -2460,9 +2320,8 @@ func TestEmbeddingJobUnavailableRequeuePostgres(t *testing.T) {
 func TestEnqueueEmbeddingJobMissingImagePreview(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
-	_, err := f.s.db.ExecContext(t.Context(), `DELETE FROM visual_preview_generations WHERE content_version_id=?`, f.node.CurrentVersionID)
-	require.NoError(t, err)
-	_, err = f.s.EnqueueEmbeddingJob(t.Context(), f.request)
+	mustExec(t, f.s.db, `DELETE FROM visual_preview_generations WHERE content_version_id=?`, f.node.CurrentVersionID)
+	_, err := f.s.EnqueueEmbeddingJob(t.Context(), f.request)
 	require.ErrorIs(t, err, ErrNotFound)
 }
 
@@ -2475,12 +2334,9 @@ func TestEnqueueEmbeddingJobRejectsNewerPreview(t *testing.T) {
 	require.NoError(t, err)
 	canonical := bytes.ReplaceAll(preview.CanonicalResult, []byte("visual-preview/v1"), []byte("visual-preview/v999"))
 	checksum := testSHA256(canonical)
-	_, err = f.s.db.ExecContext(t.Context(), `DROP TRIGGER visual_preview_generations_immutable_update`)
-	require.NoError(t, err)
-	_, err = f.s.db.ExecContext(t.Context(), `DELETE FROM visual_preview_heads WHERE content_version_id=?`, f.node.CurrentVersionID)
-	require.NoError(t, err)
-	_, err = f.s.db.ExecContext(t.Context(), `UPDATE visual_preview_generations SET canonical_result=?,checksum=?,generation_id=?,contract_version=? WHERE content_version_id=?`, canonical, checksum, visualPreviewGenerationID(f.node.CurrentVersionID, preview.RecipeFingerprint, checksum), "visual-preview/v999", f.node.CurrentVersionID)
-	require.NoError(t, err)
+	mustExec(t, f.s.db, `DROP TRIGGER visual_preview_generations_immutable_update`)
+	mustExec(t, f.s.db, `DELETE FROM visual_preview_heads WHERE content_version_id=?`, f.node.CurrentVersionID)
+	mustExec(t, f.s.db, `UPDATE visual_preview_generations SET canonical_result=?,checksum=?,generation_id=?,contract_version=? WHERE content_version_id=?`, canonical, checksum, visualPreviewGenerationID(f.node.CurrentVersionID, preview.RecipeFingerprint, checksum), "visual-preview/v999", f.node.CurrentVersionID)
 	f.request.InputGeneration.EvidenceFingerprint = checksum
 	f.request.InputGeneration.ID = ImageEmbeddingGenerationID(f.node.CurrentVersionID, f.request.Profile.Fingerprint, f.request.BindingID, checksum)
 	_, err = f.s.VisualPreviewGenerationByRecipe(t.Context(), f.node.CurrentVersionID, preview.RecipeFingerprint)
@@ -2516,8 +2372,7 @@ func checkEmbeddingReconciliationRestoresPendingImageGenerationInMixedProfile(t 
 	_, err = f.s.EnqueueEmbeddingJob(t.Context(), f.request)
 	require.NoError(t, err)
 	// Restore retains pending generations but omits job rows.
-	_, err = f.s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-	require.NoError(t, err)
+	mustExec(t, f.s.db, `DELETE FROM embedding_jobs`)
 	_, err = f.s.ReconcileEmbeddingJobs(t.Context(), EmbeddingReconcileRequest{
 		ImageProfiles: []ProcessingProfileRecord{f.request.Profile},
 		ImageAfter:    ImageReconcilePosition{ProfileFingerprint: f.request.Profile.Fingerprint, ContentVersionID: f.node.CurrentVersionID},
@@ -2549,8 +2404,7 @@ func checkEmbeddingReconciliationPreparesEachImageOnce(t *testing.T, open func(*
 				// Eight photos span two full pages and one partial page. Only the
 				// fixture photo has a preview; the others still consume discovery slots.
 				for i := range 7 {
-					_, err := f.s.CreateFile(t.Context(), f.s.RootID(), fmt.Sprintf("scope-%04d.jpg", i), testSHA256([]byte(fmt.Sprintf("scope-%04d", i))), 20, "image/jpeg")
-					require.NoError(t, err)
+					mustFile(t, f.s, f.s.RootID(), fmt.Sprintf("scope-%04d.jpg", i), testSHA256([]byte(fmt.Sprintf("scope-%04d", i))), 20, "image/jpeg")
 				}
 			} else {
 				for _, binding := range []string{"optional", "other-image"} {
@@ -2564,8 +2418,7 @@ func checkEmbeddingReconciliationPreparesEachImageOnce(t *testing.T, open func(*
 					require.NoError(t, err)
 				} else {
 					// Job rows would also suppress reopening; only the published heads may.
-					_, err := f.s.db.ExecContext(t.Context(), `DELETE FROM embedding_jobs`)
-					require.NoError(t, err)
+					mustExec(t, f.s.db, `DELETE FROM embedding_jobs`)
 				}
 			}
 			calls := 0

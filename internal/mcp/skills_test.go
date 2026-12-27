@@ -18,15 +18,13 @@ func skillsTestServer(t *testing.T, options ServerOptions) *Server {
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		t.Error("guide operation attempted daemon access")
 		return nil, errors.New("synthetic unavailable daemon")
-	}, func(*daemonconn.Connection) error { return nil })
+	}, keepConnection)
 	return newServerWithOptionsAndDaemon(testImplementation(), options, lease)
 }
 
 func skillsCall(t *testing.T, server *Server, arguments map[string]any) map[string]any {
 	t.Helper()
-	return decodeResult(t, exchangeRaw(t, server, requestFor("tools/call", map[string]any{
-		"name": "docbank_skills", "arguments": arguments,
-	})))
+	return callToolResult(t, server, "docbank_skills", arguments)
 }
 
 func TestSkillsCatalogAndGuidesWithoutDaemon(t *testing.T) {

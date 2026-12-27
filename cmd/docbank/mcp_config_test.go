@@ -31,8 +31,7 @@ func TestMCPConfigStdio(t *testing.T) {
 	} {
 		client := test.client
 		t.Run(client, func(t *testing.T) {
-			out, err := runCLI(t, append([]string{"mcp", "config", "--client", client}, test.flags...)...)
-			require.NoError(t, err)
+			out := mustCLI(t, append([]string{"mcp", "config", "--client", client}, test.flags...)...)
 			if client == "codex" {
 				assert.True(t, strings.HasPrefix(out, "# Run once first: codex features enable mcp_2026_07_28"))
 			}
@@ -72,8 +71,7 @@ func TestMCPConfigLaunchPath(t *testing.T) {
 				os.Args[0] = "docbank.exe"
 			}
 			t.Cleanup(func() { os.Args[0] = original })
-			out, err := runCLI(t, "mcp", "config", "--client", "claude-code")
-			require.NoError(t, err)
+			out := mustCLI(t, "mcp", "config", "--client", "claude-code")
 			assert.Equal(t, launch, decodeMCPConfig(t, "claude-code", out)["command"])
 		})
 	}
@@ -124,8 +122,7 @@ func TestMCPConfigHTTPEndpointAndCredentialReference(t *testing.T) {
 	t.Setenv("DOCBANK_MCP_HTTP_TOKEN_FILE", "")
 	t.Setenv("DOCBANK_TEST_SNIPPET_TOKEN", "")
 	t.Setenv("DOCBANK_TEST_SNIPPET_TOKEN_FILE", filepath.Join(root, "missing-secret"))
-	out, err := runCLI(t, "mcp", "config", "--client", "codex", "--transport", "http", "--listen", "127.0.0.1:7341")
-	require.NoError(t, err)
+	out := mustCLI(t, "mcp", "config", "--client", "codex", "--transport", "http", "--listen", "127.0.0.1:7341")
 	assert.Equal(t, "DOCBANK_MCP_HTTP_TOKEN", decodeMCPConfig(t, "codex", out)["bearer_token_env_var"])
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(`[mcp.http]
 credential_binding = 'credential:snippet'
@@ -136,8 +133,7 @@ environment_variable = 'DOCBANK_TEST_SNIPPET_TOKEN'
 		{"0.0.0.0:7341", "http://127.0.0.1:7341/mcp"},
 		{"[::]:7341", "http://[::1]:7341/mcp"},
 	} {
-		out, err := runCLI(t, "mcp", "config", "--client", "codex", "--transport", "http", "--listen", endpoint.listen)
-		require.NoError(t, err)
+		out := mustCLI(t, "mcp", "config", "--client", "codex", "--transport", "http", "--listen", endpoint.listen)
 		entry := decodeMCPConfig(t, "codex", out)
 		assert.Equal(t, endpoint.url, entry["url"])
 		assert.Equal(t, "DOCBANK_TEST_SNIPPET_TOKEN", entry["bearer_token_env_var"])

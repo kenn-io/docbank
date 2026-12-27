@@ -16,6 +16,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/ocr"
 	"go.kenn.io/docbank/document/renderpdf"
 )
@@ -30,9 +31,9 @@ func TestProcessorSnapshotsCapabilityManifest(t *testing.T) {
 			manifest.Results[index].ProviderBytes = &providerBytes
 		}
 	}
-	client, err := NewClient(policy, ClientConfig{
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key",
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			_, _ = io.Copy(io.Discard, request.Body)
 			return &http.Response{
 				StatusCode: http.StatusOK,
@@ -43,7 +44,6 @@ func TestProcessorSnapshotsCapabilityManifest(t *testing.T) {
 			}, nil
 		})},
 	})
-	require.NoError(t, err)
 	spoolDirectory := filepath.Join(t.TempDir(), "spool")
 	makePrivateDirectory(t, spoolDirectory)
 	processor, err := NewProcessor(ProcessorConfig{
@@ -129,15 +129,14 @@ func TestProcessorCancellationDoesNotWaitForSpoolReservation(t *testing.T) {
 		// date and the spool file times are checked against.
 		time.Sleep(time.Until(now))
 		requestStarted := make(chan struct{})
-		client, err := NewClient(policy, ClientConfig{
+		client := mustClient(t, policy, ClientConfig{
 			APIKey: "synthetic-key",
-			HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				close(requestStarted)
 				<-request.Context().Done()
 				return nil, request.Context().Err()
 			})},
 		})
-		require.NoError(t, err)
 		processor, err := NewProcessor(ProcessorConfig{
 			Client: client, Policy: policy, CapabilityManifest: syntheticManifest(t, policy, true),
 			SpoolDirectory: directory, MaxSpoolBytes: 1024, MinFreeBytes: 1,
@@ -180,8 +179,8 @@ func TestProcessorDOCXRoute(t *testing.T) {
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicy(t, pdf, nil), 1<<20, 10)
 	manifest := syntheticManifest(t, policy, true)
 	var requests int
-	client, err := NewClient(policy, ClientConfig{
-		APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := mustClient(t, policy, ClientConfig{
+		APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			requests++
 			_, readErr := io.Copy(io.Discard, request.Body)
 			if readErr != nil {
@@ -193,7 +192,6 @@ func TestProcessorDOCXRoute(t *testing.T) {
 			}, nil
 		})},
 	})
-	require.NoError(t, err)
 	spoolDirectory := filepath.Join(t.TempDir(), "spool")
 	makePrivateDirectory(t, spoolDirectory)
 	processor, err := NewProcessor(ProcessorConfig{
@@ -227,8 +225,8 @@ func runProcessorRenderLaneRoute(t *testing.T, formatID string) {
 	policy := testPolicyWithRenderPDF(t, testRenderPDFPolicyForFormat(t, formatID, pdf, nil), 1<<20, 10)
 	manifest := syntheticManifest(t, policy, true)
 	var requests int
-	client, err := NewClient(policy, ClientConfig{
-		APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := mustClient(t, policy, ClientConfig{
+		APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			requests++
 			_, readErr := io.Copy(io.Discard, request.Body)
 			if readErr != nil {
@@ -240,7 +238,6 @@ func runProcessorRenderLaneRoute(t *testing.T, formatID string) {
 			}, nil
 		})},
 	})
-	require.NoError(t, err)
 	spoolDirectory := filepath.Join(t.TempDir(), "spool")
 	makePrivateDirectory(t, spoolDirectory)
 	processor, err := NewProcessor(ProcessorConfig{
@@ -285,13 +282,12 @@ func TestProcessorDOCXConversionError(t *testing.T) {
 			policy := testPolicyWithRenderPDF(t, testRenderPDFPolicy(t, testCase.pdf, testCase.runnerErr), 1<<20, maxUnits)
 			manifest := syntheticManifest(t, policy, true)
 			requests := 0
-			client, err := NewClient(policy, ClientConfig{
-				APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := mustClient(t, policy, ClientConfig{
+				APIKey: "synthetic-key", HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 					requests++
 					return nil, errors.New("unexpected provider request")
 				})},
 			})
-			require.NoError(t, err)
 			directory := filepath.Join(t.TempDir(), "spool")
 			makePrivateDirectory(t, directory)
 			processor, err := NewProcessor(ProcessorConfig{
@@ -315,14 +311,13 @@ func TestProcessorDOCXConversionError(t *testing.T) {
 func newProcessorWithoutRequests(t *testing.T, spoolDirectory string) *Processor {
 	t.Helper()
 	policy := testPolicy(t, 1024, 10)
-	client, err := NewClient(policy, ClientConfig{
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key",
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			t.Fatal("staging failure unexpectedly reached the provider")
 			return nil, errors.New("unexpected provider request")
 		})},
 	})
-	require.NoError(t, err)
 	processor, err := NewProcessor(ProcessorConfig{
 		Client: client, Policy: policy, CapabilityManifest: syntheticManifest(t, policy, true),
 		SpoolDirectory: spoolDirectory, MaxSpoolBytes: 1024, MinFreeBytes: 1,

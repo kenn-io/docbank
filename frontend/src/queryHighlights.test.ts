@@ -20,16 +20,13 @@ const snapshot = {
 } as SnapshotPage;
 
 function receipt(overrides: Record<string, unknown> = {}): Response {
-  return new Response(
-    JSON.stringify({
-      $schema: "https://example.test/schemas/QueryHighlightReceipt.json",
-      query_fingerprint: fingerprint,
-      dependencies: [dependency],
-      terms: ["alpha", "nested phrase"],
-      ...overrides,
-    }),
-    { headers: { "Content-Type": "application/json" } },
-  );
+  return Response.json({
+    $schema: "https://example.test/schemas/QueryHighlightReceipt.json",
+    query_fingerprint: fingerprint,
+    dependencies: [dependency],
+    terms: ["alpha", "nested phrase"],
+    ...overrides,
+  });
 }
 
 it("accepts compiler terms only when fingerprint and saved revisions match the snapshot", async () => {
@@ -79,11 +76,9 @@ it.each([
 });
 
 it("reads live highlights from the search terms without a query receipt", async () => {
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ terms: ["tax return", "absent"] }), {
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ terms: ["tax return", "absent"] }));
   await expect(
     readSearchQueryHighlights("session", '"tax return" absent', new AbortController().signal),
   ).resolves.toEqual(["tax return", "absent"]);
@@ -101,9 +96,7 @@ it.each([
   // individual rules are covered by the readQueryHighlights table.
   ["a duplicated term", { terms: ["alpha", "alpha"] }],
 ])("rejects live highlights with %s", async (_name, body) => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } }),
-  );
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(body));
   await expect(
     readSearchQueryHighlights("session", "alpha", new AbortController().signal),
   ).rejects.toThrow(/highlight receipt/i);

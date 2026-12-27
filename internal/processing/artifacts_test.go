@@ -23,6 +23,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
 )
@@ -34,13 +35,11 @@ func TestPublishRenditionPublishesVerifiedArtifactsAndHeads(t *testing.T) {
 	// Mutation caught: omitting physical membership or either head publication
 	// would leave the successful result unreadable through its public stores.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 
-	published, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+	published := mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"b1", "51"}, "searchable mercury evidence", "first markdown",
 	))
-	require.NoError(t, err)
 	assert.Equal(t, processingHash("b1"), published.BuildID)
 	assert.Equal(t, processingHash("51"), published.AttachmentID)
 	head, err := fixture.catalog.ActiveLexicalGeneration(t.Context())
@@ -52,10 +51,7 @@ func TestPublishRenditionPublishesVerifiedArtifactsAndHeads(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, artifact.Size, physical.LogicalBytes)
 	}
-	view, err := fixture.catalog.ActiveRendition(
-		t.Context(), fixture.versionID, fixture.profile.Fingerprint,
-	)
-	require.NoError(t, err)
+	view := mustActiveRendition(t, fixture.catalog, fixture.versionID, fixture.profile.Fingerprint)
 	for _, artifact := range view.Build.Artifacts {
 		checksum, checksumErr := fixture.catalog.BlobChecksums(t.Context(), artifact.BlobHash)
 		if artifact.Role == "sanitized_markdown" {
@@ -72,8 +68,7 @@ func TestPublishRenditionPublishesVerifiedArtifactsAndHeads(t *testing.T) {
 	active, err := fixture.catalog.ActiveLexicalGeneration(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, published.LexicalGeneration, active)
-	hits, _, err := fixture.catalog.SearchPage(t.Context(), "mercury", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, fixture.catalog, "mercury")
 	require.Len(t, hits, 1)
 	assert.Equal(t, fixture.versionID, hits[0].Node.CurrentVersionID)
 	assert.Equal(t, store.SearchMatchContent, hits[0].Match)
@@ -84,28 +79,24 @@ func TestPublishRenditionExactRetryIgnoresDerivedMD5(t *testing.T) {
 	// Mutation caught: loading the first publication hydrates the Markdown MD5,
 	// which must not change the immutable build declaration used by a retry.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 	ids := publicationIDs{"b1", "51"}
 
 	first := fixture.stage(t, ids, "searchable mercury evidence", "first markdown")
 	first.Build.Warnings = nil
-	_, err = publisher.PublishRendition(t.Context(), first)
-	require.NoError(t, err)
+	mustPublishRendition(t, publisher, first)
 	retry := fixture.stage(t, ids, "searchable mercury evidence", "first markdown")
 	retry.Build.Warnings = nil
-	_, err = publisher.PublishRendition(t.Context(), retry)
+	_, err := publisher.PublishRendition(t.Context(), retry)
 	require.NoError(t, err, "an exact retry must reuse the immutable build")
 }
 
 func TestAuxiliaryChecksumBackfillResumesAndReadsPackedOnlyContent(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	catalog, err := store.Open(t.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(t, err)
+	catalog := mustOpenStore(t, filepath.Join(root, "docbank.db"))
 	t.Cleanup(func() { require.NoError(t, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-	require.NoError(t, err)
+	blobs := mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 	t.Cleanup(func() { require.NoError(t, blobs.Close()) })
 
 	payloads := [][]byte{[]byte("first legacy original"), []byte("second legacy original")}
@@ -172,11 +163,11 @@ func (r *cancelOnSecondChecksumOpen) OpenStreamContext(
 func TestPublishRenditionRejectsLexicalSegmentLimitOutsideCanonicalProfile(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 	staged := fixture.stage(t,
 		publicationIDs{"b1", "51"}, "short searchable evidence", "short markdown",
 	)
+	var err error
 	staged.RenditionPolicy, err = document.NewRenditionPolicy(document.RenditionLimits{
 		MaxDocumentChars: 100_000, MaxUnitRunes: 1000, MaxSegmentRunes: 4_000,
 	})
@@ -191,15 +182,14 @@ func TestPublishRenditionRejectsArtifactReceiptMismatchBeforeCatalogAuthority(t 
 	// Mutation caught: trusting declared size instead of the verified CAS
 	// receipt would grant catalog authority to bytes from a rejected candidate.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 	staged := fixture.stage(t,
 		publicationIDs{"b1", "51"}, "searchable mercury evidence", "first markdown",
 	)
 	actualHash := staged.Build.Artifacts[0].BlobHash
 	staged.Build.Artifacts[0].Size++
 
-	_, err = publisher.PublishRendition(t.Context(), staged)
+	_, err := publisher.PublishRendition(t.Context(), staged)
 	require.Error(t, err)
 	snapshot, err := fixture.catalog.BeginMetadataSnapshot(t.Context())
 	require.NoError(t, err)
@@ -289,13 +279,12 @@ func TestPublishRenditionRejectsRetentionAndConcreteProfileBoundsBeforeWriting(t
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
-			publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-			require.NoError(t, err)
+			publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 			staged := fixture.stage(t, publicationIDs{"ba", "5a"},
 				strings.Repeat("x", 101), "bounded markdown")
 			testCase.mutate(t, &staged)
 
-			_, err = publisher.PublishRendition(t.Context(), staged)
+			_, err := publisher.PublishRendition(t.Context(), staged)
 			require.ErrorContains(t, err, testCase.want)
 			for _, artifact := range staged.Build.Artifacts {
 				_, lookupErr := fixture.catalog.PhysicalContent(t.Context(), artifact.BlobHash)
@@ -309,14 +298,13 @@ func TestPublishRenditionRejectsRetentionAndConcreteProfileBoundsBeforeWriting(t
 func TestPublishRenditionStopsReadingArtifactPastDeclaredSize(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 	staged := fixture.stage(t, publicationIDs{"bc", "5c"}, "bounded evidence", "bounded markdown")
 	oversized := bytes.NewReader(append(bytes.Repeat([]byte("x"),
 		int(staged.Build.Artifacts[0].Size)+1), bytes.Repeat([]byte("unread"), 1<<16)...))
 	staged.Artifacts[0].Payload = oversized
 
-	_, err = publisher.PublishRendition(t.Context(), staged)
+	_, err := publisher.PublishRendition(t.Context(), staged)
 	require.ErrorContains(t, err, "does not match catalog")
 	assert.Greater(t, oversized.Len(), 1<<16,
 		"publication must stop after the declared artifact size plus one byte")
@@ -419,14 +407,13 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			fixture := newPublicationFixture(t)
-			publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-			require.NoError(t, err)
+			publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
 			staged := fixture.stage(t,
 				publicationIDs{"bf", "5f"}, "canonical searchable text", "canonical heading",
 			)
 			testCase.mutate(t, &staged)
 
-			_, err = publisher.PublishRendition(t.Context(), staged)
+			_, err := publisher.PublishRendition(t.Context(), staged)
 			require.ErrorContains(t, err, testCase.want)
 			purged, purgeErr := fixture.catalog.PurgeDerivatives(t.Context(), store.PurgeRequest{})
 			require.NoError(t, purgeErr)
@@ -447,17 +434,14 @@ func TestPublishRenditionFailureAfterBlobClosePreservesPriorHeads(t *testing.T) 
 	// Mutation caught: continuing after a blob writer reports a terminal-close
 	// failure would make an unverified retained payload reachable.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
-	first, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+	first := mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"b1", "51"}, "prior mercury evidence", "first markdown",
 	))
-	require.NoError(t, err)
 
 	failingWriter := &failAfterClosedBlobWriter{Store: fixture.blobs}
-	failingPublisher, err := NewArtifactPublisher(fixture.catalog, failingWriter)
-	require.NoError(t, err)
-	_, err = failingPublisher.PublishRendition(t.Context(), fixture.stage(t,
+	failingPublisher := mustPublisher(t, fixture.catalog, failingWriter)
+	_, err := failingPublisher.PublishRendition(t.Context(), fixture.stage(t,
 		publicationIDs{"b2", "52"}, "replacement venus evidence", "second markdown",
 	))
 	require.ErrorIs(t, err, errInjectedPublication)
@@ -469,20 +453,17 @@ func TestPublishRenditionFailureAfterCatalogStagePreservesPriorHeads(t *testing.
 	// Mutation caught: treating a staged immutable build as published would let
 	// catalog membership bypass version-scoped attachment and head authority.
 	fixture := newPublicationFixture(t)
-	publisher, err := NewArtifactPublisher(fixture.catalog, fixture.blobs)
-	require.NoError(t, err)
-	first, err := publisher.PublishRendition(t.Context(), fixture.stage(t,
+	publisher := mustPublisher(t, fixture.catalog, fixture.blobs)
+	first := mustPublishRendition(t, publisher, fixture.stage(t,
 		publicationIDs{"b1", "51"}, "prior mercury evidence", "first markdown",
 	))
-	require.NoError(t, err)
 
 	failingCatalog := &failAfterCatalogStage{renditionPublicationCatalog: fixture.catalog}
-	failingPublisher, err := NewArtifactPublisher(failingCatalog, fixture.blobs)
-	require.NoError(t, err)
+	failingPublisher := mustPublisher(t, failingCatalog, fixture.blobs)
 	second := fixture.replacementStage(t,
 		publicationIDs{"b2", "52"}, "replacement venus evidence", "second markdown",
 	)
-	_, err = failingPublisher.PublishRendition(t.Context(), second)
+	_, err := failingPublisher.PublishRendition(t.Context(), second)
 	require.ErrorIs(t, err, errInjectedPublication)
 	assertPriorPublicationServes(t, fixture, first)
 
@@ -502,8 +483,7 @@ func TestPublishRenditionExcludesDerivativePurgeAcrossEveryStagingBoundary(t *te
 					renditionPublicationCatalog: fixture.catalog,
 					boundary:                    boundary, reached: make(chan struct{}), release: make(chan struct{}),
 				}
-				publisher, err := NewArtifactPublisher(blocking, fixture.blobs)
-				require.NoError(t, err)
+				publisher := mustPublisher(t, blocking, fixture.blobs)
 				staged := fixture.stage(t, publicationIDs{"bc", "5c"},
 					"concurrent synthetic evidence", "concurrent markdown")
 				publicationDone := make(chan error, 1)
@@ -515,7 +495,7 @@ func TestPublishRenditionExcludesDerivativePurgeAcrossEveryStagingBoundary(t *te
 
 				purgeDone := make(chan error, 1)
 				go func() {
-					_, purgeErr := PurgeDerivatives(
+					_, purgeErr := maintenance.PurgeDerivatives(
 						t.Context(), fixture.catalog, fixture.blobs, store.PurgeRequest{})
 					purgeDone <- purgeErr
 				}()
@@ -534,9 +514,7 @@ func TestPublishRenditionExcludesDerivativePurgeAcrossEveryStagingBoundary(t *te
 				close(blocking.release)
 				require.NoError(t, <-publicationDone)
 				require.NoError(t, <-purgeDone)
-				view, err := fixture.catalog.ActiveRendition(
-					t.Context(), fixture.versionID, fixture.profile.Fingerprint)
-				require.NoError(t, err)
+				view := mustActiveRendition(t, fixture.catalog, fixture.versionID, fixture.profile.Fingerprint)
 				assert.Equal(t, staged.Build.ID, view.Build.ID)
 			})
 		})
@@ -560,8 +538,7 @@ type publicationIDs struct {
 func newPublicationFixture(tb testing.TB) publicationFixture {
 	tb.Helper()
 	root := tb.TempDir()
-	catalog, err := store.Open(tb.Context(), filepath.Join(root, "docbank.db"))
-	require.NoError(tb, err)
+	catalog := mustOpenStore(tb, filepath.Join(root, "docbank.db"))
 	return publicationFixtureWithStore(tb, root, catalog)
 }
 
@@ -570,19 +547,15 @@ type publicationFixtureFactory func(testing.TB) publicationFixture
 func publicationFixtureWithStore(tb testing.TB, root string, catalog *store.Store) publicationFixture {
 	tb.Helper()
 	tb.Cleanup(func() { require.NoError(tb, catalog.Close()) })
-	blobs, err := blob.New(store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-	require.NoError(tb, err)
+	blobs := mustBlobs(tb, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
 	tb.Cleanup(func() { require.NoError(tb, blobs.Close()) })
 
 	source := []byte("synthetic private-free source")
-	receipt, err := blobs.WriteDetailedContext(tb.Context(), bytes.NewReader(source))
-	require.NoError(tb, err)
+	receipt := mustWriteBlob(tb, blobs, bytes.NewReader(source))
 	physical := processingBlobPhysical(tb, receipt)
-	node, err := catalog.CreateFile(
-		tb.Context(), catalog.RootID(), "source.pdf", receipt.Hash, receipt.Size,
+	node := mustFile(tb, catalog, catalog.RootID(), "source.pdf", receipt.Hash, receipt.Size,
 		"application/pdf", physical,
 	)
-	require.NoError(tb, err)
 	evidencePolicy, err := document.NewEvidencePolicy(100_000)
 	require.NoError(tb, err)
 	renditionPolicy, err := document.NewRenditionPolicy(document.RenditionLimits{
@@ -596,7 +569,7 @@ func publicationFixtureWithStore(tb testing.TB, root string, catalog *store.Stor
 	}
 }
 
-func (f publicationFixture) stage(
+func (f *publicationFixture) stage(
 	tb testing.TB,
 	ids publicationIDs, lexicalText, markdown string,
 ) StagedRendition {
@@ -604,22 +577,19 @@ func (f publicationFixture) stage(
 	return f.stageForSource(tb, ids, lexicalText, markdown, f.versionID, f.mustSourceHash())
 }
 
-func (f publicationFixture) replacementStage(
+func (f *publicationFixture) replacementStage(
 	t *testing.T, ids publicationIDs, lexicalText, markdown string,
 ) StagedRendition {
 	t.Helper()
 	source := []byte("replacement source " + ids.build)
-	receipt, err := f.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(source))
-	require.NoError(t, err)
-	node, err := f.catalog.CreateFile(
-		t.Context(), f.catalog.RootID(), "replacement-"+ids.build+".pdf",
+	receipt := mustWriteBlob(t, f.blobs, bytes.NewReader(source))
+	node := mustFile(t, f.catalog, f.catalog.RootID(), "replacement-"+ids.build+".pdf",
 		receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt),
 	)
-	require.NoError(t, err)
 	return f.stageForSource(t, ids, lexicalText, markdown, node.CurrentVersionID, receipt.Hash)
 }
 
-func (f publicationFixture) stageForSource(
+func (f *publicationFixture) stageForSource(
 	tb testing.TB,
 	ids publicationIDs, lexicalText, markdown, versionID, sourceHash string,
 ) StagedRendition {
@@ -705,7 +675,7 @@ func (f publicationFixture) stageForSource(
 	}
 }
 
-func (f publicationFixture) mustSourceHash() string {
+func (f *publicationFixture) mustSourceHash() string {
 	node, err := f.catalog.NodeByPath(context.Background(), "/source.pdf")
 	if err != nil {
 		panic(err)
@@ -739,8 +709,7 @@ func processingProfile(tb testing.TB) store.ProcessingProfileRecord {
 			RetainSanitizedMarkdown: true, RetainTypedArtifacts: true, TrustBoundary: "synthetic-vault",
 		},
 	}
-	canonical, fingerprints, err := document.CanonicalProfile(profile)
-	require.NoError(tb, err)
+	canonical, fingerprints := mustCanonicalProfile(tb, profile)
 	return store.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
@@ -761,8 +730,7 @@ func updateStagedProfile(
 	require.NoError(t, json.Unmarshal(
 		staged.Attachment.Profile.CanonicalProfile, &profile, json.RejectUnknownMembers(true)))
 	mutate(&profile)
-	canonical, fingerprints, err := document.CanonicalProfile(profile)
-	require.NoError(t, err)
+	canonical, fingerprints := mustCanonicalProfile(t, profile)
 	staged.Attachment.Profile = store.ProcessingProfileRecord{
 		Fingerprint: fingerprints.Profile, CanonicalProfile: jsontext.Value(canonical),
 		RenditionRequestFingerprint:    fingerprints.RenditionRequest,
@@ -865,19 +833,14 @@ func assertPriorPublicationServes(
 	t *testing.T, fixture publicationFixture, prior PublishedRendition,
 ) {
 	t.Helper()
-	view, err := fixture.catalog.ActiveRendition(
-		t.Context(), fixture.versionID, fixture.profile.Fingerprint,
-	)
-	require.NoError(t, err)
+	view := mustActiveRendition(t, fixture.catalog, fixture.versionID, fixture.profile.Fingerprint)
 	assert.Equal(t, prior.BuildID, view.Build.ID)
 	active, err := fixture.catalog.ActiveLexicalGeneration(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, prior.LexicalGeneration, active)
-	hits, _, err := fixture.catalog.SearchPage(t.Context(), "mercury", 10)
-	require.NoError(t, err)
+	hits := mustSearchPage(t, fixture.catalog, "mercury")
 	require.Len(t, hits, 1)
-	hits, _, err = fixture.catalog.SearchPage(t.Context(), "venus", 10)
-	require.NoError(t, err)
+	hits = mustSearchPage(t, fixture.catalog, "venus")
 	assert.Empty(t, hits)
 }
 

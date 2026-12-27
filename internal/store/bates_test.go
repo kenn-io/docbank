@@ -20,11 +20,11 @@ func batesFixture(t *testing.T, s *Store) (CollectionSnapshot, []BatesPageInput)
 	var inputs []BatesPageInput
 	for i, count := range []int{2, 1} {
 		name := []string{"A.pdf", "B.pdf"}[i]
-		node, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash([]string{"a1", "b1"}[i]), 123, "application/pdf")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, fakeHash([]string{"a1", "b1"}[i]), 123, "application/pdf")
 		source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}
 		frames := make([]document.PageFrameV1, count)
 		for p := range frames {
+			var err error
 			frames[p], err = document.NewPDFPageFrame(source, p+1, [4]float64{0, 0, 72, 72}, [4]float64{0, 0, 72, 72}, 0)
 			require.NoError(t, err)
 		}
@@ -225,8 +225,7 @@ func TestBatesLedgerRejectsMutationAndCursorRewind(t *testing.T) {
 	require.Error(t, err)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_allocations SET start_sequence=2 WHERE allocation_id=?`, allocation.AllocationID)
 	require.Error(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_allocations SET state='committed',committed_at='2026-09-21T12:00:00Z' WHERE allocation_id=?`, allocation.AllocationID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE bates_allocations SET state='committed',committed_at='2026-09-21T12:00:00Z' WHERE allocation_id=?`, allocation.AllocationID)
 	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_allocations SET committed_at='2026-09-22T12:00:00Z' WHERE allocation_id=?`, allocation.AllocationID)
 	require.Error(t, err, "a commit is final")
 }
@@ -286,20 +285,18 @@ func TestBatesLedgerSurvivesMetadataRestore(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ReserveBatesRange(t.Context(), batesRequest(t, ns, snapshot, inputs))
 	require.NoError(t, err)
-	var encoded bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &encoded))
-	bad := bytes.Replace(encoded.Bytes(), []byte(`"next_sequence":4`), []byte(`"next_sequence":3`), 1)
-	require.NotEqual(t, encoded.Bytes(), bad)
+	encoded := exportMetadata(t, s)
+	bad := bytes.Replace(encoded, []byte(`"next_sequence":4`), []byte(`"next_sequence":3`), 1)
+	require.NotEqual(t, encoded, bad)
 	invalid := newTestStore(t)
 	err = invalid.ImportMetadata(t.Context(), bytes.NewReader(bad))
 	require.ErrorIs(t, err, ErrInvalidBatesLedger)
 	require.ErrorContains(t, err, ns.NamespaceID, "a failed restore must name the bad namespace")
-	badState := bytes.Replace(encoded.Bytes(), []byte(`"state":"reserved"`), []byte(`"state":"future"`), 1)
-	require.NotEqual(t, encoded.Bytes(), badState)
+	badState := bytes.Replace(encoded, []byte(`"state":"reserved"`), []byte(`"state":"future"`), 1)
+	require.NotEqual(t, encoded, badState)
 	invalidState := newTestStore(t)
 	require.ErrorIs(t, invalidState.ImportMetadata(t.Context(), bytes.NewReader(badState)), ErrInvalidBatesLedger)
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(encoded.Bytes())))
+	restored := restoreMetadata(t, encoded)
 	next := batesRequest(t, ns, snapshot, inputs)
 	_, err = restored.ReserveBatesRange(t.Context(), next)
 	require.ErrorIs(t, err, ErrBatesReservationConflict, "restored cursor must still cover 1-3")
@@ -343,10 +340,9 @@ func TestBatesRestoreRejectsCursorPastPadding(t *testing.T) {
 	require.NoError(t, err)
 	_, err = s.ReserveBatesRange(t.Context(), batesRequest(t, ns, snapshot, inputs))
 	require.NoError(t, err)
-	var encoded bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &encoded))
-	bad := bytes.Replace(encoded.Bytes(), []byte(`"next_sequence":4`), []byte(`"next_sequence":101`), 1)
-	require.NotEqual(t, encoded.Bytes(), bad)
+	encoded := exportMetadata(t, s)
+	bad := bytes.Replace(encoded, []byte(`"next_sequence":4`), []byte(`"next_sequence":101`), 1)
+	require.NotEqual(t, encoded, bad)
 	err = newTestStore(t).ImportMetadata(t.Context(), bytes.NewReader(bad))
 	require.ErrorIs(t, err, ErrInvalidBatesLedger)
 	require.ErrorContains(t, err, "padding")
@@ -356,11 +352,11 @@ func TestBatesLedgerValidationRejectsAllocationsOverThePageLimit(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	pages := MaxBatesExportPages + 1
-	node, err := s.CreateFile(t.Context(), s.RootID(), "large.pdf", fakeHash("c1"), 123, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "large.pdf", fakeHash("c1"), 123, "application/pdf")
 	source := document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}
 	frames := make([]document.PageFrameV1, pages)
 	for p := range frames {
+		var err error
 		frames[p], err = document.NewPDFPageFrame(source, p+1, [4]float64{0, 0, 72, 72}, [4]float64{0, 0, 72, 72}, 0)
 		require.NoError(t, err)
 	}
@@ -384,19 +380,16 @@ func TestBatesLedgerValidationRejectsAllocationsOverThePageLimit(t *testing.T) {
 	require.NoError(t, err)
 	operationID, err := newUUIDv4()
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO bates_allocations(allocation_id,operation_id,namespace_id,snapshot_id,
+	mustExec(t, s.db, `INSERT INTO bates_allocations(allocation_id,operation_id,namespace_id,snapshot_id,
 		request_sha256,recipe_sha256,start_sequence,end_sequence,state,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
 		allocationID, operationID, ns.NamespaceID, snapshot.SnapshotID, strings.Repeat("a", 64), strings.Repeat("b", 64),
 		1, pages, batesAllocationStateReserved, nowRFC3339())
-	require.NoError(t, err)
 	for page := 1; page <= pages; page++ {
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO bates_page_labels(allocation_id,ordinal,namespace_id,sequence,
+		mustExec(t, s.db, `INSERT INTO bates_page_labels(allocation_id,ordinal,namespace_id,sequence,
 			occurrence_id,source_page,output_page,label) VALUES(?,?,?,?,?,?,?,?)`, allocationID, page, ns.NamespaceID,
 			page, occurrence, page, page, batesLabel(ns, int64(page)))
-		require.NoError(t, err)
 	}
-	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_namespace_cursors SET next_sequence=? WHERE namespace_id=?`, pages+1, ns.NamespaceID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE bates_namespace_cursors SET next_sequence=? WHERE namespace_id=?`, pages+1, ns.NamespaceID)
 	var encoded bytes.Buffer
 
 	// Backup and restore share this ledger validation.
@@ -410,8 +403,7 @@ func checkBatesExplicitPagesMatchASealedPDFWithoutPageDocument(t *testing.T, new
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "native.pdf", fakeHash("d1"), 123, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "native.pdf", fakeHash("d1"), 123, "application/pdf")
 	occurrence := strings.Repeat("d", 32)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
@@ -442,8 +434,7 @@ func checkBatesRefusesToReserveASourceTooLargeToStamp(t *testing.T, newStore fun
 	t.Parallel()
 	s := newStore(t)
 	size := pdfstamp.MaxOutputBytes + 1
-	node, err := s.CreateFile(t.Context(), s.RootID(), "huge.pdf", fakeHash("e1"), size, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "huge.pdf", fakeHash("e1"), size, "application/pdf")
 	occurrence := strings.Repeat("e", 32)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
@@ -476,8 +467,7 @@ func TestBatesLedgerValidationRejectsSourcesTooLargeToStamp(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	size := pdfstamp.MaxOutputBytes + 1
-	node, err := s.CreateFile(t.Context(), s.RootID(), "huge.pdf", fakeHash("f1"), size, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "huge.pdf", fakeHash("f1"), size, "application/pdf")
 	occurrence := strings.Repeat("f", 32)
 	id, err := newUUIDv4()
 	require.NoError(t, err)
@@ -497,17 +487,14 @@ func TestBatesLedgerValidationRejectsSourcesTooLargeToStamp(t *testing.T) {
 	require.NoError(t, err)
 	operationID, err := newUUIDv4()
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO bates_allocations(allocation_id,operation_id,namespace_id,snapshot_id,
+	mustExec(t, s.db, `INSERT INTO bates_allocations(allocation_id,operation_id,namespace_id,snapshot_id,
 		request_sha256,recipe_sha256,start_sequence,end_sequence,state,created_at) VALUES(?,?,?,?,?,?,1,1,?,?)`,
 		allocationID, operationID, ns.NamespaceID, snapshot.SnapshotID, strings.Repeat("a", 64), strings.Repeat("b", 64),
 		batesAllocationStateReserved, nowRFC3339())
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO bates_page_labels(allocation_id,ordinal,namespace_id,sequence,
+	mustExec(t, s.db, `INSERT INTO bates_page_labels(allocation_id,ordinal,namespace_id,sequence,
 		occurrence_id,source_page,output_page,label) VALUES(?,1,?,1,?,1,1,?)`, allocationID, ns.NamespaceID, occurrence,
 		batesLabel(ns, 1))
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_namespace_cursors SET next_sequence=2 WHERE namespace_id=?`, ns.NamespaceID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE bates_namespace_cursors SET next_sequence=2 WHERE namespace_id=?`, ns.NamespaceID)
 	var encoded bytes.Buffer
 
 	// Backup and restore share this ledger validation.
@@ -525,9 +512,8 @@ func TestBatesLedgerValidationRequiresAnExportForEveryCommit(t *testing.T) {
 	allocation, err := s.ReserveBatesRange(t.Context(), batesRequest(t, ns, snapshot, inputs))
 	require.NoError(t, err)
 	// Publication commits and records the export together; write only the commit.
-	_, err = s.db.ExecContext(t.Context(), `UPDATE bates_allocations SET state=?,committed_at=? WHERE allocation_id=?`,
+	mustExec(t, s.db, `UPDATE bates_allocations SET state=?,committed_at=? WHERE allocation_id=?`,
 		batesAllocationStateCommitted, nowRFC3339(), allocation.AllocationID)
-	require.NoError(t, err)
 	var encoded bytes.Buffer
 
 	err = s.ExportMetadata(t.Context(), &encoded)
@@ -540,8 +526,7 @@ func checkBatesRefusesAnEmptySource(t *testing.T, newStore func(*testing.T) *Sto
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "empty.pdf", fakeHash("a0"), 0, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "empty.pdf", fakeHash("a0"), 0, "application/pdf")
 	occurrence := strings.Repeat("a", 32)
 	id, err := newUUIDv4()
 	require.NoError(t, err)

@@ -20,14 +20,13 @@ func TestVisualPreviewReadyPublicationRequiresPhysicalReceipt(t *testing.T) {
 	}{{"head", true}, {"generation", false}} {
 		t.Run(publish.name, func(t *testing.T) {
 			s := newTestStore(t)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
 			canonical := readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9)
 			write := s.PublishVisualPreviewGeneration
 			if publish.activeHead {
 				write = s.PublishVisualPreview
 			}
-			_, err = write(t.Context(), node.CurrentVersionID, canonical, nil)
+			_, err := write(t.Context(), node.CurrentVersionID, canonical, nil)
 			require.ErrorContains(t, err, "ready visual preview requires physical blob authority")
 			first, err := write(t.Context(), node.CurrentVersionID, canonical, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 			require.NoError(t, err)
@@ -48,8 +47,7 @@ func checkVisualPreviewPublicationIsExactVersionAndIdempotent(t *testing.T, open
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9)
 	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
 
@@ -81,8 +79,7 @@ func checkVisualPreviewHeadAdvancesOnFirstRecordingAndHoldsOnRepublication(t *te
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("91"), 12, "image/x-raw")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("91"), 12, "image/x-raw")
 	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
 
 	previewA := readyVisualPreview(t, node.BlobHash, fakeHash("92"), 9)
@@ -113,8 +110,7 @@ func checkVisualPreviewHeadAppearsWhenMissingForRecordedGeneration(t *testing.T,
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("95"), 12, "image/x-raw")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("95"), 12, "image/x-raw")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("96"), 9)
 	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
 
@@ -145,8 +141,7 @@ func checkVisualPreviewTerminalHeadsHoldOnRepublication(t *testing.T, open func(
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s := open(t)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("97"), 12, "image/x-raw")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("97"), 12, "image/x-raw")
 
 			recipeA := visualPreviewRecipe()
 			previewA := terminalVisualPreviewWithRecipe(t, node.BlobHash, recipeA, test.state, test.code)
@@ -175,10 +170,9 @@ func checkVisualPreviewTerminalHeadsHoldOnRepublication(t *testing.T, open func(
 func TestVisualPreviewMetadataRoundTrip(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	node, err := source.CreateFile(t.Context(), source.RootID(), "image.jpg", fakeHash("31"), 12, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, source, source.RootID(), "image.jpg", fakeHash("31"), 12, "image/jpeg")
 	canonical := readyVisualPreview(t, node.BlobHash, fakeHash("32"), 7)
-	_, err = source.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical,
+	_, err := source.PublishVisualPreview(t.Context(), node.CurrentVersionID, canonical,
 		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 7})
 	require.NoError(t, err)
 
@@ -187,8 +181,7 @@ func TestVisualPreviewMetadataRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, snapshot.ExportBackup(t.Context(), &exported))
 	require.NoError(t, snapshot.Close())
-	target := newTestStore(t)
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	target := restoreMetadata(t, exported.Bytes())
 	view, err := target.ContentVersionVisualPreview(t.Context(), node.CurrentVersionID)
 	require.NoError(t, err)
 	assert.Equal(t, fakeHash("32"), view.Generation.Preview.Output.BlobSHA256)
@@ -198,8 +191,7 @@ func checkVisualPreviewRecordsDeterministicFailureWithoutBlobAuthority(t *testin
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "notes.txt", fakeHash("41"), 5, "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "notes.txt", fakeHash("41"), 5, "text/plain")
 	recipe := visualPreviewRecipe()
 	canonical, _, err := document.MarshalVisualPreviewV1(document.VisualPreviewV1{
 		ContractVersion: document.VisualPreviewContractV1, SourceSHA256: node.BlobHash,
@@ -218,16 +210,14 @@ func checkVisualPreviewLifecycleFollowsExactContentVersion(t *testing.T, open fu
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	created, err := s.CreateFile(t.Context(), s.RootID(), "image.jpg", fakeHash("61"), 6, "image/jpeg")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("61"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("62"), 8)
-	_, err = s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
+	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
 		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 	priorVersionID := created.CurrentVersionID
-	updated, _, err := s.ReplaceContent(t.Context(), created.ID, created.Revision,
+	updated, _ := mustReplace(t, s, created.ID, created.Revision,
 		fakeHash("63"), 7, "image/jpeg")
-	require.NoError(t, err)
 	_, err = s.PruneContentVersions(t.Context(), created.ID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{priorVersionID}}, true)
 	require.NoError(t, err)
@@ -242,10 +232,9 @@ func checkVisualPreviewLifecycleFollowsExactContentVersion(t *testing.T, open fu
 func TestRestoreByteVerificationIncludesReadyVisualPreview(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	created, err := s.CreateFile(t.Context(), s.RootID(), "image.jpg", fakeHash("71"), 6, "image/jpeg")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("71"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("72"), 8)
-	_, err = s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
+	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
 		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
 
@@ -259,14 +248,12 @@ func TestRestoreByteVerificationIncludesReadyVisualPreview(t *testing.T) {
 func TestVisualPreviewMetadataRejectsOutputBlobSizeMismatch(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	created, err := s.CreateFile(t.Context(), s.RootID(), "image.jpg", fakeHash("81"), 6, "image/jpeg")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "image.jpg", fakeHash("81"), 6, "image/jpeg")
 	canonical := readyVisualPreview(t, created.BlobHash, fakeHash("82"), 8)
-	_, err = s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
+	_, err := s.PublishVisualPreview(t.Context(), created.CurrentVersionID, canonical,
 		&BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 8})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE blobs SET size=9 WHERE hash=?`, fakeHash("82"))
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE blobs SET size=9 WHERE hash=?`, fakeHash("82"))
 
 	err = s.ValidateMetadata(t.Context())
 	require.ErrorContains(t, err, "visual preview output size does not match its cataloged blob")

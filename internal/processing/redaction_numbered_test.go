@@ -20,12 +20,10 @@ import (
 func TestNumberedRedactionRetainedSource(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(t.Context(), "Q", "", 2)
 	require.NoError(t, err)
 	r := NumberedReservationRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256,
@@ -37,8 +35,7 @@ func TestNumberedRedactionRetainedSource(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Q01", reserved.Pages[0].Label)
 	require.Equal(t, "indefinite", reserved.Recipe.OriginalRetention)
-	_, _, err = f.catalog.Trash(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	replay, err := f.service.ReserveNumberedPDF(t.Context(), r, nil)
@@ -77,12 +74,10 @@ func TestNumberedRedactionRetainedSource(t *testing.T) {
 func TestNumberedRedactionUnfitLabelRetainsNothing(t *testing.T) {
 	runtime := redactiontest.PageRuntime(t)
 	f := newPreparationFixture(t, "SECRET KEEP SECRET")
-	prep, err := f.service.PrepareNativePDF(t.Context(), f.request, runtime)
-	require.NoError(t, err)
+	prep := mustPrepareNativePDF(t, f.service, f.request, runtime)
 	masks := []RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
 		Kind: "text", MapSHA256: prep.Map.SHA256, Span: &redaction.Span{End: 6}}}}
-	review, err := BuildRedactionReview(prep, masks, 1, pdfproduction.QualifiedRecipe())
-	require.NoError(t, err)
+	review := mustRedactionReview(t, prep, masks, 1, pdfproduction.QualifiedRecipe())
 	ns, err := f.catalog.EnsureBatesNamespace(t.Context(), strings.Repeat("M", 128), "", 6)
 	require.NoError(t, err)
 	request := NumberedReservationRequest{Preparation: prep, Masks: masks, ReviewSHA256: review.SHA256,
@@ -97,8 +92,7 @@ func TestNumberedRedactionUnfitLabelRetainsNothing(t *testing.T) {
 	require.NoError(t, err)
 	_, err = f.catalog.ReplaySnapshotBatesRange(t.Context(), plan)
 	require.ErrorIs(t, err, store.ErrNotFound)
-	_, _, err = f.catalog.Trash(t.Context(), f.request.Selection.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, f.catalog, f.request.Selection.NodeID, store.UnconditionalRev)
 	_, err = f.catalog.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	_, err = f.catalog.ContentVersionViewByID(t.Context(), f.request.Selection.NodeID, f.request.Selection.Source.VersionID)

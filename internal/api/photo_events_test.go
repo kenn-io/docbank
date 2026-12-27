@@ -3,7 +3,6 @@ package api_test
 import (
 	"bufio"
 	"context"
-	"encoding/json/v2"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -91,9 +90,7 @@ func TestPhotoEventsStreamLimitAndShutdown(t *testing.T) {
 			require.Equal(t, http.StatusOK, response.StatusCode)
 		}
 		response, body := get(t, ts, "/api/v1/photos/events", nil)
-		require.Equal(t, http.StatusTooManyRequests, response.StatusCode, body)
-		var problem api.Error
-		require.NoError(t, json.Unmarshal([]byte(body), &problem))
+		problem := decodeReply[api.Error](t, http.StatusTooManyRequests, response, body)
 		require.Equal(t, "photo_event_stream_limit", problem.Code)
 		// A disconnected client frees its slot once its handler returns.
 		disconnect()

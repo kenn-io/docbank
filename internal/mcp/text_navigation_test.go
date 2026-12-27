@@ -1,10 +1,8 @@
 package mcp
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -16,7 +14,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
-	"go.kenn.io/docbank/internal/daemonconn"
 )
 
 func TestMCPTextNavigation(t *testing.T) {
@@ -83,10 +80,7 @@ func TestMCPTextNavigation(t *testing.T) {
 
 func TestMCPTextNavigationInvalidArguments(t *testing.T) {
 	var acquisitions atomic.Int32
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		acquisitions.Add(1)
-		return nil, errors.New("unexpected acquisition")
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := unreachableLease(&acquisitions)
 	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, lease)
 	for _, name := range []string{"get_text_outline", "read_text_section"} {
 		valid := map[string]any{"citation": citationMCPArguments(), "offset": 0}

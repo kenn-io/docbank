@@ -378,6 +378,200 @@ describe("exact selected-source preview", () => {
     });
   });
 
+  it.each([
+    ["UTF-16LE", [0xff, 0xfe, 0x66, 0x00, 0xf6, 0x00]],
+    ["UTF-16BE", [0xfe, 0xff, 0x00, 0x66, 0x00, 0xf6]],
+    ["windows-1252", [0x84, 0x66, 0xf6, 0x93], "„fö“"],
+    ["iso-8859-1", [0x66, 0xf6]],
+    ["utf-8", [0xef, 0xbb, 0xbf, 0x66, 0xff], "f\uFFFD"],
+  ])("decodes verified %s text", async (encoding, encoded, want = "fö") => {
+    const bytes = new Uint8Array(encoded);
+    const blobHash = createHash("sha256").update(bytes).digest("hex");
+    const mimeType = `text/plain; charset=${encoding}`;
+    const encodedSource = { ...source, mimeType, blobHash, size: bytes.length };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(
+            `${JSON.stringify({
+              phase: "ready",
+              received: bytes.length,
+              total: bytes.length,
+              url: "/api/daemon/web-download/file?ticket=encoded",
+              name: source.name,
+              version_id: source.versionID,
+              blob_hash: blobHash,
+            })}\n`,
+          ),
+        )
+        .mockResolvedValueOnce(
+          body(
+            {
+              "Content-Digest": `sha-256=:${createHash("sha256").update(bytes).digest("base64")}:`,
+              "X-Docbank-Blob-Hash": blobHash,
+              "X-Docbank-Blob-Size": String(bytes.length),
+            },
+            bytes,
+          ),
+        ),
+    );
+
+    await expect(
+      readVerifiedPreview(
+        "browser-session",
+        encodedSource,
+        11,
+        new AbortController().signal,
+        () => undefined,
+      ),
+    ).resolves.toMatchObject({ kind: "text", text: want });
+  });
+
+  describe("archive entry", () => {
+    const entryBytes = new TextEncoder().encode("entry bytes\n");
+    const entryHash = createHash("sha256").update(entryBytes).digest("hex");
+    const entry = { path: "notes/a+b & c.txt", size: entryBytes.length };
+
+    function entryReady(hash = entryHash, overrides: Record<string, unknown> = {}): Response {
+      return new Response(
+        `${JSON.stringify({
+          phase: "ready",
+          received: entry.size,
+          total: entry.size,
+          url: "/api/daemon/web-download/file?ticket=entry",
+          name: "a+b & c.txt",
+          version_id: source.versionID,
+          blob_hash: hash,
+          ...overrides,
+        })}\n`,
+      );
+    }
+
+    function entryBody(headers: Record<string, string> = {}, bytes = entryBytes): Response {
+      return new Response(bytes, {
+        headers: {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Content-Length": String(bytes.length),
+          "Content-Digest": `sha-256=:${createHash("sha256").update(entryBytes).digest("base64")}:`,
+          "X-Docbank-Content-Version": source.versionID,
+          "X-Docbank-Blob-Hash": entryHash,
+          "X-Docbank-Blob-Size": String(entry.size),
+          ...headers,
+        },
+      });
+    }
+
+    const read = () =>
+      readVerifiedPreview(
+        "browser-session",
+        source,
+        11,
+        new AbortController().signal,
+        () => undefined,
+        undefined,
+        entry,
+      );
+
+    it("names the entry under the archive authority and verifies the entry's own hash", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValueOnce(entryReady()).mockResolvedValueOnce(entryBody()),
+      );
+
+      await expect(read()).resolves.toEqual({
+        kind: "text",
+        text: "entry bytes\n",
+        mediaType: "text/plain",
+        sha256: entryHash,
+      });
+      const [, init] = vi.mocked(fetch).mock.calls[0];
+      expect(JSON.parse(String(init?.body))).toEqual({
+        node_id: 7,
+        revision: 11,
+        version_id: source.versionID,
+        blob_hash: source.blobHash,
+        size: source.size,
+        zip_entry: entry.path,
+        purpose: "preview",
+      });
+    });
+
+    it("rejects entry bytes that do not match the announced hash", async () => {
+      const forged = new TextEncoder().encode("forged byte\n");
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(entryReady())
+          .mockResolvedValueOnce(
+            entryBody(
+              {
+                "Content-Digest": `sha-256=:${createHash("sha256").update(forged).digest("base64")}:`,
+              },
+              forged,
+            ),
+          )
+          .mockResolvedValue(new Response(null, { status: 204 })),
+      );
+
+      await expect(read()).rejects.toThrow("disagreed with the selected document");
+      expect(vi.mocked(fetch).mock.calls.at(-1)?.[1]?.method).toBe("DELETE");
+    });
+
+    it("rejects a Content-Digest that names other bytes", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(entryReady())
+          .mockResolvedValueOnce(entryBody({ "Content-Digest": `sha-256=:${digest}:` }))
+          .mockResolvedValue(new Response(null, { status: 204 })),
+      );
+
+      await expect(read()).rejects.toThrow("disagreed with the selected document");
+    });
+
+    it("rejects a ready event for another archive version, size, or a malformed hash", async () => {
+      for (const overrides of [
+        { version_id: node.current_version_id },
+        { received: entry.size + 1, total: entry.size + 1 },
+        { blob_hash: "not-a-hash" },
+      ]) {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(entryReady(entryHash, overrides)));
+        await expect(read()).rejects.toThrow("disagreed with the selected document");
+      }
+    });
+
+    it("explains an unsupported entry reported by the prepare stream", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(
+            new Response(
+              `${JSON.stringify({ phase: "error", code: "preview_unsupported", detail: "unsupported" })}\n`,
+            ),
+          ),
+      );
+      await expect(read()).rejects.toThrow(/This entry has no browser preview.*HTTP API/);
+    });
+
+    it("does not preview an entry whose received type is not previewable", async () => {
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(entryReady())
+          .mockResolvedValueOnce(entryBody({ "Content-Type": "application/zip" }))
+          .mockResolvedValue(new Response(null, { status: 204 })),
+      );
+
+      await expect(read()).rejects.toThrow("This entry can't be previewed in the browser");
+    });
+  });
+
   it("cancels a ready ticket when the selected source is aborted before body receipt", async () => {
     const controller = new AbortController();
     vi.stubGlobal(

@@ -1,23 +1,20 @@
 package store
 
 import (
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
+	target := mustNodeAt(t, s, "/Projects")
 	agentLabel := "archive-agent"
 
 	result, err := s.initializeAuditAuthority(t.Context(), target.ID, "api", &agentLabel)
@@ -28,7 +25,7 @@ func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 	assert.Equal(t, 3, result.memberCount,
 		"the project scope adopts its live descendants and retained origin trash")
 
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{1, 1, 1, 3, 8}, counts)
 
@@ -38,10 +35,10 @@ func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 	).Scan(&raw))
 	mutation, err := audit.UnmarshalJSONRecord([]byte(raw))
 	require.NoError(t, err)
-	origin, err := auditTextField(mutation, auditOriginField)
+	origin, err := audithistory.AuditTextField(mutation, audithistory.AuditOriginField)
 	require.NoError(t, err)
 	assert.Equal(t, "api", origin)
-	label, err := auditField(mutation, "agent_label")
+	label, err := audithistory.AuditField(mutation, "agent_label")
 	require.NoError(t, err)
 	labelText, ok := label.TextValue()
 	require.True(t, ok)
@@ -53,54 +50,44 @@ func TestInitializeAuditAuthorityCreatesValidatedClosedSet(t *testing.T) {
 
 func TestInitializeAuditAuthorityRollsBackPartialWrite(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_audit_membership
+	target := mustNodeAt(t, s, "/Projects")
+	mustExec(t, s.db, `CREATE TRIGGER reject_audit_membership
 		BEFORE INSERT ON audit_memberships BEGIN
 		SELECT RAISE(ABORT, 'forced enrollment failure'); END`)
-	require.NoError(t, err)
 
-	_, err = s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
+	_, err := s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
 	require.ErrorContains(t, err, "forced enrollment failure")
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
 
 func TestInitializeAuditAuthorityRejectsInvalidTargetsWithoutAuthority(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
 
 	for _, targetNodeID := range []int64{10, 11, 999} {
 		_, err := s.initializeAuditAuthority(t.Context(), targetNodeID, "cli", nil)
 		require.ErrorContains(t, err, "must be a live directory")
 	}
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
 
 func TestInitializeAuditAuthorityRejectsInvalidMetadataAndRollsBack(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	target, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE sqlite_sequence SET seq=5 WHERE name='nodes'`)
-	require.NoError(t, err)
+	target := mustNodeAt(t, s, "/Projects")
+	mustExec(t, s.db, `UPDATE sqlite_sequence SET seq=5 WHERE name='nodes'`)
 
-	_, err = s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
+	_, err := s.initializeAuditAuthority(t.Context(), target.ID, "cli", nil)
 	require.ErrorContains(t, err, "node ID high-water mark 5 is below maximum node ID 12")
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }

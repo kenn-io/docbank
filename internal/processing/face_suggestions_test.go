@@ -5,52 +5,173 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
 )
 
+func suggestionVector(i int, values ...float32) faceVector {
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", i)
+	return faceVector{Face: store.FaceSuggestionFace{
+		PhotoFace:       store.PhotoFace{FaceID: id, ContentVersionID: fmt.Sprintf("00000000-0000-4000-8001-%012d", i)},
+		MatchingAssetID: fmt.Sprintf("00000000-0000-4000-8002-%012d", i),
+	}, Space: "model", Values: values}
+}
+
+func TestUnnamedFaceSuggestionRequiresThreePhotos(t *testing.T) {
+	t.Parallel()
+	raw, jpeg := suggestionVector(1, 1, 0), suggestionVector(2, 1, 0)
+	jpeg.Face.MatchingAssetID = raw.Face.MatchingAssetID
+	vectors := []faceVector{raw, jpeg, suggestionVector(3, 1, 0)}
+	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Empty(t, suggestions)
+
+	suggestions, err = buildFaceSuggestions(t.Context(), append(vectors, suggestionVector(4, 1, 0)))
+	require.NoError(t, err)
+	require.Len(t, suggestions, 1)
+	require.EqualValues(t, 4, suggestions[0].OccurrenceCount)
+}
+
 func TestFaceSuggestionsMatchClusterAndMask(t *testing.T) {
 	t.Parallel()
-	face := func(id string, values []float32) faceVector {
-		return faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: id, ContentVersionID: "00000000-0000-4000-8000-000000000010"}}, Space: "model", Values: values}
-	}
-	a := face("00000000-0000-4000-8000-000000000001", []float32{1, 0})
+	a := suggestionVector(1, 1, 0)
 	a.Face.PersonID = "00000000-0000-4000-8000-000000000020"
 	a.Face.PersonName = "Ada"
 	a.Face.AssertionID = "named"
-	b := face("00000000-0000-4000-8000-000000000002", []float32{.8, .6})
-	c := face("00000000-0000-4000-8000-000000000003", []float32{-1, 0})
-	d := face("00000000-0000-4000-8000-000000000004", []float32{-.8, -.6})
-	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{d, c, b, a})
+	b := suggestionVector(2, .8, .6)
+	c := suggestionVector(3, -1, 0)
+	d := suggestionVector(4, -.8, -.6)
+	e := suggestionVector(5, -.8, .6)
+	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{e, d, c, b, a})
 	require.NoError(t, err)
 	require.Len(t, suggestions, 2)
 	require.Equal(t, a.Face.PersonID, suggestions[0].SuggestedPersonID)
 	require.EqualValues(t, 1, suggestions[0].OccurrenceCount)
 	require.Empty(t, suggestions[1].SuggestedPersonID)
-	require.EqualValues(t, 2, suggestions[1].OccurrenceCount)
+	require.EqualValues(t, 3, suggestions[1].OccurrenceCount)
 	b.Face.RejectedPersonIDs = []string{a.Face.PersonID}
 	c.Face.Dismissed = true
-	suggestions, err = buildFaceSuggestions(t.Context(), []faceVector{a, b, c, d})
+	suggestions, err = buildFaceSuggestions(t.Context(), []faceVector{a, b, c, d, e})
 	require.NoError(t, err)
 	require.Empty(t, suggestions)
 }
 
-func TestFaceSuggestionEvidenceSplitRetainsLastPair(t *testing.T) {
+func TestFaceSuggestionLargestLeaderAndHiddenScope(t *testing.T) {
 	t.Parallel()
+	// Only the middle vector is close enough to both outer vectors.
 	var vectors []faceVector
-	for i := range 49 {
-		vectors = append(vectors, faceVector{Face: store.FaceSuggestionFace{PhotoFace: store.PhotoFace{FaceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), ContentVersionID: "00000000-0000-4000-8000-000000000100"}}, Space: "model", Values: []float32{1, 0}})
+	for i := range 2 {
+		a, b, c := suggestionVector(3*i+1, .6, .8), suggestionVector(3*i+2, 1, 0), suggestionVector(3*i+3, .6, -.8)
+		a.Face.Box = document.FaceBox{Width: .1, Height: .2}
+		b.Face.Box = document.FaceBox{Width: .3, Height: .4}
+		c.Face.Box = document.FaceBox{Width: .4, Height: .2}
+		a.Face.Hidden, b.Face.Hidden, c.Face.Hidden = i == 1, i == 1, i == 1
+		vectors = append(vectors, c, b, a)
 	}
 	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
 	require.NoError(t, err)
 	require.Len(t, suggestions, 2)
-	require.EqualValues(t, 47, suggestions[0].OccurrenceCount)
-	require.EqualValues(t, 2, suggestions[1].OccurrenceCount)
+	for i, group := range suggestions {
+		require.EqualValues(t, 3, group.OccurrenceCount)
+		require.Equal(t, "face:"+suggestionVector(3*i+1).Face.FaceID, group.ActorKey)
+	}
 }
+
+func TestFaceSuggestionEvidenceSplitRequiresThreePhotosPerCard(t *testing.T) {
+	t.Parallel()
+	var vectors []faceVector
+	var faces []store.FaceSuggestionFace
+	for i := range 51 {
+		v := suggestionVector(i+1, 1, 0)
+		v.Face.Box = document.FaceBox{Width: float64(i+1) / 100, Height: .2}
+		vectors = append(vectors, v)
+		faces = append(faces, v.Face)
+	}
+	for _, size := range []int{49, 50, 51} {
+		mid := size / 2
+		first, err := store.NewFaceCandidate(faces[:mid], "", "")
+		require.NoError(t, err)
+		last, err := store.NewFaceCandidate(faces[mid:size], "", "")
+		require.NoError(t, err)
+		suggestions, err := buildFaceSuggestions(t.Context(), slices.Clone(vectors[:size]))
+		require.NoError(t, err)
+		require.Equal(t, []store.PersonMatchCandidate{first, last}, suggestions)
+	}
+
+	for i := 25; i < len(vectors); i++ {
+		vectors[i].Face.MatchingAssetID = faces[i%2].MatchingAssetID
+	}
+	first, err := store.NewFaceCandidate(faces[:25], "", "")
+	require.NoError(t, err)
+	suggestions, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Equal(t, []store.PersonMatchCandidate{first}, suggestions)
+}
+
+func TestFaceSuggestionBalancedUnnamedBlocks(t *testing.T) {
+	t.Parallel()
+	var vectors []faceVector
+	for i := range 97 {
+		vectors = append(vectors, suggestionVector(i+1, 1, 0))
+	}
+	cards, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Len(t, cards, 3)
+	require.EqualValues(t, 32, cards[0].OccurrenceCount)
+	require.EqualValues(t, 32, cards[1].OccurrenceCount)
+	require.EqualValues(t, 33, cards[2].OccurrenceCount)
+}
+
+func TestFaceSuggestionNamedBlocks(t *testing.T) {
+	t.Parallel()
+	ref := suggestionVector(1, 1, 0)
+	ref.Face.PersonID, ref.Face.PersonName, ref.Face.AssertionID = "00000000-0000-4000-8000-000000000020", "Ada", "named"
+	vectors := []faceVector{ref}
+	for i := range 49 {
+		vectors = append(vectors, suggestionVector(i+2, 1, 0))
+	}
+	cards, err := buildFaceSuggestions(t.Context(), vectors)
+	require.NoError(t, err)
+	require.Len(t, cards, 2)
+	require.EqualValues(t, 48, cards[0].OccurrenceCount)
+	require.EqualValues(t, 1, cards[1].OccurrenceCount)
+}
+
+func TestFaceSuggestionNamedEvidenceOrder(t *testing.T) {
+	t.Parallel()
+	a, b, c := suggestionVector(1, 1, 0), suggestionVector(2, 1, 0), suggestionVector(3, 1, 0)
+	a.Face.PersonID, a.Face.PersonName, a.Face.AssertionID = "00000000-0000-4000-8000-000000000020", "Ada", "named"
+	c.Face.Box = document.FaceBox{Width: .5, Height: .5}
+	suggestions, err := buildFaceSuggestions(t.Context(), []faceVector{c, b, a})
+	require.NoError(t, err)
+	expected, err := store.NewFaceCandidate([]store.FaceSuggestionFace{b.Face, c.Face}, a.Face.PersonID, a.Face.PersonName)
+	require.NoError(t, err)
+	require.Equal(t, []store.PersonMatchCandidate{expected}, suggestions)
+}
+
+func TestFaceSuggestionCentroidsKeepFaceIDOrder(t *testing.T) {
+	t.Parallel()
+	// The tiny x component survives only if the two unit x components cancel first.
+	vectors := []faceVector{
+		suggestionVector(1, 1, 0), suggestionVector(3, 1e-20, 1),
+		suggestionVector(2, -1, 0), suggestionVector(4, 0, -1),
+	}
+	for i := range vectors {
+		vectors[i].Face.PersonID = "00000000-0000-4000-8000-000000000020"
+		vectors[i].Face.AssertionID = "named"
+		vectors[i].Face.Box = document.FaceBox{Width: .2, Height: .5 - float64(i)*.1}
+	}
+	pass := newFaceSuggestionPass(vectors)
+	require.Equal(t, []float32{1, 0}, pass.centroids[0].Values)
+	require.Equal(t, pass.centroids, pass.visibleCentroids)
+}
+
 func TestFaceSuggestionUsesUnitCentroid(t *testing.T) {
 	t.Parallel()
 	id := "00000000-0000-4000-8000-000000000030"

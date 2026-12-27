@@ -17,15 +17,13 @@ func checkPersonRevisionFence(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	person, err := s.CreatePerson(ctx, "Ada Lovelace", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Ada Lovelace", "operator")
 	changed, err := s.UpdatePerson(ctx, person.PersonID, person.Revision, "Ada")
 	require.NoError(t, err)
 	require.Equal(t, person.Revision+1, changed.Revision)
 	_, err = s.UpdatePerson(ctx, person.PersonID, person.Revision, "Stale overwrite")
 	require.ErrorIs(t, err, ErrStaleRevision)
-	read, _, err := s.PersonByID(ctx, person.PersonID)
-	require.NoError(t, err)
+	read := mustPersonByID(t, s, person.PersonID)
 	require.Equal(t, "Ada", read.DisplayName)
 }
 
@@ -34,22 +32,17 @@ func checkPersonIdentityAuthorityAndSharedContactPoints(t *testing.T, newStore f
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	ada, err := s.CreatePerson(ctx, "Ada Lovelace", "operator")
-	require.NoError(t, err)
+	ada := mustPerson(t, s, "Ada Lovelace", "operator")
 	identity := PersonIdentity{Kind: "email", ValueDisplay: "Ada@EXAMPLE.TEST", Origin: "operator",
 		EvidenceKind: "operator_assertion", EvidenceID: "claim\x00\\evidence", Confidence: "operator_asserted"}
-	added, err := s.AddPersonIdentity(ctx, ada.PersonID, ada.Revision, identity)
-	require.NoError(t, err)
+	added := mustAddIdentity(t, s, ada.PersonID, ada.Revision, identity)
 	require.Equal(t, "ada@example.test", added.ValueNormalized)
-	ada, _, err = s.PersonByID(ctx, ada.PersonID)
-	require.NoError(t, err)
-	_, err = s.AddPersonIdentity(ctx, ada.PersonID, ada.Revision, identity)
+	ada = mustPersonByID(t, s, ada.PersonID)
+	_, err := s.AddPersonIdentity(ctx, ada.PersonID, ada.Revision, identity)
 	require.ErrorIs(t, err, ErrPersonIdentityConflict)
 
-	grace, err := s.CreatePerson(ctx, "Grace Hopper", "derived")
-	require.NoError(t, err)
-	_, err = s.AddPersonIdentity(ctx, grace.PersonID, grace.Revision, identity)
-	require.NoError(t, err)
+	grace := mustPerson(t, s, "Grace Hopper", "derived")
+	mustAddIdentity(t, s, grace.PersonID, grace.Revision, identity)
 	identities, err := s.PersonIdentities(ctx, ada.PersonID)
 	require.NoError(t, err)
 	require.Len(t, identities, 1)
@@ -67,17 +60,15 @@ func checkPersonMutationsAdvanceBindingEpoch(t *testing.T, newStore func(*testin
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	person, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Ada", "operator")
 	var before int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&before))
-	person, err = s.UpdatePerson(ctx, person.PersonID, person.Revision, "Ada L.")
+	person, err := s.UpdatePerson(ctx, person.PersonID, person.Revision, "Ada L.")
 	require.NoError(t, err)
 	var after int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&after))
 	require.Equal(t, before+1, after)
-	retired, err := s.RetirePerson(ctx, person.PersonID, person.Revision)
-	require.NoError(t, err)
+	retired := mustRetirePerson(t, s, person.PersonID, person.Revision)
 	require.Equal(t, "retired", retired.State)
 	_, err = s.UpdatePerson(ctx, person.PersonID, retired.Revision, "No")
 	require.ErrorIs(t, err, ErrPersonRetired)
@@ -127,8 +118,7 @@ func TestPersonMutationReturnsCommittedRevision(t *testing.T) {
 	require.Equal(t, "Synthetic", createdResult.person.DisplayName)
 	require.Equal(t, int64(1), createdResult.person.Revision)
 
-	initial, err := s.CreatePerson(ctx, "Initial", "operator")
-	require.NoError(t, err)
+	initial := mustPerson(t, s, "Initial", "operator")
 	readConn, err = s.db.Conn(ctx)
 	require.NoError(t, err)
 	updatedCh := make(chan personResult, 1)
@@ -162,18 +152,13 @@ func checkPersonDetailResolvesAlias(t *testing.T, newStore func(*testing.T) *Sto
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	ctx := t.Context()
-	survivor, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
-	absorbed, err := s.CreatePerson(ctx, "Ada old", "operator")
-	require.NoError(t, err)
+
+	survivor := mustPerson(t, s, "Ada", "operator")
+	absorbed := mustPerson(t, s, "Ada old", "operator")
 	absorbed, identity := addTestPersonIdentity(t, s, absorbed, "name_alias", "Ada old", "synthetic-alias")
-	operationID, err := newUUIDv4()
-	require.NoError(t, err)
-	_, err = s.MergePersons(ctx, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
-	require.NoError(t, err)
-	detail, err := s.PersonDetailPage(ctx, absorbed.PersonID, PersonAssertionPage{})
-	require.NoError(t, err)
+	operationID := uuid.NewString()
+	mustMergePersons(t, s, survivor.PersonID, absorbed.PersonID, operationID, survivor.Revision, absorbed.Revision)
+	detail := mustPersonDetail(t, s, absorbed.PersonID, PersonAssertionPage{})
 	require.Equal(t, survivor.PersonID, detail.PersonID)
 	require.Equal(t, absorbed.PersonID, detail.ReachedThrough)
 	require.Len(t, detail.Identities, 1)
@@ -187,8 +172,7 @@ func TestPersonAuthorityRejectsInvalidInputs(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidPerson)
 	_, err = s.CreatePerson(t.Context(), "Ada", "filesystem")
 	require.ErrorIs(t, err, ErrInvalidPerson)
-	person, err := s.CreatePerson(t.Context(), "Ada", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Ada", "operator")
 	_, err = s.AddPersonIdentity(t.Context(), person.PersonID, person.Revision, PersonIdentity{
 		Kind: "email", ValueDisplay: "ada@example.test", Origin: "operator",
 		EvidenceKind: "invented", EvidenceID: "claim", Confidence: "operator_asserted",
@@ -201,18 +185,14 @@ func checkRetirePersonTombstonesResolution(t *testing.T, newStore func(*testing.
 	t.Parallel()
 	s := newStore(t)
 	ctx := t.Context()
-	person, err := s.CreatePerson(ctx, "Retiring person", "transfer")
-	require.NoError(t, err)
-	_, err = s.LinkExternalIdentity(ctx, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
+	person := mustPerson(t, s, "Retiring person", "transfer")
+	mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault",
 		ArchiveID: "synthetic", UID: "retiring", UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
-	require.NoError(t, err)
-	person, _, err = s.PersonByID(ctx, person.PersonID)
-	require.NoError(t, err)
+	person = mustPersonByID(t, s, person.PersonID)
 
-	retired, err := s.RetirePerson(ctx, person.PersonID, person.Revision)
-	require.NoError(t, err)
+	retired := mustRetirePerson(t, s, person.PersonID, person.Revision)
 	require.Equal(t, "retired", retired.State)
-	_, _, err = s.PersonByID(ctx, person.PersonID)
+	_, _, err := s.PersonByID(ctx, person.PersonID)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.ResolveExternalPersonUID(ctx, "msgvault", "synthetic", "retiring")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -228,21 +208,15 @@ func checkRetirePersonCutsOffInboundMergeAliases(t *testing.T, newStore func(*te
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
-	first, err := s.CreatePerson(t.Context(), "First", "operator")
-	require.NoError(t, err)
-	second, err := s.CreatePerson(t.Context(), "Second", "operator")
-	require.NoError(t, err)
+	first := mustPerson(t, s, "First", "operator")
+	second := mustPerson(t, s, "Second", "operator")
 	second, _ = addTestPersonIdentity(t, s, second, "email", "second@example.test", "second-email")
-	operationID, err := newUUIDv4()
-	require.NoError(t, err)
-	_, err = s.MergePersons(t.Context(), second.PersonID, first.PersonID, operationID, second.Revision, first.Revision)
-	require.NoError(t, err)
-	second, _, err = s.PersonByID(t.Context(), second.PersonID)
-	require.NoError(t, err)
-	_, err = s.RetirePerson(t.Context(), second.PersonID, second.Revision)
-	require.NoError(t, err)
+	operationID := uuid.NewString()
+	mustMergePersons(t, s, second.PersonID, first.PersonID, operationID, second.Revision, first.Revision)
+	second = mustPersonByID(t, s, second.PersonID)
+	mustRetirePerson(t, s, second.PersonID, second.Revision)
 
-	_, _, err = s.PersonByID(t.Context(), first.PersonID)
+	_, _, err := s.PersonByID(t.Context(), first.PersonID)
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.ActorKeysForPerson(t.Context(), PersonActorKeysRequest{PersonID: first.PersonID})
 	require.ErrorIs(t, err, ErrNotFound)
@@ -310,26 +284,25 @@ func checkPeopleRecentFirstFollowsVisibleEvidence(t *testing.T, newStore func(*t
 	for _, person := range full[2:] {
 		require.Empty(t, person.RecentRank)
 	}
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	require.Equal(t, zoes, page(WithPhotoHiddenToken(ctx, token), "", recent, 1)[:2])
+	unlocked := unlockedContext(ctx, t, s, "synthetic-passcode")
+	require.Equal(t, zoes, page(unlocked, "", recent, 1)[:2])
 	// Equal timestamps use folded name and ID, including across a page boundary.
 	tie := browsePhotoNode(t, s, "tie.jpg", fakeHash("tie"), "image/jpeg")
 	seedPeopleEvidenceAt(t, s, tie.CurrentVersionID, people["Bob"].PersonID, "2026-03-01T00:00:00.000000000Z")
 	for _, limit := range []int{1, 2, 3, 100} {
-		require.Equal(t, append([]string{people["Bob"].PersonID}, append(slices.Clone(zoes), people["Ada"].PersonID, people["Cy"].PersonID)...), page(WithPhotoHiddenToken(ctx, token), "", recent, limit))
+		require.Equal(t, append([]string{people["Bob"].PersonID}, append(slices.Clone(zoes), people["Ada"].PersonID, people["Cy"].PersonID)...), page(unlocked, "", recent, limit))
 	}
 	zora, err := s.CreatePerson(ctx, "Zora", "operator")
 	require.NoError(t, err)
 	for _, limit := range []int{1, 2, 3, 100} {
-		require.Equal(t, append(slices.Clone(zoes), zora.PersonID), page(WithPhotoHiddenToken(ctx, token), "Zo", recent, limit))
+		require.Equal(t, append(slices.Clone(zoes), zora.PersonID), page(unlocked, "Zo", recent, limit))
 	}
 	// Retiring Zora clears the unranked tail; retiring Zoe checks that a retired namesake supplies no rank.
 	_, err = s.RetirePerson(ctx, zora.PersonID, zora.Revision)
 	require.NoError(t, err)
 	_, err = s.RetirePerson(ctx, people["Zoe"].PersonID, people["Zoe"].Revision)
 	require.NoError(t, err)
-	remaining, _, err := s.PeopleByDisplayName(WithPhotoHiddenToken(ctx, token), "Zo", "", "", 100, false, recent)
+	remaining, _, err := s.PeopleByDisplayName(unlocked, "Zo", "", "", 100, false, recent)
 	require.NoError(t, err)
 	require.Len(t, remaining, 1)
 	require.Equal(t, people["zoe"].PersonID, remaining[0].PersonID)
@@ -343,16 +316,14 @@ func checkPeopleRecentIgnoresUnavailablePhotoEvidence(t *testing.T, newStore fun
 		t.Run(condition, func(t *testing.T) {
 			s := newStore(t)
 			ctx := t.Context()
-			ada, err := s.CreatePerson(ctx, "Ada", "operator")
-			require.NoError(t, err)
-			bob, err := s.CreatePerson(ctx, "Bob", "operator")
-			require.NoError(t, err)
-			lapsed, err := s.CreatePerson(ctx, "Lapsed", "operator")
-			require.NoError(t, err)
+			ada := mustPerson(t, s, "Ada", "operator")
+			bob := mustPerson(t, s, "Bob", "operator")
+			lapsed := mustPerson(t, s, "Lapsed", "operator")
 			for index, person := range []Person{ada, bob, lapsed} {
 				node := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 				seedPeopleEvidenceAt(t, s, node.CurrentVersionID, person.PersonID, fmt.Sprintf("2026-0%d-01T00:00:00.000000000Z", index+1))
 				if index > 0 {
+					var err error
 					switch condition {
 					case "excluded":
 						asset, assetErr := s.PhotoAssetForNode(ctx, node.ID)
@@ -400,10 +371,8 @@ func checkPeopleRecentFirstAfterNaming(t *testing.T, newStore func(*testing.T) *
 			t.Parallel()
 			s := newStore(t)
 			ctx := t.Context()
-			ada, err := s.CreatePerson(ctx, "Ada", "operator")
-			require.NoError(t, err)
-			grace, err := s.CreatePerson(ctx, "Grace", "operator")
-			require.NoError(t, err)
+			ada := mustPerson(t, s, "Ada", "operator")
+			grace := mustPerson(t, s, "Grace", "operator")
 			for i, person := range []Person{ada, grace} {
 				node := browsePhotoNode(t, s, person.DisplayName+".jpg", fakeHash(person.DisplayName), "image/jpeg")
 				seedPeopleEvidenceAt(t, s, node.CurrentVersionID, person.PersonID, fmt.Sprintf("200%d-01-01T00:00:00.000000000Z", i+1))
@@ -436,8 +405,7 @@ func checkPeopleRecentFirstAfterNaming(t *testing.T, newStore func(*testing.T) *
 			rows, _, err = s.PeopleByDisplayName(ctx, "", "", "", 10, true, recent)
 			require.NoError(t, err)
 			require.Equal(t, ada.PersonID, rows[0].PersonID)
-			assertions, err := s.DocumentPersonAssertions(ctx, node.CurrentVersionID)
-			require.NoError(t, err)
+			assertions := mustAssertions(t, s, node.CurrentVersionID)
 			require.Len(t, assertions, 1)
 			require.Equal(t, assertions[0].RecordedAt, rows[0].RecentRank)
 		})
@@ -451,8 +419,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 	ctx := t.Context()
 	var people []Person
 	for i, name := range []string{"Ada", "Bob", "bob", "Cy"} {
-		person, err := s.CreatePerson(ctx, name, "operator")
-		require.NoError(t, err)
+		person := mustPerson(t, s, name, "operator")
 		people = append(people, person)
 		if name == "bob" {
 			continue // Namesakes share Bob's evidence rank.
@@ -467,8 +434,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 	require.Equal(t, people[0].PersonID, first[0].PersonID)
 	// A new assertion raises Bob and his namesake above the saved Ada cursor.
 	newPhoto := browsePhotoNode(t, s, "new-bob.jpg", fakeHash("paging-new-bob"), "image/jpeg")
-	_, err = s.MarkPersonInPhoto(ctx, newPhoto.CurrentVersionID, people[1].PersonID, "")
-	require.NoError(t, err)
+	mustMarkPerson(t, s, newPhoto.CurrentVersionID, people[1].PersonID, "")
 	options.AfterRecent = first[0].RecentRank
 	rest, _, err := s.PeopleByDisplayName(ctx, "", first[0].DisplayNameFolded, first[0].PersonID, 10, true, options)
 	require.NoError(t, err)
@@ -488,8 +454,7 @@ func checkPeopleRecentPagingSkipsGroupsThatRiseAheadOfCursor(t *testing.T, newSt
 // immutable recorded time after insertion.
 func seedPeopleEvidenceAt(t *testing.T, s *Store, version, person, recorded string) {
 	t.Helper()
-	id, err := newUUIDv4()
-	require.NoError(t, err)
+	id := uuid.NewString()
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(t.Context(), `INSERT INTO person_document_assertions(assertion_id,content_version_id,person_id,role,action,note,recorded_at,revision,photo_mark) VALUES($1,$2,$3,'depicted','assert','',$4,1,1)`, id, version, person, recorded)
 		return err

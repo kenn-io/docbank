@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -29,11 +32,63 @@ import (
 	"go.kenn.io/docbank/internal/backupapp"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 	kitdaemon "go.kenn.io/kit/daemon"
 )
 
+func TestSearchReportsInitialVaultFailure(t *testing.T) {
+	for _, code := range []string{"vault_upgrade_failed", "vault_startup_failed"} {
+		t.Run(code, func(t *testing.T) {
+			var status daemonserver.DaemonStartupStatus
+			status.Fail(code, errors.New("cutover failed"))
+			setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				_, problemCode, detail := status.State()
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				assert.NoError(t, json.MarshalWrite(w, api.NewError(http.StatusServiceUnavailable, problemCode, detail)))
+			})
+			_, err := runCLI(t, "search", "receipt")
+			require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs for the cause: cutover failed")
+		})
+	}
+}
+
+func TestSearchReportsVaultUpgradeFailure(t *testing.T) {
+	var probes atomic.Int32
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		// Close the probe connection so idle socket reads do not stall fake time.
+		w.Header().Set("Connection", "close")
+		assert.Equal(t, "/api/v1/vault", r.URL.Path)
+		problem := api.NewError(http.StatusServiceUnavailable, "vault_upgrade_failed", "cutover failed")
+		if probes.Add(1) == 1 {
+			problem = api.NewError(http.StatusServiceUnavailable, api.ProblemVaultUpgrading, "upgrading")
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(problem.Status)
+		assert.NoError(t, json.MarshalWrite(w, problem))
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		_, err := runCLI(t, "search", "receipt")
+		require.ErrorContains(t, err, "upgrade did not finish; check the daemon logs")
+	})
+}
+
 func setupFakeDaemon(t *testing.T, handler http.HandlerFunc) {
+	t.Helper()
+	setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/api/v1/vault" {
+			w.Header().Set("Content-Type", "application/json")
+			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: inspectionTestVaultID}))
+			return
+		}
+		handler(w, r)
+	})
+}
+
+func setupFakeDaemonWithVaultHandler(t *testing.T, handler http.HandlerFunc) {
 	t.Helper()
 	vault := t.TempDir()
 	t.Setenv("DOCBANK_HOME", vault)
@@ -129,7 +184,7 @@ func setupVaultHome(t *testing.T) string {
 // production; no test-only transport exists.
 func startTestDaemon(t *testing.T, dir string) {
 	t.Helper()
-	startServe(t)
+	daemonservertest.Start(t)
 	_, _, ok, err := daemonconn.Find(t.Context(), dir)
 	require.NoError(t, err)
 	require.True(t, ok, "CLI discovery must find the ready test daemon")
@@ -414,7 +469,12 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanPreview, err := runCLI(t, "audit", "enable", "/Taxes")
 	require.NoError(t, err, humanPreview)
 	assert.Contains(t, humanPreview, "Vault-wide permanent metadata:")
-	assert.Contains(t, humanPreview, "including outside the selected scope")
+	const limits = "\n\nEnabling audit can't be undone.\n" +
+		"This commitment permanently retains protected history plus names, topology, tags, assignments, ingests, provenance, photo decisions, captions, creators, and copyrights across the entire vault, including outside the selected scope.\n" +
+		"Documents outside audited folders can't be added, changed, moved, or removed.\n" +
+		"Everywhere, including audited folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.\n" +
+		"Full list: https://docbank.ai/docs/usage/audited-history/\n\nPreview expires: "
+	assert.Contains(t, humanPreview, limits)
 
 	_, err = runCLI(t, "audit", "enable", "--run", "--token", preview.PreviewToken)
 	require.ErrorContains(t, err, "--acknowledge-permanent-retention")
@@ -436,6 +496,7 @@ func TestAuditEnableIsPreviewFirstAndReportsProtection(t *testing.T) {
 	humanSecondPreview, err := runCLI(t, "audit", "enable", "/Contracts")
 	require.NoError(t, err, humanSecondPreview)
 	assert.Contains(t, humanSecondPreview, "this scope adds no second genesis")
+	assert.Contains(t, humanSecondPreview, limits)
 	out, err = runCLI(t, "audit", "enable", "--run", "--token", secondPreview.PreviewToken,
 		"--acknowledge-permanent-retention", "--json")
 	require.NoError(t, err, out)
@@ -581,41 +642,45 @@ func TestPutAutomaticMIMEUsesTheHashedSourceBytes(t *testing.T) {
 
 func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 	_ = setupVaultHome(t)
-	initial := writeSourceFile(t, "document.txt", "initial content")
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
+	initial := writeSourceFile(t, "document.bin", "\x00initial content")
 	_, err := runCLI(t, "add", initial, "--dest", "/inbox")
 	require.NoError(t, err)
 
-	second := writeSourceFile(t, "second.txt", "second content")
-	_, err = runCLI(t, "put", second, "/inbox/document.txt", "--progress", "plain")
+	second := writeSourceFile(t, "second.bin", "\x00second content")
+	_, err = runCLI(t, "put", second, "/inbox/document.bin", "--progress", "plain")
 	require.NoError(t, err)
-	third := writeSourceFile(t, "third.txt", "current content")
-	_, err = runCLI(t, "put", third, "/inbox/document.txt", "--progress", "plain")
+	third := writeSourceFile(t, "third.bin", "\x00current content")
+	_, err = runCLI(t, "put", third, "/inbox/document.bin", "--progress", "plain")
 	require.NoError(t, err)
 
-	out, err := runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err := runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var before api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &before))
 	require.Len(t, before.Items, 3)
 	c, err := daemonconn.Ensure(context.Background())
 	require.NoError(t, err)
-	document, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/document.txt"}})
+	document, err := c.API().ResolvePath(context.Background(), &apiclient.ResolvePathRequestOptions{Query: &apiclient.ResolvePathQuery{Path: "/inbox/document.bin"}})
 
 	require.NoError(t, err)
 	documentSelector := formatNodeSelector(document.ID)
-	_, err = runCLI(t, "versions", "prune", "/inbox/document.txt",
+	_, err = runCLI(t, "versions", "prune", "/inbox/document.bin",
 		"--version", before.Items[1].ID+","+before.Items[2].ID)
 	require.ErrorContains(t, err, "canonical UUIDv4",
 		"repeatable --version values must treat commas literally")
-	_, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--keep-newest", "0")
+	_, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--keep-newest", "0")
 	require.ErrorContains(t, err, "--keep-newest must be at least 1")
 
-	out, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--keep-newest", "1")
+	out, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--keep-newest", "1")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "2 version(s) selected")
+	for _, version := range before.Items[1:] {
+		assert.Contains(t, out, "version: "+version.ID)
+	}
 	assert.Contains(t, out, "dry run")
 	assert.Contains(t, out, "pending gc")
-	out, err = runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err = runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var afterPreview api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &afterPreview))
@@ -625,18 +690,18 @@ func TestVersionsPruneIsPreviewFirstAndKeepsCurrentContent(t *testing.T) {
 		"--keep-newest", "1", "--run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "pruned 2 version(s)")
-	out, err = runCLI(t, "versions", "list", "/inbox/document.txt", "--json")
+	out, err = runCLI(t, "versions", "list", "/inbox/document.bin", "--json")
 	require.NoError(t, err)
 	var afterRun api.ContentVersionPage
 	require.NoError(t, json.Unmarshal([]byte(out), &afterRun))
 	require.Len(t, afterRun.Items, 1)
 	assert.Equal(t, before.Items[0].ID, afterRun.Items[0].ID)
-	out, err = runCLI(t, "versions", "prune", "/inbox/document.txt", "--all-prior", "--run")
+	out, err = runCLI(t, "versions", "prune", "/inbox/document.bin", "--all-prior", "--run")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "pruned 0 version(s); nothing to do")
-	out, err = runCLI(t, "cat", "/inbox/document.txt")
+	out, err = runCLI(t, "cat", "/inbox/document.bin")
 	require.NoError(t, err)
-	assert.Equal(t, "current content", out)
+	assert.Equal(t, "\x00current content", out)
 }
 
 func TestTagCLIOrganizesNodesByNameOrStableID(t *testing.T) {
@@ -732,6 +797,10 @@ func TestTagCLIOrganizesNodesByNameOrStableID(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(out), &shown))
 	assert.Equal(t, nameShadow.ID, shown.ID)
 	assert.Equal(t, identityTarget.ID, shown.Name)
+
+	// A Japanese name takes two screen cells a character; its row stays lined up.
+	mustCLI(t, "tag", "create", "請求書の控え請求書の控え請求書の控え") // as wide as the UUID-named tag
+	assert.Contains(t, mustCLI(t, "tag", "list"), "控え  1 ")
 }
 
 func TestRefsFindsCurrentHistoricalAndTrashedContent(t *testing.T) {
@@ -792,7 +861,7 @@ func TestJobsShowsDaemonStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "extract:plain-text")
 
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	got := daemonJobs(t)
 	for _, job := range got.Items {
 		assert.False(t, job.Status == "running" && job.Busy, "job %s is still busy after settling", job.Name)
@@ -830,10 +899,6 @@ func requireJob(t *testing.T, list api.JobList, name string) api.Job {
 	return job
 }
 
-// idleTimeoutJob is the background daemon's idle-shutdown watch. It runs only
-// when nothing configured keeps the daemon alive.
-const idleTimeoutJob = "daemon.idle-timeout"
-
 func TestIdleWatchArmedOnlyForAutomaticBackgroundDaemons(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -855,10 +920,10 @@ func TestIdleWatchArmedOnlyForAutomaticBackgroundDaemons(t *testing.T) {
 			t.Setenv(daemonconn.EnvPersistentDaemon, strconv.FormatBool(tc.persistent))
 			startTestDaemon(t, home)
 			jobs := daemonJobs(t)
-			_, watched := jobNamed(jobs, idleTimeoutJob)
+			_, watched := jobNamed(jobs, daemonservertest.IdleTimeoutJob)
 			assert.Equal(t, tc.background && !tc.persistent, watched, "only automatic background daemons have an idle timeout")
 			if tc.background && !tc.persistent {
-				assert.Equal(t, "running", requireJob(t, jobs, idleTimeoutJob).Status)
+				assert.Equal(t, "running", requireJob(t, jobs, daemonservertest.IdleTimeoutJob).Status)
 			}
 		})
 	}
@@ -874,12 +939,12 @@ func TestConfiguredBackupsCaptureAndKeepDaemonAlive(t *testing.T) {
 	), 0o600))
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
-	_, daemon := startServeReady(t)
-	settleDaemon(t)
+	_, daemon := daemonservertest.StartReady(t)
+	daemonservertest.Settle(t)
 	// No request is in flight, so only the backup schedule can hold the
 	// tracker that feeds the idle-shutdown watch.
-	assert.Zero(t, daemon.tracker.IdleFor(), "a backup schedule keeps the background daemon alive")
-	assert.Equal(t, "running", requireJob(t, daemonJobs(t), idleTimeoutJob).Status)
+	assert.Zero(t, daemon.Tracker.IdleFor(), "a backup schedule keeps the background daemon alive")
+	assert.Equal(t, "running", requireJob(t, daemonJobs(t), daemonservertest.IdleTimeoutJob).Status)
 
 	out, err := runCLI(t, "backup", "list", "--json")
 	require.NoError(t, err)
@@ -897,14 +962,14 @@ func TestConfiguredAutomaticPackingPacksAndKeepsDaemonAlive(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	startTestDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 
 	_, err := runCLI(t, "mkdir", "/agents")
 	require.NoError(t, err)
 	source := writeSourceFile(t, "session.jsonl", "{\"kind\":\"session\"}\n")
 	_, err = runCLI(t, "add", source, "--dest", "/agents")
 	require.NoError(t, err)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out, err := runCLI(t, "storage", "status", "--json")
 	require.NoError(t, err)
 	var status api.StorageStatus
@@ -918,7 +983,7 @@ func TestConfiguredAutomaticPackingPacksAndKeepsDaemonAlive(t *testing.T) {
 	got := daemonJobs(t)
 	assert.Equal(t, "running", requireJob(t, got, "process:vector-indexes").Status)
 	assert.Equal(t, "running", requireJob(t, got, "storage:pack").Status)
-	_, idleWatched := jobNamed(got, idleTimeoutJob)
+	_, idleWatched := jobNamed(got, daemonservertest.IdleTimeoutJob)
 	assert.False(t, idleWatched, "automatic packing keeps the background daemon alive")
 }
 
@@ -937,7 +1002,7 @@ func TestConfiguredWatchIngestsFilesAndRemainsObservable(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "1")
 	startTestDaemon(t, home)
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 
 	out, err := runCLI(t, "cat", "/agents/session.jsonl")
 	require.NoError(t, err)
@@ -954,7 +1019,7 @@ func TestConfiguredWatchIngestsFilesAndRemainsObservable(t *testing.T) {
 	assert.Equal(t, "running", requireJob(t, got, "process:vector-indexes").Status)
 	assert.Equal(t, "running", requireJob(t, got, "extract:plain-text").Status)
 	assert.Equal(t, "running", requireJob(t, got, "watch:sessions").Status)
-	_, idleWatched := jobNamed(got, idleTimeoutJob)
+	_, idleWatched := jobNamed(got, daemonservertest.IdleTimeoutJob)
 	assert.False(t, idleWatched, "a configured watcher keeps the background daemon alive")
 
 	out, err = runCLI(t, "watch", "list", "--json")
@@ -1439,6 +1504,16 @@ func TestSearchCLIReportsTruncation(t *testing.T) {
 	assert.Contains(t, err.Error(), "search query is required")
 }
 
+func TestSearchCLIAtTheMaximumLimitDoesNotAskForMore(t *testing.T) {
+	command := &cobra.Command{}
+	var out bytes.Buffer
+	command.SetOut(&out)
+	require.NoError(t, writeSearchReport(command, api.SearchReport{Limit: maxSearchLimit, Truncated: true,
+		Hits: []api.SearchHit{{Node: api.Node{ID: 1}, Path: "/report.txt", Match: "name"}}}, "", ""))
+	assert.Contains(t, out.String(), "narrow the query")
+	assert.NotContains(t, out.String(), "increase --limit")
+}
+
 func TestTrashEmpty(t *testing.T) {
 	setupVaultHome(t)
 	src := writeSourceFile(t, "a.txt", "alpha")
@@ -1497,7 +1572,8 @@ func TestTrashEmptyRejectsNegativeAge(t *testing.T) {
 
 func TestGcReclaimsUnreachableBlobs(t *testing.T) {
 	home := setupVaultHome(t)
-	src := writeSourceFile(t, "a.txt", "alpha")
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
+	src := writeSourceFile(t, "a.bin", "\x00alpha")
 	_, err := runCLI(t, "add", src, "--dest", "/inbox")
 	require.NoError(t, err)
 
@@ -1506,7 +1582,7 @@ func TestGcReclaimsUnreachableBlobs(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out, "0 candidate")
 
-	_, err = runCLI(t, "rm", "/inbox/a.txt")
+	_, err = runCLI(t, "rm", "/inbox/a.bin")
 	require.NoError(t, err)
 	_, err = runCLI(t, "trash", "empty", "--run")
 	require.NoError(t, err)
@@ -1704,7 +1780,7 @@ func TestStoragePlacementPreviewRunAndDurableReceipt(t *testing.T) {
 
 func waitForStorageOperation(t *testing.T, id string) error {
 	t.Helper()
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	out, err := runCLI(t, "jobs", "show", id, "--json")
 	if err != nil {
 		return err
@@ -1918,16 +1994,17 @@ func TestStoragePackBudgetAndJSON(t *testing.T) {
 // --min-age 1ns without the test relying on the clock moving.
 func measureRepackAgesAhead(t *testing.T) {
 	t.Helper()
-	previous := repackNow
-	repackNow = func() time.Time { return time.Now().Add(time.Second) }
-	t.Cleanup(func() { repackNow = previous })
+	previous := daemonserver.RepackNow
+	daemonserver.RepackNow = func() time.Time { return time.Now().Add(time.Second) }
+	t.Cleanup(func() { daemonserver.RepackNow = previous })
 }
 
 func TestStorageRepackJSON(t *testing.T) {
 	_ = setupVaultHome(t)
 	measureRepackAgesAhead(t)
+	// Use NUL-prefixed .bin files so text extraction does not retain the blobs.
 	for name, content := range map[string]string{
-		"keep.txt": "keep", "drop-a.txt": "drop a", "drop-b.txt": "drop b",
+		"keep.bin": "\x00keep", "drop-a.bin": "\x00drop a", "drop-b.bin": "\x00drop b",
 	} {
 		src := writeSourceFile(t, name, content)
 		_, err := runCLI(t, "add", src, "--dest", "/inbox")
@@ -1935,7 +2012,7 @@ func TestStorageRepackJSON(t *testing.T) {
 	}
 	_, err := runCLI(t, "storage", "pack")
 	require.NoError(t, err)
-	for _, path := range []string{"/inbox/drop-a.txt", "/inbox/drop-b.txt"} {
+	for _, path := range []string{"/inbox/drop-a.bin", "/inbox/drop-b.bin"} {
 		_, err = runCLI(t, "rm", path)
 		require.NoError(t, err)
 	}
@@ -2074,6 +2151,6 @@ func TestTrashEmptyReportsHeldRoots(t *testing.T) {
 	})
 	out, err := runCLI(t, "trash", "empty", "--run")
 	require.NoError(t, err, out)
-	assert.Contains(t, out, "retained 1 trashed root(s) referenced by email publications or photo checkouts")
+	assert.Contains(t, out, "retained 1 trashed root(s) still needed by")
 	assert.Contains(t, out, "held 2 trashed root(s) whose photo companions are live, newer, or retained")
 }

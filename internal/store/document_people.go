@@ -113,92 +113,12 @@ func documentPeopleGenerationID(p DocumentPeoplePublication, resultChecksum stri
 // candidates in the same snapshot used for resolution. Failed loads return no
 // inputs, except a size limit returns the fence needed to record unavailable coverage.
 func (s *Store) PrepareDocumentPeopleInputs(ctx context.Context, versionID string) (DocumentPeopleInputs, error) {
-	input := DocumentPeopleInputs{ContentVersionID: versionID,
-		Actors: []DocumentPeopleActor{}, Bindings: map[string][]Person{},
-		Custodians: []CustodianAssignment{}, Assertions: []PersonDocumentAssertion{}, Persons: map[string]Person{}}
+	input := newDocumentPeopleInputs(versionID)
 	if err := validateUUIDv4(versionID); err != nil {
 		return DocumentPeopleInputs{}, fmt.Errorf("invalid content version ID: %w", err)
 	}
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		audited, err := auditAuthorityActiveTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT cv.node_id,n.revision,h.generation_id FROM content_versions cv
-			JOIN nodes n ON n.id=cv.node_id
-			JOIN document_event_heads h ON h.content_version_id=cv.version_id WHERE cv.version_id=$1`, versionID).
-			Scan(&input.NodeID, &input.NodeRevision, &input.EventGenerationID); errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		} else if err != nil {
-			return err
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&input.BindingEpoch); err != nil {
-			return err
-		}
-		if err := s.checkDocumentPeopleInputRowBoundsTx(ctx, tx, versionID); err != nil {
-			return err
-		}
-		actors, err := documentEventActorClaimsTx(ctx, tx, input.EventGenerationID)
-		if err != nil {
-			return err
-		}
-		input.Actors = actors
-		claimsByKey := make(map[string][]DocumentPeopleActor, len(actors))
-		orderedKeys := make([]string, 0, len(actors))
-		for _, claim := range actors {
-			if _, seen := claimsByKey[claim.ActorKey]; !seen {
-				orderedKeys = append(orderedKeys, claim.ActorKey)
-			}
-			claimsByKey[claim.ActorKey] = append(claimsByKey[claim.ActorKey], claim)
-		}
-		for _, actorKey := range orderedKeys {
-			if actorKey == "" {
-				continue
-			}
-			claims := claimsByKey[actorKey]
-			claim := claims[0]
-			matches, err := peopleBoundToActorKeyTx(ctx, tx, actorKey)
-			if err != nil {
-				return err
-			}
-			// Audited rebuilds may read authority, but cannot create it without an audit record.
-			if !audited {
-				if len(matches) == 0 && actorKeyAutoProvisionEligible(claim.ActorKey) {
-					// Provisioning an unbound exact key cannot change prior resolutions.
-					// Only authority edits need to advance the global binding epoch.
-					person, err := s.provisionActorPersonTx(ctx, tx, claim)
-					if err != nil {
-						return err
-					}
-					matches = []Person{person}
-				} else if (len(matches) != 1 || strings.HasPrefix(claim.ActorKey, "name_alias:")) &&
-					// Older event generations stored metadata names with control characters,
-					// such as a trailing NUL. Review cannot hold those keys; skip them.
-					document.ValidPersonIdentityText(claim.ActorKey) {
-					retained, err := s.openActorCandidatesTx(ctx, tx, versionID, claims, matches)
-					if err != nil {
-						return err
-					}
-					if !retained {
-						input.CandidateOverflow++
-					}
-				}
-			}
-			if strings.HasPrefix(actorKey, "name_alias:") {
-				matches = nil
-			}
-			input.Bindings[actorKey] = matches
-		}
-		if err := s.loadDocumentPeopleCustodiansTx(ctx, tx, versionID, &input); err != nil {
-			return err
-		}
-		if err := loadDocumentPeopleAssertionsTx(ctx, tx, versionID, &input); err != nil {
-			return err
-		}
-		if err := loadReferencedPeopleTx(ctx, tx, &input); err != nil {
-			return err
-		}
-		return nil
+		return s.loadDocumentPeopleInputsTx(ctx, tx, &input)
 	})
 	if err != nil {
 		if !errors.Is(err, ErrPeopleInputsTooLarge) {
@@ -206,14 +126,123 @@ func (s *Store) PrepareDocumentPeopleInputs(ctx context.Context, versionID strin
 		}
 		return input, fmt.Errorf("loading document people inputs for %s: %w", versionID, err)
 	}
+	return validateDocumentPeopleInputSize(input)
+}
+
+func newDocumentPeopleInputs(versionID string) DocumentPeopleInputs {
+	return DocumentPeopleInputs{ContentVersionID: versionID,
+		Actors: []DocumentPeopleActor{}, Bindings: map[string][]Person{},
+		Custodians: []CustodianAssignment{}, Assertions: []PersonDocumentAssertion{}, Persons: map[string]Person{}}
+}
+
+func validateDocumentPeopleInputSize(input DocumentPeopleInputs) (DocumentPeopleInputs, error) {
+	_, err := input.canonicalBytes()
+	if err != nil && !errors.Is(err, ErrPeopleInputsTooLarge) {
+		return DocumentPeopleInputs{}, err
+	}
+	return input, err
+}
+
+func (input DocumentPeopleInputs) canonicalBytes() ([]byte, error) {
 	raw, err := canonical.Marshal(input)
 	if err != nil {
-		return DocumentPeopleInputs{}, fmt.Errorf("encoding document people inputs: %w", err)
+		return nil, fmt.Errorf("encoding document people inputs: %w", err)
 	}
 	if len(raw) > maxDocumentPeopleInputsBytes {
-		return input, ErrPeopleInputsTooLarge
+		return nil, ErrPeopleInputsTooLarge
 	}
-	return input, nil
+	return raw, nil
+}
+
+func (input DocumentPeopleInputs) Digest() (string, error) {
+	raw, err := input.canonicalBytes()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (s *Store) loadDocumentPeopleInputsTx(ctx context.Context, tx *sql.Tx, input *DocumentPeopleInputs) error {
+	audited, err := auditAuthorityActiveTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT cv.node_id,n.revision,h.generation_id FROM content_versions cv
+			JOIN nodes n ON n.id=cv.node_id
+			JOIN document_event_heads h ON h.content_version_id=cv.version_id WHERE cv.version_id=$1`, input.ContentVersionID).
+		Scan(&input.NodeID, &input.NodeRevision, &input.EventGenerationID); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&input.BindingEpoch); err != nil {
+		return err
+	}
+	if err := s.checkDocumentPeopleInputRowBoundsTx(ctx, tx, input.ContentVersionID); err != nil {
+		return err
+	}
+	actors, err := documentEventActorClaimsTx(ctx, tx, input.EventGenerationID)
+	if err != nil {
+		return err
+	}
+	input.Actors = actors
+	claimsByKey := make(map[string][]DocumentPeopleActor, len(actors))
+	orderedKeys := make([]string, 0, len(actors))
+	for _, claim := range actors {
+		if _, seen := claimsByKey[claim.ActorKey]; !seen {
+			orderedKeys = append(orderedKeys, claim.ActorKey)
+		}
+		claimsByKey[claim.ActorKey] = append(claimsByKey[claim.ActorKey], claim)
+	}
+	for _, actorKey := range orderedKeys {
+		if actorKey == "" {
+			continue
+		}
+		claims := claimsByKey[actorKey]
+		claim := claims[0]
+		matches, err := peopleBoundToActorKeyTx(ctx, tx, actorKey)
+		if err != nil {
+			return err
+		}
+		// Audited rebuilds may read authority, but cannot create it without an audit record.
+		if !audited {
+			if len(matches) == 0 && actorKeyAutoProvisionEligible(claim.ActorKey) {
+				// Provisioning an unbound exact key cannot change prior resolutions.
+				// Only authority edits need to advance the global binding epoch.
+				person, err := s.provisionActorPersonTx(ctx, tx, claim)
+				if err != nil {
+					return err
+				}
+				matches = []Person{person}
+			} else if (len(matches) != 1 || strings.HasPrefix(claim.ActorKey, "name_alias:")) &&
+				// Older event generations stored metadata names with control characters,
+				// such as a trailing NUL. Review cannot hold those keys; skip them.
+				document.ValidPersonIdentityText(claim.ActorKey) {
+				retained, err := s.openActorCandidatesTx(ctx, tx, input.ContentVersionID, claims, matches)
+				if err != nil {
+					return err
+				}
+				if !retained {
+					input.CandidateOverflow++
+				}
+			}
+		}
+		if strings.HasPrefix(actorKey, "name_alias:") {
+			matches = nil
+		}
+		input.Bindings[actorKey] = matches
+	}
+	if err := s.loadDocumentPeopleCustodiansTx(ctx, tx, input.ContentVersionID, input); err != nil {
+		return err
+	}
+	if err := loadDocumentPeopleAssertionsTx(ctx, tx, input.ContentVersionID, input); err != nil {
+		return err
+	}
+	if err := loadReferencedPeopleTx(ctx, tx, input); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SetMaxDocumentPeopleInputRowsForTest overrides the per-version custodian and
@@ -492,83 +521,112 @@ func loadReferencedPeopleTx(ctx context.Context, tx *sql.Tx, input *DocumentPeop
 }
 
 func (s *Store) PublishDocumentPeople(ctx context.Context, p DocumentPeoplePublication) (DocumentPeopleHead, error) {
+	var head DocumentPeopleHead
+	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		if err := s.publishDocumentPeopleTx(ctx, tx, p); err != nil {
+			return err
+		}
+		var err error
+		head, err = documentPeopleHeadTx(ctx, tx, p.People.ContentVersionID)
+		return err
+	})
+	return head, err
+}
+
+// PublishDocumentPeoplePage keeps actor provisioning and publication in the same
+// restore transaction. Resolve one version at a time to bound memory use.
+func (s *Store) PublishDocumentPeoplePage(ctx context.Context, targets []DocumentPeopleTarget, resolve func(DocumentPeopleInputs) (DocumentPeoplePublication, error)) error {
+	return s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		for _, target := range targets {
+			input := newDocumentPeopleInputs(target.ContentVersionID)
+			if err := s.loadDocumentPeopleInputsTx(ctx, tx, &input); err != nil {
+				return err
+			}
+			p, err := resolve(input)
+			if err != nil {
+				return err
+			}
+			if err := s.publishDocumentPeopleTx(ctx, tx, p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Store) publishDocumentPeopleTx(ctx context.Context, tx *sql.Tx, p DocumentPeoplePublication) error {
 	if err := validateCatalogSHA256(p.InputsSHA256, "document people inputs digest"); err != nil {
-		return DocumentPeopleHead{}, err
+		return err
 	}
 	if err := validateCatalogSHA256(p.ResolverFingerprint, "document people resolver fingerprint"); err != nil {
-		return DocumentPeopleHead{}, err
+		return err
 	}
 	canonicalJSON, checksum, err := document.MarshalDocumentPeopleV1(p.People)
 	if err != nil {
-		return DocumentPeopleHead{}, fmt.Errorf("validating document people: %w", err)
+		return fmt.Errorf("validating document people: %w", err)
 	}
 	generationID, err := documentPeopleGenerationID(p, checksum)
 	if err != nil {
-		return DocumentPeopleHead{}, err
+		return err
 	}
 	state := documentPeopleStatePublished
 	if p.Resolution.OverLimit {
 		state = documentPeopleStateUnavailable
 	}
-	var head DocumentPeopleHead
-	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
+
+	if err := checkPeoplePublicationFence(ctx, tx, p); err != nil {
+		return err
+	}
+	var storedChecksum string
+	var storedJSON []byte
+	err = tx.QueryRowContext(ctx, `SELECT checksum,canonical_json FROM document_people_generations WHERE generation_id=$1`, generationID).Scan(&storedChecksum, &storedJSON)
+	switch {
+	case err == nil && (storedChecksum != checksum || !bytes.Equal(storedJSON, canonicalJSON)):
+		return ErrDocumentPeopleCorrupt
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return err
+	case errors.Is(err, sql.ErrNoRows):
+		if _, err := tx.ExecContext(ctx, `INSERT INTO document_people_generations(generation_id,content_version_id,inputs_sha256,resolver_fingerprint,canonical_json,checksum,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+			generationID, p.People.ContentVersionID, p.InputsSHA256, p.ResolverFingerprint, canonicalJSON, checksum, nowRFC3339()); err != nil {
 			return err
 		}
-		var storedChecksum string
-		var storedJSON []byte
-		err := tx.QueryRowContext(ctx, `SELECT checksum,canonical_json FROM document_people_generations WHERE generation_id=$1`, generationID).Scan(&storedChecksum, &storedJSON)
-		switch {
-		case err == nil && (storedChecksum != checksum || !bytes.Equal(storedJSON, canonicalJSON)):
-			return ErrDocumentPeopleCorrupt
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return err
-		case errors.Is(err, sql.ErrNoRows):
-			if _, err := tx.ExecContext(ctx, `INSERT INTO document_people_generations(generation_id,content_version_id,inputs_sha256,resolver_fingerprint,canonical_json,checksum,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-				generationID, p.People.ContentVersionID, p.InputsSHA256, p.ResolverFingerprint, canonicalJSON, checksum, nowRFC3339()); err != nil {
-				return err
-			}
-		}
-		changed, outputChanged, err := documentPeopleHeadChangedTx(ctx, tx, p, generationID, checksum, state)
-		if err != nil {
+	}
+	changed, outputChanged, err := documentPeopleHeadChangedTx(ctx, tx, p, generationID, checksum, state)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM document_people WHERE content_version_id=$1`, p.People.ContentVersionID); err != nil {
 			return err
 		}
-		if changed {
-			if _, err := tx.ExecContext(ctx, `DELETE FROM document_people WHERE content_version_id=$1`, p.People.ContentVersionID); err != nil {
-				return err
-			}
-			if state == documentPeopleStatePublished {
-				for _, edge := range p.People.Edges {
-					if _, err := tx.ExecContext(ctx, `INSERT INTO document_people(content_version_id,node_id,person_id,generation_id,role,actor_key,evidence_kind,evidence_id,confidence,basis,raw_label,claim_count,first_axis_key,last_axis_key,sensitive) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
-						p.People.ContentVersionID, p.NodeID, edge.PersonID, generationID, edge.Role, edge.ActorKey,
-						edge.EvidenceKind, storedString(s.postgresSchema != "", edge.EvidenceID), edge.Confidence, edge.Basis, storedString(s.postgresSchema != "", edge.RawLabel), edge.ClaimCount,
-						nullablePeopleText(edge.FirstAxisKey), nullablePeopleText(edge.LastAxisKey), boolInt(edge.Sensitive)); err != nil {
-						return err
-					}
+		if state == documentPeopleStatePublished {
+			for _, edge := range p.People.Edges {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO document_people(content_version_id,node_id,person_id,generation_id,role,actor_key,evidence_kind,evidence_id,confidence,basis,raw_label,claim_count,first_axis_key,last_axis_key,sensitive) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+					p.People.ContentVersionID, p.NodeID, edge.PersonID, generationID, edge.Role, edge.ActorKey,
+					edge.EvidenceKind, storedString(s.postgresSchema != "", edge.EvidenceID), edge.Confidence, edge.Basis, storedString(s.postgresSchema != "", edge.RawLabel), edge.ClaimCount,
+					nullablePeopleText(edge.FirstAxisKey), nullablePeopleText(edge.LastAxisKey), boolInt(edge.Sensitive)); err != nil {
+					return err
 				}
 			}
-			publishedAt := nowRFC3339()
-			if _, err := tx.ExecContext(ctx, `UPDATE document_people_state SET publication_epoch=publication_epoch+1,resolver_fingerprint=$1,updated_at=$2 WHERE singleton=1`, p.ResolverFingerprint, publishedAt); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO document_people_heads(content_version_id,event_generation_id,inputs_sha256,generation_id,unresolved_actors,suppressed_actors,candidate_overflow,resolver_fingerprint,binding_epoch,node_revision,edge_count,state,failure_reason,published_at)
+		}
+		publishedAt := nowRFC3339()
+		if _, err := tx.ExecContext(ctx, `UPDATE document_people_state SET publication_epoch=publication_epoch+1,resolver_fingerprint=$1,updated_at=$2 WHERE singleton=1`, p.ResolverFingerprint, publishedAt); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO document_people_heads(content_version_id,event_generation_id,inputs_sha256,generation_id,unresolved_actors,suppressed_actors,candidate_overflow,resolver_fingerprint,binding_epoch,node_revision,edge_count,state,failure_reason,published_at)
 				VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'',$13) ON CONFLICT(content_version_id) DO UPDATE SET event_generation_id=excluded.event_generation_id,inputs_sha256=excluded.inputs_sha256,generation_id=excluded.generation_id,unresolved_actors=excluded.unresolved_actors,suppressed_actors=excluded.suppressed_actors,candidate_overflow=excluded.candidate_overflow,resolver_fingerprint=excluded.resolver_fingerprint,binding_epoch=excluded.binding_epoch,node_revision=excluded.node_revision,edge_count=excluded.edge_count,state=excluded.state,failure_reason='',published_at=excluded.published_at`,
-				p.People.ContentVersionID, p.People.EventGenerationID, p.InputsSHA256, generationID,
-				p.Resolution.UnresolvedActors, p.Resolution.SuppressedActors, p.Resolution.CandidateOverflow,
-				p.ResolverFingerprint, p.BindingEpoch, p.NodeRevision, len(p.People.Edges), state, publishedAt); err != nil {
-				return err
-			}
+			p.People.ContentVersionID, p.People.EventGenerationID, p.InputsSHA256, generationID,
+			p.Resolution.UnresolvedActors, p.Resolution.SuppressedActors, p.Resolution.CandidateOverflow,
+			p.ResolverFingerprint, p.BindingEpoch, p.NodeRevision, len(p.People.Edges), state, publishedAt); err != nil {
+			return err
 		}
-		if outputChanged {
-			if err := recordProcessedTx(ctx, tx, p.People.ContentVersionID, ""); err != nil {
-				return err
-			}
+	}
+	if outputChanged {
+		if err := recordProcessedTx(ctx, tx, p.People.ContentVersionID, ""); err != nil {
+			return err
 		}
-		var scanErr error
-		head, scanErr = documentPeopleHeadTx(ctx, tx, p.People.ContentVersionID)
-		return scanErr
-	})
-	return head, err
+	}
+	return nil
 }
 
 func checkPeoplePublicationFence(ctx context.Context, tx *sql.Tx, p DocumentPeoplePublication) error {

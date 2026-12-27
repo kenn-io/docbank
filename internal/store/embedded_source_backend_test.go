@@ -6,6 +6,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkMixedCaseEmbeddedSourceSQLite(t *testing.T) {
@@ -24,12 +25,10 @@ func checkMixedCaseEmbeddedSource(t *testing.T, s *Store) {
 	t.Helper()
 	ctx := t.Context()
 	// Mixed-case kinds are accepted retained provenance, not operational imports.
-	embedded, err := s.BeginIngest(ctx, "Embedded:agent", "Application evidence")
-	require.NoError(t, err)
+	embedded := mustIngestRun(t, s, "Embedded:agent", "Application evidence")
 	evidence, err := s.IngestFileExact(ctx, embedded, s.RootID(), "evidence.jpg", fakeHash("a1"), 4, "image/jpeg", "/opaque/evidence.jpg", "")
 	require.NoError(t, err)
-	operational, err := s.BeginIngest(ctx, "cli", "Filesystem import")
-	require.NoError(t, err)
+	operational := mustIngestRun(t, s, "cli", "Filesystem import")
 	photo, err := s.IngestFileExact(ctx, operational, s.RootID(), "photo.jpg", fakeHash("b2"), 8, "image/jpeg", "/source/photo.jpg", "")
 	require.NoError(t, err)
 
@@ -79,12 +78,12 @@ func checkMixedCaseEmbeddedSource(t *testing.T, s *Store) {
 		return validateCollectionLabelMetadataState(ctx, tx, s.postgresSchema != "")
 	})
 	require.ErrorContains(t, err, "collection label references a caller-supplied ingest")
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, s.postgresSchema != ""))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != ""))
 	err = s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `UPDATE photo_files SET source_provenance_identity=$1 WHERE node_id=$2`, facts.Items[0].Identity, evidence.ID); err != nil {
 			return err
 		}
-		return validatePhotoMetadataState(ctx, tx, currentStorageSchemaVersion, s.postgresSchema != "")
+		return validatePhotoMetadataState(ctx, tx, vaultrecord.CurrentStorageSchemaVersion, s.postgresSchema != "")
 	})
 	require.ErrorContains(t, err, "invalid photo source provenance reference")
 }

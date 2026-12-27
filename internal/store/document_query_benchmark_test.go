@@ -156,8 +156,7 @@ func BenchmarkDocumentCatalogProcessingHistory(b *testing.B) {
 					continue
 				}
 				request.ContentVersionID = identity.ContentVersionID
-				_, _, err := s.EnqueueRenditionJob(ctx, request)
-				require.NoError(b, err)
+				mustEnqueueRendition(b, s, request)
 			}
 			for _, operation := range []string{"page", "resolve"} {
 				b.Run(operation, func(b *testing.B) {

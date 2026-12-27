@@ -34,8 +34,7 @@ func BenchmarkIngestMetadata(b *testing.B) {
 						}
 						return nil
 					}))
-					run, err := s.BeginIngest(b.Context(), "cli", "Synthetic corpus")
-					require.NoError(b, err)
+					run := mustIngestRun(b, s, "cli", "Synthetic corpus")
 					require.NoError(b, s.Checkpoint(b.Context()))
 					b.StartTimer()
 					for i := range batch {
@@ -63,9 +62,8 @@ func BenchmarkRebuildTextExtractionState(b *testing.B) {
 			require.NoError(b, err)
 			b.Cleanup(func() { require.NoError(b, s.Close()) })
 			for i := range files {
-				_, err := s.CreateFile(b.Context(), s.RootID(), fmt.Sprintf("file-%04d.txt", i),
+				mustFile(b, s, s.RootID(), fmt.Sprintf("file-%04d.txt", i),
 					fmt.Sprintf("%064x", i+1), 8192, "text/plain")
-				require.NoError(b, err)
 			}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -88,8 +86,7 @@ func BenchmarkSeedTextExtractionQueue(b *testing.B) {
 			b.Run(fmt.Sprintf("settled=%t/versions=%d", settled, versions), func(b *testing.B) {
 				ctx := b.Context()
 				s := newTestStore(b)
-				first, err := s.CreateFile(ctx, s.RootID(), "first.txt", fakeHash("a1"), 20, "text/plain")
-				require.NoError(b, err)
+				first := mustFile(b, s, s.RootID(), "first.txt", fakeHash("a1"), 20, "text/plain")
 				require.NoError(b, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 					return bulkBenchmarkFileVersionsTx(ctx, tx, first, first.ID, versions-1)
 				}))

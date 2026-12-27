@@ -20,8 +20,7 @@ func TestPhotoEmbeddingPreservesSelectedVectorIdentity(t *testing.T) {
 	x := newPhotoSearchFixture(t, func(provider *embeddingWorkerProvider) document.EmbeddingProvider {
 		return selectedImageProvider{provider}
 	})
-	result, err := x.service.SearchPhotos(t.Context(), store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
-	require.NoError(t, err)
+	result := mustSearchPhotos(t, x.service, store.PhotoBrowseRequest{Query: query.Query{V: 1, Syntax: "simple", Mode: "semantic", Text: "harbor", Sort: query.Sort{Field: "relevance", Direction: "desc"}}})
 	require.Empty(t, result.FallbackReason)
 	require.Equal(t, "semantic", result.ActualMode)
 	require.Len(t, result.Members, 1)

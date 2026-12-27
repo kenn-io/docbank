@@ -29,7 +29,7 @@ type Profile struct {
 type Provider struct {
 	descriptor document.RenditionDescriptor
 	profile    Profile
-	readPage   func(context.Context, []byte, int, int64, int) (pdfproduction.PDFTextPage, error)
+	readPages  func(context.Context, []byte, int, int64, int, func(pdfproduction.PDFTextPage) (int, error)) error
 }
 
 // New constructs a provider with immutable admission and extraction limits.
@@ -47,7 +47,7 @@ func New(profile Profile) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Provider{descriptor: descriptor, profile: profile, readPage: pdfproduction.ReadPDFTextPage}, nil
+	return &Provider{descriptor: descriptor, profile: profile, readPages: pdfproduction.ReadPDFTextPages}, nil
 }
 
 // Descriptor returns a defensive copy of the provider identity.
@@ -100,20 +100,10 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 	evidence := document.SourceEvidenceV1{ContractVersion: document.SourceEvidenceContractV1, Family: "pdf", UnitKind: document.EvidenceUnitPage, Completeness: document.EvidenceComplete}
 	remaining := authorization.MaxTotalResultBytes
 	resultBudget := int64(authorization.MaxTotalResultBytes)
-	for index := range int(pages) {
-		page, err := p.readPage(ctx, data, index, p.profile.MaxPages, min(remaining, 4_000_000))
-		if err != nil {
-			if operationErr := operation.Check(); operationErr != nil {
-				return document.RenditionResult{}, operationErr
-			}
-			code := document.RenditionErrorPolicyRejected
-			if _, ok := errors.AsType[*pdfproduction.RSSLimitError](err); ok || errors.Is(err, context.DeadlineExceeded) {
-				code = document.RenditionErrorCapacity
-			}
-			return document.RenditionResult{}, provider.Classified(code, "extract PDF text", err)
-		}
+	index := 0
+	visit := func(page pdfproduction.PDFTextPage) (int, error) {
 		if int64(page.Pages) != pages {
-			return document.RenditionResult{}, rejected("PDF page counts disagree")
+			return 0, rejected("PDF page counts disagree")
 		}
 		locator := document.SourceEvidenceLocatorV1{Kind: document.EvidenceLocatorPage, IndexOrigin: document.EvidenceIndexOriginOne, Start: int64(index + 1), End: int64(index + 1)}
 		var observation any
@@ -130,7 +120,7 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		} else {
 			text := document.EscapeRenditionText(page.Text)
 			if len(text) > remaining {
-				return document.RenditionResult{}, rejected("PDF text exceeds output limit")
+				return 0, rejected("PDF text exceeds output limit")
 			}
 			remaining -= len(text)
 			evidence.Units = append(evidence.Units, document.SourceEvidenceUnitV1{Order: len(evidence.Units), Text: text, Locator: locator})
@@ -138,9 +128,27 @@ func (p *Provider) Render(ctx context.Context, upload document.AuthorizedUpload,
 		}
 		size, exceeded, err := canonical.BoundedSize(observation, resultBudget)
 		if err != nil || exceeded {
-			return document.RenditionResult{}, rejected("PDF evidence exceeds output limit")
+			return 0, rejected("PDF evidence exceeds output limit")
 		}
 		resultBudget -= size
+		index++
+		return min(remaining, 4_000_000), nil
+	}
+	for index < int(pages) {
+		err := p.readPages(ctx, data, index, p.profile.MaxPages, min(remaining, 4_000_000), visit)
+		if err != nil {
+			if operationErr := operation.Check(); operationErr != nil {
+				return document.RenditionResult{}, operationErr
+			}
+			if refusal, ok := errors.AsType[*document.RenditionProviderError](err); ok {
+				return document.RenditionResult{}, refusal
+			}
+			code := document.RenditionErrorPolicyRejected
+			if _, ok := errors.AsType[*pdfproduction.RSSLimitError](err); ok || errors.Is(err, context.DeadlineExceeded) {
+				code = document.RenditionErrorCapacity
+			}
+			return document.RenditionResult{}, provider.Classified(code, "extract PDF text", err)
+		}
 	}
 	receipt, err := providerutil.NewReceipt(provider, providerutil.Receipt{Descriptor: p.descriptor, Authorization: authorization, SourceSHA256: metadata.SHA256, UploadSHA256: uploadSHA256,
 		OperationID: "pdftext-" + authorization.RenditionRequestFingerprint, StartedAt: started, CompletedAt: recordtime.Now().UTC(),

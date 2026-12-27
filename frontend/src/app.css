@@ -477,6 +477,24 @@ body .app-shell .breadcrumbs .kit-menu__trigger:hover {
   color: var(--kit-tone-ink);
 }
 
+.banner.rejected-search {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.rejected-search code {
+  white-space: pre-wrap;
+}
+
+.rejected-search mark {
+  border-radius: 3px;
+  padding: 0 2px;
+  background: color-mix(in srgb, var(--accent-red) 35%, transparent);
+  color: var(--text-primary);
+}
+
 .browser .kit-table-wrapper {
   border: 0;
   border-top: 1px solid var(--border-muted);

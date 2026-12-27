@@ -7,10 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 type MailboxArchive struct {
@@ -87,7 +89,7 @@ func mailboxTransferDigest(r MailboxTransferRequest) (string, error) {
 	if !mailboxText(r.ArchiveID, 128) || !mailboxText(r.Reference, 4096) || !mailboxHash(r.SHA256) || r.Size < 1 || r.Size > 128<<20 || !mailboxText(r.Settings, 64<<10) || r.DestinationID < 1 {
 		return "", ErrMailboxInvalid
 	}
-	if _, err := NormalizeName(r.Name); err != nil {
+	if _, err := vaultrecord.NormalizeName(r.Name); err != nil {
 		return "", err
 	}
 	r.ExpectedRevision = nil
@@ -201,7 +203,11 @@ func (s *Store) publishMailboxTransferTx(ctx context.Context, tx *sql.Tx, p Mail
 		if digest == prior.RequestDigest {
 			return prior, nil
 		}
-		if p.Request.Settings != prior.Request.Settings || p.Request.DestinationID != prior.Request.DestinationID || p.Request.Name != prior.Request.Name || p.Request.ExpectedRevision == nil || *p.Request.ExpectedRevision != target.Revision || p.Request.SHA256 == prior.Request.SHA256 {
+		if rev := p.Request.ExpectedRevision; rev != nil && *rev != target.Revision {
+			return MailboxTransferReceipt{}, fmt.Errorf("%w: target is at revision %d, expected %d: %w",
+				ErrMailboxConflict, target.Revision, *rev, ErrStaleRevision)
+		}
+		if p.Request.Settings != prior.Request.Settings || p.Request.DestinationID != prior.Request.DestinationID || p.Request.Name != prior.Request.Name || p.Request.ExpectedRevision == nil || p.Request.SHA256 == prior.Request.SHA256 {
 			return MailboxTransferReceipt{}, ErrMailboxConflict
 		}
 	}

@@ -3,8 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
+	"maps"
+	"slices"
 	"time"
 )
 
@@ -36,7 +40,7 @@ func (s *Store) Trash(ctx context.Context, id, ifRev int64) (Node, string, error
 			return err
 		}
 		if active {
-			trashed, origPath, err = s.trashAuditedTx(ctx, tx, n, ifRev)
+			trashed, origPath, err = s.trashAuditedTx(ctx, tx, n, ifRev, false)
 			return err
 		}
 		if n.TrashedAt != nil {
@@ -91,7 +95,7 @@ func (s *Store) TrashPathRevision(
 		}
 		if active {
 			trashed, origPath, err = s.trashAuditedTx(
-				ctx, tx, n, ifRev,
+				ctx, tx, n, ifRev, false,
 			)
 			return err
 		}
@@ -117,6 +121,11 @@ func (s *Store) TrashPathRevision(
 // trashNodeTx trashes a live node n (pre-checked by the caller) and its live
 // subtree within the caller's transaction.
 func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string) error {
+	return s.trashSubtreeTx(ctx, tx, n, now, false)
+}
+
+func (s *Store) trashSubtreeTx(ctx context.Context, tx *sql.Tx, n Node, now string, wholePhoto bool) error {
+	assets := map[string]bool{}
 	var changeIDs []int64
 	removed, trashedNodes := map[string]int64{}, map[int64]Node{}
 	if err := queryRows(ctx, tx, `
@@ -129,13 +138,21 @@ func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string)
 			)
 			UPDATE nodes SET trashed_at = $2, revision = revision + 1, modified_at = $3
 			WHERE id IN (SELECT id FROM subtree)
-			RETURNING id,name,parent_id,(SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
+			RETURNING id,name,parent_id,
+            (SELECT f.asset_id FROM photo_files f
+             WHERE f.node_id=nodes.id AND f.role IN ('raw','image') AND EXISTS (
+                 SELECT 1 FROM photo_files other WHERE other.asset_id=f.asset_id
+                 AND other.file_id<>f.file_id AND other.role IN ('raw','image'))),
+            (SELECT sidecar_of_file_id FROM photo_files WHERE node_id=nodes.id),
 			(SELECT o.node_id FROM photo_files f JOIN photo_files o ON o.file_id=f.sidecar_of_file_id WHERE f.node_id=nodes.id)`, []any{n.ID, now, now}, func(rows *sql.Rows) error {
 		var node Node
-		var fileID sql.NullString
+		var assetID, fileID sql.NullString
 		var originalNode sql.NullInt64
-		if err := rows.Scan(&node.ID, &node.Name, &node.ParentID, &fileID, &originalNode); err != nil {
+		if err := rows.Scan(&node.ID, &node.Name, &node.ParentID, &assetID, &fileID, &originalNode); err != nil {
 			return err
+		}
+		if assetID.Valid {
+			assets[assetID.String] = true
 		}
 		changeIDs = append(changeIDs, node.ID)
 		trashedNodes[node.ID] = node
@@ -154,6 +171,11 @@ func (s *Store) trashNodeTx(ctx context.Context, tx *sql.Tx, n Node, now string)
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET parent_id = $1, trash_parent = $2, trash_name = $3 WHERE id = $4`,
 		s.rootID, *n.ParentID, n.Name, n.ID); err != nil {
 		return fmt.Errorf("recording trash origin of node %d: %w", n.ID, err)
+	}
+	if !wholePhoto {
+		if err := s.refreshPhotoDisplaysTx(ctx, tx, slices.Sorted(maps.Keys(assets)), true); err != nil {
+			return err
+		}
 	}
 	for fileID, originalNode := range removed {
 		// An original trashed in this operation is ineligible, and its restore brings the sidecar back with it.
@@ -202,10 +224,10 @@ func (s *Store) refreshTrashedNodeWorkTx(ctx context.Context, tx *sql.Tx, nodes 
 // nextFreeNameTx finds the smallest free suffix candidate among live
 // siblings: name, "name (2)", "name (3)", ...
 func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string) (string, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	// Keep the common original-name and first-suffix cases as point lookups.
 	for n := 1; n <= 2; n++ {
-		candidate := suffixedName(base, ext, n)
+		candidate := vaultrecord.SuffixedName(base, ext, n)
 		var one int
 		err := tx.QueryRowContext(ctx,
 			`SELECT 1 FROM nodes WHERE parent_id = $1 AND name = $2 AND trashed_at IS NULL`,
@@ -234,7 +256,7 @@ func nextFreeNameTx(ctx context.Context, tx *sql.Tx, parentID int64, name string
 	if err != nil {
 		return "", fmt.Errorf("finding free suffix for %q: %w", name, err)
 	}
-	return suffixedName(base, ext, ordinal), nil
+	return vaultrecord.SuffixedName(base, ext, ordinal), nil
 }
 
 // Restore returns a trash root or photo member to its original location (or the tree root if
@@ -305,12 +327,23 @@ func (s *Store) restoreTargetTx(ctx context.Context, tx *sql.Tx, node Node) (res
 	return target, nil
 }
 
+func (s *Store) restoreDescendantsSQL() string {
+	arrayValues := (metadataJSONDialect{postgres: s.postgresSchema != ""}).arrayValues("$2")
+	return `UPDATE nodes SET trashed_at = NULL, revision = revision + 1, modified_at = $1
+		WHERE id IN (SELECT CAST(value AS BIGINT) FROM ` + arrayValues + `) AND id <> $3
+		RETURNING id,name,parent_id`
+}
+
 func (s *Store) restoreNodeTx(
 	ctx context.Context, tx *sql.Tx, node Node, target restoreTarget, now string,
 ) (Node, error) {
 	ids, err := trashedSubtreeIDsTx(ctx, tx, node.ID, *node.TrashedAt)
 	if err != nil {
 		return Node{}, err
+	}
+	encodedIDs, err := json.Marshal(ids)
+	if err != nil {
+		return Node{}, fmt.Errorf("encoding trashed subtree of node %d: %w", node.ID, err)
 	}
 	// Reattach the top node FIRST — parent, final (possibly re-suffixed)
 	// name, and liveness in one statement. Un-trashing before renaming
@@ -327,17 +360,8 @@ func (s *Store) restoreNodeTx(
 	// Their (parent, name) pairs cannot conflict: nothing could be
 	// created under a trashed directory in the interim.
 	restoredNodes := map[int64]Node{node.ID: {ID: node.ID, Name: target.finalName, ParentID: &target.destID}}
-	if err := queryRows(ctx, tx, `
-		WITH RECURSIVE subtree(id) AS (
-			SELECT id FROM nodes WHERE id = $1
-			UNION ALL
-			SELECT n.id FROM nodes n
-			JOIN subtree st ON n.parent_id = st.id
-			WHERE n.trashed_at = $2
-		)
-		UPDATE nodes SET trashed_at = NULL, revision = revision + 1, modified_at = $3
-		WHERE id IN (SELECT id FROM subtree) AND trashed_at = $4 RETURNING id,name,parent_id`,
-		[]any{node.ID, *node.TrashedAt, now, *node.TrashedAt}, func(rows *sql.Rows) error {
+	if err := queryRows(ctx, tx, s.restoreDescendantsSQL(),
+		[]any{now, string(encodedIDs), node.ID}, func(rows *sql.Rows) error {
 			var descendant Node
 			if err := rows.Scan(&descendant.ID, &descendant.Name, &descendant.ParentID); err != nil {
 				return err
@@ -513,7 +537,7 @@ func (s *Store) TrashEmpty(ctx context.Context, olderThan time.Duration, run boo
 
 // TrashEmptyBounded finishes the last complete photo group even if it exceeds maxRoots.
 // More reports whether another deletable root existed beyond this batch.
-// Retained counts all age-matching roots retained by email publications or photo checkouts, outside the batch limit.
+// Retained counts all age-matching roots whose content is still needed (see trashEmpty), outside the batch limit.
 // Held counts photo-held roots that the batch reached before it stopped.
 func (s *Store) TrashEmptyBounded(
 	ctx context.Context, olderThan time.Duration, maxRoots int, run bool,
@@ -534,51 +558,44 @@ func (s *Store) trashEmpty(
 		where += ` AND trashed_at <= $1`
 		args = append(args, Now().UTC().Add(-olderThan).Format(timestampLayout))
 	}
-	// Media, mailbox, and package authority retain exact content versions.
-	// Exclude their source and attachment subtrees so a retained document
-	// cannot abort deletion of unrelated trash roots.
-	deletable := where + ` AND NOT EXISTS (
-		WITH RECURSIVE subtree(id) AS (
-			SELECT nodes.id
-			UNION ALL
-			SELECT child.id FROM nodes child JOIN subtree parent ON child.parent_id=parent.id
-		)
-		SELECT 1 FROM content_versions version JOIN subtree ON subtree.id=version.node_id
-		WHERE EXISTS (SELECT 1 FROM media_source_versions source
+	// A trash root is retained when any version under it is still needed. Both
+	// the retained count and the deletion selection use this one list, so a held
+	// root never aborts deletion of unrelated roots.
+	const retainedRoots = `WITH RECURSIVE doomed(root_id, id) AS (
+		SELECT id, id FROM nodes WHERE trash_name IS NOT NULL
+		UNION ALL
+		SELECT d.root_id, n.id FROM nodes n JOIN doomed d ON n.parent_id=d.id
+	)
+	SELECT d.root_id FROM doomed d JOIN content_versions version ON version.node_id=d.id
+	WHERE EXISTS (SELECT 1 FROM media_source_versions source
 			WHERE source.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM media_input_artifacts input
+	   OR EXISTS (SELECT 1 FROM media_input_artifacts input
 			WHERE input.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
+	   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
 			WHERE receipt.target_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM email_document_relations relation
-			JOIN mailbox_transfer_receipts receipt ON receipt.document_publication_id=relation.operation_id
-			WHERE relation.child_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
 			WHERE member.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
 			WHERE representation.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_labels label
+	   OR EXISTS (SELECT 1 FROM package_labels label
 			WHERE label.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
+	   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
 			WHERE receipt.content_version_id=version.version_id)
-	)`
-	// Protect the entire trash root when any descendant version is retained.
-	// UNION deduplicates ancestors shared by multiple retained occurrences.
-	const retainedNodes = `WITH RECURSIVE retained(id) AS (
-		SELECT v.node_id FROM content_versions v
-		WHERE EXISTS(SELECT 1 FROM email_document_publications p WHERE p.parent_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM email_document_relations r WHERE r.child_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id WHERE e.version_id=v.version_id AND (` + photoCheckoutHoldPredicate + `))
-		UNION
-		SELECT n.parent_id FROM nodes n JOIN retained r ON n.id=r.id WHERE n.parent_id IS NOT NULL
-	) SELECT id FROM retained`
-	deletable += ` AND id NOT IN (` + retainedNodes + `)`
+	   OR EXISTS (SELECT 1 FROM email_document_publications publication
+			WHERE publication.parent_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM email_document_relations relation
+			WHERE relation.child_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id
+			WHERE e.version_id=version.version_id AND (` + photoCheckoutHoldPredicate + `))
+	   OR EXISTS (SELECT 1 FROM export_members held
+			WHERE held.version_id=version.version_id)`
+	deletable := where + ` AND id NOT IN (` + retainedRoots + `)`
 	runTx := s.withReadTx
 	if run {
 		runTx = s.withLogicalTx
 	}
 	err := runTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedNodes+`)`, args...).Scan(&rep.Retained); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedRoots+`)`, args...).Scan(&rep.Retained); err != nil {
 			return fmt.Errorf("counting retained trash roots: %w", err)
 		}
 		batch, err := s.photoTrashSelectionTx(ctx, tx, deletable, args, maxRoots)

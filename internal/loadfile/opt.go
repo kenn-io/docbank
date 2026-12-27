@@ -118,7 +118,7 @@ func scanOPT(ctx context.Context, source io.Reader, profile Profile, maxRows int
 		if err := emit(ImageRef{
 			ImageKey:          values[indexes["ImageKey"]],
 			Volume:            values[indexes["VolumeName"]],
-			RelPath:           strings.ReplaceAll(values[indexes["ImagePath"]], "\\", "/"),
+			RelPath:           slashPath(values[indexes["ImagePath"]]),
 			DocumentBreak:     documentBreak,
 			FolderBreak:       folderBreak,
 			BoxBreak:          boxBreak,

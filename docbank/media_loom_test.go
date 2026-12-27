@@ -26,9 +26,7 @@ func TestLoomManualExportEmbedded(t *testing.T) {
 func TestLoomCaptionSearchHonorsExactFence(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		vault, err := New(t.Context(), Config{Root: t.TempDir()})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := OpenTestVault(t, Config{Root: t.TempDir()})
 		type published struct {
 			remote, original MediaReceipt
 			selector         ProcessingSelector

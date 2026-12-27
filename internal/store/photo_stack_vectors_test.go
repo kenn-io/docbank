@@ -41,8 +41,7 @@ func TestPhotoStackVectorReaderFollowsPublishedHeads(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, vector.Vectors[0], rows[identity], "SQLite returns the exact stored row")
 
-	_, err = f.s.db.ExecContext(t.Context(), "DELETE FROM embedding_heads")
-	require.NoError(t, err)
+	mustExec(t, f.s.db, "DELETE FROM embedding_heads")
 	require.NoError(t, f.s.RetireEmptyVectorIndexHead(t.Context(), index.space, time.Now()))
 	retired, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 	require.NoError(t, err)
@@ -70,8 +69,7 @@ func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.
 			targets := preparedPhotoTargets(t.Context(), t, f.s, PhotoSetSelection{AssetIDs: ids, Limit: MaxPhotoStackTargets})
 			vectors, err := f.s.newPhotoStackVectorReader(t.Context(), f.s.db)
 			require.NoError(t, err)
-			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic unrelated photo")
-			require.NoError(t, err)
+			run := mustIngestRun(t, f.s, "cli", "synthetic unrelated photo")
 			unrelated := stackPhoto(t, f.s, run, "/other/unrelated.jpg", "2024-06-11T12:00:00Z", document.SourceMetadataPrecisionSecond)
 			index.publish(t, unrelated, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 			decision := PhotoStackDecision{BurstGapSeconds: 2, AssetIDs: ids, Targets: targets, Decision: "current", CurrentID: ids[0]}
@@ -93,8 +91,7 @@ func TestPhotoStackDecisionKeepsUnchangedStackAcrossIndexPublication(t *testing.
 func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
-	run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic image-linked keepers")
-	require.NoError(t, err)
+	run := mustIngestRun(t, f.s, "cli", "synthetic image-linked keepers")
 	ids := []string{
 		stackPhoto(t, f.s, run, "/shots/one.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond),
 		stackPhoto(t, f.s, run, "/shots/two.jpg", "2024-06-10T12:00:10Z", document.SourceMetadataPrecisionSecond),
@@ -116,8 +113,7 @@ func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
 	require.Equal(t, "reject", stacks[0].Proposals[1].Flag)
 	request := bestShotRequest(t, f.s, ids)
 	require.Len(t, request.Responses, 2)
-	receipt, err := f.s.DecidePhotoStack(t.Context(), request)
-	require.NoError(t, err)
+	receipt := mustDecideStack(t, f.s, request)
 	require.NotEmpty(t, receipt.ReceiptID)
 	flags, err := f.s.LookupPhotoFlags(t.Context(), ids)
 	require.NoError(t, err)
@@ -127,8 +123,7 @@ func TestPhotoStackKeeperSuggestionsForImageSimilarity(t *testing.T) {
 func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
 	t.Parallel()
 	f := newImageEmbeddingCatalogFixture(t)
-	run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic image-linked stack")
-	require.NoError(t, err)
+	run := mustIngestRun(t, f.s, "cli", "synthetic image-linked stack")
 	ids := []string{
 		stackPhoto(t, f.s, run, "/shots/one.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond),
 		stackPhoto(t, f.s, run, "/shots/two.jpg", "2024-06-10T12:00:10Z", document.SourceMetadataPrecisionSecond),
@@ -136,10 +131,8 @@ func TestPhotoStackDecisionRejectsGenerationThatSplitsStack(t *testing.T) {
 	index := newCursorIndexFixture(f)
 	var record EmbeddingSetRecord
 	for _, id := range ids {
-		asset, err := f.s.PhotoAssetByID(t.Context(), id)
-		require.NoError(t, err)
-		node, err := f.s.NodeByID(t.Context(), asset.Files[0].NodeID)
-		require.NoError(t, err)
+		asset := mustAsset(t, f.s, id)
+		node := mustNode(t, f.s, asset.Files[0].NodeID)
 		var vector document.VectorSetV1
 		record, vector = f.forNode(t, node).publish(t, []float64{1, 0, 0, 0, 0, 0, 0, 0})
 		index.add(record, vector)
@@ -182,8 +175,7 @@ func TestPhotoStackVectorsUseOnlyCosineCompatibleSpaces(t *testing.T) {
 	for _, metric := range []string{document.VectorMetricDotProduct, document.VectorMetricL2} {
 		t.Run(metric, func(t *testing.T) {
 			f := imageFixtureWithMetric(t, newImageEmbeddingCatalogFixture(t), metric)
-			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic metric stacks")
-			require.NoError(t, err)
+			run := mustIngestRun(t, f.s, "cli", "synthetic metric stacks")
 			ids := []string{
 				stackPhoto(t, f.s, run, "/metric/one.jpg", "2024-06-10T12:00:00Z", document.SourceMetadataPrecisionSecond),
 				stackPhoto(t, f.s, run, "/metric/two.jpg", "2024-06-10T12:00:30Z", document.SourceMetadataPrecisionSecond),

@@ -275,6 +275,14 @@ func expectedRunStructure(plan Resolved) ([]expectedRun, error) {
 				next = min(next, anchors[anchorIndex])
 			}
 			if cursor < next {
+				// A retained word cannot cross a mask or page boundary.
+				if recipe.WriterVersion == LineWriterVersion && len(result) < len(plan.Runs) {
+					end, err := suppliedLineEnd(plan.Runs[len(result):])
+					if err != nil {
+						return nil, err
+					}
+					next = min(next, cursor+end)
+				}
 				span := Span{Start: cursor, End: next}
 				result = append(result, expectedRun{page: page.Number, kind: "text", anchor: span.Start, span: &span})
 				cursor = next
@@ -300,6 +308,19 @@ func expectedRunStructure(plan Resolved) ([]expectedRun, error) {
 		}
 	}
 	return result, nil
+}
+
+// The following run's first rune shows whether the first run stops inside a word.
+func suppliedLineEnd(runs []Run) (int64, error) {
+	text := runs[0].Text
+	if text == "" {
+		return 0, errors.New("empty retained text run")
+	}
+	if len(runs) > 1 && runs[1].Kind == "text" {
+		_, size := utf8.DecodeRuneInString(runs[1].Text)
+		text += runs[1].Text[:size]
+	}
+	return retainedLineEnd(text), nil
 }
 
 func strictCanonicalBoxes(boxes []Box) bool {

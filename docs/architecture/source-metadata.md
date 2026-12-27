@@ -35,18 +35,23 @@ fields:
 
 | Namespace | Sources | Canonical keys |
 |-----------|---------|------|
-| `media.container` | JPEG, PNG, WebP, GIF, MP4, TIFF-family images, RAF, CR3 | `media.container.format`, `.kind`, `.width_px`, `.height_px`, `.frame_count`, `.animated`, `.duration_ms`; `created` for MP4 |
+| `media.container` | JPEG, PNG, WebP, GIF, MP4, TIFF-family images, RAF, CR3 | `media.container.format`, `.kind`, `.width_px`, `.height_px`, `.frame_count`, `.animated`, `.duration_ms`; `created` for MP4. Audio-only MP4, such as M4A, supplies only `created` |
 | `image.exif` | JPEG APP1, TIFF-family images and RAW, RAF, CR3 | `image.exif.camera_make`, `.camera_model`, `.body_serial_number`, `.lens_make`, `.lens_model`, `.orientation`, `.iso`, `.exposure_time_seconds`, `.f_number`, `.exposure_bias_ev`, `.focal_length_mm`, `.pixel_width`, `.pixel_height`, `.gps_latitude`, `.gps_longitude`, `.gps_timestamp`; `created`, `modified`, `creators`, `description` |
 | `xmp` | XMP packets in PDF | `title`, `creators`, `subject`, `description`, `keywords`, `language`, `created`, `modified` |
 | `pdf.info` | PDF Info, page tree, encryption, form fields, attachments, and actions | `title`, `creators`, `subject`, `keywords`, `created`, `modified`, `page_count`, `pdf.info.encrypted`, `.permissions`, `.signature_field_count`, `.last_signature_covers_file`, `.embedded_file_count`, `.has_javascript`, `.has_launch_actions` |
 | `office.core` | OOXML core and application properties | `title`, `creators`, `subject`, `description`, `keywords`, `language`, `created`, `modified`, `page_count`, `office.core.word_count` |
 | `office.custom` | OOXML custom properties | `office.custom.<normalized_name>` |
-| `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`; `attachment_count` |
+| `email` | RFC 5322 messages | `email.from`, `.to`, `.cc`, `.bcc`, `.subject`, `.sent`, `.received`, `.original_sender`; `attachment_count` |
 | `calendar` | iCalendar | `title`, `description`, `creators`; `calendar.start`, `.end`, `.start.raw`, `.end.raw`; per `VEVENT`, `calendar.event.e000001.start` and the matching `.end` and `.raw` keys |
 | `media.id3` | ID3 tags | `title`, `creators`, `created`, `media.id3.album` |
 
 In this table, a leading dot adds the namespace prefix. For example,
 `.camera_model` means `image.exif.camera_model`.
+
+In a PDF, XMP, Office, EXIF, or ID3 author or artist field, only a semicolon
+separates two creators (ID3v2.4 multiple artists included). A comma stays part
+of the name, as in `Records Office, Inc.`. Calendar titles and descriptions have
+their text escapes decoded, and reminder (`VALARM`) text is left out.
 
 Each `VEVENT` gets its own numbered keys, starting at `e000001`, so a start
 and end from different events never pair. A `.raw` key holds a date whose
@@ -65,9 +70,17 @@ Docbank marks GPS coordinate fields, `image.exif.body_serial_number`, and
 trusted application code, while browser-session reads remove sensitive fields.
 Other callers must enforce their own disclosure boundary.
 
+For files with ID3v2.3 tags, Docbank reads the recording year from `TYER`, the
+day and month from `TDAT`, and the hour and minute from `TIME`. If only the year
+is present, Docbank records the year alone.
+
+Docbank stores up to 512 metadata fields per document and leaves out calendar
+dates past that. Search results do not show that dates are missing, but
+`docbank document dates` prints a diagnostic when they are.
+
 ## PDF evidence
 
-The v24 extractor fingerprint queues retained originals of every format,
+The v28 extractor fingerprint queues retained originals of every format,
 including photos and email, for re-extraction through the existing global
 backfill.
 
@@ -205,7 +218,7 @@ When a generation has at least one camera, lens, exposure, dimension,
 capture-time, orientation, or GPS claim, Docbank also writes one indexed photo
 technical projection row that maps those claims into nullable typed columns.
 Generations without any of those claims, such as PDFs and email, get no row.
-The store records the `photo-technical/v3` recipe that built its rows in a
+The store records the `photo-technical/v6` recipe that built its rows in a
 one-row state table, separate from extractor fingerprints, because the mapping
 and embedded map can change without changing the source evidence. When the
 recipe changes, the next store open re-projects every generation from its

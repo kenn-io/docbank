@@ -39,7 +39,7 @@ func TestSubmittedSearchMissRecording(t *testing.T) {
 			longPDF := strings.TrimSpace(strings.Repeat("pdf_encrypted:true ", 20))
 			var misses []api.MissLogRequest
 			var rawMissBodies [][]byte
-			setupFakeDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+			setupFakeDaemonWithVaultHandler(t, func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/api/v1/processing/profiles":

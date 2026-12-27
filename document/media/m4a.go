@@ -426,7 +426,7 @@ func validM4ASampleEntry(kind string, entry []byte) m4aAudioFormat {
 				sampleRate:      binary.BigEndian.Uint32(payload[24:28]),
 			}
 			configurations++
-		case "btrt", "free": // optional bitrate or padding metadata
+		case "btrt", "free", "sbtd": // bitrate, padding, or Apple encoder metadata
 		default:
 			return m4aAudioFormat{}
 		}

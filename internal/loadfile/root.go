@@ -375,6 +375,13 @@ func (r *Resolver) metadataFileReferences(ctx context.Context, name string, prof
 	return referenced, nil
 }
 
+func (r *Resolver) volumeRoot(volume Volume) string {
+	if mapped, ok := r.VolumeRoots[volume.Name]; ok {
+		return mapped
+	}
+	return volume.DeclaredRoot
+}
+
 func (r *Resolver) nameFor(volume Volume, relPath string) (string, error) {
 	if r.MaxFiles <= 0 || r.MaxBytes <= 0 || r.fileCount > r.MaxFiles || r.byteCount > r.MaxBytes {
 		return "", ErrLoadfileLimit
@@ -382,11 +389,7 @@ func (r *Resolver) nameFor(volume Volume, relPath string) (string, error) {
 	if volume.Name == "" || volume.DeclaredRoot == "" {
 		return "", ErrUnsafeReference
 	}
-	base := volume.DeclaredRoot
-	if mapped, ok := r.VolumeRoots[volume.Name]; ok {
-		base = mapped
-	}
-	cleanBase, err := portablePackagePath(base)
+	cleanBase, err := portablePackagePath(r.volumeRoot(volume))
 	if err != nil {
 		return "", err
 	}

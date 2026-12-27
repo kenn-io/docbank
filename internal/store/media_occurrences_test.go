@@ -15,9 +15,8 @@ func checkMediaRevokeIsPrincipalScopedAndIdempotent(t *testing.T, open func(*tes
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	in := MediaOccurrenceInput{
 		ID: "occ-a", SourceID: "source", Principal: "a", Ref: "r", Revision: "1", MessageJSON: "{}",
 	}
@@ -59,9 +58,8 @@ func checkMediaOccurrenceRejectsChangedClaimsAndKeepsOtherPrincipalVisible(t *te
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	a := MediaOccurrenceInput{ID: "occ-a", SourceID: "source", Principal: "a", Ref: "same", Revision: "1", MessageJSON: "{}"}
 	b := MediaOccurrenceInput{ID: "occ-b", SourceID: "source", Principal: "b", Ref: "same", Revision: "1", MessageJSON: "{}"}
 	require.NoError(t, declareTestOccurrence(ctx, s, a))
@@ -79,9 +77,8 @@ func checkMediaOccurrenceConcurrentDeclarationCreatesOneRevision(t *testing.T, o
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	in := MediaOccurrenceInput{ID: "occ", SourceID: "source", Principal: "a", Ref: "r", Revision: "1", MessageJSON: "{}"}
 	start := make(chan struct{})
 	errs := make(chan error, 2)
@@ -108,13 +105,10 @@ func checkPublishMediaSourceVersionBindsOnlyUnboundOccurrences(t *testing.T, ope
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.CreateFile(ctx, s.RootID(), "first.mp3", fakeHash("a1"), 10, "audio/mpeg")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.mp3", fakeHash("b2"), 20, "audio/mpeg")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	first := mustFile(t, s, s.RootID(), "first.mp3", fakeHash("a1"), 10, "audio/mpeg")
+	second := mustFile(t, s, s.RootID(), "second.mp3", fakeHash("b2"), 20, "audio/mpeg")
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	require.NoError(t, declareTestOccurrence(ctx, s, MediaOccurrenceInput{
 		ID: "unbound", SourceID: "source", Principal: "a", Ref: "r", Revision: "1", MessageJSON: "{}",
 	}))
@@ -126,7 +120,7 @@ func checkPublishMediaSourceVersionBindsOnlyUnboundOccurrences(t *testing.T, ope
 	require.NoError(t, declareTestOccurrence(ctx, s, MediaOccurrenceInput{
 		ID: "bound", SourceID: "source", SourceVersionID: "version-1", Principal: "a", Ref: "r", Revision: "2", MessageJSON: "{}",
 	}))
-	err = s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
+	err := s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
 		ID: "version-2", SourceID: "source", Revision: 2, ContentVersionID: second.CurrentVersionID,
 		CaptureJSON:          "{}",
 		ExpectedHeadRevision: 1, BindOccurrenceIDs: []string{"bound"},
@@ -144,13 +138,11 @@ func TestPublishMediaSourceVersionRejectsNonObjectCaptureBeforeMutation(t *testi
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	recording, err := s.CreateFile(ctx, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	recording := mustFile(t, s, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 
-	err = s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
+	err := s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
 		ID: "version-1", SourceID: "source", Revision: 1,
 		ContentVersionID: recording.CurrentVersionID,
 		CaptureJSON:      "[]",
@@ -165,11 +157,10 @@ func TestPublishMediaSourceVersionRejectsNonObjectCaptureBeforeMutation(t *testi
 func TestMediaOccurrenceMutationsRespectAuditedVaultGuard(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	seedInitialAuditAuthority(t, s, s.RootID())
-	err = declareTestOccurrence(t.Context(), s, MediaOccurrenceInput{
+	err := declareTestOccurrence(t.Context(), s, MediaOccurrenceInput{
 		ID: "blocked", SourceID: "source", Principal: "a", Ref: "r", Revision: "1", MessageJSON: "{}",
 	})
 	require.ErrorIs(t, err, ErrAuditMutationUnsupported)

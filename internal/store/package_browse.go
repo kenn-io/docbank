@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"slices"
+	"strings"
 
 	"go.kenn.io/docbank/internal/canonical"
 	"go.kenn.io/docbank/internal/loadfile"
+	"go.kenn.io/docbank/internal/pdfstamp"
 )
 
 type packageLabelCursor struct {
@@ -148,6 +150,21 @@ func (s *Store) PackageRecordRowIDs(ctx context.Context, packageID string, occur
 	return result, rows.Err()
 }
 
+// PackageSourcePath returns the path recorded at package import for this version,
+// or an empty string if the version didn't come from a package.
+func (s *Store) PackageSourcePath(ctx context.Context, versionID string) (string, error) {
+	var original string
+	err := s.db.QueryRowContext(ctx, `SELECT p.original_path
+		FROM provenance_version_bindings b JOIN provenance p ON p.identity=b.provenance_identity
+		JOIN ingests i ON i.id=p.ingest_id AND i.source_kind='package:loadfile'
+		WHERE b.content_version_id=$1
+		ORDER BY p.identity LIMIT 1`, versionID).Scan(&original)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return original, err
+}
+
 // PackageRecordByOccurrence resolves the opaque record key used by package
 // browser members without treating a received label as a global identifier.
 func (s *Store) PackageRecordByOccurrence(ctx context.Context, packageID, occurrenceID string) (PackageRecordRow, error) {
@@ -260,7 +277,7 @@ func (s *Store) PackageTimelineInputs(ctx context.Context, packageID, afterRowID
 // PackageLabelCandidates returns a bounded stable page without collapsing
 // reused sender labels. The opaque cursor is safe to pass directly to an API.
 func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, labelSet, provenance, after string, limit int) ([]PackageLabelRow, string, error) {
-	if label == "" || len(label) > MaxPackageLabelBytes || packageID != "" && validateUUIDv4(packageID) != nil ||
+	if label == "" || len(label) > pdfstamp.MaxLabelChars || packageID != "" && validateUUIDv4(packageID) != nil ||
 		labelSet != "" && len(labelSet) > 256 ||
 		provenance != "" && !slices.Contains([]string{packageDirectionReceived, "assigned"}, provenance) ||
 		limit < 1 || limit > 250 {
@@ -273,21 +290,41 @@ func (s *Store) PackageLabelCandidates(ctx context.Context, label, packageID, la
 			return nil, "", ErrPackageConflict
 		}
 		cursor, err = canonical.Decode[packageLabelCursor](raw)
-		if err != nil || validateUUIDv4(cursor.PackageID) != nil || cursor.OccurrenceID == "" ||
+		if err != nil || cursor.PackageID != "" && validateUUIDv4(cursor.PackageID) != nil || cursor.OccurrenceID == "" ||
 			cursor.Label != label || cursor.FilterPackageID != packageID ||
 			cursor.FilterLabelSet != labelSet || cursor.FilterProvenance != provenance {
 			return nil, "", ErrPackageConflict
 		}
 	}
+	// PostgreSQL text cannot hold NUL, but imported labels can. Stamps are printable ASCII.
+	stampLabel := label
+	if strings.ContainsRune(label, '\x00') {
+		stampLabel = ""
+	}
+	// Published pages carry their own labels, even for packages imported before
+	// stamping. Use the namespace as the label set and the source document's page.
+	pg := s.postgresSchema != ""
 	rows, err := s.db.QueryContext(ctx, `SELECT package_id,provenance,label_set,label,
 		occurrence_id,content_version_id,COALESCE(artifact_id,''),COALESCE(page_number,0),page_state,endpoint
-		FROM package_labels WHERE label=$1 AND ($2='' OR package_id=$3) AND ($4 OR label_set=$5)
-		AND ($6='' OR provenance=$7) AND ($8='' OR (package_id,provenance,label_set,occurrence_id,
-		COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint)>($9,$10,$11,$12,$13,$14,$15))
+		FROM (
+			SELECT package_id,provenance,label_set,label,occurrence_id,content_version_id,artifact_id,page_number,page_state,endpoint
+			FROM package_labels WHERE label=$1
+			UNION ALL
+			SELECT COALESCE(p.package_id,''),'assigned',`+storedStringSQL(pg, "l.namespace_id")+`,`+storedStringSQL(pg, "ap.label")+`,
+				ap.occurrence_id,sm.content_version_id,`+storedStringSQL(pg, "a.artifact_id")+`,ap.source_page,'verified','page'
+			FROM bates_artifact_pages ap JOIN bates_artifacts a USING(artifact_id)
+			JOIN bates_allocations l USING(allocation_id)
+			LEFT JOIN packages p ON p.snapshot_id=l.snapshot_id
+			JOIN collection_snapshot_members sm ON sm.snapshot_id=l.snapshot_id AND sm.occurrence_id=ap.occurrence_id
+			WHERE ap.label=$2
+		) labels WHERE ($3='' OR package_id=$4) AND ($5 OR label_set=$6)
+		AND ($7='' OR provenance=$8)
+		AND ($9='' OR (package_id,provenance,label_set,occurrence_id,
+		COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint)>($10,$11,$12,$13,$14,$15,$16))
 		ORDER BY package_id,provenance,label_set,occurrence_id,COALESCE(artifact_id,''),COALESCE(page_number,0),endpoint
-		LIMIT $16`, storedString(s.postgresSchema != "", label), packageID, packageID, labelSet == "", storedString(s.postgresSchema != "", labelSet), provenance, provenance,
-		after, cursor.PackageID, cursor.Provenance, storedString(s.postgresSchema != "", cursor.LabelSet), storedString(s.postgresSchema != "", cursor.OccurrenceID),
-		storedString(s.postgresSchema != "", cursor.ArtifactID), cursor.PageNumber, cursor.Endpoint, limit+1)
+		LIMIT $17`, storedString(pg, label), stampLabel, packageID, packageID, labelSet == "", storedString(pg, labelSet), provenance, provenance,
+		after, cursor.PackageID, cursor.Provenance, storedString(pg, cursor.LabelSet), storedString(pg, cursor.OccurrenceID),
+		storedString(pg, cursor.ArtifactID), cursor.PageNumber, cursor.Endpoint, limit+1)
 	if err != nil {
 		return nil, "", err
 	}

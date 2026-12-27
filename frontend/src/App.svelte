@@ -2,6 +2,7 @@
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
@@ -86,6 +87,7 @@
   import ProvenanceDrawer from "./ProvenanceDrawer.svelte";
   import SelectionDock from "./SelectionDock.svelte";
   import { photoNavigationGuard } from "./photoNavigation.js";
+  import { askToStopTransfer, transferRunning } from "./runningTransfer.js";
   import { PhotoUndoState } from "./photoAuthored.svelte.js";
   import { mapTiles } from "./photoMap.js";
   import PhotosWorkspace, { searchablePhotoView } from "./PhotosWorkspace.svelte";
@@ -144,7 +146,7 @@
   import VerifiedPreview from "./VerifiedPreview.svelte";
   import DocumentInspector from "./DocumentInspector.svelte";
   import DocumentReader from "./DocumentReader.svelte";
-  import { hasDocumentReader } from "./documentReader.js";
+  import { hasDocumentReader, rowHasReader } from "./documentReader.js";
   import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
   import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
   import VersionHistoryDrawer from "./VersionHistoryDrawer.svelte";
@@ -204,6 +206,8 @@
     snapshotTargetRevision,
     visibleSnapshotOverlay,
   } from "./snapshotOverlays.js";
+  import { MissingTagError } from "./snapshotState.js";
+  import { queryErrorCodes, querySelection } from "./queryPreview.js";
   import { SnapshotWorkspace, type SnapshotActionChoice } from "./snapshotWorkspace.svelte.js";
   import { type SnapshotOptions, type SnapshotRow } from "./snapshots.js";
   import {
@@ -211,7 +215,11 @@
     selectedSourceFromSnapshot,
     type SelectedSource,
   } from "./selectedSource.js";
-  import { listSavedQueries, refreshDefinitionViews } from "./savedQueries.js";
+  import {
+    listSavedQueries,
+    refreshDefinitionViews,
+    subscribeSavedQueries,
+  } from "./savedQueries.js";
   import type { RenditionObservation } from "./renditionText.js";
   import {
     clearSelection,
@@ -525,7 +533,7 @@
   function enterHostedRoute(next: HostedVaultRoute): void {
     navOpen = false;
     activePanel = null;
-    reader = undefined;
+    cancelReader();
     shortcutHelpOpen = false;
     manageTagsTarget = null;
     batchTagsTargets = null;
@@ -769,7 +777,18 @@
     const photos = activePhotos();
     if (changePhoto("", "close", discarded) && photos) photos.viewerReturn = undefined;
   }
+  // Another vault or a linked version replaces the drawer a running upload or import belongs to.
+  function leavesTransfer(url: URL): boolean {
+    const next = parseHostedVaultRoute(webPath(url.pathname));
+    if (next?.provider !== hostedRoute?.provider || next?.vaultID !== hostedRoute?.vaultID)
+      return true;
+    return !hostedRoute && url.hash !== nodeVersionHash && parseNodeVersionLink(url.hash) !== null;
+  }
   const photoNavigation = photoNavigationGuard((url) => {
+    if (transferRunning() && leavesTransfer(url)) {
+      askToStopTransfer();
+      return true;
+    }
     const id = new URLSearchParams(url.hash.slice(1)).get("photo") ?? "";
     return (
       (webPath(url.pathname) !== photoPath || id !== photoID) &&
@@ -784,8 +803,8 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
-  function guardPhotoUnload(event: BeforeUnloadEvent) {
-    if (!photoMode || !retainedPhotoEditor()?.dirty) return;
+  function guardUnload(event: BeforeUnloadEvent) {
+    if (!transferRunning() && (!photoMode || !retainedPhotoEditor()?.dirty)) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -1506,8 +1525,15 @@
   let inspectorGeneration = $state(0);
   let reader = $state<{ source: SelectedSource; revision: number }>();
   let readerRequest = 0;
+  let readerStep = $state<AbortController>();
+  // The page error that predates the reader's latest step, which that step's result replaces.
+  let readerStaleError = $state<unknown>();
   let loading = $state(false);
+  // The load in progress rereads the list on screen.
+  let reloading = $state(false);
   let searchPending = $state(false);
+  // The search to run again: the pending one, else the one shown. The box may hold an unsent draft.
+  const submittedQuery = $derived(searchPending ? submittedSearchQuery : activeQuery);
   let naturalProfiles = $state<ProcessingProfileSummary[]>([]);
   let naturalSearchMode = $state<NaturalSearchMode>("names");
   let searchSyntax = $state<Query["syntax"]>("simple");
@@ -1949,17 +1975,30 @@
   }
 
   // Unchanged rows keep their objects, so the preview and details do not reload.
-  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
+  // Rows with search evidence or validity are always replaced, so neither goes stale.
+  function reuseRows(nextRows: Row[]): Row[] {
     const listed = new Map(rows.map((row) => [row.node.id, row]));
+    return nextRows.map((row) => {
+      const old = listed.get(row.node.id);
+      return old &&
+        old.node.revision === row.node.revision &&
+        old.path === row.path &&
+        old.match === row.match &&
+        old.excerpt === row.excerpt &&
+        old.naturalMode === row.naturalMode &&
+        !old.evidence &&
+        !row.evidence &&
+        !old.validity &&
+        !row.validity
+        ? old
+        : row;
+    });
+  }
+
+  function updateRows(nextRows: Row[], replacementID: number | undefined): void {
     const previous = selected;
     const wasEmpty = rows.length === 0;
-    replaceRows(
-      nextRows.map((row) => {
-        const old = listed.get(row.node.id);
-        return old && old.node.revision === row.node.revision && old.path === row.path ? old : row;
-      }),
-      true,
-    );
+    replaceRows(reuseRows(nextRows), true);
     const current = selected;
     if (previous && !current) selectNode(replacementID);
     else if (wasEmpty && rows.length > 0) selectNode(rows[0]!.node.id);
@@ -1985,10 +2024,39 @@
         : { modified: browserWidth >= 700, match: false, type: browserWidth >= 540 },
   );
   // Previous and Next walk the files of a live results list.
-  const resultFiles = $derived(
-    showingResults ? sortedRows.filter((row) => row.node.kind === "file") : [],
-  );
-  const selectedResultIndex = $derived(resultFiles.findIndex((row) => row.node.id === selectedID));
+  const loadedFiles = $derived(sortedRows.filter((row) => row.node.kind === "file"));
+  const resultFiles = $derived(showingResults ? loadedFiles : []);
+  const readerLiveIndex = $derived(loadedFiles.findIndex((row) => row.node.id === selectedID));
+  const readerNavigation = $derived.by(() => {
+    const source = reader?.source;
+    if (!source || source.nodeID !== selectedSource?.nodeID) return;
+    if (source.kind === "snapshot" && snapshotPage && selectedSnapshotPosition !== undefined) {
+      return {
+        position: selectedSnapshotPosition,
+        total: snapshotPage.total,
+        canPrevious: snapshot.canNavigate("previous", rowHasReader),
+        canNext: snapshot.canNavigate("next", rowHasReader),
+        expired: snapshot.state.status === "expired",
+        stepping: !!readerStep,
+        error:
+          error ||
+          (snapshot.state.error === readerStaleError ? "" : snapshot.state.error?.message) ||
+          "",
+      };
+    }
+    if (source.kind === "live" && !snapshotActive && readerLiveIndex >= 0) {
+      return {
+        position: readerLiveIndex,
+        total: loadedFiles.length,
+        canPrevious: !!liveReaderTarget("previous"),
+        canNext: !!liveReaderTarget("next"),
+        expired: false,
+        stepping: !!readerStep,
+        error,
+      };
+    }
+  });
+  const selectedResultIndex = $derived(showingResults ? readerLiveIndex : -1);
   const selectedCount = $derived(bulkSelection.selectedIDs.size);
   const bulkTargets = $derived(selectedTargets(sortedRows, bulkSelection.selectedIDs));
   const allVisibleDocumentsSelected = $derived(
@@ -2022,26 +2090,30 @@
 
   $effect(() => {
     const session = webSession;
-    const controller = new AbortController();
-    let current = true;
     inspectorHighlightSets = [];
-    if (!session || hostedRoute) return () => controller.abort();
-    void listSavedQueries(session, "highlight_set", 0, 1000)
-      .then((page) => {
-        if (!current) return;
+    if (!session || hostedRoute) return;
+    let generation = 0;
+    async function refresh(changed: string) {
+      if (changed !== session) return;
+      const request = ++generation;
+      try {
+        const page = await listSavedQueries(changed, "highlight_set", 0, 1000);
+        if (request !== generation) return;
         inspectorHighlightSets = page.items.flatMap((item) =>
           item.kind === "highlight_set"
             ? [{ id: item.id, name: item.name, terms: item.payload.terms }]
             : [],
         );
-      })
-      .catch((cause: unknown) => {
-        if (!current || (cause instanceof DOMException && cause.name === "AbortError")) return;
+      } catch (cause) {
+        if (request !== generation) return;
         if (cause instanceof APIError && cause.status === 401) handleFailure(cause);
-      });
+      }
+    }
+    void refresh(session);
+    const unsubscribe = subscribeSavedQueries(refresh);
     return () => {
-      current = false;
-      controller.abort();
+      generation++;
+      unsubscribe();
     };
   });
 
@@ -2347,7 +2419,7 @@
         naturalProfileDefaultPending = null;
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        if (activeQuery) void runSearch(selectedID, activeQuery);
+        if (activeQuery) void runSearch(activeQuery);
         return;
       }
       naturalProfileDefaultPending = null;
@@ -2569,8 +2641,7 @@
 
   function resetLocalSessionUI(): void {
     rememberSession(null);
-    readerRequest++;
-    reader = undefined;
+    cancelReader();
     clearToasts();
     leaveSnapshotMode();
     activePanel = null;
@@ -2726,6 +2797,7 @@
     const shown = localText.status?.download_bytes;
     localText.pending = true;
     localText.error = "";
+    localText.skipped = [];
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
@@ -2735,10 +2807,11 @@
         if (localText.status) localText.status.download_bytes = plan.download_bytes ?? 0;
         return;
       }
-      await generated.applyLocalText(
+      const applied = await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
       );
+      if (session === webSession) localText.skipped = applied.skipped ?? [];
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -2797,6 +2870,13 @@
     return items.map((item) => ({ node: item.node, path: item.path! }));
   }
 
+  // A row the user picked while a reload was pending, if the reload still lists it.
+  function newerSelection(selectedAtStart: number | undefined, nextRows: Row[]) {
+    return selectedID !== selectedAtStart && nextRows.some((row) => row.node.id === selectedID)
+      ? selectedID
+      : undefined;
+  }
+
   async function loadDirectory(
     nodeID: number,
     remember: boolean,
@@ -2805,6 +2885,7 @@
   ): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     const refreshing = !remember && directory?.id === nodeID && !activeQuery && !activeTagID;
@@ -2813,6 +2894,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2871,13 +2953,15 @@
       ) {
         nextRows.push(preferredRow);
       }
-      replaceRows(nextRows, refreshing);
+      replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
+      applyKeptSort(false);
       selectNode(
-        rows.some((row) => row.node.id === preferredSelectedID)
-          ? preferredSelectedID
-          : preferredSelectedID === undefined
-            ? rows[0]?.node.id
-            : undefined,
+        (refreshing ? newerSelection(selectedAtStart, rows) : undefined) ??
+          (rows.some((row) => row.node.id === preferredSelectedID)
+            ? preferredSelectedID
+            : preferredSelectedID === undefined
+              ? sortedRows[0]?.node.id
+              : undefined),
       );
       activeQuery = "";
       activeSearchProfileName = "";
@@ -2886,7 +2970,6 @@
       taggedTotal = 0;
       taggedTrashed = 0;
       truncated = page.total > rows.length;
-      applyKeptSort(false);
     } catch (cause) {
       if (request === generation) {
         if (cause instanceof APIError && cause.status === 404) {
@@ -2915,14 +2998,16 @@
   }
 
   async function runSearch(
+    queryText: string,
     preferredSelectedID = selectedID,
-    queryOverride?: string,
     submitted = false,
     requestedSort?: Query["sort"],
+    showSpinner = submitted,
   ): Promise<{ type: string; empty: boolean; receipt: generated.MissLogRequest } | undefined> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
-    const query = (queryOverride ?? searchQuery).trim();
+    const selectedAtStart = selectedID;
+    const query = queryText.trim();
     if (!query) {
       submittedSearchQuery = "";
       naturalSearchController?.abort();
@@ -2946,6 +3031,7 @@
     const profile = naturalProfile;
     let accepted = false;
     searchPending = true;
+    reloading = refreshing && !showSpinner;
     loading = true;
     error = "";
     loadFailure = null;
@@ -2953,7 +3039,8 @@
     const retry = () => {
       naturalSearchMode = mode;
       naturalRerank = rerank;
-      void runSearch(preferredSelectedID, query, submitted, requestedSort).then((outcome) => {
+      const again = runSearch(query, preferredSelectedID, submitted, requestedSort, showSpinner);
+      void again.then((outcome) => {
         if (submitted) reportSubmittedSearch(outcome);
       });
     };
@@ -2966,6 +3053,7 @@
           requestedTagID,
           request,
           preferredSelectedID,
+          selectedAtStart,
           refreshing,
           session,
           controller.signal,
@@ -3035,6 +3123,7 @@
         requestedTagID,
         baseReport.truncated || nameReport.truncated,
         preferredSelectedID,
+        selectedAtStart,
         refreshing,
         false,
         profile.name,
@@ -3115,6 +3204,7 @@
           requestedTagID,
           reranked.truncated || nameReport.truncated,
           preferredSelectedID,
+          selectedAtStart,
           true,
           true,
           profile.name,
@@ -3171,6 +3261,7 @@
             requestedTagID,
             request,
             preferredSelectedID,
+            selectedAtStart,
             refreshing,
             session,
             controller.signal,
@@ -3209,7 +3300,7 @@
           const rerun = naturalSearchMode !== defaultMode;
           naturalSearchMode = defaultMode;
           naturalRerank = false;
-          if (rerun) void runSearch(selectedID, acceptedQuery);
+          if (rerun) void runSearch(acceptedQuery);
         }
       }
     }
@@ -3220,6 +3311,7 @@
     requestedTagID: string,
     request: number,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     session: string,
     signal: AbortSignal,
@@ -3244,6 +3336,7 @@
       requestedTagID,
       report.truncated,
       preferredSelectedID,
+      selectedAtStart,
       refreshing,
     );
     naturalSearchNote = note;
@@ -3266,12 +3359,16 @@
     requestedTagID: string,
     isTruncated: boolean,
     preferredSelectedID: number | undefined,
+    selectedAtStart: number | undefined,
     refreshing: boolean,
     preserveCurrentSelection = false,
     profileName = "",
   ): void {
-    const selectedBefore = preserveCurrentSelection ? selectedID : preferredSelectedID;
-    replaceRows(nextRows, refreshing);
+    const selectedBefore = preserveCurrentSelection
+      ? selectedID
+      : ((refreshing ? newerSelection(selectedAtStart, nextRows) : undefined) ??
+        preferredSelectedID);
+    replaceRows(refreshing ? reuseRows(nextRows) : nextRows, refreshing);
     const view = reconcileSearchView(
       nextRows,
       query,
@@ -3364,6 +3461,7 @@
   async function loadTaggedNodes(tagID: string, preferredSelectedID?: number): Promise<void> {
     invalidateTagHotkeyMutation();
     leaveSnapshotMode();
+    const selectedAtStart = selectedID;
     naturalProfileDefaultPending = null;
     submittedSearchQuery = "";
     if (!directory) return;
@@ -3374,6 +3472,7 @@
     searchPending = false;
     naturalSearchNote = "";
     naturalRerankPending = false;
+    reloading = refreshing;
     loading = true;
     error = "";
     loadFailure = null;
@@ -3385,7 +3484,7 @@
       );
       if (request !== generation) return;
       const liveRows = tagRows(page.items);
-      replaceRows(liveRows, refreshing);
+      replaceRows(refreshing ? reuseRows(liveRows) : liveRows, refreshing);
       activeQuery = "";
       activeSearchProfileName = "";
       activeTagID = tagID;
@@ -3395,9 +3494,10 @@
       truncated = page.total > liveRows.length;
       applyKeptSort(true);
       selectNode(
-        liveRows.some((row) => row.node.id === selectedToPreserve)
-          ? selectedToPreserve
-          : liveRows[0]?.node.id,
+        (refreshing ? newerSelection(selectedAtStart, liveRows) : undefined) ??
+          (liveRows.some((row) => row.node.id === selectedToPreserve)
+            ? selectedToPreserve
+            : sortedRows[0]?.node.id),
       );
     } catch (cause) {
       if (request === generation) {
@@ -3443,7 +3543,7 @@
     error = "";
     loading = false;
     void loadTagCatalog();
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (activeQuery) void runSearch(activeQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else {
@@ -3501,7 +3601,7 @@
     leavePage();
     queryBarOpen = false;
     naturalSearchMode = naturalProfile ? "auto" : "names";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, sortOnly));
+    reportSubmittedSearch(await runSearch(searchQuery, undefined, true, sortOnly));
   }
 
   // Whether the draft is the plain-words search plus an order, which the ranked search can run.
@@ -3533,7 +3633,7 @@
     queryBarOpen = false;
     searchQuery = query.text;
     naturalSearchMode = "auto";
-    reportSubmittedSearch(await runSearch(undefined, undefined, true, query.sort));
+    reportSubmittedSearch(await runSearch(query.text, undefined, true, query.sort));
   }
 
   function applyResultSort(sort: Query["sort"]): void {
@@ -3570,15 +3670,14 @@
   function changeNaturalRerank(checked: boolean): void {
     naturalProfileDefaultPending = null;
     naturalRerank = checked;
-    const query = searchPending ? submittedSearchQuery : activeQuery;
-    if (!query) return;
+    if (!submittedQuery) return;
     leavePage();
-    void runSearch(selectedID, query);
+    void runSearch(submittedQuery, selectedID, false, undefined, true);
   }
 
   function changeTagFilter(tagID: string): void {
     tagFilterID = tagID;
-    if (activeQuery || searchPending) void runSearch();
+    if (submittedQuery) void runSearch(submittedQuery);
     else if (tagID) void loadTaggedNodes(tagID);
     else if (directory) void loadDirectory(directory.id, false);
   }
@@ -3595,6 +3694,7 @@
   ): Promise<void> {
     if (!source || !hasDocumentReader(source)) return;
     const request = ++readerRequest;
+    readerStaleError = undefined;
     const session = webSession;
     try {
       const authorizedRevision =
@@ -3606,9 +3706,63 @@
     }
   }
 
-  function closeReader(): void {
+  function cancelReader(): void {
     readerRequest++;
+    readerStep?.abort();
+    readerStep = undefined;
+    readerStaleError = undefined;
     reader = undefined;
+  }
+
+  function liveReaderTarget(direction: "previous" | "next"): Row | undefined {
+    if (readerLiveIndex < 0) return;
+    const readable = (row: Row) => rowHasReader(row.node);
+    return direction === "next"
+      ? loadedFiles.slice(readerLiveIndex + 1).find(readable)
+      : loadedFiles.slice(0, readerLiveIndex).findLast(readable);
+  }
+
+  async function stepReader(direction: "previous" | "next"): Promise<void> {
+    const from = reader;
+    if (!from || !readerNavigation || readerStep) return;
+    const operation = new AbortController();
+    readerStep = operation;
+    readerStaleError = snapshot.state.error;
+    error = "";
+    const request = ++readerRequest;
+    const session = webSession;
+    const current = () => request === readerRequest && session === webSession && reader === from;
+    try {
+      if (from.source.kind === "live") {
+        const target = liveReaderTarget(direction);
+        if (!target) return;
+        const source = selectedSourceFromNode(target.node, target.path);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (!current()) return;
+        openDocument(target.node.id);
+        reader = { source, revision };
+      } else if (from.source.kind === "snapshot") {
+        const step = await snapshot.stepDocument(direction, rowHasReader, operation.signal);
+        if (!step || !current()) return;
+        const source = selectedSourceFromSnapshot(step.row, step.observedAt);
+        const { revision } = await generated.getNode(source.nodeID, {
+          session,
+          signal: operation.signal,
+        });
+        if (current() && step.apply()) reader = { source, revision };
+      }
+    } catch (cause) {
+      if (current()) handleFailure(cause);
+    } finally {
+      if (readerStep === operation) readerStep = undefined;
+    }
+  }
+
+  function closeReader(): void {
+    cancelReader();
     tick().then(() =>
       document
         .querySelector<HTMLElement>(
@@ -3741,15 +3895,16 @@
       tagCatalogTotal = page.total;
       tagCatalogListed = (append ? tagCatalogListed : 0) + page.items.length;
       if (selectedMissing && tagFilterID === selectedTagID) {
-        const rerunSearch = Boolean(activeQuery || searchPending);
         const leaveTagBrowse = activeQuery === "" && activeTagID === selectedTagID;
-        clearBulkSelection();
+        // The next load must not count as a reload and keep the deleted tag's rows.
+        if (activeTagID === selectedTagID) replaceRows([], false);
+        else clearBulkSelection();
         tagFilterID = "";
         activeTagID = "";
         taggedInspected = 0;
         taggedTotal = 0;
         taggedTrashed = 0;
-        if (rerunSearch && searchQuery.trim()) void runSearch();
+        if (submittedQuery) void runSearch(submittedQuery);
         else if (leaveTagBrowse && directory) void loadDirectory(directory.id, false);
       }
     } catch (cause) {
@@ -3852,7 +4007,7 @@
 
   function refreshDocumentsView(): void {
     if (snapshotActive) runSnapshotAgain();
-    else if (activeQuery) void runSearch(selectedID, activeQuery);
+    else if (activeQuery) void runSearch(activeQuery);
     else if (activeTagID) void loadTaggedNodes(activeTagID);
     else if (directory) void loadDirectory(directory.id, false, selectedID);
     else void loadRoot();
@@ -3979,7 +4134,7 @@
       if (acceptedQuery && naturalSearchMode !== defaultMode) {
         naturalSearchMode = defaultMode;
         naturalRerank = false;
-        void runSearch(selectedID, acceptedQuery);
+        void runSearch(acceptedQuery);
       }
     }
   }
@@ -4271,7 +4426,11 @@
       ) {
         handleTrashed({ ...target.node, path: target.path });
       } else {
-        selectNode(undefined);
+        const at = sortedRows.findIndex((row) => row.node.id === target.node.id);
+        updateRows(
+          rows.filter((row) => row.node.id !== target.node.id),
+          (sortedRows[at + 1] ?? sortedRows[at - 1])?.node.id,
+        );
         reloadAfterChange();
       }
       showToast(message, { action: { label: "Undo", run: () => undoMove(session, receipt) } });
@@ -4456,7 +4615,7 @@
           selectNode(rows[0]?.node.id);
         }
       }
-      if (activeQuery) void runSearch(selectedID, activeQuery);
+      if (activeQuery) void runSearch(activeQuery);
       else void loadTaggedNodes(receipt.tag.id);
     }
     void loadTagCatalog();
@@ -4496,14 +4655,14 @@
 
     const preferredSelectedID = selectedID;
     if (change.kind === "deleted" && activeTagID === changedTag.id) {
-      clearBulkSelection();
+      replaceRows([], false);
       tagFilterID = "";
       activeTagID = "";
       taggedInspected = 0;
       taggedTotal = 0;
       taggedTrashed = 0;
     }
-    if (activeQuery) void runSearch(preferredSelectedID);
+    if (submittedQuery) void runSearch(submittedQuery, preferredSelectedID);
     else if (activeTagID) {
       void loadTaggedNodes(activeTagID, preferredSelectedID);
     } else if (directory) {
@@ -4757,8 +4916,7 @@
   function discardQueryDraft(): void {
     if (snapshotActive && !snapshot.state.firstPage) leaveSnapshotMode(true);
     closeQueryDraft();
-    searchQuery =
-      snapshot.state.query?.text ?? (searchPending ? submittedSearchQuery : activeQuery);
+    searchQuery = snapshot.state.query?.text ?? submittedQuery;
     searchSyntax = snapshot.state.query?.syntax ?? "simple";
   }
 
@@ -4828,7 +4986,7 @@
 <svelte:window
   onpopstate={syncPhotoLocation}
   onhashchange={syncPhotoLocation}
-  onbeforeunload={guardPhotoUnload}
+  onbeforeunload={guardUnload}
   onfocus={noteReturn}
 />
 <svelte:document
@@ -5778,6 +5936,24 @@
                   </div>
                 {:else if snapshot.state.status === "loading"}
                   <div class="loading"><Spinner size={16} /> Creating frozen snapshot…</div>
+                {:else if snapshot.state.error instanceof MissingTagError}
+                  <div class="banner error" data-kit-tone="danger" role="alert">
+                    {snapshot.state.error.message}
+                  </div>
+                {:else if snapshot.state.error instanceof APIError && queryErrorCodes.has(snapshot.state.error.code)}
+                  {@const text = snapshot.state.query?.text ?? ""}
+                  {@const span = querySelection(text, snapshot.state.error.position)}
+                  <div class="banner error rejected-search" data-kit-tone="danger" role="alert">
+                    <span>This search can't run: {snapshot.state.error.message}</span>
+                    {#if span}
+                      <!-- An empty span, such as a missing ")", still shows where it is. -->
+                      <code
+                        >{text.slice(0, span.start)}<mark
+                          >{text.slice(span.start, span.end) || "\u00a0"}</mark
+                        >{text.slice(span.end)}</code
+                      >
+                    {/if}
+                  </div>
                 {:else}
                   <LoadError
                     title="Can't load documents"
@@ -5944,6 +6120,7 @@
                           ><span>Couldn't turn on search by meaning:</span>
                           <span>{localText.error}</span></span
                         >{/if}
+                      {#if localText.skipped?.length}<SkippedFiles files={localText.skipped} />{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote || pdfCoverageShown}
@@ -5987,7 +6164,7 @@
                     {shortcutNotice}
                   </div>
                 {/if}
-                {#if loading}
+                {#if loading && !(reloading && rows.length > 0)}
                   <div class="browser-loading"><Spinner label="Loading vault" /></div>
                 {:else if rows.length === 0 && loadFailure}
                   <LoadError
@@ -6456,6 +6633,8 @@
           session={webSession}
           source={reader.source}
           authorizationRevision={reader.revision}
+          navigation={readerNavigation}
+          onstep={stepReader}
           node={selectedTagsLoading ? undefined : (currentInspectorNode ?? undefined)}
           actionsDisabled={liveSelectionNeedsRefresh}
           {redactionAvailable}

@@ -48,6 +48,9 @@ func TestLongRunningRequestTimeoutBoundary(t *testing.T) {
 		{http.MethodPost, "/api/v1/processing/local/setup", false},
 		{http.MethodPost, "/api/v1/processing/faces/setup", false},
 		{http.MethodGet, "/api/v1/processing/plans", true},
+		{http.MethodGet, "/api/v1/versions/11111111-1111-4111-8111-111111111111/zip-entries", false},
+		{http.MethodGet, "/api/v1/versions/11111111-1111-4111-8111-111111111111/zip-entries/content", false},
+		{http.MethodGet, "/api/v1/versions/11111111-1111-4111-8111-111111111111/zip-entries/extra", true},
 	} {
 		t.Run(test.method+test.path, func(t *testing.T) {
 			parent, cancel := context.WithCancel(t.Context())

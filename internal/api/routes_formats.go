@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -58,6 +60,18 @@ func registerFormatRoutes(api huma.API, d Deps) {
 			return nil, FromStoreError(snapshotErr)
 		}
 		coverage := snapshot
+		if in.Family != "" {
+			var families []string
+			for _, format := range coverage.Formats {
+				families = append(families, format.QueryFamily)
+			}
+			slices.Sort(families)
+			families = slices.Compact(families)
+			if !slices.Contains(families, in.Family) {
+				return nil, NewError(http.StatusUnprocessableEntity, "invalid_format_query",
+					fmt.Sprintf("unknown family %q; use one of %s", in.Family, strings.Join(families, ", ")))
+			}
+		}
 
 		var lookup *document.FormatLookupV1
 		selector := in.Format

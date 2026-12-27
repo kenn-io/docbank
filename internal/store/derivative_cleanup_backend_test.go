@@ -32,10 +32,8 @@ func checkDerivativeSharedLegacyPostgres(t *testing.T) {
 	ctx := t.Context()
 	const text = "shared retained text"
 	hash := fakeHash("1c")
-	first, err := source.CreateFile(ctx, source.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
-	second, err := source.CreateFile(ctx, source.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, source, source.RootID(), "first.txt", hash, int64(len(text)), "text/plain")
+	second := mustFile(t, source, source.RootID(), "second.txt", hash, int64(len(text)), "text/plain")
 	require.NoError(t, source.RecordExtraction(ctx, ExtractionResult{BlobHash: hash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion, Status: ExtractionOK, Text: text}))
 	target, _ := copyRetentionStore(t, source)
 	for _, s := range []*Store{source, target} {
@@ -211,8 +209,7 @@ func checkDerivativeEmailRetentionPostgres(t *testing.T) {
 	other := newEmailSourceFixture(t, source, "other.eml", "Subject: Other\r\n\r\nOther body")
 	otherView, err := source.PublishEmailGeneration(ctx, other.publication)
 	require.NoError(t, err)
-	pending, err := source.CreateFile(ctx, source.RootID(), "pending.eml", otherView.Version.BlobHash, otherView.Version.Size, "message/rfc822")
-	require.NoError(t, err)
+	pending := mustFile(t, source, source.RootID(), "pending.eml", otherView.Version.BlobHash, otherView.Version.Size, "message/rfc822")
 	target, _ := copyRetentionStore(t, source)
 	for _, s := range []*Store{source, target} {
 		_, err := s.PurgeDerivatives(ctx, PurgeRequest{ContentVersionIDs: []string{view.Version.ID}})
@@ -249,8 +246,7 @@ func checkDerivativeExportRetentionPostgres(t *testing.T) {
 	build := catalogRenditionBuild(source, profile)
 	require.NoError(t, source.StageRenditionBuild(ctx, build))
 	require.NoError(t, publishRenditionForTest(t, source, RenditionAttachmentRecord{ID: catalogAttachmentFirst, VaultID: source.VaultID(), ContentVersionID: versions[0], BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339()}, nowRFC3339(), fakeHash("d4")))
-	node, err := source.NodeByPath(ctx, "/synthetic-source-a.pdf")
-	require.NoError(t, err)
+	node := mustNodeAt(t, source, "/synthetic-source-a.pdf")
 	frozen, err := source.CreateExportSource(ctx, "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{node.ID}}, nil)
 	require.NoError(t, err)
 	_, err = source.CreateExportPlan(ctx, "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: frozen.ID, MemberHash: frozen.MemberHash, Roles: []bundle.RolePolicy{{Role: "text"}}})

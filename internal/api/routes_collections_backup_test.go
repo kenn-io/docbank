@@ -1,7 +1,6 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"io"
 	"log/slog"
 	"net/http"
@@ -79,9 +78,7 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			resp, body := do(t, ts, http.MethodPost, "/api/v1/ingest", nil, map[string]any{
 				"paths": []string{source}, "dest": "/inbox", "collection_label": label,
 			})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var first api.IngestReport
-			require.NoError(t, json.Unmarshal([]byte(body), &first))
+			first := decodeReply[api.IngestReport](t, http.StatusOK, resp, body)
 			require.NotEmpty(t, first.IngestID)
 			firstLabel, err := live.CollectionLabel(t.Context(), first.IngestID)
 			require.NoError(t, err)
@@ -103,9 +100,7 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/ingest", nil, map[string]any{
 				"paths": []string{source}, "dest": "/inbox",
 			})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var second api.IngestReport
-			require.NoError(t, json.Unmarshal([]byte(body), &second))
+			second := decodeReply[api.IngestReport](t, http.StatusOK, resp, body)
 			require.NotEmpty(t, second.IngestID)
 			assert.NotEqual(t, first.IngestID, second.IngestID)
 			assert.Zero(t, second.Added)
@@ -115,9 +110,7 @@ func TestCollectionAuthoritySurvivesPhysicalBackupRestore(t *testing.T) { //noli
 			require.Equal(t, http.StatusOK, resp.StatusCode, body)
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", nil,
 				map[string]any{"tag": "collection-authority", "jobs": 1})
-			require.Equal(t, http.StatusOK, resp.StatusCode, body)
-			var snapshot api.BackupSnapshot
-			require.NoError(t, json.Unmarshal([]byte(body), &snapshot))
+			snapshot := decodeReply[api.BackupSnapshot](t, http.StatusOK, resp, body)
 
 			target := filepath.Join(t.TempDir(), "restored")
 			resp, body = do(t, ts, http.MethodPost, "/api/v1/backup/restore/stream", nil,

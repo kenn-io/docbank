@@ -12,6 +12,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -482,6 +483,18 @@ func TestNaturalEvidenceRepresentsProviderIdentifiedMissingPages(t *testing.T) {
 func TestNaturalEvidenceRejectsUnlocatedContentlessChunk(t *testing.T) {
 	_, _, err := naturalEvidence([]resultChunk{{Content: "", Blocks: nil}}, "pdf", 1)
 	require.ErrorContains(t, err, "incomplete")
+}
+
+func TestClientKeepsRefusedParseAmbiguous(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	fixture := newFixture(t, "pdf", "application/pdf", "synthetic.pdf", []byte("synthetic PDF bytes"))
+	client := fixture.client(t, server.Client().Transport)
+	client.executor.Origin = server.URL
+	operation := providerutil.NewResumedOperation(t.Context(), provider, time.Second)
+	defer operation.Cancel()
+	_, err := client.submit(testFileID, nil, &operationState{operation: operation})
+	assertCode(t, err, document.RenditionErrorAmbiguousSubmission)
 }
 
 func TestClientClassifiesHTTPAndSubmissionFailures(t *testing.T) {

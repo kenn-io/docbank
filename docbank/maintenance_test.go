@@ -18,7 +18,7 @@ import (
 	"go.kenn.io/kit/packstore"
 
 	internalblob "go.kenn.io/docbank/internal/blob"
-	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/store"
 	docsqlite "go.kenn.io/docbank/sqlite"
 	"go.kenn.io/docbank/sqlite/modernc"
@@ -252,14 +252,12 @@ func TestGarbageCollectRetiresSecondaryLooseAuthority(t *testing.T) {
 	require.NoError(t, metadata.RegisterBlobStore(ctx, secondary))
 	require.NoError(t, metadata.Close())
 
-	vault, err := New(ctx, Config{
+	vault := OpenTestVault(t, Config{
 		Root: root,
 		StoreBindings: map[string]StoreBinding{
 			"archive": {Kind: "filesystem", Path: secondaryRoot},
 		},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
 	const content = "secondary gc content"
 	created, err := vault.Put(
 		ctx, "/secondary.txt", strings.NewReader(content), PutOptions{},
@@ -390,87 +388,63 @@ func TestVerifyBudgetResumesEveryCandidateExactlyOnce(t *testing.T) {
 	}
 }
 
-func TestVerifyCursorResumesPastMalformedStoredHash(t *testing.T) {
+// A cursor resumes after whatever key it stopped on, including a stored key
+// that is not a hash and one that is empty, which must not read as the start.
+func TestVerifyCursorResumesPastMalformedStoredKeys(t *testing.T) {
 	t.Parallel()
-	for _, test := range maintenanceDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			vault := newMaintenanceVault(t, test.driver)
-			hashes := []string{
-				"0000000000000000000000000000000000000000000000000000000000000001",
-				"1-malformed-boundary",
-				"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-			}
-			db, err := vault.metadata.SQLiteDriver().Open(filepath.Join(vault.root.Name(), "docbank.db"),
-				docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
-			require.NoError(t, err)
-			primary := maintenancePrimaryStoreID(t, vault)
-			for _, hash := range hashes {
-				_, err = db.ExecContext(t.Context(),
-					`INSERT INTO blobs(hash, size, created_at) VALUES (?, 1, ?)`,
-					hash, "2026-07-21T00:00:00.000000000Z")
+	low, high := strings.Repeat("0", 63)+"1", strings.Repeat("f", 64)
+	for _, key := range []struct {
+		name          string
+		stored        []string
+		budget        int
+		first, second []VerifyProblem
+	}{
+		{
+			name: "malformed hash on the page boundary", stored: []string{low, "1-malformed-boundary", high}, budget: 2,
+			first:  []VerifyProblem{{Hash: low, Problem: "missing"}, {Hash: "1-malformed-boundary", Problem: "unreadable"}},
+			second: []VerifyProblem{{Hash: high, Problem: "missing"}},
+		},
+		{
+			name: "empty key", stored: []string{"", high}, budget: 1,
+			first:  []VerifyProblem{{Hash: "", Problem: "unreadable"}},
+			second: []VerifyProblem{{Hash: high, Problem: "missing"}},
+		},
+	} {
+		for _, test := range maintenanceDrivers() {
+			t.Run(key.name+"/"+test.name, func(t *testing.T) {
+				vault := newMaintenanceVault(t, test.driver)
+				db, err := vault.metadata.SQLiteDriver().Open(filepath.Join(vault.root.Name(), "docbank.db"),
+					docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
 				require.NoError(t, err)
-				_, err = db.ExecContext(t.Context(), `
-					INSERT INTO blob_locations(
-						blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
-					) VALUES(?, ?, 'test-generation', 'loose', 'raw', 1, 1)`,
-					hash, primary)
+				primary := maintenancePrimaryStoreID(t, vault)
+				for _, hash := range key.stored {
+					_, err = db.ExecContext(t.Context(),
+						`INSERT INTO blobs(hash, size, created_at) VALUES (?, 1, ?)`,
+						hash, "2026-07-21T00:00:00.000000000Z")
+					require.NoError(t, err)
+					_, err = db.ExecContext(t.Context(), `
+						INSERT INTO blob_locations(
+							blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
+						) VALUES(?, ?, 'test-generation', 'loose', 'raw', 1, 1)`,
+						hash, primary)
+					require.NoError(t, err)
+				}
+				require.NoError(t, db.Close())
+
+				first, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{MaxObjects: key.budget}})
 				require.NoError(t, err)
-			}
-			require.NoError(t, db.Close())
+				require.True(t, first.More)
+				require.NotEmpty(t, first.NextCursor)
+				assert.Equal(t, key.first, first.Problems)
 
-			first, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{MaxObjects: 2}})
-			require.NoError(t, err)
-			require.True(t, first.More)
-			require.NotEmpty(t, first.NextCursor)
-			assert.Equal(t, []VerifyProblem{
-				{Hash: hashes[0], Problem: "missing"},
-				{Hash: hashes[1], Problem: "unreadable"},
-			}, first.Problems)
-
-			second, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{
-				MaxObjects: 2, Cursor: first.NextCursor,
-			}})
-			require.NoError(t, err)
-			assert.False(t, second.More)
-			assert.Equal(t, []VerifyProblem{{Hash: hashes[2], Problem: "missing"}}, second.Problems)
-		})
-	}
-}
-
-func TestVerifyCursorDistinguishesEmptyStoredKeyFromStart(t *testing.T) {
-	t.Parallel()
-	for _, test := range maintenanceDrivers() {
-		t.Run(test.name, func(t *testing.T) {
-			vault := newMaintenanceVault(t, test.driver)
-			db, err := vault.metadata.SQLiteDriver().Open(filepath.Join(vault.root.Name(), "docbank.db"),
-				docsqlite.OpenOptions{Access: docsqlite.ReadWriteExisting, TransactionMode: docsqlite.Immediate})
-			require.NoError(t, err)
-			primary := maintenancePrimaryStoreID(t, vault)
-			for _, hash := range []string{"", strings.Repeat("f", 64)} {
-				_, err = db.ExecContext(t.Context(),
-					`INSERT INTO blobs(hash, size, created_at) VALUES (?, 1, ?)`,
-					hash, "2026-07-21T00:00:00.000000000Z")
+				second, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{
+					MaxObjects: key.budget, Cursor: first.NextCursor,
+				}})
 				require.NoError(t, err)
-				_, err = db.ExecContext(t.Context(), `
-					INSERT INTO blob_locations(
-						blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
-					) VALUES(?, ?, 'test-generation', 'loose', 'raw', 1, 1)`,
-					hash, primary)
-				require.NoError(t, err)
-			}
-			require.NoError(t, db.Close())
-
-			first, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{MaxObjects: 1}})
-			require.NoError(t, err)
-			require.True(t, first.More)
-			assert.Equal(t, []VerifyProblem{{Hash: "", Problem: "unreadable"}}, first.Problems)
-			second, err := vault.Verify(t.Context(), VerifyOptions{Budget: WorkBudget{
-				MaxObjects: 1, Cursor: first.NextCursor,
-			}})
-			require.NoError(t, err)
-			assert.False(t, second.More)
-			assert.Equal(t, strings.Repeat("f", 64), second.Problems[0].Hash)
-		})
+				assert.False(t, second.More)
+				assert.Equal(t, key.second, second.Problems)
+			})
+		}
 	}
 }
 
@@ -848,8 +822,8 @@ func TestRepackStopsAfterNonSourceFailureBeforeLaterPackMutation(t *testing.T) {
 		failListPack: candidates[0].Usage.PackID, laterPack: candidates[1].Usage.PackID,
 		listErr: sentinel}
 
-	report, err := processing.Repack(t.Context(), vault.metadata, vault.blobs,
-		processing.RepackOptions{Budget: processing.MaintenanceBudget{
+	report, err := maintenance.Repack(t.Context(), vault.metadata, vault.blobs,
+		maintenance.RepackOptions{Budget: maintenance.MaintenanceBudget{
 			MaxObjects: 8, MaxBytes: 1,
 		}, MinAge: time.Nanosecond, MinDeadBytes: 1, Catalog: catalog})
 	require.ErrorIs(t, err, sentinel)
@@ -869,8 +843,8 @@ func TestRepackProbesWorkAfterPostRewriteRetirementError(t *testing.T) {
 	catalog := &repackFaultCatalog{Catalog: store.NewPackCatalog(vault.metadata),
 		retirePack: candidates[1].Usage.PackID, retireThenErr: sentinel}
 
-	report, err := processing.Repack(t.Context(), vault.metadata, vault.blobs,
-		processing.RepackOptions{Budget: processing.MaintenanceBudget{MaxObjects: 8},
+	report, err := maintenance.Repack(t.Context(), vault.metadata, vault.blobs,
+		maintenance.RepackOptions{Budget: maintenance.MaintenanceBudget{MaxObjects: 8},
 			MinAge: time.Nanosecond, MinDeadBytes: 1, Catalog: catalog})
 	require.ErrorIs(t, err, sentinel)
 	assert.Positive(t, report.BytesRepacked)
@@ -878,8 +852,8 @@ func TestRepackProbesWorkAfterPostRewriteRetirementError(t *testing.T) {
 	assert.True(t, report.More, "the replacement summary still needs bounded selection scanning")
 	require.NotEmpty(t, report.NextCursor)
 
-	resumed, resumeErr := processing.Repack(t.Context(), vault.metadata, vault.blobs,
-		processing.RepackOptions{Budget: processing.MaintenanceBudget{
+	resumed, resumeErr := maintenance.Repack(t.Context(), vault.metadata, vault.blobs,
+		maintenance.RepackOptions{Budget: maintenance.MaintenanceBudget{
 			MaxObjects: 2, Cursor: report.NextCursor,
 		}, MinAge: time.Nanosecond, MinDeadBytes: 1})
 	require.NoError(t, resumeErr)
@@ -1170,10 +1144,7 @@ func maintenanceDrivers() []maintenanceDriver {
 
 func newMaintenanceVault(t *testing.T, driver docsqlite.Driver) *Vault {
 	t.Helper()
-	vault, err := New(t.Context(), Config{Root: t.TempDir(), SQLite: driver})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
-	return vault
+	return OpenTestVault(t, Config{Root: t.TempDir(), SQLite: driver})
 }
 
 func putMaintenanceFiles(t *testing.T, vault *Vault, count int) []PutReceipt {

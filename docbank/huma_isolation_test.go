@@ -25,9 +25,7 @@ func TestEmbeddedImportPreservesHostHumaDefaults(t *testing.T) {
 // its own Huma API still keeps Huma's defaults for the host's own API.
 func TestHTTPServicePreservesHostHumaDefaults(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir()})
 
 	service, err := vault.NewHTTPService(docbank.HTTPServiceOptions{
 		Capabilities: []docbank.HTTPCapability{docbank.HTTPRead, docbank.HTTPUpload},

@@ -21,8 +21,7 @@ func checkPreviewBatchRecipes(t *testing.T, open func(*testing.T) *Store) {
 	recipes := make(map[string]string)
 	expected := make(map[string]map[string]VisualPreviewGeneration)
 	for i := range 2 {
-		node, err := s.CreateFile(ctx, s.RootID(), fmt.Sprintf("photo-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 0x41+i)), 12, "image/jpeg")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), fmt.Sprintf("photo-%d.jpg", i), fakeHash(fmt.Sprintf("%02x", 0x41+i)), 12, "image/jpeg")
 		versions = append(versions, node.CurrentVersionID)
 		expected[node.CurrentVersionID] = make(map[string]VisualPreviewGeneration)
 		for j, edge := range []int{512, 2560, 4096} {
@@ -50,8 +49,7 @@ func checkVisualPreviewPublicationRollbackPostgres(t *testing.T) {
 	setup, owner, login := newTemplateDatabase(t)
 	s := openPostgresStore(t, owner, login)
 	ctx := t.Context()
-	node, err := s.CreateFile(ctx, s.RootID(), "photo.jpg", fakeHash("61"), 12, "image/jpeg")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("61"), 12, "image/jpeg")
 	physical := &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9}
 	first, err := s.PublishVisualPreview(ctx, node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("62"), 9), physical)
 	require.NoError(t, err)
@@ -95,8 +93,7 @@ func checkVisualEvidenceSnapshotsPostgres(t *testing.T) {
 			var mutate func() error
 			var versionID string
 			if operation == "preview-head" || operation == "preview-recipe" {
-				node, err := s.CreateFile(ctx, s.RootID(), "photo.jpg", fakeHash("71"), 12, "image/jpeg")
-				require.NoError(t, err)
+				node := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("71"), 12, "image/jpeg")
 				versionID = node.CurrentVersionID
 				mutate = func() error {
 					updated, _, err := s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("73"), 12, "image/jpeg")

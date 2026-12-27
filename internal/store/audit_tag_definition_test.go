@@ -3,26 +3,22 @@ package store
 import (
 	"bytes"
 	"encoding/json/v2"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func TestAuditedTagCreationRoundTripsBeforeAssignment(t *testing.T) {
 	t.Parallel()
 	s, _, report := newAuditedTagStore(t)
-	created, err := s.CreateTag(t.Context(), "post-enrollment")
-	require.NoError(t, err)
+	created := mustTag(t, s, "post-enrollment")
 	assert.Equal(t, int64(1), created.Revision)
 	assert.Zero(t, created.AssignmentCount)
 
-	assigned, err := s.AssignTag(
-		t.Context(), created.ID, report.ID, report.Revision,
-	)
-	require.NoError(t, err)
+	assigned := mustAssignTag(t, s, created.ID, report.ID, report.Revision)
 	assert.True(t, assigned.Changed)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 	assert.Equal(t, "tag_assign", auditEventKindForSequence(t, s, 3))
@@ -41,15 +37,7 @@ func TestAuditedTagCreationRoundTripsBeforeAssignment(t *testing.T) {
 	assert.Equal(t, int64(2), mutations)
 	assert.Equal(t, int64(2), deltas)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	assertAuditMetadataRoundTrip(t, s)
 }
 
 func TestAuditedTagCreationNameConflictDoesNotAdvanceLineage(t *testing.T) {
@@ -71,12 +59,11 @@ func TestAuditedTagCreationNameConflictDoesNotAdvanceLineage(t *testing.T) {
 func TestAuditedTagCreationRollsBackWithLineage(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newAuditedTagStore(t)
-	_, err := s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_tag_creation_authority_advance
+	mustExec(t, s.db, `CREATE TRIGGER reject_tag_creation_authority_advance
 		BEFORE UPDATE ON audit_authority BEGIN
 		SELECT RAISE(ABORT, 'forced tag-creation failure'); END`)
-	require.NoError(t, err)
 
-	_, err = s.CreateTag(t.Context(), "rollback")
+	_, err := s.CreateTag(t.Context(), "rollback")
 	require.ErrorContains(t, err, "forced tag-creation failure")
 	_, err = s.TagByName(t.Context(), "rollback")
 	require.ErrorIs(t, err, ErrNotFound)
@@ -93,16 +80,12 @@ func TestAuditedTagCreationRollsBackWithLineage(t *testing.T) {
 func TestAuditedTagCreationImportRejectsMissingCurrentDefinition(t *testing.T) {
 	t.Parallel()
 	s, _, _ := newAuditedTagStore(t)
-	created, err := s.CreateTag(t.Context(), "missing")
-	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	malformed := omitMetadataTagDefinition(t, exported.Bytes(), created.ID)
+	created := mustTag(t, s, "missing")
+	exported := exportMetadata(t, s)
+	malformed := omitMetadataTagDefinition(t, exported, created.ID)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var tagRows, auditRows int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT
@@ -115,34 +98,26 @@ func TestAuditedTagCreationImportRejectsMissingCurrentDefinition(t *testing.T) {
 func TestAuditedTagCreationReplayRejectsReusedIdentity(t *testing.T) {
 	t.Parallel()
 	s, existing, _ := newAuditedTagStore(t)
-	_, err := s.CreateTag(t.Context(), "new")
-	require.NoError(t, err)
-	authority, scope, err := loadInitialAuditProjection(t.Context(), s.db)
-	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
-	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
-	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
-	require.NoError(t, err)
-	allocations, err := auditRecordsBySequence(records["allocation_entry"], authority.sequence)
+	mustTag(t, s, "new")
+	replay, records, authority, _ := loadAuditReplayFixture(t, s)
+	allocations, err := audithistory.AuditRecordsBySequence(records["allocation_entry"], authority.Sequence)
 	require.NoError(t, err)
 	allocation := allocations[2]
-	digest, err := auditDigestField(allocation.record, "attached_metadata_change_digest")
+	digest, err := audithistory.AuditDigestField(allocation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
 	delta := deltas[digest]
-	existingDefinition, err := tagDefinitionAuditRecord(existing)
+	existingDefinition, err := audithistory.TagDefinitionAuditRecord(existing)
 	require.NoError(t, err)
 	change, err := makeAttachedMetadataPresenceChange(existingDefinition, true)
 	require.NoError(t, err)
-	delta.record = mustReplaceAuditRecordField(
-		t, delta.record, "changes", audit.List(audit.Nested(change)),
+	delta.Record = mustReplaceAuditRecordField(
+		t, delta.Record, "changes", audit.List(audit.Nested(change)),
 	)
 	deltas[digest] = delta
 
-	_, err = replay.validateTagDefinitionDelta(
-		mustAuditOperationID(t, allocation.record),
+	_, err = replay.ValidateTagDefinitionDelta(
+		mustAuditOperationID(t, allocation.Record),
 		digest, deltas, map[string]bool{},
 	)
 	require.ErrorContains(t, err, "reuses definition identity")

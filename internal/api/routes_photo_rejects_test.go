@@ -1,13 +1,13 @@
 package api_test
 
 import (
-	"encoding/json/v2"
 	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoRejectRoutes(t *testing.T) {
@@ -20,7 +20,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 			require.NoError(t, err)
 			asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
 			require.NoError(t, err)
-			_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, NodeRevision: 1}}, Patch: store.PhotoAuthoredPatch{Flag: new("reject")}})
+			_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: asset.ID, AssetRevision: asset.Revision, FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, NodeRevision: 1}}, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 			require.NoError(t, err)
 
 			request := api.PhotoRejectsRequest{Query: api.QueryPayload(`{}`)}
@@ -31,7 +31,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 				require.NoError(t, err)
 				other, err := s.PhotoAssetForNode(t.Context(), outside.ID)
 				require.NoError(t, err)
-				_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: other.ID, AssetRevision: other.Revision, FileID: other.Files[0].ID, Revision: other.Files[0].Revision, NodeRevision: 1}}, Patch: store.PhotoAuthoredPatch{Flag: new("reject")}})
+				_, err = s.EditPhotoAuthoredBatch(t.Context(), store.PhotoAuthoredBatch{Targets: []store.PhotoAuthoredEditTarget{{AssetID: other.ID, AssetRevision: other.Revision, FileID: other.Files[0].ID, Revision: other.Files[0].Revision, NodeRevision: 1}}, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}})
 				require.NoError(t, err)
 				album, err := s.CreatePhotoSet(t.Context(), "Holiday")
 				require.NoError(t, err)
@@ -50,9 +50,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 				request.Hidden = true
 			}
 			response, body := do(t, ts, http.MethodPost, "/api/v1/photos/rejects/preflight", headers, request)
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var preview api.PhotoRejectsPreflight
-			require.NoError(t, json.Unmarshal([]byte(body), &preview))
+			preview := decodeReply[api.PhotoRejectsPreflight](t, http.StatusOK, response, body)
 			require.Len(t, preview.Targets, 1)
 			if scope == "album" {
 				require.Equal(t, asset.ID, preview.Targets[0].AssetID)
@@ -60,9 +58,7 @@ func TestPhotoRejectRoutes(t *testing.T) {
 			}
 			response, body = do(t, ts, http.MethodPost, "/api/v1/photos/rejects/trash", headers,
 				api.MovePhotoRejectsRequest{Hidden: request.Hidden, Targets: preview.Targets})
-			require.Equal(t, http.StatusOK, response.StatusCode, body)
-			var moved api.PhotoRejectsMoved
-			require.NoError(t, json.Unmarshal([]byte(body), &moved))
+			moved := decodeReply[api.PhotoRejectsMoved](t, http.StatusOK, response, body)
 			require.Equal(t, []string{asset.ID}, moved.Moved)
 		})
 	}

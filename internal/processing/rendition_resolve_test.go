@@ -3,11 +3,12 @@ package processing
 import (
 	"bytes"
 	"encoding/json/v2"
-	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"uuid"
+
+	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
@@ -37,18 +38,15 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		rendition := *alternate.Rendition
 		rendition.UploadOptionsFingerprint = processingHash("new recipe")
 		changed.Rendition = &rendition
-		s, err := NewService(ctx, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
+		s := mustService(t, ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{
 			"pdf":       {Profile: profile, RenditionProvider: provider},
 			"alternate": {Profile: alternate, RenditionProvider: provider, EmbeddingProviders: embedders},
 			"changed":   {Profile: changed, RenditionProvider: provider, EmbeddingProviders: embedders},
 		}})
-		require.NoError(t, err)
-		blob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
+		blob := mustWriteBlob(t, f.blobs, bytes.NewReader(mediatest.PDF()))
 		var selectors []Selector
 		for _, name := range []string{"first.pdf", "second.pdf"} {
-			node, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), name, blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
-			require.NoError(t, err)
+			node := mustFile(t, f.catalog, f.catalog.RootID(), name, blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
 			selectors = append(selectors, Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "pdf"})
 		}
 		query := ResolveRenditionsRequest{Profile: "pdf", SHA256: blob.Hash, Size: &blob.Size}
@@ -69,8 +67,7 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		release := make(chan struct{})
 		done := make(chan error, 2)
 		for i, sel := range selectors {
-			plan, err := s.Plan(ctx, sel)
-			require.NoError(t, err)
+			plan := mustPlan(t, s, sel)
 			queued := make(chan struct{})
 			go func() {
 				_, err := s.StartWithProgress(ctx, StartRequest{Selector: sel, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) { close(queued); <-release })
@@ -118,16 +115,14 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		query.Profile = "changed"
 		require.Equal(t, "missing", resolve()[0].State)
 		query.Profile = "pdf"
-		lateNode, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "later.pdf", blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
-		require.NoError(t, err)
+		lateNode := mustFile(t, f.catalog, f.catalog.RootID(), "later.pdf", blob.Hash, blob.Size, "application/pdf", processingBlobPhysical(t, blob))
 		lateSelector := Selector{NodeID: lateNode.ID, ContentVersionID: lateNode.CurrentVersionID, Profile: "pdf"}
 		lateQuery := ResolveRenditionsRequest{Profile: "pdf", NodeID: lateNode.ID, ContentVersionID: lateNode.CurrentVersionID}
 		latePage, err := s.ResolveRenditions(ctx, lateQuery)
 		require.NoError(t, err)
 		require.Len(t, latePage.Items, 1)
 		require.Equal(t, "missing", latePage.Items[0].State)
-		plan, err := s.Plan(ctx, lateSelector)
-		require.NoError(t, err)
+		plan := mustPlan(t, s, lateSelector)
 		_, err = s.StartWithProgress(ctx, StartRequest{Selector: lateSelector, PlanFingerprint: plan.Fingerprint, Consent: true}, func(Job) {})
 		require.NoError(t, err)
 		latePage, err = s.ResolveRenditions(ctx, lateQuery)
@@ -144,12 +139,10 @@ func TestResolveRenditionsSharedPDF(t *testing.T) {
 		require.Equal(t, first.NodeID, walk.Items[0].NodeID)
 		require.NotNil(t, walk.NextAfterNodeID)
 		query.AfterNodeID = *walk.NextAfterNodeID
-		node, err := f.catalog.NodeByID(ctx, first.NodeID)
-		require.NoError(t, err)
+		node := mustNode(t, f.catalog, first.NodeID)
 		moved, _, err := f.catalog.Move(ctx, node.ID, f.catalog.RootID(), "renamed.pdf", node.Revision)
 		require.NoError(t, err)
-		_, _, err = f.catalog.Trash(ctx, moved.ID, moved.Revision)
-		require.NoError(t, err)
+		mustTrash(t, f.catalog, moved.ID, moved.Revision)
 		walk, err = s.ResolveRenditions(ctx, query)
 		require.NoError(t, err)
 		require.Equal(t, second.NodeID, walk.Items[0].NodeID)
@@ -194,8 +187,7 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	ctx := t.Context()
 	f := newMediaStateFixture(t)
 	s := f.service
-	receipt, err := s.SubmitSuppliedMedia(ctx, f.suppliedRequest(uuid.New().String(), nil))
-	require.NoError(t, err)
+	receipt := mustSubmitSuppliedMedia(t, s, f.suppliedRequest(uuid.New().String(), nil))
 	job := f.enqueue(t, f.selector)
 	require.NoError(t, f.run(t, job.ID))
 	q := ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID}
@@ -246,10 +238,7 @@ func TestResolveRenditionsVisibility(t *testing.T) {
 	hash.Size = nil
 	_, err = s.ResolveRenditions(ctx, hash)
 	require.ErrorIs(t, err, ErrInvalidResolution)
-	emptyBlob, err := f.blobs.WriteDetailedContext(ctx, bytes.NewReader(nil))
-	require.NoError(t, err)
-	empty, err := f.catalog.CreateFile(ctx, f.catalog.RootID(), "empty.txt", emptyBlob.Hash, emptyBlob.Size, "text/plain", processingBlobPhysical(t, emptyBlob))
-	require.NoError(t, err)
+	empty := storeFile(t, f.catalog, f.blobs, "empty.txt", nil, "text/plain")
 	hash.SHA256, hash.Size = empty.BlobHash, new(int64)
 	page, err = s.ResolveRenditions(ctx, hash)
 	require.NoError(t, err)
@@ -261,10 +250,8 @@ func TestResolveRenditionsReportsReplacedVersion(t *testing.T) {
 	ctx := t.Context()
 	f := newMediaStateFixture(t)
 	q := ResolveRenditionsRequest{Profile: "speech", NodeID: f.selector.NodeID, ContentVersionID: f.version.ID}
-	node, err := f.catalog.NodeByID(ctx, q.NodeID)
-	require.NoError(t, err)
-	_, _, err = f.catalog.ReplaceContent(ctx, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
-	require.NoError(t, err)
+	node := mustNode(t, f.catalog, q.NodeID)
+	mustReplace(t, f.catalog, node.ID, node.Revision, node.BlobHash, node.Size, node.MimeType)
 	page, err := f.service.ResolveRenditions(ctx, q)
 	require.NoError(t, err)
 	require.Len(t, page.Items, 1)

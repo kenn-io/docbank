@@ -134,9 +134,7 @@ func TestSettingsMapProvider(t *testing.T) {
 		path := filepath.Join(filepath.Dir(live.DBPath), "config.toml")
 		require.NoError(t, os.WriteFile(path, []byte("[web.map_tiles]\ntile_url = \"https://tiles.example.org/{z}/{x}/{y}.png\"\nattribution = \"Example\"\n"), 0o600))
 		res, body := do(t, ts, http.MethodGet, "/api/v1/settings", nil, nil)
-		require.Equal(t, http.StatusOK, res.StatusCode, body)
-		var got settings
-		require.NoError(t, json.Unmarshal([]byte(body), &got))
+		got := decodeReply[settings](t, http.StatusOK, res, body)
 		require.Equal(t, settings{"custom", true}, got)
 
 		require.NoError(t, os.WriteFile(path, []byte("[web]\nbogus = 1\n"), 0o600))
@@ -262,9 +260,7 @@ func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 		require.Contains(t, body, "backup_folder_changed")
 	}
 	res, body := do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", headers, nil)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	var list api.BackupSnapshotList
-	require.NoError(t, json.Unmarshal([]byte(body), &list))
+	list := decodeReply[api.BackupSnapshotList](t, http.StatusOK, res, body)
 	require.Empty(t, list.Items)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": second})
 	require.Equal(t, http.StatusOK, res.StatusCode, body)
@@ -352,9 +348,7 @@ func TestSettingsFolderWakesBackupSchedule(t *testing.T) {
 		require.Equal(t, http.StatusOK, res.StatusCode, body)
 		synctest.Wait()
 		res, body = do(t, ts, http.MethodGet, "/api/v1/backup/snapshots", nil, nil)
-		require.Equal(t, http.StatusOK, res.StatusCode, body)
-		var snapshots api.BackupSnapshotList
-		require.NoError(t, json.Unmarshal([]byte(body), &snapshots))
+		snapshots := decodeReply[api.BackupSnapshotList](t, http.StatusOK, res, body)
 		require.Len(t, snapshots.Items, 1)
 	})
 }

@@ -8,6 +8,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkAuditStatusPostgres(t *testing.T) {
@@ -38,8 +40,7 @@ func checkAuditStatusPostgres(t *testing.T) {
 	_, err = reader.AuditStatus(ctx, new(int64(999)))
 	require.ErrorIs(t, err, ErrNotFound)
 
-	_, _, err = source.Trash(ctx, child.ID, child.Revision)
-	require.NoError(t, err)
+	mustTrash(t, source, child.ID, child.Revision)
 	publish()
 	want, err := source.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
@@ -73,8 +74,7 @@ func checkAuditStatusSnapshotPostgres(t *testing.T) {
 	require.NoError(t, conn.Close())
 	require.NoError(t, err)
 	config.Tracer = &afterFirstSelect{run: func() {
-		_, _, err := source.Move(ctx, child.ID, *child.ParentID, "later", child.Revision)
-		require.NoError(t, err)
+		mustMove(t, source, child.ID, *child.ParentID, "later", child.Revision)
 		publish()
 	}}
 	db := stdlib.OpenDB(*config)
@@ -100,7 +100,7 @@ func checkNodeAllocationAfterDeletePostgres(t *testing.T) {
 	var deleted int64
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
 		var err error
-		deleted, err = s.insertNodeTx(ctx, tx, s.RootID(), "deleted", nodeKindDir, nil, recordedAt)
+		deleted, err = s.insertNodeTx(ctx, tx, s.RootID(), "deleted", vaultrecord.NodeKindDir, nil, recordedAt)
 		return err
 	}))
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
@@ -111,7 +111,7 @@ func checkNodeAllocationAfterDeletePostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, deleted, sequence)
 	require.NoError(t, s.withStorageTx(ctx, func(tx *sql.Tx) error {
-		next, err := s.insertNodeTx(ctx, tx, s.RootID(), "retained", nodeKindDir, nil, recordedAt)
+		next, err := s.insertNodeTx(ctx, tx, s.RootID(), "retained", vaultrecord.NodeKindDir, nil, recordedAt)
 		require.NoError(t, err)
 		require.Equal(t, deleted+1, next)
 		return nil
@@ -126,7 +126,7 @@ func checkAuditAuthorityAfterRollbackPostgres(t *testing.T) {
 	ctx := t.Context()
 	discard := errors.New("discard new node")
 	err := reader.withStorageTx(ctx, func(tx *sql.Tx) error {
-		_, err := reader.insertNodeTx(ctx, tx, child.ID, "rolled-back", nodeKindDir, nil, child.ModifiedAt)
+		_, err := reader.insertNodeTx(ctx, tx, child.ID, "rolled-back", vaultrecord.NodeKindDir, nil, child.ModifiedAt)
 		if err != nil {
 			return err
 		}
@@ -148,5 +148,5 @@ func checkAuditAuthorityAfterRollbackPostgres(t *testing.T) {
 	require.Equal(t, wantSequence, sequence)
 	// Replay the validated source history with PostgreSQL's allocation value.
 	// Full PostgreSQL metadata validation awaits the remaining catalogs.
-	require.NoError(t, validateAuditAuthority(ctx, from, source.vaultID, sequence))
+	require.NoError(t, audithistory.ValidateAuditAuthority(ctx, from, source.vaultID, sequence))
 }

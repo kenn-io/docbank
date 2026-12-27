@@ -1,17 +1,7 @@
+import type { ComponentProps } from "svelte";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import TagCatalogModal from "./TagCatalogModal.svelte";
-
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-});
 
 afterEach(() => {
   cleanup();
@@ -26,49 +16,52 @@ const tax = {
   assignment_count: 3,
 };
 
+type TagCatalogModalProps = ComponentProps<typeof TagCatalogModal>;
+const mountTagCatalogModal = (
+  props: Omit<
+    TagCatalogModalProps,
+    "session" | "catalogTotal" | "disabled" | "onclose" | "onauthfailure"
+  > &
+    Partial<TagCatalogModalProps>,
+) =>
+  render(TagCatalogModal, {
+    session: "short-lived",
+    catalogTotal: 1,
+    disabled: false,
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
 it("creates, renames, and deliberately deletes stable tag definitions", async () => {
   const reviewedID = "22222222-2222-4222-8222-222222222222";
   const onchanged = vi.fn();
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (_path, request) => {
     if (request?.method === "POST") {
-      return new Response(
-        JSON.stringify({
+      return Response.json(
+        {
           id: reviewedID,
           name: "reviewed",
           revision: 1,
           assignment_count: 0,
-        }),
-        { status: 201, headers: { "Content-Type": "application/json" } },
+        },
+        { status: 201 },
       );
     }
     if (request?.method === "PATCH") {
-      return new Response(
-        JSON.stringify({
-          ...tax,
-          name: "tax filing",
-          revision: 3,
-        }),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
+      return Response.json({
+        ...tax,
+        name: "tax filing",
+        revision: 3,
+      });
     }
-    return new Response(
-      JSON.stringify({
-        tag: { ...tax, name: "tax filing", revision: 3 },
-        removed_assignments: 3,
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    );
+    return Response.json({
+      tag: { ...tax, name: "tax filing", revision: 3 },
+      removed_assignments: 3,
+    });
   });
 
-  render(TagCatalogModal, {
-    session: "short-lived",
-    catalog: [tax],
-    catalogTotal: 1,
-    disabled: false,
-    onclose: vi.fn(),
-    onchanged,
-    onauthfailure: vi.fn(),
-  });
+  mountTagCatalogModal({ catalog: [tax], onchanged });
 
   await fireEvent.input(screen.getByRole("textbox", { name: "New tag name" }), {
     target: { value: "reviewed" },
@@ -78,6 +71,10 @@ it("creates, renames, and deliberately deletes stable tag definitions", async ()
 
   await fireEvent.click(screen.getByRole("button", { name: "Rename tag tax" }));
   const renameInput = screen.getByRole("textbox", { name: "Rename tax" });
+  // An input method's own Enter and Escape, as Safari sends them after composing.
+  await fireEvent.keyDown(renameInput, { key: "Enter", keyCode: 229 });
+  await fireEvent.keyDown(renameInput, { key: "Escape", keyCode: 229 });
+  expect(screen.getByRole("textbox", { name: "Rename tax" })).toBeTruthy();
   await fireEvent.input(renameInput, { target: { value: "tax filing" } });
   await fireEvent.click(screen.getByRole("button", { name: "Save renamed tag tax" }));
   expect(await screen.findByText("Renamed tag to tax filing.")).toBeTruthy();
@@ -115,12 +112,12 @@ it("creates, renames, and deliberately deletes stable tag definitions", async ()
 
 it("keeps a stale rename visible without losing the inspected definition", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
+    Response.json(
+      {
         status: 412,
         code: "stale_revision",
         detail: "tag changed; refresh before renaming",
-      }),
+      },
       {
         status: 412,
         headers: { "Content-Type": "application/problem+json" },
@@ -128,15 +125,7 @@ it("keeps a stale rename visible without losing the inspected definition", async
     ),
   );
 
-  render(TagCatalogModal, {
-    session: "short-lived",
-    catalog: [tax],
-    catalogTotal: 1,
-    disabled: false,
-    onclose: vi.fn(),
-    onchanged: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountTagCatalogModal({ catalog: [tax], onchanged: vi.fn() });
 
   await fireEvent.click(screen.getByRole("button", { name: "Rename tag tax" }));
   await fireEvent.input(screen.getByRole("textbox", { name: "Rename tax" }), {
@@ -151,25 +140,14 @@ it("keeps a stale rename visible without losing the inspected definition", async
 it("keeps an identity color while a rename moves the tag between groups", async () => {
   const groupedTax = { ...tax, name: "matter/acme/tax" };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(
-      JSON.stringify({
-        ...groupedTax,
-        name: "archive/complete",
-        revision: 3,
-      }),
-      { status: 200, headers: { "Content-Type": "application/json" } },
-    ),
+    Response.json({
+      ...groupedTax,
+      name: "archive/complete",
+      revision: 3,
+    }),
   );
 
-  render(TagCatalogModal, {
-    session: "short-lived",
-    catalog: [groupedTax],
-    catalogTotal: 1,
-    disabled: false,
-    onclose: vi.fn(),
-    onchanged: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  mountTagCatalogModal({ catalog: [groupedTax], onchanged: vi.fn() });
 
   expect(screen.getByText("matter/acme")).toBeTruthy();
   const beforeName = screen.getByText("matter/acme/tax");
@@ -203,21 +181,10 @@ it("keeps an identity color while a rename moves the tag between groups", async 
 it("deletes an unused tag in one click without a confirmation", async () => {
   const unused = { ...tax, id: "33333333-3333-4333-8333-333333333333", assignment_count: 0 };
   const onchanged = vi.fn();
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-    new Response(JSON.stringify({ tag: unused, removed_assignments: 0 }), {
-      status: 200,
-      headers: { "Content-Type": "application/json" },
-    }),
-  );
-  render(TagCatalogModal, {
-    session: "short-lived",
-    catalog: [unused],
-    catalogTotal: 1,
-    disabled: false,
-    onclose: vi.fn(),
-    onchanged,
-    onauthfailure: vi.fn(),
-  });
+  const fetchMock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ tag: unused, removed_assignments: 0 }));
+  mountTagCatalogModal({ catalog: [unused], onchanged });
 
   await fireEvent.click(screen.getByRole("button", { name: "Delete tag tax" }));
   expect(await screen.findByText("Deleted tax.")).toBeTruthy();

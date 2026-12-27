@@ -247,7 +247,8 @@ Rollback does not modify any other model or service:
 
 ```bash
 sudo systemctl disable --now docbank-glmocr.service
-sudo docker compose --project-directory /opt/docbank-glmocr down
+sudo docker compose --project-directory /opt/docbank-glmocr \
+  --env-file /etc/docbank-glmocr.env down
 ```
 
 Restore the previous `/opt/docbank-glmocr` files and model directories, then

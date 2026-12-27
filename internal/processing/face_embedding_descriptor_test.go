@@ -22,8 +22,7 @@ func TestFaceEmbeddingCrowdFitsDescriptorBudget(t *testing.T) {
 		}
 		x.enable(t)
 		x.worker.reconcileAt = time.Time{}
-		n, err := x.worker.ScanOnce(t.Context())
-		require.NoError(t, err)
+		n := mustScanOnce(t, x.worker)
 		require.Equal(t, 1, n)
 		sets, err := x.f.catalog.FaceMatchingInputs(t.Context())
 		require.NoError(t, err)

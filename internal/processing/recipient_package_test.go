@@ -18,7 +18,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/redaction"
-	"go.kenn.io/docbank/internal/canonical"
+
 	"go.kenn.io/docbank/internal/loadfile"
 )
 
@@ -155,8 +155,7 @@ func TestRecipientPackageRejectsChangedMetadata(t *testing.T) {
 					receipt.Documents[0].PDF = recipientFile(f.Name, data)
 				}
 				if f.Name == "receipt.json" {
-					data, err = canonical.Marshal(receipt)
-					require.NoError(t, err)
+					data = mustCanonical(t, receipt)
 				}
 				header := &zip.FileHeader{Name: f.Name, Method: zip.Store}
 				header.SetMode(0600)

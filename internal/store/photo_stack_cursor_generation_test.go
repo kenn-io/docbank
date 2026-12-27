@@ -49,8 +49,7 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 			t.Parallel()
 			f := newImageEmbeddingCatalogFixture(t)
 			s := f.s
-			run, err := s.BeginIngest(t.Context(), "cli", "synthetic cursor window")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic cursor window")
 			sc := tc.setup(func(source, stamp string) string {
 				return stackPhoto(t, s, run, source, stamp, document.SourceMetadataPrecisionSecond)
 			})
@@ -66,8 +65,7 @@ func TestPhotoStackCursorSurvivesIndexPublication(t *testing.T) {
 			for i, d := range sc.directions {
 				request := captureRequest(t, d.name)
 				request.PageSize = d.size
-				first, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				first := mustBrowse(t, s, request, nil)
 				if d.last != "" {
 					require.Contains(t, rowIDs(first.Items), d.last, d.name)
 				}
@@ -119,10 +117,8 @@ func newCursorIndexFixture(f imageEmbeddingCatalogFixture) *cursorIndexFixture {
 
 func (x *cursorIndexFixture) publish(t *testing.T, assetID string, values []float64) {
 	t.Helper()
-	asset, err := x.f.s.PhotoAssetByID(t.Context(), assetID)
-	require.NoError(t, err)
-	node, err := x.f.s.NodeByID(t.Context(), asset.Files[0].NodeID)
-	require.NoError(t, err)
+	asset := mustAsset(t, x.f.s, assetID)
+	node := mustNode(t, x.f.s, asset.Files[0].NodeID)
 	record, vector := x.f.forNode(t, node).publish(t, values)
 	x.add(record, vector)
 }

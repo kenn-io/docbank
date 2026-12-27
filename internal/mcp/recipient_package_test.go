@@ -40,24 +40,6 @@ func recipientPackageArguments(t *testing.T, f reviewedBatesFixture) map[string]
 	return map[string]any{"selection_path": selectionPath, "destination_path": filepath.Join(t.TempDir(), "recipient.zip")}
 }
 
-func TestRecipientPackageOptIn(t *testing.T) {
-	t.Setenv("DOCBANK_HOME", filepath.Join(t.TempDir(), "home"))
-	f := reviewedBatesInputs(t, "docbank-fresh-objects/v3")
-	f.bindPDF(t, []byte("not downloaded"))
-	var requests atomic.Int32
-	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		writeDaemonJSON(t, w, f.receipt)
-	}))
-	defer daemon.Close()
-	server := newBatesToolTestServer(t, daemon.URL, false)
-	raw := exchangeRaw(t, server, requestFor("tools/call", map[string]any{"name": "export_recipient_package", "arguments": recipientPackageArguments(t, f)}))
-	require.EqualValues(t, jsonrpc.CodeInvalidParams, decodeWireError(t, raw).Code)
-	require.Zero(t, requests.Load())
-	require.NotContains(t, catalogNames(toolCatalog(ServerOptions{})), "export_recipient_package")
-	require.Contains(t, catalogNames(toolCatalog(ServerOptions{AllowPackageWrites: true})), "export_recipient_package")
-}
-
 func TestRecipientPackageExport(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", filepath.Join(t.TempDir(), "home"))
 	for _, writer := range []string{"docbank-fresh-objects/v2", "docbank-fresh-objects/v3"} {

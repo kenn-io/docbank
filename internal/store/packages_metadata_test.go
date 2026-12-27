@@ -20,10 +20,8 @@ func TestPackageSnapshotAndManifestSurviveMetadataRestore(t *testing.T) {
 	membersBefore, err := s.SnapshotMembers(t.Context(), request.SnapshotID, 0, 100)
 	require.NoError(t, err)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	packageAfter, err := restored.Package(t.Context(), request.PackageID)
 	require.NoError(t, err)
 	require.Equal(t, packageBefore, packageAfter)
@@ -33,9 +31,8 @@ func TestPackageSnapshotAndManifestSurviveMetadataRestore(t *testing.T) {
 	membersAfter, err := restored.SnapshotMembers(t.Context(), request.SnapshotID, 0, 100)
 	require.NoError(t, err)
 	require.Equal(t, membersBefore, membersAfter)
-	var again bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &again))
-	require.Equal(t, exported.Bytes(), again.Bytes())
+	again := exportMetadata(t, restored)
+	require.Equal(t, exported, again)
 }
 
 func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
@@ -50,17 +47,15 @@ func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
 		MappedRoot: "other-source", ResolvedRootSHA256: fakeHash("c3")}}
 	second, err := source.CreatePackage(t.Context(), request)
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
-	control := newTestStore(t)
-	require.NoError(t, control.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, source)
+	control := restoreMetadata(t, exported)
 	for _, expected := range []Package{first, second} {
 		got, err := control.Package(t.Context(), expected.PackageID)
 		require.NoError(t, err)
 		require.Equal(t, expected, got)
 	}
 
-	lines := bytes.Split(bytes.TrimSuffix(exported.Bytes(), []byte("\n")), []byte("\n"))
+	lines := bytes.Split(bytes.TrimSuffix(exported, []byte("\n")), []byte("\n"))
 	changed := 0
 	for index, line := range lines {
 		var kind struct {
@@ -85,13 +80,11 @@ func TestPackageMetadataRejectsVolumeOwnerSwap(t *testing.T) {
 	}
 	require.Equal(t, 2, changed)
 	target := newTestStore(t)
-	var pristine bytes.Buffer
-	require.NoError(t, target.ExportMetadata(t.Context(), &pristine))
+	pristine := exportMetadata(t, target)
 	corrupt := append(bytes.Join(lines, []byte("\n")), '\n')
 	require.ErrorIs(t, target.ImportMetadata(t.Context(), bytes.NewReader(corrupt)), ErrPackageConflict)
-	var after bytes.Buffer
-	require.NoError(t, target.ExportMetadata(t.Context(), &after))
-	require.Equal(t, pristine.Bytes(), after.Bytes(), "rejected import must roll back every logical change")
+	after := exportMetadata(t, target)
+	require.Equal(t, pristine, after, "rejected import must roll back every logical change")
 }
 
 func TestPackageMetadataRejectsMemberTamperWithRecomputedRowChecksum(t *testing.T) {
@@ -100,9 +93,8 @@ func TestPackageMetadataRejectsMemberTamperWithRecomputedRowChecksum(t *testing.
 	request := validPackageRequest(t, s)
 	_, err := s.CreatePackage(t.Context(), request)
 	require.NoError(t, err)
-	var out bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &out))
-	lines := bytes.Split(bytes.TrimSuffix(out.Bytes(), []byte("\n")), []byte("\n"))
+	out := exportMetadata(t, s)
+	lines := bytes.Split(bytes.TrimSuffix(out, []byte("\n")), []byte("\n"))
 	changed := false
 	for index, line := range lines {
 		var kind struct {

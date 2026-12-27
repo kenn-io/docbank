@@ -41,7 +41,6 @@ function receipt() {
     spikes: [],
   };
 }
-const response = (value: unknown) => new Response(JSON.stringify(value));
 const props = () => ({
   session: "session",
   collectionID: id,
@@ -68,7 +67,7 @@ it("shows all states and opens a selected OR suggestion only on action", async (
     },
     { field: "duplicates", values: [{ value: "unique", count: 5 }], missing: 0, other: 0 },
   );
-  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(response(value));
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(value));
   const p = props();
   render(QualityPanel, p);
   await screen.findByText("Complete: 1");
@@ -92,7 +91,7 @@ it("shows all states and opens a selected OR suggestion only on action", async (
 it("loads quality again after a failure", async () => {
   vi.spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(new Response("quality unavailable", { status: 500 }))
-    .mockResolvedValueOnce(response(receipt()));
+    .mockResolvedValueOnce(Response.json(receipt()));
   render(QualityPanel, props());
   await screen.findByRole("alert");
   await fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -109,7 +108,7 @@ it("shows missing configuration without inventing zero counts", async () => {
     profile_fingerprint: "",
     counts: null,
   });
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(response(value));
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(value));
   render(QualityPanel, props());
   await screen.findByText("Processing is not configured.");
   expect(screen.queryByText("Complete: 0")).toBeNull();
@@ -123,7 +122,7 @@ it("aborts old requests and ignores their result after collection change", async
     .spyOn(globalThis, "fetch")
     .mockReturnValueOnce(old)
     .mockResolvedValue(
-      response({
+      Response.json({
         ...receipt(),
         collection: { ...receipt().collection, id: "22222222-2222-4222-8222-222222222222" },
       }),
@@ -134,7 +133,7 @@ it("aborts old requests and ignores their result after collection change", async
   await view.rerender({ collectionID: "22222222-2222-4222-8222-222222222222" });
   await screen.findByText("Complete: 1");
   expect(signal?.aborted).toBe(true);
-  resolve(response({ broken: true }));
+  resolve(Response.json({ broken: true }));
   await Promise.resolve();
   expect(screen.queryByRole("alert")).toBeNull();
   view.unmount();

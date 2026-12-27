@@ -75,10 +75,9 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["NUL media identities and inputs"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		node, err := s.CreateFile(t.Context(), s.RootID(), "recording.wav", fakeHash("d6"), 10, "audio/wav")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), "recording.wav", fakeHash("d6"), 10, "audio/wav")
 		sourceID := "source\x00id"
-		_, err = s.RetainMediaReference(t.Context(), MediaReferencePublicationRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", SourceID: sourceID, RequestSHA256: fakeHash("d5")}, Provider: "url", OriginScope: "scope", IdentitySHA256: fakeHash("d4"), Outcome: "unsupported", Occurrence: MediaOccurrenceInput{ID: "appearance\x00id", SourceID: sourceID, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
+		_, err := s.RetainMediaReference(t.Context(), MediaReferencePublicationRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000801", Principal: "operator", Verb: "submit_remote_recording", SourceID: sourceID, RequestSHA256: fakeHash("d5")}, Provider: "url", OriginScope: "scope", IdentitySHA256: fakeHash("d4"), Outcome: "unsupported", Occurrence: MediaOccurrenceInput{ID: "appearance\x00id", SourceID: sourceID, Principal: "operator", Ref: "ref", Revision: "1", Filename: "recording.wav", MessageJSON: "{}"}})
 		require.NoError(t, err)
 		require.NoError(t, s.PublishMediaSourceVersion(t.Context(), MediaSourceVersionInput{ID: "version\x00id", SourceID: sourceID, ContentVersionID: node.CurrentVersionID, CaptureJSON: "{}", Revision: 1, BindOccurrenceIDs: []string{"appearance\x00id"}}))
 		_, err = s.ImportMediaInputArtifact(t.Context(), MediaInputArtifactRequest{Operation: MediaOperation{ID: "00000000-0000-4000-8000-000000000802", Principal: "operator", Verb: "import_recording_artifact", SourceID: sourceID, RequestSHA256: fakeHash("d3")}, InputID: "input\x00id", OccurrenceID: "appearance\x00id", SourceVersionID: "version\x00id", VirtualPath: "/inputs/transcript.txt", MediaType: "text/plain", ByteLength: 12, Physical: BlobPhysical{Encoding: "raw", StoredBytes: 12, Created: true}, Kind: "transcript", Origin: "origin\x00value", Provider: "provider\x00value", Language: "language\x00value", InputSHA: fakeHash("d2")})
@@ -92,8 +91,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		email := newEmailFixture(t, s, "archive.eml")
 		source, err := emailVersion(t.Context(), s.db, email.publication.ContentVersionID)
 		require.NoError(t, err)
-		run, err := s.BeginIngest(t.Context(), "mailbox", "Synthetic archive")
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "mailbox", "Synthetic archive")
 		settings, err := (MailboxSettings{DestinationID: s.RootID()}).Canonical()
 		require.NoError(t, err)
 		_, err = s.PublishMailboxTransfer(t.Context(), MailboxTransferPublication{Owner: "owner\x00id", Run: run, Request: MailboxTransferRequest{ArchiveID: "archive\x00id", Reference: "reference\x00original", SHA256: source.BlobHash, Size: source.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: email.publication})
@@ -105,9 +103,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		node, face := faceForDecisionTest(t, s, "")
-		person, err := s.CreatePerson(t.Context(), "Candidate\x00Name", "operator")
-		require.NoError(t, err)
-		_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "note\x00evidence", Revision: 1})
+		person := mustPerson(t, s, "Candidate\x00Name", "operator")
+		_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "note\x00evidence", Revision: 1})
 		require.NoError(t, err)
 		_, err = s.DecidePhotoFace(t.Context(), node.CurrentVersionID, PhotoFaceDecisionRequest{FaceID: face.FaceID, PersonID: person.PersonID, Action: "name", Revision: face.Revision})
 		require.NoError(t, err)
@@ -161,9 +158,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["NUL source description"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		run, err := s.BeginIngest(t.Context(), "cli", "source\x00description \\u0000 café")
-		require.NoError(t, err)
-		_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "nul.txt", fakeHash("b4"), 9, "text/plain", "opaque://report", "")
+		run := mustIngestRun(t, s, "cli", "source\x00description \\u0000 café")
+		_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "nul.txt", fakeHash("b4"), 9, "text/plain", "opaque://report", "")
 		require.NoError(t, err)
 		plan, err := s.PreviewInitialAudit(t.Context(), s.RootID(), "cli", nil)
 		require.NoError(t, err)
@@ -178,8 +174,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		seeds[name] = func(t *testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
-			node, err := s.CreateFile(t.Context(), s.RootID(), "nul.jpg", fakeHash("b5"), 9, "image/jpeg")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "nul.jpg", fakeHash("b5"), 9, "image/jpeg")
 			plan, err := s.PreviewInitialAudit(t.Context(), s.RootID(), "cli", nil)
 			require.NoError(t, err)
 			_, err = s.EnableInitialAudit(t.Context(), plan)
@@ -193,9 +188,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["NUL operational photo source"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		run, err := s.BeginIngest(t.Context(), "cli\x00kind", "operational source")
-		require.NoError(t, err)
-		_, err = s.IngestFileExact(t.Context(), run, s.RootID(), "nul-photo.jpg", fakeHash("b6"), 9, "image/jpeg", "/source/\x00reference/photo.jpg", "2024-03-05T10:00:00Z")
+		run := mustIngestRun(t, s, "cli\x00kind", "operational source")
+		_, err := s.IngestFileExact(t.Context(), run, s.RootID(), "nul-photo.jpg", fakeHash("b6"), 9, "image/jpeg", "/source/\x00reference/photo.jpg", "2024-03-05T10:00:00Z")
 		require.NoError(t, err)
 		plan, err := s.PreviewInitialAudit(t.Context(), s.RootID(), "cli", nil)
 		require.NoError(t, err)
@@ -206,14 +200,11 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["NUL person name"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		person, err := s.CreatePerson(t.Context(), "Ada\x00李明", "operator")
-		require.NoError(t, err)
-		_, err = s.CreatePerson(t.Context(), "Zoe", "operator")
-		require.NoError(t, err)
+		person := mustPerson(t, s, "Ada\x00李明", "operator")
+		mustPerson(t, s, "Zoe", "operator")
 		version := seedDocumentPeopleEvent(t, s, "claim.txt", "c9", nil)
-		node, err := s.NodeByID(t.Context(), version.NodeID)
-		require.NoError(t, err)
-		_, err = s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID, RawLabel: "Ada\x00label", Rank: "primary", Basis: "operator_assigned", SourceRef: "claim\x00reference", IfMatchRevision: 1})
+		node := mustNode(t, s, version.NodeID)
+		_, err := s.SetCustodian(t.Context(), CustodianRequest{Scope: CustodianScope{Kind: "document", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}, PersonID: person.PersonID, RawLabel: "Ada\x00label", Rank: "primary", Basis: "operator_assigned", SourceRef: "claim\x00reference", IfMatchRevision: 1})
 		require.NoError(t, err)
 		_, err = s.LinkExternalIdentity(t.Context(), PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: "synthetic-id", UIDKind: "vcard_uid", UIDState: "current", DisplayNameSnapshot: "Ada\x00snapshot"}, person.Revision)
 		require.NoError(t, err)
@@ -230,8 +221,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["NUL extraction"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		node, err := s.CreateFile(t.Context(), s.RootID(), "text.txt", fakeHash("c8"), 15, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), "text.txt", fakeHash("c8"), 15, "text/plain")
 		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 1, Status: ExtractionOK, Text: "before\x00after café"}))
 		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "failed\x00extractor", ExtractorVersion: 1, Status: ExtractionFailed, Error: "failure\x00detail"}))
 		return s
@@ -243,8 +233,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		for i := range 100000 {
 			fmt.Fprintf(&text, "word%d ", i)
 		}
-		node, err := s.CreateFile(t.Context(), s.RootID(), "large.txt", testSHA256([]byte(text.String())), int64(text.Len()), "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), "large.txt", testSHA256([]byte(text.String())), int64(text.Len()), "text/plain")
 		require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: node.BlobHash,
 			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text.String()}))
 		return s
@@ -316,8 +305,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["represented snapshot"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		node, err := s.CreateFile(t.Context(), s.RootID(), "report.txt", fakeHash("a3"), 12, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a3"), 12, "text/plain")
 		id, err := newUUIDv4()
 		require.NoError(t, err)
 		occurrence := strings.Repeat("c", 32)
@@ -342,9 +330,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["preview and checksum"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		node, err := s.CreateFile(t.Context(), s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
-		require.NoError(t, err)
-		_, err = s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
+		node := mustFile(t, s, s.RootID(), "photo.raw", fakeHash("11"), 12, "image/x-raw")
+		_, err := s.PublishVisualPreview(t.Context(), node.CurrentVersionID, readyVisualPreview(t, node.BlobHash, fakeHash("22"), 9), &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 9})
 		require.NoError(t, err)
 		require.NoError(t, s.RecordVerifiedBlobChecksum(t.Context(), BlobChecksumRecord{BlobSHA256: node.BlobHash, MD5: strings.Repeat("a", 32)}))
 		return s
@@ -353,17 +340,12 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
 		seedMetadataRoundTrip(t, s)
-		parent, err := s.Mkdir(t.Context(), s.RootID(), "newer-parent")
-		require.NoError(t, err)
-		old, err := s.NodeByPath(t.Context(), "/Projects")
-		require.NoError(t, err)
-		_, _, err = s.Move(t.Context(), old.ID, parent.ID, "Projects", old.Revision)
-		require.NoError(t, err)
-		deleted, err := s.Mkdir(t.Context(), s.RootID(), "deleted-highest")
-		require.NoError(t, err)
-		_, _, err = s.Trash(t.Context(), deleted.ID, deleted.Revision)
-		require.NoError(t, err)
-		_, err = s.TrashEmptyBounded(t.Context(), 0, 10, true)
+		parent := mustDir(t, s, s.RootID(), "newer-parent")
+		old := mustNodeAt(t, s, "/Projects")
+		mustMove(t, s, old.ID, parent.ID, "Projects", old.Revision)
+		deleted := mustDir(t, s, s.RootID(), "deleted-highest")
+		mustTrash(t, s, deleted.ID, deleted.Revision)
+		_, err := s.TrashEmptyBounded(t.Context(), 0, 10, true)
 		require.NoError(t, err)
 		plan, err := s.PreviewInitialAudit(t.Context(), s.RootID(), "cli", nil)
 		require.NoError(t, err)
@@ -376,8 +358,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		s := newTestStore(t)
 		asset := albumAsset(t, s, "hidden.jpg")
 		require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
-		_, err := s.SetPhotoAssetHidden(t.Context(), asset.ID, asset.Revision, true)
-		require.NoError(t, err)
+		mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		for range 4 {
 			_, _, err := s.UnlockPhotoHidden(t.Context(), "wrong-passcode")
 			require.Error(t, err)
@@ -390,8 +371,7 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		versions := seedRenditionCatalogVersions(t, s)
 		request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
 		grantRenditionJobConsent(t, s, request)
-		_, _, err := s.EnqueueRenditionJob(t.Context(), request)
-		require.NoError(t, err)
+		mustEnqueueRendition(t, s, request)
 		return s
 	}
 	seeds["candidate faces"] = func(t *testing.T) *Store {
@@ -399,9 +379,8 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 		s := newTestStore(t)
 		node, face := faceForDecisionTest(t, s, "")
 		buildFaceMatchCandidateForTest(t, s, node.CurrentVersionID, face.FaceID, 1, 0)
-		person, err := s.CreatePerson(t.Context(), "Example Person", "operator")
-		require.NoError(t, err)
-		_, err = s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
+		person := mustPerson(t, s, "Example Person", "operator")
+		_, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Revision: 1})
 		require.NoError(t, err)
 		require.NoError(t, s.SetupPhotoHidden(t.Context(), "synthetic-passcode"))
 		return s
@@ -409,14 +388,11 @@ func metadataImportCatalogSeeds() map[string]func(*testing.T) *Store {
 	seeds["photo projection pages"] = func(t *testing.T) *Store {
 		t.Helper()
 		s := newTestStore(t)
-		run, err := s.BeginIngest(t.Context(), "cli", "Synthetic dated photos")
-		require.NoError(t, err)
-		tag, err := s.CreateTag(t.Context(), "retained")
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", "Synthetic dated photos")
+		tag := mustTag(t, s, "retained")
 		for i := range 205 {
 			node := ingestMtimePhoto(t, s, run, fmt.Sprintf("photo-%03d.jpg", i), "2024-03-05T10:00:00Z")
-			_, err := s.AssignTag(t.Context(), tag.ID, node.ID, node.Revision)
-			require.NoError(t, err)
+			mustAssignTag(t, s, tag.ID, node.ID, node.Revision)
 		}
 		return s
 	}
@@ -494,15 +470,12 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			release()
 			require.NoError(t, err)
 			runtime := openPostgresStore(t, owner, login)
-			var output bytes.Buffer
-			require.NoError(t, runtime.ExportMetadata(ctx, &output))
-			require.Equal(t, input.String(), output.String())
+			output := exportMetadata(t, runtime)
+			require.Equal(t, input.String(), string(output))
 			require.NoError(t, runtime.ValidateMetadata(ctx))
-			recovered := newTestStore(t)
-			require.NoError(t, recovered.ImportMetadata(ctx, bytes.NewReader(output.Bytes())))
-			var roundTrip bytes.Buffer
-			require.NoError(t, recovered.ExportMetadata(ctx, &roundTrip))
-			require.Equal(t, input.String(), roundTrip.String())
+			recovered := restoreMetadata(t, output)
+			roundTrip := exportMetadata(t, recovered)
+			require.Equal(t, input.String(), string(roundTrip))
 			projections := func(store *Store) []string {
 				var result []string
 				require.NoError(t, queryRows(ctx, store.db, `SELECT file_id,sort_key,day,COALESCE(modified_time,''),COALESCE(folder_key,'') FROM photo_timeline ORDER BY file_id`, nil, func(rows *sql.Rows) error {
@@ -636,10 +609,8 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			}
 			if name == "NUL assertion note" {
 				for _, store := range []*Store{runtime, recovered} {
-					node, err := store.NodeByPath(ctx, "/portrait.jpg")
-					require.NoError(t, err)
-					person, err := store.CreatePerson(ctx, "Author", "operator")
-					require.NoError(t, err)
+					node := mustNodeAt(t, store, "/portrait.jpg")
+					person := mustPerson(t, store, "Author", "operator")
 					assertion, err := store.AssertDocumentPerson(ctx, PersonDocumentAssertion{ContentVersionID: node.CurrentVersionID, PersonID: person.PersonID, Role: "author", Action: "assert", Note: "new\x00note", Revision: 1})
 					require.NoError(t, err)
 					require.Equal(t, "new\x00note", assertion.Note)
@@ -655,8 +626,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 
 			if name == "NUL photo facts" {
 				for _, store := range []*Store{runtime, recovered} {
-					node, err := store.NodeByPath(ctx, "/camera.jpg")
-					require.NoError(t, err)
+					node := mustNodeAt(t, store, "/camera.jpg")
 					facts, err := store.ContentVersionPhotoMetadata(ctx, node.CurrentVersionID)
 					require.NoError(t, err)
 					require.Equal(t, "Camera\x00Make", *facts.Fields.CameraMake)
@@ -677,8 +647,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.NoError(t, err)
 					require.Len(t, candidates, 1)
 					require.Equal(t, "Face\x00Name", candidates[0].DisplayName)
-					node, err := store.NodeByPath(ctx, "/portrait.jpg")
-					require.NoError(t, err)
+					node := mustNodeAt(t, store, "/portrait.jpg")
 					faces, _, _, err := store.PhotoFacePersonNames(ctx, node.CurrentVersionID)
 					require.NoError(t, err)
 					require.Len(t, faces, 1)
@@ -728,8 +697,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 						require.Len(t, matches, count, prefix)
 					}
 					for _, name := range []string{"Xa\x00Y a\x00Y", "李·明\x00😀Fun"} {
-						_, err := store.CreatePerson(ctx, name, "operator")
-						require.NoError(t, err)
+						mustPerson(t, store, name, "operator")
 					}
 					for _, prefix := range []string{"a\x00Y", "明", "Fun"} {
 						matches, _, err := store.PeopleByDisplayName(ctx, prefix, "", "", 10, false, PeopleSearchOptions{})
@@ -738,8 +706,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					}
 				}
 				for _, store := range []*Store{runtime, recovered} {
-					node, err := store.NodeByPath(ctx, "/claim.txt")
-					require.NoError(t, err)
+					node := mustNodeAt(t, store, "/claim.txt")
 					target := requireDocumentEventTarget(t, store, node.CurrentVersionID)
 					record := documentEventRecord(t, store.VaultID(), node.CurrentVersionID, "c9")
 					raw, _, err := document.MarshalDocumentEventsV1(record)
@@ -759,8 +726,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Len(t, edges, 1)
 					require.Equal(t, "Ada\x00label", edges[0].RawLabel)
 				}
-				created, err := runtime.CreatePerson(ctx, "New\x00Person", "operator")
-				require.NoError(t, err)
+				created := mustPerson(t, runtime, "New\x00Person", "operator")
 				updated, err := runtime.UpdatePerson(ctx, created.PersonID, created.Revision, "Renamed\x00Person")
 				require.NoError(t, err)
 				got, _, err := runtime.PersonByID(ctx, updated.PersonID)
@@ -768,8 +734,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				require.Equal(t, "Renamed\x00Person", got.DisplayName)
 			}
 			if name == "large extraction" {
-				node, err := runtime.NodeByPath(ctx, "/large.txt")
-				require.NoError(t, err)
+				node := mustNodeAt(t, runtime, "/large.txt")
 				var original, retained string
 				require.NoError(t, source.db.QueryRowContext(ctx, `SELECT text FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&original))
 				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash,
@@ -802,8 +767,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.Len(t, hits, 1)
 					require.Equal(t, "text.txt", hits[0].Node.Name)
 				}
-				node, err := runtime.NodeByPath(ctx, "/text.txt")
-				require.NoError(t, err)
+				node := mustNodeAt(t, runtime, "/text.txt")
 				require.NoError(t, runtime.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "custom\x00extractor", ExtractorVersion: 2, Status: ExtractionOK, Text: "new\x00text"}))
 				require.NoError(t, runtime.SeedTextExtractionQueue(ctx, "custom\x00extractor", 2))
 				var got string
@@ -813,8 +777,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				require.NoError(t, runtime.ValidateMetadata(ctx))
 			}
 			if name == "NUL leading email text" || name == "NUL email text" {
-				node, err := source.NodeByPath(ctx, "/source.eml")
-				require.NoError(t, err)
+				node := mustNodeAt(t, source, "/source.eml")
 				query := document.EmailDocumentRelationQuery{ParentVersionID: node.CurrentVersionID}
 				want, err := source.EmailDocumentRelations(ctx, query)
 				require.NoError(t, err)
@@ -857,8 +820,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				}
 			}
 			if name == "NUL operational photo source" {
-				node, err := source.NodeByPath(ctx, "/nul-photo.jpg")
-				require.NoError(t, err)
+				node := mustNodeAt(t, source, "/nul-photo.jpg")
 				want, err := source.NodeProvenance(ctx, node.ID, 10, 0)
 				require.NoError(t, err)
 				require.Len(t, want.Items, 1)
@@ -874,16 +836,14 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 					require.NoError(t, store.db.QueryRowContext(ctx, `SELECT original_path FROM photo_source_claims`).Scan(&path))
 					require.Equal(t, "/source/\x00reference/photo.jpg", path)
 				}
-				run, err := runtime.BeginIngest(ctx, "cli\x00kind", "operational source")
-				require.NoError(t, err)
+				run := mustIngestRun(t, runtime, "cli\x00kind", "operational source")
 				_, err = runtime.IngestFileExact(ctx, run, runtime.RootID(), "new-photo.jpg", fakeHash("b7"), 9, "image/jpeg", "/source/\x00reference/new.jpg", "2024-03-05T10:00:00Z")
 				require.NoError(t, err)
 				_, err = runtime.VerifyAudit(ctx, &before.Evidence)
 				require.NoError(t, err)
 			}
 			if name == "NUL source reference" || name == "NUL caller source kind" {
-				node, err := source.NodeByPath(ctx, "/nul.jpg")
-				require.NoError(t, err)
+				node := mustNodeAt(t, source, "/nul.jpg")
 				want, err := source.NodeProvenance(ctx, node.ID, 10, 0)
 				require.NoError(t, err)
 				require.Len(t, want.Items, 1)
@@ -907,8 +867,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if name == "NUL source description" {
-				node, err := source.NodeByPath(ctx, "/nul.txt")
-				require.NoError(t, err)
+				node := mustNodeAt(t, source, "/nul.txt")
 				want, err := source.NodeProvenance(ctx, node.ID, 10, 0)
 				require.NoError(t, err)
 				require.Equal(t, "source\x00description \\u0000 café", want.Items[0].SourceDescription)
@@ -944,12 +903,9 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 				visible, _, err := runtime.PersonCandidates(ctx, "open", 10, 0)
 				require.NoError(t, err)
 				require.Len(t, visible, 1)
-				node, err := runtime.NodeByPath(ctx, "/portrait.jpg")
-				require.NoError(t, err)
-				asset, err := runtime.PhotoAssetForNode(ctx, node.ID)
-				require.NoError(t, err)
-				_, err = runtime.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-				require.NoError(t, err)
+				node := mustNodeAt(t, runtime, "/portrait.jpg")
+				asset := mustAssetOf(t, runtime, node.ID)
+				mustHideAsset(t, runtime, asset.ID, asset.Revision, true)
 				visible, _, err = runtime.PersonCandidates(ctx, "open", 10, 0)
 				require.NoError(t, err)
 				require.Empty(t, visible, "restored candidate face membership must hide evidence from hidden photos")
@@ -957,8 +913,7 @@ func checkMetadataImportCatalogsPostgres(t *testing.T) {
 			if name == "audit and moved parents" {
 				sequence, err := source.auditNodeSequence(ctx, source.db)
 				require.NoError(t, err)
-				node, err := runtime.Mkdir(ctx, runtime.RootID(), "after-transfer")
-				require.NoError(t, err)
+				node := mustDir(t, runtime, runtime.RootID(), "after-transfer")
 				require.Equal(t, sequence+1, node.ID)
 				_, err = runtime.VerifyAudit(ctx, &before.Evidence)
 				require.NoError(t, err)
@@ -1052,10 +1007,8 @@ func checkMetadataImportRollbackPostgres(t *testing.T) {
 	t.Helper()
 	t.Parallel()
 	source := newTestStore(t)
-	_, err := source.CreateFile(t.Context(), source.RootID(), "retained.txt", fakeHash("a1"), 9, "text/plain")
-	require.NoError(t, err)
-	var input bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &input))
+	mustFile(t, source, source.RootID(), "retained.txt", fakeHash("a1"), 9, "text/plain")
+	input := exportMetadata(t, source)
 	for name, late := range map[string]bool{"interrupted stream": false, "late allocation write": true} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
@@ -1065,7 +1018,7 @@ func checkMetadataImportRollbackPostgres(t *testing.T) {
 			before, err := pgschema.Setup(ctx, setup, cfg)
 			release()
 			require.NoError(t, err)
-			var broken = io.MultiReader(bytes.NewReader(input.Bytes()), failedMetadataReader{errors.New("source interrupted")})
+			var broken = io.MultiReader(bytes.NewReader(input), failedMetadataReader{errors.New("source interrupted")})
 			writer := setup
 			injected := false
 			var injectionErr error
@@ -1087,7 +1040,7 @@ func checkMetadataImportRollbackPostgres(t *testing.T) {
 				})
 				writer = stdlib.OpenDB(*config)
 				t.Cleanup(func() { require.NoError(t, writer.Close()) })
-				broken = bytes.NewReader(input.Bytes())
+				broken = bytes.NewReader(input)
 			}
 			release = pgtest.ReserveSchemaInstall(t)
 			err = ImportPostgresMetadata(ctx, writer, cfg, broken)
@@ -1112,7 +1065,7 @@ func checkMetadataImportRollbackPostgres(t *testing.T) {
 			require.Equal(t, int64(1), highWater)
 
 			release = pgtest.ReserveSchemaInstall(t)
-			err = ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input.Bytes()))
+			err = ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input))
 			release()
 			require.NoError(t, err)
 		})
@@ -1124,8 +1077,7 @@ func checkMetadataImportAdmissionPostgres(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	source := newTestStore(t)
-	var input bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &input))
+	input := exportMetadata(t, source)
 	setup, owner := pgtest.NewDatabase(t)
 	cfg := pgschema.Config{Schema: "documents", SchemaOwner: owner}
 	setup.SetMaxOpenConns(1)
@@ -1133,15 +1085,14 @@ func checkMetadataImportAdmissionPostgres(t *testing.T) {
 	require.NoError(t, setup.QueryRowContext(ctx, `SHOW search_path`).Scan(&originalPath))
 	runtime := newPostgresSchemaStore(t, setup, cfg)
 	release := pgtest.ReserveSchemaInstall(t)
-	err := ImportPostgresMetadata(ctx, runtime.db, cfg, bytes.NewReader(input.Bytes()))
+	err := ImportPostgresMetadata(ctx, runtime.db, cfg, bytes.NewReader(input))
 	release()
 	require.ErrorContains(t, err, "schema owner role")
-	_, err = runtime.Mkdir(ctx, runtime.RootID(), "keep-this")
-	require.NoError(t, err)
+	mustDir(t, runtime, runtime.RootID(), "keep-this")
 	var before, after bytes.Buffer
 	require.NoError(t, runtime.ExportMetadata(ctx, &before))
 	release = pgtest.ReserveSchemaInstall(t)
-	err = ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input.Bytes()))
+	err = ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input))
 	release()
 	require.ErrorContains(t, err, "not pristine")
 	require.NoError(t, runtime.ExportMetadata(ctx, &after))
@@ -1158,22 +1109,19 @@ func checkMetadataImportKeepsFreshConsentPostgres(t *testing.T) {
 	ctx := t.Context()
 	source := newTestStore(t)
 	request := testProviderAuthorizationRequest()
-	_, err := source.GrantConsent(ctx, grantRequestForAuthorization(request, nil))
+	grantConsentFor(t, source, request)
+	_, err := source.AuthorizeProviderOperation(ctx, request)
 	require.NoError(t, err)
-	_, err = source.AuthorizeProviderOperation(ctx, request)
-	require.NoError(t, err)
-	var input bytes.Buffer
-	require.NoError(t, source.ExportMetadata(ctx, &input))
+	input := exportMetadata(t, source)
 	setup, owner := pgtest.NewDatabase(t)
 	cfg := pgschema.Config{Schema: "documents", SchemaOwner: owner}
 	release := pgtest.ReserveSchemaInstall(t)
-	require.NoError(t, ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input.Bytes())))
+	require.NoError(t, ImportPostgresMetadata(ctx, setup, cfg, bytes.NewReader(input)))
 	release()
 	runtime := newPostgresSchemaStore(t, setup, cfg)
 	_, err = runtime.AuthorizeProviderOperation(ctx, request)
 	require.ErrorIs(t, err, ErrProcessingConsentRequired)
-	_, err = runtime.GrantConsent(ctx, grantRequestForAuthorization(request, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, runtime, request)
 	_, err = runtime.AuthorizeProviderOperation(ctx, request)
 	require.NoError(t, err)
 }

@@ -49,6 +49,7 @@ type FileRef struct {
 	Status            string `json:"status"`
 	Size              int64  `json:"size"`
 	VerifiedPageCount int    `json:"verified_page_count,omitzero"`
+	PasswordLocked    bool   `json:"password_locked,omitzero"`
 }
 
 type ImageRef struct {

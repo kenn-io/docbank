@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func watchPhotoChanges(t *testing.T, s *Store) <-chan struct{} {
@@ -132,12 +133,9 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 	s, _, documents, profile := collectionCoverageFixture(t, 2)
 	ctx := t.Context()
 	node := browsePhotoNode(t, s, "photo.jpg", catalogSourceHash, "image/jpeg")
-	asset, err := s.PhotoAssetForNode(ctx, node.ID)
-	require.NoError(t, err)
-	sidecar, err := s.CreateFile(ctx, s.RootID(), "photo.xmp", browseHash("sidecar-text"), 20, "text/plain")
-	require.NoError(t, err)
-	_, err = s.AttachPhotoFile(ctx, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &asset.Files[0].ID)
-	require.NoError(t, err)
+	asset := mustAssetOf(t, s, node.ID)
+	sidecar := mustFile(t, s, s.RootID(), "photo.xmp", browseHash("sidecar-text"), 20, "text/plain")
+	mustAttach(t, s, asset.ID, asset.Revision, sidecar.ID, PhotoRoleSidecar, &asset.Files[0].ID)
 	proposal := putPhotoSuggestion(t, s, asset, document.PhotoDescription{Caption: "A harbor."})
 	// The head exists before the subscriber arrives, so the case below moves it.
 	collectionCoveragePublish(t, s, documents[0], profile, "complete")
@@ -152,7 +150,7 @@ func TestPhotoEventsSignalWhatPhotosRead(t *testing.T) {
 			})
 		}},
 		{"caption edit", func() error {
-			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("River")}}})
+			_, err := editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: asset.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("River")}}})
 			return err
 		}},
 		{"node rename", func() error {
@@ -226,10 +224,9 @@ func TestPhotoEventsSignalRenditionHeartbeat(t *testing.T) {
 	node := browsePhotoNode(t, s, "portrait.jpg", catalogSourceHash, "image/jpeg")
 	request := renditionJobTestRequest(node.CurrentVersionID, catalogProcessingProfile(t, false))
 	grantRenditionJobConsent(t, s, request)
-	job, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	job, _ := mustEnqueueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "photo-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	events := watchPhotoChanges(t, s)
 	_, err = s.RenewRenditionJobClaim(t.Context(), claim, at.Add(time.Second), time.Minute)

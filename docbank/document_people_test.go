@@ -9,11 +9,9 @@ import (
 
 func TestEmbeddedDocumentPeopleRebuildDrainsAndReplays(t *testing.T) {
 	t.Parallel()
-	vault, err := New(t.Context(), Config{Root: t.TempDir()})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := OpenTestVault(t, Config{Root: t.TempDir()})
 	content := []byte("synthetic person attribution content")
-	_, err = vault.Create(t.Context(), "/people.txt", bytes.NewReader(content), CreateOptions{
+	_, err := vault.Create(t.Context(), "/people.txt", bytes.NewReader(content), CreateOptions{
 		MediaType: "text/plain", Expected: contentIdentity(content),
 	})
 	require.NoError(t, err)

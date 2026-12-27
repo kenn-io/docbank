@@ -15,15 +15,12 @@ import (
 
 func TestLoadfileWritersRoundTripTheSharedModel(t *testing.T) {
 	records, images := writerABModel()
-	datProfile, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
-	optProfile, err := ReadProfile("opt-standard-v1")
-	require.NoError(t, err)
+	datProfile := mustReadProfile(t, "dat-concordance-v1")
+	optProfile := mustReadProfile(t, "opt-standard-v1")
 
 	var dat bytes.Buffer
 	require.NoError(t, WriteDAT(&dat, records, datProfile))
-	readRecords, diagnostics, err := ParseDAT(bytes.NewReader(dat.Bytes()), datProfile)
-	require.NoError(t, err)
+	readRecords, diagnostics := mustParseDAT(t, bytes.NewReader(dat.Bytes()), datProfile)
 	assert.Empty(t, diagnostics)
 	require.Len(t, readRecords, len(records))
 	for index := range records {
@@ -44,8 +41,7 @@ func TestLoadfileWritersRoundTripTheSharedModel(t *testing.T) {
 }
 
 func TestLoadfileWriterCSVUsesRFC4180AndStrictEncoding(t *testing.T) {
-	profile, err := ReadProfile("csv-rfc4180-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "csv-rfc4180-v1")
 	records := []Record{{
 		ColumnOrder: []string{"ID", "TITLE"},
 		Fields: []Field{
@@ -69,8 +65,7 @@ func TestLoadfileWriterCSVUsesRFC4180AndStrictEncoding(t *testing.T) {
 }
 
 func TestLoadfileWriterCSVPreservesBareCarriageReturn(t *testing.T) {
-	profile, err := ReadProfile("csv-rfc4180-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "csv-rfc4180-v1")
 	records := []Record{{
 		ColumnOrder: []string{"ID", "TITLE"},
 		Fields: []Field{
@@ -90,8 +85,7 @@ func TestLoadfileWriterCSVPreservesBareCarriageReturn(t *testing.T) {
 }
 
 func TestLoadfileWriterCSVRefusesExpandedRowBeyondReaderBound(t *testing.T) {
-	profile, err := ReadProfile("csv-rfc4180-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "csv-rfc4180-v1")
 	const columns = maxDecodedRowBytes / MaxFieldValueBytes
 	record := Record{
 		ColumnOrder: make([]string, columns),
@@ -109,8 +103,7 @@ func TestLoadfileWriterCSVRefusesExpandedRowBeyondReaderBound(t *testing.T) {
 }
 
 func TestLoadfileWriterDATRefusesUnrepresentableAndInconsistentValues(t *testing.T) {
-	profile, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "dat-concordance-v1")
 	profile.Encoding = "windows-1252"
 	records := []Record{{
 		ColumnOrder: []string{"TITLE"},
@@ -137,16 +130,14 @@ func TestLoadfileWriterWritesOneDeclaredBOM(t *testing.T) {
 		{encoding: "utf-16be", bom: []byte{0xfe, 0xff}},
 	} {
 		t.Run(test.encoding, func(t *testing.T) {
-			profile, err := ReadProfile("dat-concordance-v1")
-			require.NoError(t, err)
+			profile := mustReadProfile(t, "dat-concordance-v1")
 			profile.Encoding = test.encoding
 			var output bytes.Buffer
 			require.NoError(t, WriteDAT(&output, records, profile))
 			assert.True(t, bytes.HasPrefix(output.Bytes(), test.bom))
 			assert.Equal(t, 1, bytes.Count(output.Bytes(), test.bom))
 
-			parsed, diagnostics, err := ParseDAT(bytes.NewReader(output.Bytes()), profile)
-			require.NoError(t, err)
+			parsed, diagnostics := mustParseDAT(t, bytes.NewReader(output.Bytes()), profile)
 			assert.Empty(t, diagnostics)
 			assert.Len(t, parsed, len(records))
 		})
@@ -154,8 +145,7 @@ func TestLoadfileWriterWritesOneDeclaredBOM(t *testing.T) {
 }
 
 func TestLoadfileWriterOPTUsesDeclaredColumnsAndRejectsAmbiguousCells(t *testing.T) {
-	profile, err := ReadProfile("opt-pagecount5-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "opt-pagecount5-v1")
 	image := ImageRef{
 		ImageKey: "IMG1", Volume: "VOL1", RelPath: "IMAGES/A.TIF",
 		DocumentBreak: true, PageOrdinal: 1, DeclaredPageCount: 2,
@@ -172,8 +162,7 @@ func TestLoadfileWriterOPTUsesDeclaredColumnsAndRejectsAmbiguousCells(t *testing
 }
 
 func TestLoadfileWriterOPTOmitsFieldsOutsideTheFormat(t *testing.T) {
-	profile, err := ReadProfile("opt-standard-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "opt-standard-v1")
 	image := ImageRef{
 		ImageKey: "IMG1", Volume: "VOL1", RelPath: "IMAGES/A.TIF",
 		DocumentBreak: true, FolderBreak: true, BoxBreak: true,
@@ -214,8 +203,7 @@ func writerABModel() ([]Record, []ImageRef) {
 }
 
 func TestLoadfileWriterRawValuesRemainAuthority(t *testing.T) {
-	profile, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "dat-concordance-v1")
 	record := Record{
 		ColumnOrder: []string{"VALUE"},
 		Fields: []Field{{
@@ -236,8 +224,7 @@ func TestLoadfileWritersBeyondReaderPage(t *testing.T) {
 		scan  func(io.Reader, Profile, func(Record) error) ([]Diagnostic, error)
 	}{{"dat-concordance-v1", WriteDAT, ScanDAT}, {"csv-rfc4180-v1", WriteCSV, ScanCSV}} {
 		t.Run(tc.id, func(t *testing.T) {
-			profile, err := ReadProfile(tc.id)
-			require.NoError(t, err)
+			profile := mustReadProfile(t, tc.id)
 			records := make([]Record, MaxRowsPerPage+1)
 			for i := range records {
 				records[i] = Record{ColumnOrder: []string{"ID"}, Fields: []Field{{Column: "ID", Raw: strconv.Itoa(i)}}}
@@ -256,8 +243,7 @@ func TestLoadfileWritersBeyondReaderPage(t *testing.T) {
 		})
 	}
 	t.Run("OPT", func(t *testing.T) {
-		profile, err := ReadProfile("opt-standard-v1")
-		require.NoError(t, err)
+		profile := mustReadProfile(t, "opt-standard-v1")
 		images := make([]ImageRef, MaxRowsPerPage+1)
 		for i := range images {
 			images[i] = ImageRef{ImageKey: strconv.Itoa(i), RelPath: "images/page.tif", PageOrdinal: i + 1}
@@ -293,15 +279,14 @@ func TestLoadfileWritersRejectLossyValuesBeforeOutput(t *testing.T) {
 		{"DAT header marker", "dat-concordance-v1", "utf-8", "A®B", "value", WriteDAT},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			profile, err := ReadProfile(tc.id)
-			require.NoError(t, err)
+			profile := mustReadProfile(t, tc.id)
 			profile.Encoding = tc.encoding
 			records := []Record{
 				{ColumnOrder: []string{tc.column}, Fields: []Field{{Column: tc.column, Raw: strings.Repeat("a", 5000)}}},
 				{ColumnOrder: []string{tc.column}, Fields: []Field{{Column: tc.column, Raw: tc.value}}},
 			}
 			var output bytes.Buffer
-			err = tc.write(&output, records, profile)
+			err := tc.write(&output, records, profile)
 			require.ErrorIs(t, err, ErrUnrepresentable)
 			assert.Zero(t, output.Len(), "rejected values must not leave a partial file")
 		})
@@ -313,15 +298,14 @@ func TestLoadfileWritersRejectLossyValuesBeforeOutput(t *testing.T) {
 		{"OPT encoding", "windows-1252", "IMG", "images/中文.tif"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			profile, err := ReadProfile("opt-standard-v1")
-			require.NoError(t, err)
+			profile := mustReadProfile(t, "opt-standard-v1")
 			profile.Encoding = tc.encoding
 			images := []ImageRef{
 				{ImageKey: tc.key, RelPath: "images/page.tif", PageOrdinal: 1},
 				{ImageKey: "IMG2", RelPath: tc.path, PageOrdinal: 2},
 			}
 			var output bytes.Buffer
-			err = WriteOPT(&output, images, profile)
+			err := WriteOPT(&output, images, profile)
 			require.ErrorIs(t, err, ErrUnrepresentable)
 			assert.Zero(t, output.Len())
 		})
@@ -331,16 +315,13 @@ func TestLoadfileWritersRejectLossyValuesBeforeOutput(t *testing.T) {
 func TestLoadfileWriterDATPreservesReaderValues(t *testing.T) {
 	for _, marker := range []rune{'®', 0, '\r'} {
 		t.Run(fmt.Sprintf("marker-%U", marker), func(t *testing.T) {
-			profile, err := ReadProfile("dat-concordance-v1")
-			require.NoError(t, err)
+			profile := mustReadProfile(t, "dat-concordance-v1")
 			profile.NewlineInField = marker
-			records, diagnostics, err := ParseDAT(strings.NewReader("þTITLEþ\nþa\r\nb\rc\ndþ\n"), profile)
-			require.NoError(t, err)
+			records, diagnostics := mustParseDAT(t, strings.NewReader("þTITLEþ\nþa\r\nb\rc\ndþ\n"), profile)
 			require.Empty(t, diagnostics)
 			var output bytes.Buffer
 			require.NoError(t, WriteDAT(&output, records, profile))
-			parsed, diagnostics, err := ParseDAT(&output, profile)
-			require.NoError(t, err)
+			parsed, diagnostics := mustParseDAT(t, &output, profile)
 			assert.Empty(t, diagnostics)
 			assert.Equal(t, records, parsed)
 		})
@@ -348,20 +329,17 @@ func TestLoadfileWriterDATPreservesReaderValues(t *testing.T) {
 }
 
 func TestLoadfileWriterDATHeaderlessColumnNames(t *testing.T) {
-	profile, err := ReadProfile("dat-concordance-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "dat-concordance-v1")
 	profile.HeaderRow = false
 	profile.Columns = []string{"WITH\rCR", "WITH\nLF", "WITH®MARKER"}
 	const input = "þfirstþ\x14þsecondþ\x14þthirdþ\r\n"
-	records, diagnostics, err := ParseDAT(strings.NewReader(input), profile)
-	require.NoError(t, err)
+	records, diagnostics := mustParseDAT(t, strings.NewReader(input), profile)
 	require.Empty(t, diagnostics)
 
 	var output bytes.Buffer
 	require.NoError(t, WriteDAT(&output, records, profile))
 	assert.Equal(t, input, output.String())
-	parsed, diagnostics, err := ParseDAT(&output, profile)
-	require.NoError(t, err)
+	parsed, diagnostics := mustParseDAT(t, &output, profile)
 	assert.Empty(t, diagnostics)
 	assert.Equal(t, records, parsed)
 }
@@ -377,8 +355,7 @@ func TestLoadfileWritersPropagateDestinationErrors(t *testing.T) {
 		{"opt-standard-v1", func(w io.Writer, p Profile) error { return WriteOPT(w, images, p) }},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
-			profile, err := ReadProfile(tc.id)
-			require.NoError(t, err)
+			profile := mustReadProfile(t, tc.id)
 			file, err := os.CreateTemp(t.TempDir(), "closed-output")
 			require.NoError(t, err)
 			require.NoError(t, file.Close())
@@ -394,8 +371,7 @@ func TestLoadfileWriterEncodingPreservesLeadingContent(t *testing.T) {
 	for _, id := range []string{"dat-concordance-v1", "csv-rfc4180-v1"} {
 		for _, encoding := range []string{"utf-8-bom", "utf-16le", "utf-16be", "windows-1252", "iso-8859-1"} {
 			t.Run(id+"/"+encoding, func(t *testing.T) {
-				profile, err := ReadProfile(id)
-				require.NoError(t, err)
+				profile := mustReadProfile(t, id)
 				profile.Encoding = encoding
 				column, value := "\ufeffTITLE", "\ufefftext 🙂"
 				if encoding == "windows-1252" || encoding == "iso-8859-1" {

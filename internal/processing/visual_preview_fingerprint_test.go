@@ -30,12 +30,11 @@ func TestProducedVisualPreviewCarriesCurrentRecipe(t *testing.T) {
 	source := mediatest.JPEG(3, 2, color.White)
 	digest := sha256.Sum256(source)
 
-	product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
+	product := mustVisualPreview(t, bytes.NewReader(source), VisualPreviewTarget{
 		SourceSHA256: hex.EncodeToString(digest[:]),
 		Size:         int64(len(source)),
 		MediaType:    "image/jpeg",
 	})
-	require.NoError(t, err)
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
 	assert.Equal(t, CurrentVisualPreviewRecipe(), product.Preview.Recipe)
 }

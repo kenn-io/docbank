@@ -11,8 +11,7 @@ import (
 )
 
 func TestLFPWriterMatchesIndependentlyAuthoredImageMap(t *testing.T) {
-	profile, err := ReadProfile("lfp-ipro-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "lfp-ipro-v1")
 	fixture, err := os.ReadFile("testdata/ab-package.lfp")
 	require.NoError(t, err)
 	var images []ImageRef
@@ -34,8 +33,7 @@ func TestLFPWriterMatchesIndependentlyAuthoredImageMap(t *testing.T) {
 }
 
 func TestLFPWriterRefusesAmbiguousAndInconsistentValues(t *testing.T) {
-	profile, err := ReadProfile("lfp-ipro-v1")
-	require.NoError(t, err)
+	profile := mustReadProfile(t, "lfp-ipro-v1")
 	valid := ImageRef{ImageKey: "A1", Volume: "VOL001", RelPath: "IMAGES/A1.tif", DocumentBreak: true, Boundary: "document", PageOrdinal: 1}
 	for _, change := range []func(*ImageRef){
 		func(image *ImageRef) { image.ImageKey = "A,1" },

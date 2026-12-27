@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -54,8 +53,7 @@ func TestGrantInheritedConsentSet(t *testing.T) {
 				require.NoError(t, err)
 			}
 			revoke := func() {
-				_, err := s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{Principal: source.Principal, Scope: source.Scope})
-				require.NoError(t, err)
+				revokeConsentFor(t, s, source)
 			}
 			if tc.revoke {
 				revoke()
@@ -169,10 +167,9 @@ func checkProcessingConsentRejectsExpiredAndDriftedOperations(t *testing.T, open
 		t.Run(name, func(t *testing.T) {
 			s := open(t)
 			request := testProviderAuthorizationRequest()
-			_, err := s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
-			require.NoError(t, err)
+			grantConsentFor(t, s, request)
 
-			_, err = s.AuthorizeProviderOperation(t.Context(), mutate(request))
+			_, err := s.AuthorizeProviderOperation(t.Context(), mutate(request))
 			require.ErrorIs(t, err, ErrProcessingConsentRequired)
 		})
 	}
@@ -191,14 +188,10 @@ func checkProcessingConsentRejectsExpiredAndDriftedOperations(t *testing.T, open
 	t.Run("expired current-fence grant takes precedence over revoked history", func(t *testing.T) {
 		s := open(t)
 		request := testProviderAuthorizationRequest()
-		_, err := s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
-		require.NoError(t, err)
-		_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{
-			Principal: request.Principal, Scope: request.Scope,
-		})
-		require.NoError(t, err)
+		grantConsentFor(t, s, request)
+		revokeConsentFor(t, s, request)
 		expired := time.Now().Add(-time.Minute)
-		_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(request, &expired))
+		_, err := s.GrantConsent(t.Context(), grantRequestForAuthorization(request, &expired))
 		require.NoError(t, err)
 
 		_, err = s.AuthorizeProviderOperation(t.Context(), request)
@@ -269,14 +262,10 @@ func checkProcessingConsentRevocationIsCheckedInPublicationTransaction(t *testin
 	request.ProfileFingerprint = profile.Fingerprint
 	request.DisclosureFingerprint = profile.RenditionDisclosureFingerprint
 	request.RetainedArtifactClasses = []string{"normalized_evidence", "sanitized_markdown"}
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, request)
 	leased, err := s.AuthorizeProviderOperation(t.Context(), request)
 	require.NoError(t, err)
-	_, err = s.RevokeConsent(t.Context(), ProcessingConsentRevocationRequest{
-		Principal: request.Principal, Scope: request.Scope,
-	})
-	require.NoError(t, err)
+	revokeConsentFor(t, s, request)
 
 	publication := request
 	publication.PriorAuthorization = &leased
@@ -289,8 +278,7 @@ func checkProcessingConsentRevocationIsCheckedInPublicationTransaction(t *testin
 
 	narrow := request
 	narrow.RetainedArtifactClasses = []string{"normalized_evidence"}
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(narrow, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, narrow)
 	current, err := s.AuthorizeProviderOperation(t.Context(), narrow)
 	require.NoError(t, err)
 	publication = narrow
@@ -304,8 +292,7 @@ func checkProcessingConsentRevocationIsCheckedInPublicationTransaction(t *testin
 
 	wrongInput := request
 	wrongInput.InputClasses = []string{string(document.RenditionInputDerivedUpload)}
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(wrongInput, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, wrongInput)
 	current, err = s.AuthorizeProviderOperation(t.Context(), wrongInput)
 	require.NoError(t, err)
 	publication = wrongInput
@@ -315,8 +302,7 @@ func checkProcessingConsentRevocationIsCheckedInPublicationTransaction(t *testin
 	)
 	require.ErrorContains(t, err, "input classes do not match")
 
-	_, err = s.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, request)
 	current, err = s.AuthorizeProviderOperation(t.Context(), request)
 	require.NoError(t, err)
 	publication = request
@@ -361,18 +347,15 @@ func TestProcessingConsentValidationRejectsCorruptRows(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER processing_consent_grants_immutable_update`)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `DROP TRIGGER processing_consent_grants_immutable_update`)
+		mustExec(t, s.db, `
 			UPDATE processing_consent_grants SET input_classes_json=? WHERE grant_id=?`,
 			`["rendition_chunk","original_file"]`, grant.ID)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `
 			CREATE TRIGGER processing_consent_grants_immutable_update
 			BEFORE UPDATE ON processing_consent_grants BEGIN
 				SELECT RAISE(ABORT, 'processing consent grant records are immutable');
 			END`)
-		require.NoError(t, err)
 
 		err = validateProcessingMetadataState(t.Context(), s.db, false)
 		require.ErrorContains(t, err, "processing consent class sets are not canonical")
@@ -385,18 +368,15 @@ func TestProcessingConsentValidationRejectsCorruptRows(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER processing_consent_grants_immutable_update`)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `DROP TRIGGER processing_consent_grants_immutable_update`)
+		mustExec(t, s.db, `
 			UPDATE processing_consent_grants SET retained_classes_json='null' WHERE grant_id=?`,
 			grant.ID)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `
 			CREATE TRIGGER processing_consent_grants_immutable_update
 			BEFORE UPDATE ON processing_consent_grants BEGIN
 				SELECT RAISE(ABORT, 'processing consent grant records are immutable');
 			END`)
-		require.NoError(t, err)
 
 		err = validateProcessingMetadataState(t.Context(), s.db, false)
 		require.ErrorContains(t, err, "retained artifact classes cannot be null")
@@ -410,18 +390,15 @@ func TestProcessingConsentValidationRejectsCorruptRows(t *testing.T) {
 		})
 		require.NoError(t, err)
 
-		_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER processing_consent_revocations_immutable_update`)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `DROP TRIGGER processing_consent_revocations_immutable_update`)
+		mustExec(t, s.db, `
 			UPDATE processing_consent_revocations SET revoked_at=? WHERE revocation_id=?`,
 			`not-a-timestamp`, revocation.ID)
-		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `
+		mustExec(t, s.db, `
 			CREATE TRIGGER processing_consent_revocations_immutable_update
 			BEFORE UPDATE ON processing_consent_revocations BEGIN
 				SELECT RAISE(ABORT, 'processing consent revocation records are immutable');
 			END`)
-		require.NoError(t, err)
 
 		err = validateProcessingMetadataState(t.Context(), s.db, false)
 		require.ErrorContains(t, err, "processing consent revoked_at")
@@ -435,19 +412,16 @@ func TestProcessingConsentRestorePreservesHistoryButRotatesIncarnation(t *testin
 	grant, err := source.GrantConsent(t.Context(), grantRequestForAuthorization(request, nil))
 	require.NoError(t, err)
 
-	var snapshot bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &snapshot))
-	assert.Contains(t, snapshot.String(), grant.ID)
-	assert.Contains(t, snapshot.String(), grant.ConsentSetID)
+	snapshot := exportMetadata(t, source)
+	assert.Contains(t, string(snapshot), grant.ID)
+	assert.Contains(t, string(snapshot), grant.ConsentSetID)
 
-	target, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, target.Close()) })
+	target := newTestStore(t)
 	freshIncarnation, err := target.CurrentProcessingIncarnation(t.Context())
 	require.NoError(t, err)
 	require.NotEqual(t, grant.ProcessingIncarnationID, freshIncarnation.ID)
 
-	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(snapshot.Bytes())))
+	require.NoError(t, target.ImportMetadata(t.Context(), bytes.NewReader(snapshot)))
 	current, err := target.CurrentProcessingIncarnation(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, freshIncarnation.ID, current.ID)
@@ -468,7 +442,7 @@ func TestProcessingConsentRestorePreservesHistoryButRotatesIncarnation(t *testin
 	assert.Equal(t, grant.ConsentSetID, restoredConsentSetID)
 	var restored bytes.Buffer
 	require.NoError(t, target.ExportMetadata(t.Context(), &restored))
-	assert.Equal(t, snapshot.String(), restored.String(),
+	assert.Equal(t, string(snapshot), restored.String(),
 		"the fresh local incarnation is omitted while append-only consent history round-trips exactly")
 }
 

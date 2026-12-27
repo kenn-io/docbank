@@ -6,14 +6,14 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	ingest, err := s.BeginIngest(ctx, "cli", "/synthetic/import")
-	require.NoError(t, err)
+	ingest := mustIngestRun(t, s, "cli", "/synthetic/import")
 	node, added, err := s.IngestFile(ctx, ingest, s.RootID(), "report.txt",
 		fakeHash("origin"), 6, "text/plain", "/synthetic/report.txt", "2026-01-02T03:04:05Z")
 	require.NoError(t, err)
@@ -27,7 +27,7 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	require.NoError(t, err)
 	successorMTime := "2026-07-01T12:00:00.000000000Z"
 	successor := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: node.ID, IngestID: successorIngest,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: successorIngest,
 		OriginalPath: "/corrected/report.txt", OriginalMTime: &successorMTime,
 		Supersedes: &originalIdentity,
 	}
@@ -65,8 +65,7 @@ func TestNodeProvenanceReturnsStableBoundedHistory(t *testing.T) {
 	assert.Equal(t, originalIdentity, older.Items[0].Identity)
 	assert.False(t, older.Items[0].Active)
 
-	trashed, _, err := s.Trash(ctx, node.ID, node.Revision)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, node.ID, node.Revision)
 	page, err = s.NodeProvenance(ctx, trashed.ID, 10, 0)
 	require.NoError(t, err)
 	assert.Empty(t, page.Path)

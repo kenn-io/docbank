@@ -95,13 +95,10 @@ func checkMediaSourceVersionSelectsTheExactVisibleRevision(t *testing.T, open fu
 	t.Parallel()
 	s := open(t)
 	ctx := t.Context()
-	first, err := s.CreateFile(ctx, s.RootID(), "first.wav", fakeHash("a1"), 11, "audio/wav")
-	require.NoError(t, err)
-	second, err := s.CreateFile(ctx, s.RootID(), "second.wav", fakeHash("b2"), 12, "audio/wav")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.wav", fakeHash("a1"), 11, "audio/wav")
+	second := mustFile(t, s, s.RootID(), "second.wav", fakeHash("b2"), 12, "audio/wav")
 	sourceID := strings.Repeat("a", 64)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES($1,$2,$3,$4,$5,$6)`, sourceID, "supplied_media", "", "", sourceID, nowRFC3339())
-	require.NoError(t, err)
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES($1,$2,$3,$4,$5,$6)`, sourceID, "supplied_media", "", "", sourceID, nowRFC3339())
 	require.NoError(t, declareTestOccurrence(ctx, s, MediaOccurrenceInput{
 		ID: "occurrence-a", SourceID: sourceID, Principal: "operator:test", Ref: "call-a", Revision: "1", MessageJSON: "{}",
 	}))
@@ -177,8 +174,7 @@ func checkMediaSourceVersionSelectsTheExactVisibleRevision(t *testing.T, open fu
 		_, err = s.QueueMediaRetry(ctx, MediaOperation{ID: operationID, Principal: "operator:test", Verb: "retry_media", RequestSHA256: fakeHash("d4"), SourceID: sourceID}, MediaPublicationReceipt{VaultUID: s.VaultID(), SourceID: sourceID, SourceVersionID: version, OperationID: operationID, ProcessingProfile: "speech"})
 		require.NoError(t, err)
 	}
-	_, err = s.db.ExecContext(t.Context(), `UPDATE media_operations SET updated_at='2030-01-01T00:00:00Z' WHERE operation_id='operation-retention'`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE media_operations SET updated_at='2030-01-01T00:00:00Z' WHERE operation_id='operation-retention'`)
 	latest, err = s.MediaSource(ctx, "operator:test", sourceID)
 	require.NoError(t, err, "unrelated historical receipts are excluded before decoding")
 	require.Equal(t, "source-version-b", latest.SourceVersionID)

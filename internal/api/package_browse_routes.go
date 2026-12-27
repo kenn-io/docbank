@@ -229,9 +229,9 @@ func registerPackageBrowseRoutes(api huma.API, d Deps) {
 	huma.Register(api, huma.Operation{
 		OperationID: "listPackageLabelCandidates", Method: http.MethodGet,
 		Path:    "/api/v1/packages/label-candidates",
-		Summary: "Find every package-scoped candidate for an exact label",
+		Summary: "Find every candidate for an exact label, with or without a package",
 	}, func(ctx context.Context, input *struct {
-		Label      string `query:"label" required:"true" minLength:"1" maxLength:"256"`
+		Label      string `query:"label" required:"true" minLength:"1" maxLength:"266"`
 		PackageID  string `query:"package_id" maxLength:"36"`
 		LabelSet   string `query:"label_set" maxLength:"256"`
 		Provenance string `query:"provenance" enum:"received,assigned"`

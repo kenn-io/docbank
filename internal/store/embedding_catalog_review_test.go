@@ -117,15 +117,12 @@ func TestEmbeddingCatalogVocabularyIsValidatedOutsideSQLite(t *testing.T) {
 				FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}))
 			if testCase.dropTrigger != "" {
-				_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER `+testCase.dropTrigger)
-				require.NoError(t, err)
+				mustExec(t, s.db, `DROP TRIGGER `+testCase.dropTrigger)
 			}
 			if testCase.before != "" {
-				_, err := s.db.ExecContext(t.Context(), testCase.before)
-				require.NoError(t, err)
+				mustExec(t, s.db, testCase.before)
 			}
-			_, err := s.db.ExecContext(t.Context(), testCase.mutation)
-			require.NoError(t, err)
+			mustExec(t, s.db, testCase.mutation)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
 	}
@@ -151,9 +148,8 @@ func TestEmbeddingCatalogMetadataRejectsFailureOutsideProfile(t *testing.T) {
 				BindingID: "required", InputKind: document.EmbeddingInputOriginalFile,
 				FailureCode: EmbeddingFailureProviderUnavailable, FailedAt: embeddingCatalogTime,
 			}))
-			_, err := s.db.ExecContext(t.Context(), `UPDATE embedding_failures SET binding_id=?,input_kind=?`,
+			mustExec(t, s.db, `UPDATE embedding_failures SET binding_id=?,input_kind=?`,
 				testCase.bindingID, testCase.inputKind)
-			require.NoError(t, err)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
 	}
@@ -196,10 +192,8 @@ func TestEmbeddingCatalogPolicyLimitsAreValidatedOutsideSQLite(t *testing.T) {
 			record := embeddingSetFixture(t.Context(), s, versionID, profile.Fingerprint,
 				document.EmbeddingInputOriginalFile, "optional", "")
 			require.NoError(t, s.StageEmbeddingSet(t.Context(), record))
-			_, err := s.db.ExecContext(t.Context(), `DROP TRIGGER embedding_`+strings.TrimPrefix(testCase.table, "embedding_")+`_immutable_update`)
-			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), testCase.mutation, testCase.args...)
-			require.NoError(t, err)
+			mustExec(t, s.db, `DROP TRIGGER embedding_`+strings.TrimPrefix(testCase.table, "embedding_")+`_immutable_update`)
+			mustExec(t, s.db, testCase.mutation, testCase.args...)
 			require.ErrorContains(t, s.ValidateMetadata(t.Context()), testCase.want)
 		})
 	}
@@ -230,9 +224,8 @@ func TestEmbeddingCatalogVersionPruneRetainsPinnedArtifactsUntilGC(t *testing.T)
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		return s.EnsureBlobTx(t.Context(), tx, replacementHash, 24)
 	}))
-	updated, _, err := s.ReplaceContent(t.Context(), nodeID, revision, replacementHash, 24, "application/pdf")
-	require.NoError(t, err)
-	_, err = s.PruneContentVersions(t.Context(), nodeID, updated.Revision,
+	updated, _ := mustReplace(t, s, nodeID, revision, replacementHash, 24, "application/pdf")
+	_, err := s.PruneContentVersions(t.Context(), nodeID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{versionID}}, true)
 	require.NoError(t, err)
 

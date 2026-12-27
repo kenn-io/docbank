@@ -7,24 +7,21 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	node, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	scope := mustNodeAt(t, s, "/Projects")
+	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
 
 	mtime := "2026-08-26T12:00:00Z"
@@ -65,37 +62,24 @@ func TestAuditedProvenanceAppendAndSupersessionRoundTrip(t *testing.T) {
 	assert.Equal(t, second.Fact.Identity, supersession.Attachment.After.ProvenanceID)
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+	assertAuditMetadataRoundTrip(t, s)
 }
 
 func TestAuditedProvenanceAppendRollsBackAllMetadata(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	node, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	scope := mustNodeAt(t, s, "/Projects")
+	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
 	require.NoError(t, createAuditScopeFailureTrigger(t.Context(), s))
 
-	_, err = s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "rollback", OriginalPath: "opaque://rollback",
 	})
 	require.ErrorContains(t, err, "forced audited provenance failure")
-	unchanged, err := s.NodeByID(t.Context(), node.ID)
-	require.NoError(t, err)
+	unchanged := mustNode(t, s, node.ID)
 	assert.Equal(t, node.Revision, unchanged.Revision)
 	var ingests, provenance, sequence int64
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT
@@ -130,19 +114,19 @@ func TestAuditedProvenanceReplayRejectsOperationalPredecessor(t *testing.T) {
 
 	authority, scope, err := loadInitialAuditProjection(ctx, s.db)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(ctx, s.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, scope, records)
+	initial, err := audithistory.SelectInitialAuditRecords(authority, scope, records)
 	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, scope, initial)
+	replay, err := audithistory.NewAuditedHistoryReplay(authority, scope, initial)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(mutation.Record, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, map[string]bool{})
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, map[string]bool{})
 	require.NoError(t, err)
 
 	// Keep the same predecessor identity and supersession delta, but make
@@ -150,119 +134,101 @@ func TestAuditedProvenanceReplayRejectsOperationalPredecessor(t *testing.T) {
 	operationalKind, err := audit.Text("cli")
 	require.NoError(t, err)
 	changed := false
-	for key, record := range replay.attachments {
-		if record.Kind != metadataIngestType {
+	for key, record := range replay.Attachments {
+		if record.Kind != vaultrecord.MetadataIngestType {
 			continue
 		}
-		ingestID, err := auditUUIDField(record, "ingest_id")
+		ingestID, err := audithistory.AuditUUIDField(record, "ingest_id")
 		require.NoError(t, err)
 		if ingestID != run.ID() {
 			continue
 		}
-		replay.attachments[key], err = replaceAuditRecordField(record, "source_kind", operationalKind)
+		replay.Attachments[key], err = audithistory.ReplaceAuditRecordField(record, "source_kind", operationalKind)
 		require.NoError(t, err)
 		changed = true
 	}
 	require.True(t, changed)
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, map[string]bool{})
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, map[string]bool{})
 	require.ErrorContains(t, err, "operational ingest provenance cannot be superseded")
 }
 
 func TestAuditedProvenanceReplayRejectsTamperedIngestIdentity(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	node, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	scope := mustNodeAt(t, s, "/Projects")
+	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err = s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "tamper", OriginalPath: "opaque://source",
 	})
 	require.NoError(t, err)
 
-	authority, auditScope, err := loadInitialAuditProjection(t.Context(), s.db)
-	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
-	require.NoError(t, err)
-	initial, err := selectInitialAuditRecords(authority, auditScope, records)
-	require.NoError(t, err)
-	replay, err := newAuditedHistoryReplay(authority, auditScope, initial)
-	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], authority.sequence)
+	replay, records, authority, _ := loadAuditReplayFixture(t, s)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
-	digest, err := auditDigestField(mutation.record, "attached_metadata_change_digest")
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
+	digest, err := audithistory.AuditDigestField(mutation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
 	delta := deltas[digest]
-	changes, err := auditRecordListField(delta.record, "changes")
+	changes, err := audithistory.AuditRecordListField(delta.Record, "changes")
 	require.NoError(t, err)
 	var appendedIngest audit.Record
 	for _, change := range changes {
-		kind, kindErr := auditTextField(change, "record_kind")
+		kind, kindErr := audithistory.AuditTextField(change, "record_kind")
 		require.NoError(t, kindErr)
-		if kind == metadataIngestType {
-			appendedIngest, err = validateAuditedIngestAddition(change)
+		if kind == vaultrecord.MetadataIngestType {
+			appendedIngest, err = audithistory.ValidateAuditedIngestAddition(change)
 			require.NoError(t, err)
 		}
 	}
-	ingestKey, err := attachedAuditKey(appendedIngest)
+	ingestKey, err := audithistory.AttachedAuditKey(appendedIngest)
 	require.NoError(t, err)
-	replay.attachments[ingestKey] = appendedIngest
+	replay.Attachments[ingestKey] = appendedIngest
 	used := map[string]bool{}
-	operationID, err := auditUUIDField(mutation.record, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(mutation.Record, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, used)
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, used)
 	require.ErrorContains(t, err, "provenance mutation reuses ingest identity")
-	delete(replay.attachments, ingestKey)
+	delete(replay.Attachments, ingestKey)
 	for index, change := range changes {
-		kind, kindErr := auditTextField(change, "record_kind")
+		kind, kindErr := audithistory.AuditTextField(change, "record_kind")
 		require.NoError(t, kindErr)
-		if kind != metadataIngestType {
+		if kind != vaultrecord.MetadataIngestType {
 			continue
 		}
-		tampered, tamperErr := replaceAuditRecordField(change, "stable_identity", audit.Nested(audit.Record{
+		tampered, tamperErr := audithistory.ReplaceAuditRecordField(change, "stable_identity", audit.Nested(audit.Record{
 			Kind: "tampered_identity",
 		}))
 		require.NoError(t, tamperErr)
 		changes[index] = tampered
 	}
-	delta.record, err = replaceAuditRecordField(delta.record, "changes", audit.List(auditNestedValues(changes)...))
+	delta.Record, err = audithistory.ReplaceAuditRecordField(delta.Record, "changes", audit.List(auditNestedValues(changes)...))
 	require.NoError(t, err)
 	deltas[digest] = delta
 	used = map[string]bool{}
-	_, err = replay.validateProvenanceAppendDelta(mutation.record, operationID, deltas, used)
+	_, err = replay.ValidateProvenanceAppendDelta(mutation.Record, operationID, deltas, used)
 	require.ErrorContains(t, err, "audited ingest attachment identity does not match its post record")
 }
 
 func TestAuditedProvenanceImportRejectsTamperedFact(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	node, err := s.NodeByPath(t.Context(), "/Projects/report.txt")
-	require.NoError(t, err)
+	scope := mustNodeAt(t, s, "/Projects")
+	node := mustNodeAt(t, s, "/Projects/report.txt")
 	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err = s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
+	_, err := s.AppendNodeProvenance(t.Context(), ProvenanceAppendInput{
 		NodeID: node.ID, IfRevision: node.Revision, SourceKind: "agent",
 		SourceDescription: "tamper", OriginalPath: "opaque://original",
 	})
 	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	malformed := rewriteAppendedProvenancePath(t, exported.Bytes(), node.ID)
+	exported := exportMetadata(t, s)
+	malformed := rewriteAppendedProvenancePath(t, exported, node.ID)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
+	restored := newTestStore(t)
 	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "replayed audit attachments do not match current metadata")
 	var auditRows int64
@@ -285,11 +251,9 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 		t.Run(test.kind, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			node, err := s.CreateFile(ctx, s.RootID(), "report.txt", fakeHash("a1"), 7, "text/plain")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 7, "text/plain")
 			seedInitialAuditAuthority(t, s, s.RootID())
-			run, err := s.BeginIngest(ctx, test.kind, "source")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, test.kind, "source")
 
 			// Build a correctly hashed append with the supplied stored kind,
 			// bypassing the writer that always adds the caller-supplied prefix.
@@ -298,9 +262,10 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 					return err
 				}
 				fact := metadataProvenance{
-					Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
+					Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 					OriginalPath: "report.txt",
 				}
+				var err error
 				fact.Identity, err = provenanceIdentity(fact)
 				if err != nil {
 					return err
@@ -310,7 +275,7 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 					return err
 				}
 				if test.kind == "watch" {
-					if err := insertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false); err != nil {
+					if err := insertWatchSourceTx(t.Context(), tx, "source", fact.OriginalPath, node.ID, node.BlobHash, node.Size, false, false, ""); err != nil {
 						return err
 					}
 				}
@@ -342,11 +307,11 @@ func TestAuditedProvenanceImportRequiresCallerSuppliedIngest(t *testing.T) {
 			require.NoError(t, exportIngests(ctx, s.db, write))
 			require.NoError(t, exportContentVersions(ctx, s.db, write))
 			require.NoError(t, exportProvenance(ctx, s.db, write))
-			require.NoError(t, exportWatchSources(ctx, s.db, write))
+			require.NoError(t, exportWatchSources(ctx, s.db, write, vaultrecord.CurrentStorageSchemaVersion))
 			require.NoError(t, exportAuditMetadata(ctx, s.db, write))
 
 			restored := newTestStore(t)
-			err = restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes()))
+			err := restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes()))
 			if test.valid {
 				require.NoError(t, err)
 				return
@@ -384,7 +349,7 @@ func rewriteAppendedProvenancePath(t *testing.T, input []byte, nodeID int64) []b
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
-		if header.Type != metadataProvenanceType {
+		if header.Type != vaultrecord.MetadataProvenanceType {
 			continue
 		}
 		var provenance metadataProvenance
@@ -408,11 +373,8 @@ func TestAuditedProvenanceReplayRejectsDirectoryTarget(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	seedMetadataRoundTrip(t, s)
-	dir, err := s.NodeByPath(ctx, "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, dir.ID)
-	_, err = s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
+	dir := auditProjects(t, s)
+	_, err := s.AppendNodeProvenance(ctx, ProvenanceAppendInput{
 		NodeID: dir.ID, IfRevision: dir.Revision, SourceKind: "agent",
 		SourceDescription: "synthetic directory replay", OriginalPath: "opaque://directory",
 	})
@@ -428,7 +390,7 @@ func TestAuditedProvenanceReplayRejectsDirectoryTarget(t *testing.T) {
 			return err
 		}
 		fact := metadataProvenance{
-			Type: metadataProvenanceType, NodeID: dir.ID, IngestID: run.record.ID,
+			Type: vaultrecord.MetadataProvenanceType, NodeID: dir.ID, IngestID: run.record.ID,
 			OriginalPath: "opaque://directory",
 		}
 		fact.Identity, err = provenanceIdentity(fact)
@@ -472,26 +434,23 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 			ctx := t.Context()
 			seedMetadataRoundTrip(t, s)
 			s.vaultID = "99999999-9999-4999-8999-999999999999"
-			_, err := s.db.ExecContext(t.Context(), "UPDATE vault_metadata SET vault_uid=?", s.vaultID)
-			require.NoError(t, err)
-			node, err := s.NodeByPath(ctx, "/Projects/report.txt")
-			require.NoError(t, err)
+			mustExec(t, s.db, "UPDATE vault_metadata SET vault_uid=?", s.vaultID)
+			node := mustNodeAt(t, s, "/Projects/report.txt")
 			var predecessor string
 			if operation == "supersede" {
 				const priorIngest = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
-				_, err = s.db.ExecContext(t.Context(), "INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,'embedded:agent','Synthetic predecessor')",
+				mustExec(t, s.db, "INSERT INTO ingests(id,started_at,source_kind,source_desc) VALUES(?,?,'embedded:agent','Synthetic predecessor')",
 					priorIngest, testAuditTimestamp)
-				require.NoError(t, err)
-				prior := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
+				prior := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: priorIngest, OriginalPath: "/synthetic/prior.txt"}
+				var err error
 				predecessor, err = provenanceIdentity(prior)
 				require.NoError(t, err)
-				_, err = s.db.ExecContext(t.Context(), "INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)",
+				mustExec(t, s.db, "INSERT INTO provenance(identity,node_id,ingest_id,original_path) VALUES(?,?,?,?)",
 					predecessor, prior.NodeID, prior.IngestID, prior.OriginalPath)
-				require.NoError(t, err)
 			}
 			seedInitialAuditAuthority(t, s, *node.ParentID)
-			run := IngestRun{record: metadataIngest{
-				Type: metadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			run := IngestRun{record: vaultrecord.MetadataIngest{
+				Type: vaultrecord.MetadataIngestType, ID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 				StartedAt: testAuditTimestamp, SourceKind: "embedded:agent", SourceDesc: "Synthetic canonical assertion",
 			}}
 			observation := operation == "observe new" || operation == "observe existing"
@@ -507,7 +466,7 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				fact := metadataProvenance{Type: metadataProvenanceType, NodeID: node.ID,
+				fact := metadataProvenance{Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID,
 					IngestID: run.ID(), OriginalPath: "/synthetic/assertion.txt"}
 				if predecessor != "" {
 					fact.Supersedes = &predecessor
@@ -548,26 +507,23 @@ func TestAuditedProvenanceCanonicalRecords(t *testing.T) {
 				if operation == "observe existing" {
 					wantCount = 1
 				}
-				records, err := loadInitialAuditRecords(ctx, s.db)
+				records, err := audithistory.LoadInitialAuditRecords(ctx, s.db)
 				require.NoError(t, err)
-				mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], 2)
+				mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], 2)
 				require.NoError(t, err)
-				count, err := auditUnsignedField(mutations[2].record, auditAttachedMetadataChangeCountField)
+				count, err := audithistory.AuditUnsignedField(mutations[2].Record, audithistory.AuditAttachedMetadataChangeCountField)
 				require.NoError(t, err)
 				assert.Equal(t, wantCount, count)
 
-				var exported bytes.Buffer
-				require.NoError(t, s.ExportMetadata(ctx, &exported))
-				restored := newTestStore(t)
-				require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+				exported := exportMetadata(t, s)
+				restored := restoreMetadata(t, exported)
 				var restoredBindings int64
 				require.NoError(t, restored.db.QueryRowContext(t.Context(),
 					`SELECT COUNT(*) FROM provenance_version_bindings`,
 				).Scan(&restoredBindings))
 				assert.Zero(t, restoredBindings)
-				var roundTrip bytes.Buffer
-				require.NoError(t, restored.ExportMetadata(ctx, &roundTrip))
-				assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
+				roundTrip := exportMetadata(t, restored)
+				assert.Equal(t, exported, roundTrip)
 			}
 			var records bytes.Buffer
 			require.NoError(t, exportAuditRecords(ctx, s.db, newMetadataJSONWriter(&records)))

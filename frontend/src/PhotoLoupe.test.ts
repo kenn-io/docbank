@@ -19,14 +19,6 @@ afterEach(() => {
 });
 function setup() {
   vi.spyOn(api, "listPhotoFaces").mockResolvedValue({ faces: [], assertions: [], people: [] });
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   let counter = 0;
   Object.defineProperty(URL, "createObjectURL", {
     configurable: true,
@@ -98,6 +90,9 @@ it.each(["Enter", "Escape"])(
     await user.keyboard("{ArrowRight}");
     expect(parseFloat(box.style.left)).toBeGreaterThan(left);
     expect(props.onmove).not.toHaveBeenCalled();
+    // Safari's Escape that closes an input method keeps the face placement open.
+    await fireEvent.keyDown(placement.closest(".photo-loupe")!, { key: "Escape", keyCode: 229 });
+    expect(screen.getByRole("button", { name: "Cancel face" })).toBe(button);
     await user.keyboard(`{${key}}`);
     await waitFor(() => expect(document.activeElement).toBe(button));
     expect(screen.getByRole("button", { name: "Add face" })).toBe(button);
@@ -433,14 +428,6 @@ it.each([false, true])(
 );
 
 it("requests zoom quality once per zoom gesture", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onzoom = vi.fn();
   const view = render(PhotoLoupeImage, {
     url: "",
@@ -453,14 +440,6 @@ it("requests zoom quality once per zoom gesture", async () => {
 });
 
 it("ignores the second tap of the double tap that opened the photo", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onzoom = vi.fn();
   const view = render(PhotoLoupeImage, {
     url: "",
@@ -481,14 +460,6 @@ it("ignores the second tap of the double tap that opened the photo", async () =>
 });
 
 it("resets a touch swipe before requesting navigation when the current photo remains mounted", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const onmove = vi.fn(() => expect(pan.style.transform).toBe("translate(0px) scale(1)"));
   const view = render(PhotoLoupeImage, {
     url: "",

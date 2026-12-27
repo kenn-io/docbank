@@ -128,7 +128,7 @@ func Convert(ctx context.Context, source ocr.Source, extension string, policy Po
 	if int64(len(normalized)) > policy.limits.MaxNormalizedBytes || int64(len(normalized)) > policy.limits.MaxWorkBytes {
 		return nil, fmt.Errorf("%w: render PDF normalized output exceeds byte limit", ErrOutputTooLarge)
 	}
-	if _, err := Scan(normalized, profile.kind, policy.limits); err != nil {
+	if _, err := scan(normalized, profile.kind, policy.limits, policy.externalSourceSHA256 == source.SHA256); err != nil {
 		return nil, fmt.Errorf("%w: render PDF normalized output is not admitted: %w", ErrSourceRejected, err)
 	}
 	if err := runCtx.Err(); err != nil {

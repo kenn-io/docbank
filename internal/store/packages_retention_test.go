@@ -20,8 +20,7 @@ func checkSealedSnapshotRetainsSourceVersionDuringPrune(t *testing.T, postgres b
 	s := newTestStore(t)
 	body := []byte("Original package source")
 	hash := sha256.Sum256(body)
-	node, err := s.CreateFile(t.Context(), s.RootID(), "original.txt", hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "original.txt", hex.EncodeToString(hash[:]), int64(len(body)), "text/plain")
 	oldVersion := node.CurrentVersionID
 	snapshotID, err := newUUIDv4()
 	require.NoError(t, err)
@@ -38,9 +37,8 @@ func checkSealedSnapshotRetainsSourceVersionDuringPrune(t *testing.T, postgres b
 	require.NoError(t, err)
 	replacement := []byte("New current version")
 	replacementHash := sha256.Sum256(replacement)
-	updated, _, err := s.ReplaceContent(t.Context(), node.ID, node.Revision,
+	updated, _ := mustReplace(t, s, node.ID, node.Revision,
 		hex.EncodeToString(replacementHash[:]), int64(len(replacement)), "text/plain")
-	require.NoError(t, err)
 	if postgres {
 		s, _ = copyRetentionStore(t, s)
 	}
@@ -49,8 +47,7 @@ func checkSealedSnapshotRetainsSourceVersionDuringPrune(t *testing.T, postgres b
 		_, err = s.PruneContentVersions(t.Context(), node.ID, updated.Revision, selector, run)
 		require.ErrorIs(t, err, ErrPackageRetained)
 	}
-	_, err = s.ContentVersionByID(t.Context(), oldVersion)
-	require.NoError(t, err)
+	mustVersion(t, s, oldVersion)
 }
 
 func TestTrashEmptySkipsSealedSnapshotSourceAndDeletesOtherTrash(t *testing.T) {
@@ -61,10 +58,8 @@ func TestTrashEmptySkipsSealedSnapshotSourceAndDeletesOtherTrash(t *testing.T) {
 func checkTrashEmptySkipsSealedSnapshotSourceAndDeletesOtherTrash(t *testing.T, postgres bool) {
 	t.Helper()
 	s := newTestStore(t)
-	protected, err := s.CreateFile(t.Context(), s.RootID(), "snapshot-source.txt", fakeHash("c1"), 10, "text/plain")
-	require.NoError(t, err)
-	unrelated, err := s.CreateFile(t.Context(), s.RootID(), "unrelated.txt", fakeHash("c2"), 10, "text/plain")
-	require.NoError(t, err)
+	protected := mustFile(t, s, s.RootID(), "snapshot-source.txt", fakeHash("c1"), 10, "text/plain")
+	unrelated := mustFile(t, s, s.RootID(), "unrelated.txt", fakeHash("c2"), 10, "text/plain")
 	snapshotID, err := newUUIDv4()
 	require.NoError(t, err)
 	occurrence := strings.Repeat("a", 32)
@@ -74,10 +69,8 @@ func checkTrashEmptySkipsSealedSnapshotSourceAndDeletesOtherTrash(t *testing.T, 
 			BlobSHA256: protected.BlobHash, Size: 10, FamilyID: occurrence, FamilyOrder: 1,
 			DisplayName: protected.Name, FrozenFieldsJSON: "{}", DocumentKind: "other"}}})
 	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), protected.ID, protected.Revision)
-	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), unrelated.ID, unrelated.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, protected.ID, protected.Revision)
+	mustTrash(t, s, unrelated.ID, unrelated.Revision)
 	if postgres {
 		s, _ = copyRetentionStore(t, s)
 	}
@@ -88,8 +81,7 @@ func checkTrashEmptySkipsSealedSnapshotSourceAndDeletesOtherTrash(t *testing.T, 
 	run, err := s.TrashEmptyBounded(t.Context(), 0, 1, true)
 	require.NoError(t, err)
 	require.EqualValues(t, 1, run.Deleted)
-	_, err = s.NodeByID(t.Context(), protected.ID)
-	require.NoError(t, err)
+	mustNode(t, s, protected.ID)
 	_, err = s.NodeByID(t.Context(), unrelated.ID)
 	require.ErrorIs(t, err, ErrNotFound)
 }
@@ -112,16 +104,14 @@ func TestPackageLabelAndReceiptRetainHistoricalVersionsDuringPrune(t *testing.T)
 			case "receipt":
 				receiptID, idErr := newUUIDv4()
 				require.NoError(t, idErr)
-				_, err = s.db.ExecContext(t.Context(), `INSERT INTO package_import_receipts(
+				mustExec(t, s.db, `INSERT INTO package_import_receipts(
 					receipt_id,package_id,record_key,occurrence_id,content_version_id,state,receipt_json,recorded_at
 				) VALUES(?,?,?,?,?,?,?,?)`, receiptID, pkg.PackageID, key, occurrence, node.CurrentVersionID,
 					"committed", []byte(`{}`), nowRFC3339())
-				require.NoError(t, err)
 			}
 			require.NoError(t, err)
-			updated, _, err := s.ReplaceContent(t.Context(), node.ID, node.Revision,
+			updated, _ := mustReplace(t, s, node.ID, node.Revision,
 				fakeHash("d1"), 12, "text/plain")
-			require.NoError(t, err)
 			for _, run := range []bool{false, true} {
 				_, err = s.PruneContentVersions(t.Context(), node.ID, updated.Revision,
 					VersionPruneSelector{VersionIDs: []string{node.CurrentVersionID}}, run)

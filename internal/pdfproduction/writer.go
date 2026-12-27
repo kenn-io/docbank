@@ -127,7 +127,7 @@ func writeFresh(ctx context.Context, out io.Writer, pages PageSequence, options 
 		return err
 	}
 	dict := fmt.Sprintf("/Length1 %d", len(fontBytes))
-	if recipe.WriterVersion == writerVersion {
+	if recipe.WriterVersion != historicalWriterVersion {
 		dict += " /Filter /FlateDecode"
 	}
 	w.stream(3, dict, program)
@@ -219,7 +219,7 @@ func writeArtifact(ctx context.Context, w *objectWriter, a PageArtifact, font *s
 	if err := validateBoundPixels(img, a, r); err != nil {
 		return 0, err
 	}
-	return writePage(ctx, w, img, a, font)
+	return writePage(ctx, w, img, a, font, r.WriterVersion)
 }
 
 // Bound every variable-length field before canonical marshaling can allocate
@@ -377,7 +377,7 @@ func readPNG(ctx context.Context, a PageArtifact, r redaction.Recipe) (result im
 	return result, nil
 }
 
-func writePage(ctx context.Context, w *objectWriter, img image.Image, a PageArtifact, font *sfnt.Font) (int, error) {
+func writePage(ctx context.Context, w *objectWriter, img image.Image, a PageArtifact, font *sfnt.Font, version string) (int, error) {
 	page, imageID, lengthID, content, fontID, cidID, cmapID, gidID := w.reserve(), w.reserve(), w.reserve(), w.reserve(), w.reserve(), w.reserve(), w.reserve(), w.reserve()
 	width, height := img.Bounds().Dx(), img.Bounds().Dy()
 	w.offsets[imageID] = w.size
@@ -455,7 +455,7 @@ func writePage(ctx context.Context, w *objectWriter, img image.Image, a PageArti
 		return nil
 	}
 	for _, run := range a.Runs {
-		if err := addText("SanitizedSource", run.Text, runPlacement(run, a.Layout.Source), run.FontSizeMilliPoints); err != nil {
+		if err := addText("SanitizedSource", run.Text, runPlacement(run, a.Layout.Source, version), run.FontSizeMilliPoints); err != nil {
 			return 0, err
 		}
 	}

@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
@@ -101,10 +103,8 @@ func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
 		"people": func(t *testing.T) *Store {
 			t.Helper()
 			s := newTestStore(t)
-			file, err := s.CreateFile(t.Context(), s.RootID(), "report.txt", fakeHash("a1"), 9, "text/plain")
-			require.NoError(t, err)
-			person, err := s.CreatePerson(t.Context(), "Example Person", "operator")
-			require.NoError(t, err)
+			file := mustFile(t, s, s.RootID(), "report.txt", fakeHash("a1"), 9, "text/plain")
+			person := mustPerson(t, s, "Example Person", "operator")
 			person, identity := addTestPersonIdentity(t, s, person, "email", "person@example.test", "enrollment")
 			operationID, err := newUUIDv4()
 			require.NoError(t, err)
@@ -133,11 +133,10 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			t.Parallel()
 			setup, owner, login := newTemplateDatabase(t)
 			source := seed(t)
-			target, err := source.Mkdir(t.Context(), source.RootID(), "Audited")
-			require.NoError(t, err)
+			target := mustDir(t, source, source.RootID(), "Audited")
 			destination := openPostgresStore(t, owner, login)
 			destination.vaultID = source.vaultID
-			_, err = setup.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET vault_uid=$1`, source.vaultID)
+			_, err := setup.ExecContext(t.Context(), `UPDATE documents.vault_metadata SET vault_uid=$1`, source.vaultID)
 			require.NoError(t, err)
 			copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 			plan, err := destination.PreviewInitialAudit(t.Context(), target.ID, "cli", nil)
@@ -147,9 +146,9 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			got, err := destination.EnableInitialAudit(t.Context(), plan)
 			require.NoError(t, err)
 			require.Equal(t, want, got)
-			wantRecords, err := loadInitialAuditRecords(t.Context(), source.db)
+			wantRecords, err := audithistory.LoadInitialAuditRecords(t.Context(), source.db)
 			require.NoError(t, err)
-			records, err := loadInitialAuditRecords(t.Context(), destination.db)
+			records, err := audithistory.LoadInitialAuditRecords(t.Context(), destination.db)
 			require.NoError(t, err)
 			require.Len(t, records, len(wantRecords))
 			for kind, group := range wantRecords {
@@ -182,17 +181,14 @@ func checkAuditEnrollmentChangedPreviewPostgres(t *testing.T) {
 	source.vaultID = destination.vaultID
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
 	require.NoError(t, err)
-	first, err := source.Mkdir(t.Context(), source.RootID(), "First")
-	require.NoError(t, err)
-	second, err := source.Mkdir(t.Context(), source.RootID(), "Second")
-	require.NoError(t, err)
+	first := mustDir(t, source, source.RootID(), "First")
+	second := mustDir(t, source, source.RootID(), "Second")
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 	for _, target := range []Node{first, second} {
 		plan, err := destination.PreviewInitialAudit(t.Context(), target.ID, "cli", nil)
 		require.NoError(t, err)
 		// A real directory write changes the frozen topology and allocation head.
-		_, err = source.Mkdir(t.Context(), first.ID, "Created after "+target.Name)
-		require.NoError(t, err)
+		mustDir(t, source, first.ID, "Created after "+target.Name)
 		copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 		before, err := destination.AuditStatus(t.Context(), nil)
 		require.NoError(t, err)
@@ -221,10 +217,9 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
 	require.NoError(t, err)
 	asset := albumAsset(t, source, "photo.jpg")
-	receipt, err := editPhotoAuthored(t.Context(), source, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(3)}}})
+	receipt, err := editPhotoAuthored(t.Context(), source, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 	require.NoError(t, err)
-	target, err := source.Mkdir(t.Context(), source.RootID(), "Audited")
-	require.NoError(t, err)
+	target := mustDir(t, source, source.RootID(), "Audited")
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
 	plan, err := destination.PreviewInitialAudit(t.Context(), target.ID, "cli", nil)
 	require.NoError(t, err)
@@ -243,7 +238,7 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 
 	_, err = destination.EnableInitialAudit(t.Context(), plan)
 	require.ErrorContains(t, err, "authored receipts reference missing or different file nodes")
-	counts, err := auditAuthorityCounts(t.Context(), destination.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), destination.db)
 	require.NoError(t, err)
 	require.Equal(t, [5]int64{}, counts)
 }

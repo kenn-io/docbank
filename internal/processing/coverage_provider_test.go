@@ -1,4 +1,4 @@
-package processing
+package processing_test
 
 import (
 	"context"
@@ -13,11 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/canonical"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 func TestSyntheticMarkdownPDFOutput(t *testing.T) {
 	t.Parallel()
-	descriptor := syntheticMarkdownCoverageDescriptor(t)
+	descriptor := processing.SyntheticMarkdownCoverageDescriptor(t)
 	source := []byte("%PDF-1.7\nsynthetic coverage fixture\n")
 	digest := sha256.Sum256(source)
 	metadata := document.AuthorizedUploadMetadata{
@@ -138,24 +139,4 @@ func (upload *coverageAuthorizedUpload) Metadata() document.AuthorizedUploadMeta
 func (upload *coverageAuthorizedUpload) Close() error {
 	upload.closes++
 	return upload.ReadCloser.Close()
-}
-
-func syntheticMarkdownCoverageDescriptor(t *testing.T) document.RenditionDescriptor {
-	t.Helper()
-	descriptor, err := document.NewRenditionDescriptor(document.RenditionDescriptor{
-		ID: "synthetic-markdown", ContractVersion: document.RenditionProviderContractVersion,
-		PolicyFingerprint: strings.Repeat("b", 64),
-		TrustBoundary:     document.RenditionTrustOperatorNetwork,
-		ReturnsMarkdown:   true,
-		ReturnsStructured: true,
-		SupportedFormats: []document.RenditionFormatCapability{{
-			MediaFamily: "pdf", MediaType: "application/pdf",
-			InputKind: document.RenditionInputOriginalFile,
-		}},
-		ArtifactRoles: []document.EvidenceArtifactRole{
-			document.EvidenceArtifactMarkdown, document.EvidenceArtifactStructured,
-		},
-	})
-	require.NoError(t, err)
-	return descriptor
 }

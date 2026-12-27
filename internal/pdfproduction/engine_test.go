@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"image"
+	"os"
+	"os/exec"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -97,10 +99,19 @@ func TestRSSAdmissionFreesMemoryBeforeRefusing(t *testing.T) {
 // against the next job. macOS keeps returned pages in resident_size, so a
 // worker that read that value refused every job after one large page.
 func TestRSSAdmissionIgnoresMemoryReturnedToOS(t *testing.T) {
-	// Memory an earlier test in the process freed stays resident until the
-	// runtime returns it, and new allocations would reuse it without growing
-	// the reading.
-	debug.FreeOSMemory()
+	// Memory that earlier tests used can return to the OS at any time and change
+	// the readings, so measure in a process that runs only this test.
+	const ownProcess = "DOCBANK_TEST_RSS_OWN_PROCESS"
+	if os.Getenv(ownProcess) == "" {
+		executable, err := os.Executable()
+		require.NoError(t, err)
+		command := exec.CommandContext(t.Context(), executable, "-test.run=^"+t.Name()+"$", "-test.v")
+		command.Env = append(os.Environ(), ownProcess+"=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, "%s", output)
+		require.Contains(t, string(output), "--- PASS: "+t.Name())
+		return
+	}
 	baseline, err := readProcessRSS(t.Context())
 	require.NoError(t, err)
 	const garbage = 256 << 20
@@ -183,15 +194,13 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 	// to interpreter mode so non-darwin hosts verify pixel-exact parity.
 	var wantPixels []byte
 	if runtime.GOOS != "darwin" {
-		refEngine, err := NewPDFium(recipe)
-		require.NoError(t, err)
-		refRaster, err := refEngine.Render(t.Context(), Source{
+		refEngine := mustPDFium(t, recipe)
+		refRaster := mustRender(t, refEngine, Source{
 			StagingDirectory: t.TempDir(),
 			Reader:           bytes.NewReader(pdf),
 			Size:             int64(len(pdf)),
 			SHA256:           digest(pdf),
 		}, page, recipe)
-		require.NoError(t, err)
 		require.NoError(t, refEngine.Close())
 		wantPixels = bytes.Clone(refRaster.Pixels.Pix)
 	}
@@ -212,15 +221,13 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 	wasmCodeWarm.Store(false)
 	ShareCompiledCode(cache, lock)
 
-	engine, err := NewPDFium(recipe)
-	require.NoError(t, err)
-	raster, err := engine.Render(t.Context(), Source{
+	engine := mustPDFium(t, recipe)
+	raster := mustRender(t, engine, Source{
 		StagingDirectory: t.TempDir(),
 		Reader:           bytes.NewReader(pdf),
 		Size:             int64(len(pdf)),
 		SHA256:           digest(pdf),
 	}, page, recipe)
-	require.NoError(t, err)
 	require.NoError(t, engine.Close())
 	require.Equal(t, image.Rect(0, 0, 2550, 3300), raster.Pixels.Bounds())
 	require.Equal(t, 300, raster.DPI)
@@ -229,8 +236,7 @@ func TestPDFiumInterpreterModeRenderTextAndVerify(t *testing.T) {
 		require.True(t, bytes.Equal(wantPixels, raster.Pixels.Pix), "interpreter pixels must match compiler pixels")
 	}
 
-	extracted, err := ReadPDFTextPage(t.Context(), pdf, 0, 1, 1024)
-	require.NoError(t, err)
+	extracted := readTestTextPage(t, pdf, 0, 1)
 	require.Equal(t, 1, extracted.Pages)
 	require.Contains(t, extracted.Text, "synthetic interpreter page")
 

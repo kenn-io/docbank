@@ -44,6 +44,8 @@ func TestSourceMetadataV1ZonedTimestampPrecision(t *testing.T) {
 		stamp SourceMetadataTimestampV1
 		want  string
 	}{
+		{stamp: SourceMetadataTimestampV1{Raw: "2024", Normalized: "2024", Precision: SourceMetadataPrecisionYear, Timezone: SourceMetadataTimezoneOmitted}},
+		{stamp: SourceMetadataTimestampV1{Raw: "2024Z", Normalized: "2024Z", Precision: SourceMetadataPrecisionYear, Timezone: SourceMetadataTimezoneUTC}, want: "minute or finer"},
 		{stamp: SourceMetadataTimestampV1{Raw: "2024-01-02T03:04Z", Normalized: "2024-01-02T03:04Z",
 			Precision: SourceMetadataPrecisionMinute, Timezone: SourceMetadataTimezoneUTC}},
 		{stamp: SourceMetadataTimestampV1{Raw: "2024-01-02T03:04+05:30", Normalized: "2024-01-02T03:04+05:30",

@@ -13,9 +13,8 @@ func TestCollectionLabelFence(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	run, err := s.BeginIngest(ctx, "cli", "Synthetic import")
-	require.NoError(t, err)
-	_, _, err = s.IngestFile(ctx, run, s.RootID(), "note.txt", fakeHash("a1"),
+	run := mustIngestRun(t, s, "cli", "Synthetic import")
+	_, _, err := s.IngestFile(ctx, run, s.RootID(), "note.txt", fakeHash("a1"),
 		4, "text/plain", "/synthetic/note.txt", "")
 	require.NoError(t, err)
 
@@ -102,8 +101,7 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 
 	page, err := s.CollectionMembers(t.Context(), run.ID(), 10, 0)
 	require.NoError(t, err)
-	_, _, err = s.Trash(t.Context(), page.Items[0].Node.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, s, page.Items[0].Node.ID, UnconditionalRev)
 	collections, total, err := s.Collections(t.Context(), 100, 0)
 	require.NoError(t, err)
 	assert.Empty(t, collections)
@@ -142,14 +140,13 @@ func TestCollectionLabelNoOpClearAndRetainedEmptyAuthority(t *testing.T) {
 func TestCollectionLabelRejectsArbitraryEmptyIngest(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "No committed documents")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "No committed documents")
 	require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 		_, err := s.ensureIngestRunTx(t.Context(), tx, run)
 		return err
 	}))
 
-	_, err = s.CollectionLabel(t.Context(), run.ID())
+	_, err := s.CollectionLabel(t.Context(), run.ID())
 	require.ErrorIs(t, err, ErrNotFound)
 	_, err = s.SetCollectionLabel(t.Context(), run.ID(), 1, new("Invented"))
 	require.ErrorIs(t, err, ErrNotFound)
@@ -162,8 +159,7 @@ func TestCollectionLabelTimestampNeverMovesBackward(t *testing.T) {
 	created, err := s.SetCollectionLabel(t.Context(), run.ID(), 1, new("First"))
 	require.NoError(t, err)
 	const future = "2099-01-02T03:04:05.000000000Z"
-	_, err = s.db.ExecContext(t.Context(), `UPDATE collection_labels SET updated_at=? WHERE ingest_id=?`, future, run.ID())
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE collection_labels SET updated_at=? WHERE ingest_id=?`, future, run.ID())
 
 	updated, err := s.SetCollectionLabel(t.Context(), run.ID(), created.Revision, new("Second"))
 	require.NoError(t, err)
@@ -318,9 +314,8 @@ func TestCollectionLabelsRejectAllMutationsUnderAudit(t *testing.T) {
 
 func createCollectionRun(t *testing.T, s *Store, fileName, hashSeed string) IngestRun {
 	t.Helper()
-	run, err := s.BeginIngest(t.Context(), "cli", "Synthetic "+fileName)
-	require.NoError(t, err)
-	_, _, err = s.IngestFile(t.Context(), run, s.RootID(), fileName, fakeHash(hashSeed),
+	run := mustIngestRun(t, s, "cli", "Synthetic "+fileName)
+	_, _, err := s.IngestFile(t.Context(), run, s.RootID(), fileName, fakeHash(hashSeed),
 		4, "text/plain", "/synthetic/"+fileName, "")
 	require.NoError(t, err)
 	return run

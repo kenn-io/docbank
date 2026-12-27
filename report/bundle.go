@@ -55,6 +55,8 @@ type packetManifest struct {
 }
 
 type packetMember struct {
+	RecordID            string              `json:"record_id,omitempty"`
+	RequiredText        bool                `json:"required_text,omitzero"`
 	Identity            Identity            `json:"identity"`
 	Kind                string              `json:"kind"`
 	FamilyID            string              `json:"family_id"`
@@ -240,7 +242,7 @@ func encodePacketPayloads(ctx context.Context, budget Budget, result Result) (ma
 			return nil, err
 		}
 		member := frame.Members[index]
-		encoded := packetMember{Identity: member.Identity, Kind: member.Kind, FamilyID: member.FamilyID,
+		encoded := packetMember{RecordID: member.RecordID, RequiredText: member.RequiredText, Identity: member.Identity, Kind: member.Kind, FamilyID: member.FamilyID,
 			CollectionWitnesses: member.CollectionWitnesses, Coverage: member.Coverage,
 			Selection: member.Selection, RawMatches: member.RawMatches, Eligible: member.Eligible, Hits: member.Hits}
 		if err := writePacketLine(ctx, budget, &members, encoded); err != nil {

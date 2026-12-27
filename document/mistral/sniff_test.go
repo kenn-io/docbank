@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/internal/formatdetect"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/mistral/internal/testfixture"
 	"go.kenn.io/docbank/internal/canonical"
 )
@@ -59,8 +60,7 @@ func TestDetectFormatRecognizesBoundedDocumentFamilies(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			format, err := DetectFormat(bytes.NewReader(test.content), int64(len(test.content)), test.mediaType)
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(test.content), int64(len(test.content)), test.mediaType)
 			assert.Equal(t, test.wantID, format.ID)
 			_, qualified := canonical.LookupFormatQualification(canonical.FormatQualificationQuery{
 				CatalogID: test.wantID, Capability: canonical.FormatCapabilityDetect,
@@ -73,10 +73,22 @@ func TestDetectFormatRecognizesBoundedDocumentFamilies(t *testing.T) {
 	}
 }
 
+func TestDetectFormatExcludesImpressFromMistral(t *testing.T) {
+	const mime = "application/vnd.oasis.opendocument.presentation"
+	data := documentZIP(t, map[string]string{
+		"mimetype": mime, "META-INF/manifest.xml": "<manifest/>", "content.xml": "<presentation/>",
+	})
+	_, err := DetectFormat(bytes.NewReader(data), int64(len(data)), mime)
+	require.Error(t, err)
+	_, found := CandidateFormatByID("odp")
+	require.False(t, found)
+	_, err = ProbeFixtureSentinel("odp")
+	require.Error(t, err)
+}
+
 func TestDetectFormatDoesNotQualifyMIMEOnlyGo(t *testing.T) {
 	content := []byte("arbitrary UTF-8 prose\n")
-	format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "text/x-go")
-	require.NoError(t, err)
+	format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "text/x-go")
 	assert.Equal(t, "go", format.ID)
 	_, qualified := canonical.LookupFormatQualification(canonical.FormatQualificationQuery{
 		CatalogID: "go", Capability: canonical.FormatCapabilityDetect,
@@ -267,8 +279,7 @@ func TestDetectFormatAcceptsRecoverablePDFs(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			content := test.content(t)
-			format, err := DetectFormat(bytes.NewReader(content), int64(len(content)), "application/pdf")
-			require.NoError(t, err)
+			format := mustDetectFormat(t, bytes.NewReader(content), int64(len(content)), "application/pdf")
 			assert.Equal(t, "pdf", format.ID)
 			pages, err := formatdetect.CountPDFPages(t.Context(), content)
 			require.NoError(t, err)
@@ -368,7 +379,7 @@ func TestRenditionClientVerifiesRecoverablePDFs(t *testing.T) {
 				SecretBinding: "mistral-ocr", Timeout: DefaultTimeout,
 				MaxRetries: DefaultMaxRetries, MaxRetryDelay: DefaultMaxRetryDelay,
 			}, renditionSecrets{"mistral-ocr": "synthetic-key"}, &http.Client{
-				Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					requests++
 					body, err := io.ReadAll(request.Body)
 					require.NoError(t, err)

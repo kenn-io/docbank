@@ -1,0 +1,10 @@
+name: docbank
+repo: kenn-io/docbank
+url: https://www.docbank.ai
+next_steps: "Get started: docbank document add ~/Documents --dest /archive"
+pinned_release: true
+archive_extras: true
+unix:
+  user_only: true
+windows:
+  local_app_data: true

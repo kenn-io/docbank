@@ -1,7 +1,6 @@
 package cohere
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/netip"
@@ -14,14 +13,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
 func TestNewRequiresExactHostedEmbedV4Profile(t *testing.T) {
 	for _, dimension := range []int{256, 512, 1024, 1536} {
 		profile := testProfile(t, dimension)
-		client, err := New(profile, testSecrets{"secret:cohere": "synthetic-key"},
-			testResolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
+		client, err := New(profile, mediatest.Secrets{"secret:cohere": "synthetic-key"},
+			mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, &http.Client{})
 		require.NoError(t, err)
 		assert.Equal(t, profile.Descriptor, client.Descriptor())
 	}
@@ -104,8 +104,8 @@ func TestNewReplacesCallerHTTPAuthority(t *testing.T) {
 	ambient := &countingTransport{}
 	supplied := &http.Client{Transport: ambient, Jar: testJar{}, Timeout: time.Hour,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
-	client, err := New(profile, testSecrets{"secret:cohere": "synthetic-key"},
-		testResolver{netip.MustParseAddr("192.0.2.10")}, supplied)
+	client, err := New(profile, mediatest.Secrets{"secret:cohere": "synthetic-key"},
+		mediatest.Resolver{netip.MustParseAddr("192.0.2.10")}, supplied)
 	require.NoError(t, err)
 	assert.NotSame(t, supplied, client.http)
 	assert.NotSame(t, ambient, client.http.Transport)
@@ -160,22 +160,6 @@ func descriptorFor(t *testing.T, profile Profile) document.EmbeddingDescriptor {
 	descriptor, err := document.NewEmbeddingDescriptor(profile.Descriptor)
 	require.NoError(t, err)
 	return descriptor
-}
-
-type testSecrets map[string]string
-
-func (secrets testSecrets) ResolveSecret(_ context.Context, binding string) (string, error) {
-	value, ok := secrets[binding]
-	if !ok {
-		return "", errors.New("missing synthetic secret")
-	}
-	return value, nil
-}
-
-type testResolver []netip.Addr
-
-func (resolver testResolver) LookupNetIP(context.Context, string, string) ([]netip.Addr, error) {
-	return append([]netip.Addr(nil), resolver...), nil
 }
 
 type countingTransport struct{ calls int }

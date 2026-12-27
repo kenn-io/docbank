@@ -127,7 +127,7 @@ func (v *Vault) ReserveBatesRange(ctx context.Context, request BatesReserveReque
 	if err != nil {
 		return BatesAllocation{}, err
 	}
-	if err := internalprocessing.CheckBatesSources(ctx, v.blobs, bound.Pages); err != nil {
+	if err := internalprocessing.CheckBatesSources(ctx, v.blobs, v.metadata, bound); err != nil {
 		return BatesAllocation{}, err
 	}
 	var allocation store.BatesAllocation

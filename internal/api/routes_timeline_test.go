@@ -2,7 +2,6 @@ package api_test
 
 import (
 	"bytes"
-	"encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,27 +54,21 @@ func TestTimelineRebuildIsIdempotentByOperationID(t *testing.T) {
 
 	response, body := rawJSONRequest(t, ts.URL, http.MethodPost,
 		"/api/v1/timeline/rebuilds", map[string]string{"X-Api-Key": testAPIKey}, requestBody)
-	require.Equal(t, http.StatusAccepted, response.StatusCode, body)
-	var first api.TimelineBuild
-	require.NoError(t, json.Unmarshal([]byte(body), &first))
+	first := decodeReply[api.TimelineBuild](t, http.StatusAccepted, response, body)
 	assert.Equal(t, operationID, first.OperationID)
 	assert.Equal(t, "running", first.State)
 	assert.NotEmpty(t, first.StartedAt)
 
 	response, body = rawJSONRequest(t, ts.URL, http.MethodPost,
 		"/api/v1/timeline/rebuilds", map[string]string{"X-Api-Key": testAPIKey}, requestBody)
-	require.Equal(t, http.StatusAccepted, response.StatusCode, body)
-	var replayed api.TimelineBuild
-	require.NoError(t, json.Unmarshal([]byte(body), &replayed))
+	replayed := decodeReply[api.TimelineBuild](t, http.StatusAccepted, response, body)
 	assert.Equal(t, first.OperationID, replayed.OperationID)
 	assert.Equal(t, first.StartedAt, replayed.StartedAt)
 
 	response, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/timeline/rebuilds/"+operationID,
 		map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var status api.TimelineBuild
-	require.NoError(t, json.Unmarshal([]byte(body), &status))
+	status := decodeReply[api.TimelineBuild](t, http.StatusOK, response, body)
 	assert.Equal(t, replayed, status)
 
 	response, body = rawJSONRequest(t, ts.URL, http.MethodPost,
@@ -101,9 +94,7 @@ func TestTimelineRebuildIsIdempotentByOperationID(t *testing.T) {
 
 	response, body = rawJSONRequest(t, ts.URL, http.MethodGet,
 		"/api/v1/timeline/coverage", map[string]string{"X-Api-Key": testAPIKey}, "")
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var coverage api.DocumentEventCoverage
-	require.NoError(t, json.Unmarshal([]byte(body), &coverage))
+	coverage := decodeReply[api.DocumentEventCoverage](t, http.StatusOK, response, body)
 	assert.Equal(t, coverage.Selected,
 		coverage.Pending+coverage.Indexed+coverage.Failed+coverage.Unavailable)
 	assert.NotContains(t, body, "processing_coverage")

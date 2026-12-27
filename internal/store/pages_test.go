@@ -13,8 +13,7 @@ import (
 
 func pageStoreRequest(t *testing.T, s *Store) PageJobRequest {
 	t.Helper()
-	node, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.pdf", fakeHash("a1"), 123, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, s, s.RootID(), "synthetic.pdf", fakeHash("a1"), 123, "application/pdf")
 	return PageJobRequest{Source: document.PageSource{VersionID: node.CurrentVersionID, SHA256: node.BlobHash, Size: 123}, NodeID: node.ID, Revision: node.Revision, Pages: []int{1, 2}, DPI: 144, RuntimeFingerprint: fakeHash("b1")}
 }
 func pageStoreFrames(t *testing.T, r PageJobRequest) []document.PageFrameV1 {
@@ -78,10 +77,8 @@ func checkPagePublicationFencesClaimsAndPreservesPartialAuthority(t *testing.T, 
 		checkRetentionMetadata(t, s)
 		return
 	}
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+	metadata := exportMetadata(t, s)
+	restored := restoreMetadata(t, metadata)
 	inventory, err = restored.PageInventory(t.Context(), request.Binding())
 	require.NoError(t, err)
 	require.Len(t, inventory.Frames, 2)
@@ -161,8 +158,7 @@ func checkPageJobStaleCompletionRetiresClaim(t *testing.T, open func(*testing.T)
 	require.NoError(t, s.PublishPageFrames(t.Context(), claim, frames))
 	recipe := pageStoreRecipe()
 	require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frames[0], recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
 	require.NoError(t, s.FinishPageJob(t.Context(), claim, PageJobCompleted, ""))
 	finished, err := loadPageJob(t.Context(), s.db, `id=$1`, job.ID)
 	require.NoError(t, err)
@@ -251,11 +247,9 @@ func TestPageJobCompletionDoesNotHideSourceDatabaseFailure(t *testing.T) {
 		require.NoError(t, s.PublishPageImage(t.Context(), claim, pageStoreImage(t, frame, recipe), recipe, &BlobPhysical{Encoding: looseEncodingRaw, StoredBytes: 10}))
 	}
 	// A real SQLite source-query failure must not be mislabeled as staleness.
-	_, err = s.db.ExecContext(t.Context(), `ALTER TABLE nodes RENAME TO unavailable_nodes`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `ALTER TABLE nodes RENAME TO unavailable_nodes`)
 	defer func() {
-		_, err := s.db.ExecContext(t.Context(), `ALTER TABLE unavailable_nodes RENAME TO nodes`)
-		require.NoError(t, err)
+		mustExec(t, s.db, `ALTER TABLE unavailable_nodes RENAME TO nodes`)
 	}()
 	err = s.FinishPageJob(t.Context(), claim, "completed", "")
 	require.Error(t, err)
@@ -312,8 +306,7 @@ func checkPageJobsConcurrentIdentityLimitsAndSourceFences(t *testing.T, open fun
 	require.ErrorIs(t, err, ErrPageLimit)
 	claim, err := s.ClaimPageJob(t.Context())
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE nodes SET revision=revision+1 WHERE id=$1`, request.NodeID)
 	require.ErrorIs(t, s.PublishPageFrames(t.Context(), claim, pageStoreFrames(t, request)), ErrPageFenced)
 }
 

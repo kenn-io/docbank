@@ -124,8 +124,7 @@ func TestProviderConfigureSavesOnlyAfterTheHelperAnswers(t *testing.T) {
 	out, err = configureProvider(t, providerDocument(t, "home", "ready", record))
 	require.NoError(t, err, out)
 	require.Equal(t, first.InstallationID, recordedRequest(t, record).InstallationID)
-	out, err = runCLI(t, "provider", "list")
-	require.NoError(t, err, out)
+	out = mustCLI(t, "provider", "list")
 	require.Equal(t, "home\thttps://vaults.example.test/documents\nwork\thttps://vaults.example.test/documents\n", out)
 
 	// A failed check leaves the saved connection in place.
@@ -137,10 +136,7 @@ func TestProviderConfigureSavesOnlyAfterTheHelperAnswers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(saved), string(unchanged))
 
-	out, err = runCLI(t, "provider", "vaults", "work", "--json")
-	require.NoError(t, err, out)
-	var discovery provider.Discovery
-	require.NoError(t, json.Unmarshal([]byte(out), &discovery))
+	discovery := cliJSON[provider.Discovery](t, "provider", "vaults", "work", "--json")
 	require.Equal(t, provider.Discovery{Enabled: true, CanCreate: true, Vaults: []provider.Vault{providerTestVault}}, discovery)
 	require.Equal(t, first.InstallationID, recordedRequest(t, record).InstallationID)
 }

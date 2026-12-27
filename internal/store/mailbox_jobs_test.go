@@ -100,6 +100,15 @@ func TestMailboxJobClaimCheckpointCancellationAndContinuation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), next.SegmentStart)
 	require.Equal(t, job.CollectionID, next.CollectionID)
+
+	lastClaim, err := s.ClaimMailboxJob(ctx)
+	require.NoError(t, err)
+	require.NoError(t, s.FinishMailboxJob(ctx, lastClaim.ID, lastClaim.Claim, "partial", "rejected messages", true))
+	_, resumeErr := s.ResumeMailboxJob(ctx, "one", request, false)
+	for _, err := range []error{resumeErr, s.CancelMailboxJob(ctx, "one", job.ID)} {
+		require.ErrorIs(t, err, ErrMailboxConflict)
+		require.ErrorContains(t, err, "already finished")
+	}
 }
 
 func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
@@ -128,8 +137,7 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	p := MailboxTransferPublication{Owner: c.Owner, Request: MailboxTransferRequest{ArchiveID: "mailbox:" + j.CollectionID, Reference: "0:1", SHA256: c.SHA256, Size: c.Size, Settings: settings, DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication, Location: &location}
 	var before int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `CREATE TRIGGER fail_mailbox_checkpoint BEFORE UPDATE ON mailbox_jobs BEGIN SELECT RAISE(ABORT,'synthetic checkpoint rollback'); END`)
 	require.Error(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	var after, receipts int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
@@ -140,8 +148,7 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, unchanged.Checkpoint)
 	require.Equal(t, int64(1), unchanged.Pending)
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER fail_mailbox_checkpoint`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TRIGGER fail_mailbox_checkpoint`)
 	require.NoError(t, s.CommitMailboxOccurrence(ctx, j.ID, j.Claim, o, &p))
 	require.NoError(t, s.ValidateMetadata(ctx))
 	var original []byte
@@ -151,11 +158,9 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 	changed.Location.RawSHA256 = fakeHash("ab")
 	raw, err := json.Marshal(changed)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, raw, j.ID)
 	require.Error(t, s.ValidateMetadata(ctx), "occurrence and transfer location must agree exactly")
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
 	var originalReceipt []byte
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT receipt_json FROM mailbox_transfer_receipts`).Scan(&originalReceipt))
 	for _, field := range []string{"hash", "size"} {
@@ -180,20 +185,42 @@ func TestMailboxCheckpointFailureRollsBackMessageAndReceipt(t *testing.T) {
 			require.Error(t, s.ValidateMetadata(ctx), "matching locations must still identify the retained EML target")
 		})
 	}
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE mailbox_occurrences SET occurrence_json=? WHERE job_id=?`, original, j.ID)
+	mustExec(t, s.db, `UPDATE mailbox_transfer_receipts SET receipt_json=?`, originalReceipt)
 	require.NoError(t, s.ValidateMetadata(ctx))
 }
 
-func TestMailboxSettingsRefuseChangedDecoderOnResume(t *testing.T) {
+// An upgrade can bring another email decoder. Starting over would import every
+// message again, so a job that exists goes on; a new job needs the current one.
+func TestMailboxJobResumesAfterDecoderChange(t *testing.T) {
 	t.Parallel()
-	settings, err := normalizeMailboxSettings(MailboxSettings{DestinationID: 1})
+	s := newTestStore(t)
+	ctx := t.Context()
+	c := MailboxContainerRequest{ID: "source", Owner: "one", SHA256: fakeHash("aa"), Size: 3, Format: "mbox"}
+	_, err := s.BeginMailboxContainer(ctx, c)
 	require.NoError(t, err)
-	require.NotEmpty(t, settings.Recipe)
-	settings.Recipe = "different-decoder"
-	err = settings.ValidateExecution()
+	require.NoError(t, s.RecordRenditionBlob(ctx, c.SHA256, c.Size, BlobPhysical{Encoding: "raw", StoredBytes: c.Size, PackEligible: true, Created: true}))
+	require.NoError(t, s.PutMailboxChunk(ctx, c.Owner, c.ID, MailboxChunk{Index: 0, SHA256: c.SHA256, Size: c.Size}))
+	_, err = s.SealMailboxContainer(ctx, c.Owner, c.ID, c.SHA256, c.Size)
+	require.NoError(t, err)
+	job, err := s.BeginMailboxJob(ctx, c.Owner, MailboxJobRequest{ID: "job", ContainerID: c.ID, ContainerSHA256: c.SHA256, Settings: MailboxSettings{DestinationID: s.RootID()}})
+	require.NoError(t, err)
+	require.NoError(t, s.CancelMailboxJob(ctx, c.Owner, job.ID))
+	older := job.MailboxJobRequest
+	recipe := func(value string) {
+		mustExec(t, s.db, `UPDATE mailbox_jobs SET job_json=replace(job_json,?,?)`, older.Settings.Recipe, value)
+		older.Settings.Recipe = value
+	}
+	recipe("docbank-mailbox/v0:older-decoder")
+	_, err = s.ResumeMailboxJob(ctx, c.Owner, older, false)
+	require.ErrorIs(t, err, ErrMailboxConflict, "another mailbox format counts positions differently")
+
+	recipe("docbank-mailbox/v1:older-decoder")
+	resumed, err := s.ResumeMailboxJob(ctx, c.Owner, older, false)
+	require.NoError(t, err)
+	require.Equal(t, mailboxJobQueued, resumed.State)
+	older.ID = "new"
+	_, err = s.BeginMailboxJob(ctx, c.Owner, older)
 	require.ErrorIs(t, err, ErrMailboxConflict)
 }
 
@@ -227,8 +254,7 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			_, err = s.MailboxJob(ctx, c.Owner, request.ID)
 			require.ErrorIs(t, err, ErrNotFound)
 
-			tag, err := s.CreateTag(ctx, "Project")
-			require.NoError(t, err)
+			tag := mustTag(t, s, "Project")
 			request.Settings.LabelTags["Project"] = tag.ID
 			_, err = s.BeginMailboxJob(ctx, c.Owner, request)
 			require.NoError(t, err)
@@ -238,8 +264,7 @@ func TestMailboxLabelTagsRemainAvailableWhileJobIsActive(t *testing.T) {
 			require.NoError(t, err)
 			_, err = s.DeleteTag(ctx, tag.ID, tag.Revision)
 			require.ErrorIs(t, err, ErrMailboxConflict)
-			unrelated, err := s.CreateTag(ctx, "Unrelated")
-			require.NoError(t, err)
+			unrelated := mustTag(t, s, "Unrelated")
 			_, err = s.DeleteTag(ctx, unrelated.ID, unrelated.Revision)
 			require.NoError(t, err)
 

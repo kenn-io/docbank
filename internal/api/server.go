@@ -24,7 +24,9 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/reporting"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/telemetry"
 	"go.kenn.io/docbank/internal/version"
@@ -36,14 +38,14 @@ const kitPingPath = kitdaemon.DefaultPingPath
 // VerifyPageFunc performs one bounded content-verification page. The optional
 // dependency lets embedders test legacy route error reporting at this boundary.
 type VerifyPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.VerifyOptions,
-) (processing.VerifyReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.VerifyOptions,
+) (maintenance.VerifyReport, error)
 
 // RepackPageFunc performs one bounded packed-maintenance page. The optional
 // dependency lets embedders exercise legacy route continuation behavior.
 type RepackPageFunc func(
-	context.Context, *store.Store, *blob.Store, processing.RepackOptions,
-) (processing.RepackReport, error)
+	context.Context, *store.Store, *blob.Store, maintenance.RepackOptions,
+) (maintenance.RepackReport, error)
 
 // EnsureEmailFunc builds and publishes one version's verified email metadata.
 // Keeping the processor behind this dependency preserves the API package as a
@@ -157,7 +159,7 @@ type Server struct {
 	webDownloads  *webDownloadRegistry
 	hostedStaging *hostedDownloadStaging
 	snapshots     *store.QuerySnapshotService
-	termReports   *store.ReportCache
+	termReports   *reporting.ReportCache
 	reportBudget  report.Budget
 	requestLog    *requestLogger
 	masterOwner   string
@@ -248,7 +250,7 @@ func NewServer(d Deps) *Server {
 	}
 	if d.Store != nil {
 		s.reportBudget = report.NewBudget(report.DefaultBudgetBytes)
-		s.termReports = store.NewReportCache(store.Now, s.reportBudget)
+		s.termReports = reporting.NewReportCache(store.Now, s.reportBudget)
 	}
 	g := d.Gate
 	if g == nil {
@@ -278,6 +280,11 @@ func NewServer(d Deps) *Server {
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokeExportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser exports", "error", err)
 			}
+			if d.Exports != nil {
+				if _, err := d.Exports.ReleaseBrowserExports(ctx, owner, 0); err != nil {
+					d.Logger.Error("release revoked browser exports", "error", err)
+				}
+			}
 			if err := g.MutateContext(ctx, func() error { return d.Store.RevokePackageImportOwner(ctx, owner) }); err != nil {
 				d.Logger.Error("cancel revoked browser package imports", "error", err)
 			}
@@ -288,6 +295,8 @@ func NewServer(d Deps) *Server {
 
 	registerMissLogRoutes(humaAPI, d)
 	registerReadRoutes(humaAPI, d) // Task 5 (stat-by-id lands in this task)
+	zipEntries := newZIPDirectories(d.Blobs)
+	registerZIPRoutes(humaAPI, d, zipEntries)
 	registerCollectionRoutes(humaAPI, d, g)
 	registerPeopleRebuildRoutes(humaAPI, d, g)
 	registerCollectionQualityRoutes(humaAPI, d)
@@ -376,7 +385,7 @@ func NewServer(d Deps) *Server {
 	registerTelemetryEvents(mux, d.TelemetryCapture)
 	registerWebUpload(mux, d.Cfg.Web.Enabled, d.WebURL, d, g, s.webSessions)
 	registerOriginalDownload(humaAPI, d, s.webDownloads)
-	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports)
+	registerWebDownload(mux, d.Cfg.Web.Enabled, d, s.webDownloads, s.hostedStaging, s.webSessions, s.termReports, zipEntries)
 
 	queryHandler := photoHiddenMiddleware(http.Handler(mux))
 	var h http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

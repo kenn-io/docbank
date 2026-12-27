@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"go.kenn.io/docbank/document/redaction"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/blob"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/redactiontest"
 )
@@ -61,10 +61,9 @@ func qualifyRedactionRecovery(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), encoded.Bytes(), 0600))
 	}
 	writeConfig()
-	stop := startServe(t)
-	waitForDaemon(t, root)
-	_, err := runCLI(t, "backup", "init")
-	require.NoError(t, err)
+	stop := daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
+	mustCLI(t, "backup", "init")
 	f := importNativeRedaction(t,
 		redactiontest.PDF(t, []string{"SECRET KEEP SECRET"}, ""), "source.pdf")
 	review := f.resolve(t, []processing.RedactionMask{{ID: uuid.New(), Selector: redaction.Selector{
@@ -76,8 +75,7 @@ func qualifyRedactionRecovery(t *testing.T) {
 	require.Equal(t, review.SHA256, receipt.ReviewSHA256)
 	require.Equal(t, review.Selection, receipt.Selection)
 	require.LessOrEqual(t, rendered.Size, blob.MaxPackedBlobBytes)
-	_, err = runCLI(t, "add", archive, "--dest", "/produced")
-	require.NoError(t, err)
+	mustCLI(t, "add", archive, "--dest", "/produced")
 	identity := redactionArchiveNode(t, "/produced/redacted.zip")
 	require.Equal(t, rendered.SHA256, identity.BlobHash)
 	require.Equal(t, rendered.Size, identity.Size)
@@ -85,31 +83,28 @@ func qualifyRedactionRecovery(t *testing.T) {
 	stop()
 	delete(configuration, "page_runtime")
 	writeConfig()
-	stop = startServe(t)
-	waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, root)
 	restarted := retrieveRedactionArchive(t, identity)
 	snapshot := backupReportSnapshot(t, "redacted-archive")
 	target := restoreReportSnapshot(t, snapshot)
 	stop()
 
 	t.Setenv("DOCBANK_HOME", target)
-	stop = startServe(t)
-	waitForDaemon(t, target)
+	stop = daemonservertest.Start(t)
+	daemonservertest.WaitFor(t, target)
 	restoredIdentity := redactionArchiveNode(t, formatNodeSelector(identity.ID))
 	require.Equal(t, identity.ID, restoredIdentity.ID)
 	require.Equal(t, identity.CurrentVersionID, restoredIdentity.CurrentVersionID)
 	require.Equal(t, identity.BlobHash, restoredIdentity.BlobHash)
 	require.Equal(t, identity.Size, restoredIdentity.Size)
-	_, err = runCLI(t, "versions", "show", f.prep.Selection.Source.VersionID)
+	_, err := runCLI(t, "versions", "show", f.prep.Selection.Source.VersionID)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
 	restored := retrieveRedactionArchive(t, restoredIdentity)
 	stop()
 
 	for _, path := range []string{restarted, restored} {
-		output, err := runCLI(t, "redaction", "verify", f.preparation, f.masks, f.review, path, "--json")
-		require.NoError(t, err)
-		var checked processing.RedactionArchive
-		require.NoError(t, json.Unmarshal([]byte(output), &checked))
+		checked := cliJSON[processing.RedactionArchive](t, "redaction", "verify", f.preparation, f.masks, f.review, path, "--json")
 		require.Equal(t, rendered, checked)
 	}
 }
@@ -119,38 +114,27 @@ func maintainRedactionRecovery(t *testing.T, sourceVersion string) {
 	for _, args := range [][]string{
 		{"rm", "/redaction/source.pdf"}, {"trash", "empty", "--run"}, {"gc", "--run"},
 	} {
-		_, err := runCLI(t, args...)
-		require.NoError(t, err)
+		mustCLI(t, args...)
 	}
 	_, err := runCLI(t, "versions", "show", sourceVersion)
 	require.Equal(t, exitNotFound, commandExitCode(err, true))
-	output, err := runCLI(t, "storage", "pack", "--json")
-	require.NoError(t, err)
-	var packed api.StoragePackReport
-	require.NoError(t, json.Unmarshal([]byte(output), &packed))
+	packed := cliJSON[api.StoragePackReport](t, "storage", "pack", "--json")
 	require.Positive(t, packed.PacksSealed)
 	require.Positive(t, packed.BlobsPacked)
 	require.Positive(t, packed.BytesPacked)
-	_, err = runCLI(t, "gc", "--run")
-	require.NoError(t, err)
+	mustCLI(t, "gc", "--run")
 }
 
 func redactionArchiveNode(t *testing.T, selector string) api.Node {
 	t.Helper()
-	output, err := runCLI(t, "stat", selector, "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(output), &node))
+	node := cliJSON[api.Node](t, "stat", selector, "--json")
 	return node
 }
 
 func retrieveRedactionArchive(t *testing.T, identity api.Node) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "retrieved.zip")
-	output, err := runCLI(t, "get", formatNodeSelector(identity.ID), path, "--json")
-	require.NoError(t, err)
-	var receipt getReceipt
-	require.NoError(t, json.Unmarshal([]byte(output), &receipt))
+	receipt := cliJSON[getReceipt](t, "get", formatNodeSelector(identity.ID), path, "--json")
 	require.Equal(t, identity.ID, receipt.NodeID)
 	require.Equal(t, identity.CurrentVersionID, receipt.VersionID)
 	require.Equal(t, identity.BlobHash, receipt.BlobHash)

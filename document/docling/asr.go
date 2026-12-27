@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
@@ -26,11 +27,19 @@ const (
 	ASRVideoAdapterContract = "docbank-docling-asr/v3"
 	// ASRQuickTimeAdapterContract adds MOV sound tracks with separate consent.
 	ASRQuickTimeAdapterContract = "docbank-docling-asr/v4"
-	qualifiedASRSchemaVersion   = "1.10.0"
+	// asrPolicySchemaVersion is part of the policy identity that consent covers.
+	// It stays fixed when supportedASRSchemaVersions grows, because a response
+	// version changes neither what Docbank sends nor where it sends it.
+	asrPolicySchemaVersion      = "1.10.0"
 	qualifiedASRProviderVersion = "1.32.0"
 	mediaFamilyAudio            = "audio"
 	mediaFamilyVideo            = "video"
 )
+
+// supportedASRSchemaVersions lists the DoclingDocument versions whose text,
+// track source and origin hash fields were checked against docling-core. 1.12
+// added zero-length cues and 1.13 untimed cues; both are still refused.
+var supportedASRSchemaVersions = []string{asrPolicySchemaVersion, "1.11.0", "1.12.0", "1.13.0"}
 
 // ASRProfile fixes the qualified audio contract and its transcript evidence bound.
 // MaxTranscriptChars bounds generated transcript evidence independently of later processing limits.
@@ -57,7 +66,7 @@ type ASRClient struct {
 
 var _ document.RenditionProvider = (*ASRClient)(nil)
 
-// ASRPolicyFingerprint binds the qualified versions and every transcript evidence
+// ASRPolicyFingerprint binds the baseline qualified versions and every transcript evidence
 // bound. Use it as the ASR descriptor's PolicyFingerprint before sealing requests.
 func ASRPolicyFingerprint(maxTranscriptChars int) (string, error) {
 	return asrPolicyFingerprint(maxTranscriptChars, ASRAdapterContract)
@@ -88,7 +97,7 @@ func asrPolicyFingerprint(maxTranscriptChars int, contract string) (string, erro
 		SchemaVersion   string                          `json:"schema_version"`
 		ProviderVersion string                          `json:"provider_version"`
 		EvidencePolicy  document.EvidencePolicyIdentity `json:"evidence_policy"`
-	}{contract, qualifiedASRSchemaVersion, qualifiedASRProviderVersion, policy.Identity()})
+	}{contract, asrPolicySchemaVersion, qualifiedASRProviderVersion, policy.Identity()})
 	if err != nil {
 		return "", err
 	}
@@ -171,6 +180,12 @@ func (client *ASRClient) Descriptor() document.RenditionDescriptor {
 func (client *ASRClient) Render(
 	ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization,
 ) (document.RenditionResult, error) {
+	return client.RenderResumable(ctx, upload, authorization, nil, nil)
+}
+
+// RenderResumable saves the accepted task and the upload's duration before
+// polling, or resumes a saved task without an upload.
+func (client *ASRClient) RenderResumable(ctx context.Context, upload document.AuthorizedUpload, authorization document.RenditionAuthorization, resume *document.RenditionResumeHandle, checkpoint document.RenditionResumeCheckpoint) (document.RenditionResult, error) {
 	if client == nil {
 		return document.RenditionResult{}, errors.New("docling: ASR client is required")
 	}
@@ -179,6 +194,13 @@ func (client *ASRClient) Render(
 		!providerutil.AllowsArtifact(authorization, document.EvidenceArtifactTranscript) {
 		return document.RenditionResult{}, provider.Classified(document.RenditionErrorPolicyRejected,
 			"authorization does not match the Docling transcript policy", nil)
+	}
+	if resume != nil {
+		run, saved, task, result, err := client.client.resume(ctx, upload, authorization, resume)
+		if err != nil {
+			return document.RenditionResult{}, err
+		}
+		return client.buildResult(run, task, result, saved.durationMS)
 	}
 	durationMS, err := client.inputDuration(upload, authorization)
 	if err != nil {
@@ -201,7 +223,7 @@ func (client *ASRClient) Render(
 	}
 	task, result, err := client.client.convert(run, [][2]string{
 		{"from_formats", fromFormat}, {"to_formats", "json"}, {"target_type", "inbody"},
-	})
+	}, durationMS, checkpoint)
 	if err != nil {
 		return document.RenditionResult{}, err
 	}
@@ -225,7 +247,7 @@ func (client *ASRClient) inputDuration(upload document.AuthorizedUpload, authori
 		facts.SourceBytes != metadata.ByteLength || facts.DescriptorFingerprint != client.client.descriptor.Fingerprint ||
 		facts.MediaFamily != metadata.MediaFamily || facts.MediaType != metadata.MediaType ||
 		!supportedType ||
-		facts.DurationMS <= 0 || facts.DurationMS > (24*time.Hour).Milliseconds() {
+		facts.DurationMS <= 0 || facts.DurationMS > maxNativeAudio.Milliseconds() {
 		capability := "audio"
 		if metadata.MediaFamily == mediaFamilyVideo {
 			capability = "video sound-track"
@@ -355,8 +377,9 @@ func asrDocumentVersion(raw []byte) (string, error) {
 
 // Only the original audio contract has a qualified provider version. The M4A,
 // MP4 and MOV contracts omit it because the provider does not identify itself.
-func asrArtifactProviderVersion(allowM4A bool) string {
-	if allowM4A {
+// A newer document schema also proves that another release answered.
+func asrArtifactProviderVersion(allowM4A bool, schemaVersion string) string {
+	if allowM4A || schemaVersion != asrPolicySchemaVersion {
 		return ""
 	}
 	return qualifiedASRProviderVersion
@@ -372,8 +395,13 @@ func (client *ASRClient) buildResult(
 		return document.RenditionResult{}, provider.Malformed("Docling ASR returned partial success", nil)
 	}
 	version, err := asrDocumentVersion(result.document)
-	if err != nil || version != qualifiedASRSchemaVersion {
+	if err != nil {
 		return document.RenditionResult{}, provider.Malformed("Docling ASR response schema is not qualified", err)
+	}
+	if !slices.Contains(supportedASRSchemaVersions, version) {
+		return document.RenditionResult{}, provider.Malformed(fmt.Sprintf(
+			"Docling ASR response schema %.32q is not supported; supported: %s",
+			version, strings.Join(supportedASRSchemaVersions, ", ")), nil)
 	}
 	if run.metadata.MediaFamily == mediaFamilyVideo {
 		if err := requireOriginBinaryHash(result.document, cmp.Or(run.uploadSHA256, run.metadata.SHA256)); err != nil {
@@ -387,7 +415,7 @@ func (client *ASRClient) buildResult(
 	}
 	evidence, artifact, err := mediatranscript.Build(mediatranscript.ArtifactV1{
 		ContractVersion: "media-transcript/v1", Origin: "generated",
-		Provider: providerID, ProviderVersion: asrArtifactProviderVersion(client.allowM4A),
+		Provider: providerID, ProviderVersion: asrArtifactProviderVersion(client.allowM4A, version),
 		Segments: segments,
 	}, run.authorization.MediaFamily, client.evidencePolicy)
 	if err != nil {

@@ -24,9 +24,7 @@ func TestPhotoTimelineRouteCountsBrowsedPhotos(t *testing.T) {
 	}
 	request := api.PhotoTimelineRequest{Query: api.QueryPayload(`{"sort":{"field":"capture_time","direction":"desc"}}`)}
 	response, body := do(t, ts, http.MethodPost, "/api/v1/photos/assets/timeline", nil, request)
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var timeline api.PhotoTimeline
-	require.NoError(t, json.Unmarshal([]byte(body), &timeline))
+	timeline := decodeReply[api.PhotoTimeline](t, http.StatusOK, response, body)
 	require.Len(t, timeline.Facets, 1)
 	facet := timeline.Facets[0]
 	assert.Equal(t, "capture_day", facet.Dimension)
@@ -38,9 +36,7 @@ func TestPhotoTimelineRouteCountsBrowsedPhotos(t *testing.T) {
 		assert.NotContains(t, body, `"`+field+`"`)
 	}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/photos/assets/query", nil, api.PhotoBrowseRequest{Query: request.Query})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var page api.PhotoBrowsePage
-	require.NoError(t, json.Unmarshal([]byte(body), &page))
+	page := decodeReply[api.PhotoBrowsePage](t, http.StatusOK, response, body)
 	assert.Equal(t, page.Total, *facet.Total)
 }
 

@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"os"
@@ -29,9 +28,8 @@ func TestLaneControlsDurableAndOutsideMetadata(t *testing.T) {
 	control, err = s.SetLaneControl(t.Context(), control, control.Revision)
 	require.NoError(t, err)
 	require.Equal(t, int64(3), control.Revision)
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
-	assert.NotContains(t, metadata.String(), "lane")
+	metadata := exportMetadata(t, s)
+	assert.NotContains(t, string(metadata), "lane")
 	require.NoError(t, s.Close())
 	s, err = Open(t.Context(), path)
 	require.NoError(t, err)

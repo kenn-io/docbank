@@ -15,8 +15,7 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 		t.Run(enrollment, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
-			run, err := s.BeginIngest(ctx, "cli", "synthetic bursts")
-			require.NoError(t, err)
+			run := mustIngestRun(t, s, "cli", "synthetic bursts")
 			var ids []string
 			for i := range 3 {
 				ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/shots/frame-%d.jpg", i), fmt.Sprintf("2024-06-10T12:00:0%dZ", i*2), document.SourceMetadataPrecisionSecond))
@@ -28,8 +27,7 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 			}
 			target := s.RootID()
 			if enrollment == "partial scope" {
-				folder, err := s.Mkdir(ctx, target, "Audited")
-				require.NoError(t, err)
+				folder := mustDir(t, s, target, "Audited")
 				target = folder.ID
 			}
 			var initial PhotoAuthoredReceipt
@@ -45,7 +43,7 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 			}
 			verify(s)
 			if initial.ReceiptID != "" {
-				_, err = s.UndoPhotoAuthored(ctx, initial.ReceiptID)
+				_, err := s.UndoPhotoAuthored(ctx, initial.ReceiptID)
 				require.NoError(t, err)
 				verify(s)
 			}
@@ -62,10 +60,8 @@ func TestPhotoBurstAuditEnrollmentAndRestore(t *testing.T) {
 			settings, err := s.SetPhotoSettings(ctx, 1, PhotoSettingsUpdate{BurstGapSeconds: new(1)})
 			require.NoError(t, err)
 			verify(s)
-			var backup bytes.Buffer
-			require.NoError(t, s.ExportMetadata(ctx, &backup))
-			restored := newTestStore(t)
-			require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(backup.Bytes())))
+			backup := exportMetadata(t, s)
+			restored := restoreMetadata(t, backup)
 			verify(restored)
 			_, err = restored.SetPhotoSettings(ctx, settings.Revision, PhotoSettingsUpdate{BurstGapSeconds: new(2)})
 			require.NoError(t, err)
@@ -103,8 +99,8 @@ func TestPhotoBurstAuditRollback(t *testing.T) {
 			if action == "decision" {
 				trigger = `CREATE TRIGGER reject_stack_audit BEFORE UPDATE ON audit_scopes BEGIN SELECT RAISE(ABORT,'forced stack audit failure'); END`
 			}
-			_, err := s.db.ExecContext(t.Context(), trigger)
-			require.NoError(t, err)
+			mustExec(t, s.db, trigger)
+			var err error
 			switch action {
 			case "choice":
 				_, err = choose()
@@ -118,8 +114,7 @@ func TestPhotoBurstAuditRollback(t *testing.T) {
 			if action == "decision" {
 				require.ErrorContains(t, err, "forced stack audit failure")
 				for _, id := range ids {
-					asset, err := s.PhotoAssetByID(ctx, id)
-					require.NoError(t, err)
+					asset := mustAsset(t, s, id)
 					require.Empty(t, asset.Files[0].Flag)
 				}
 			} else {
@@ -159,8 +154,7 @@ func TestPhotoBurstAuditDetectsUnexplainedState(t *testing.T) {
 				s = restored
 				require.NoError(t, s.ValidateMetadata(t.Context()))
 			}
-			_, err = s.db.ExecContext(t.Context(), mutation.statement)
-			require.NoError(t, err)
+			mustExec(t, s.db, mutation.statement)
 			require.Error(t, s.ValidateMetadata(t.Context()))
 		})
 	}

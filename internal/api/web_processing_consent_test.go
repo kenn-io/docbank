@@ -24,9 +24,7 @@ func TestWebSessionCanRevokeAndRenewProcessingConsent(t *testing.T) {
 	selector := api.ProcessingSelector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: "private"}
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/plans", webHeaders,
 		api.ProcessingPlanRequest{Selector: selector})
-	require.Equal(t, http.StatusOK, response.StatusCode, body)
-	var plan api.ProcessingPlan
-	require.NoError(t, json.Unmarshal([]byte(body), &plan))
+	plan := decodeReply[api.ProcessingPlan](t, http.StatusOK, response, body)
 	require.Equal(t, "required", plan.ConsentState)
 
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/jobs", webHeaders,

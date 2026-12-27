@@ -52,7 +52,7 @@ func TestQueryCompilePreviewErrorsAndAuthentication(t *testing.T) {
 	ts, s := newTestServer(t, nil)
 	resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, queryParsePath, nil, `{}`)
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, body)
-	for _, text := range []string{`{"syntax":"advanced","text":"😀 AND"}`, `{"syntax":"advanced","text":"NOT tag:missing"}`, `{"syntax":"advanced","text":"unevaluated:false"}`, `{"syntax":"advanced","text":"unevaluated:\"false\""}`, `{"syntax":"advanced","text":"unevaluated:(true OR false)"}`} {
+	for _, text := range []string{`{"syntax":"advanced","text":"😀 AND"}`, `{"syntax":"advanced","text":"unevaluated:false"}`, `{"syntax":"advanced","text":"unevaluated:\"false\""}`, `{"syntax":"advanced","text":"unevaluated:(true OR false)"}`} {
 		resp, body = rawJSONRequest(t, ts.URL, http.MethodPost, queryParsePath,
 			map[string]string{"X-Api-Key": testAPIKey}, text)
 		require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
@@ -89,6 +89,29 @@ func TestQueryCompilePreviewErrorsAndAuthentication(t *testing.T) {
 	require.Equal(t, "internal", decodeProblem(t, body).Code)
 }
 
+func TestQueryReferenceErrors(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	const payload = `{"v":1,"mode":"lexical","filters":{},"sort":{"field":"name","direction":"asc"},"syntax":"advanced","text":"NOT tag:missing"}`
+	for _, tc := range []struct{ path, body string }{
+		{queryParsePath, payload},
+		{queryHighlightsPath, payload},
+		{"/api/v1/search-exports", `{"version":1,"all_documents":true,"timezone":"UTC","coverage_mode":"available_only","terms":[{"number":1,"expression":"NOT tag:missing","syntax":"advanced","dates":{"start":"2026-01-01","end":"2026-12-31"}}]}`},
+		{"/api/v1/workspace/queries", `{"query":` + payload + `}`},
+		{"/api/v1/exports/sources", `{"operation_id":"11111111-1111-4111-8111-111111111111","kind":"query","query":` + payload + `}`},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			resp, body := rawJSONRequest(t, ts.URL, http.MethodPost, tc.path, map[string]string{"X-Api-Key": testAPIKey}, tc.body)
+			require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
+			problem := decodeProblem(t, body)
+			require.Equal(t, "unknown_query_reference", problem.Code, body)
+			require.NotNil(t, problem.Position)
+			require.Equal(t, 8, problem.Position.Offset)
+			require.Equal(t, 15, problem.Position.End)
+		})
+	}
+}
+
 func TestQueryCompilePreviewFilterErrorsHaveNoExpressionPosition(t *testing.T) {
 	t.Parallel()
 	ts, _ := newTestServer(t, nil)
@@ -101,7 +124,7 @@ func TestQueryCompilePreviewFilterErrorsHaveNoExpressionPosition(t *testing.T) {
 				require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, body)
 				var problem api.Error
 				require.NoError(t, json.Unmarshal([]byte(body), &problem))
-				require.Equal(t, "invalid_query", problem.Code)
+				require.Equal(t, "unknown_query_reference", problem.Code)
 				require.Nil(t, problem.Position, body)
 			})
 		}
@@ -197,6 +220,7 @@ func TestSearchHighlightsUseTheNaturalSearchAnalyzer(t *testing.T) {
 		{"unbalanced opening smart quote", `“the invoices`, []string{"the", "invoices"}},
 		{"unbalanced closing smart quote", `the” invoices`, []string{"the", "invoices"}},
 		{"unbalanced low smart quote", `„the invoices`, []string{"the", "invoices"}},
+		{"guillemets beside an unbalanced quote", `«the» "invoices`, []string{"the", "invoices"}},
 		{"balanced smart quote", `“tax return” absent`, []string{"absent", "tax return"}},
 		{"balanced low smart quote", `„tax return”`, []string{"tax return"}},
 		// Equal only once the phrase quotes are trimmed, so the route's dedupe decides.

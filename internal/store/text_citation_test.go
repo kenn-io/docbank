@@ -1,6 +1,7 @@
 package store
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"uuid"
@@ -13,8 +14,7 @@ func citationForAttachment(t *testing.T, s *Store, attachmentID string) document
 	t.Helper()
 	attachment, err := loadRenditionAttachment(t.Context(), s.db, attachmentID)
 	require.NoError(t, err)
-	version, err := s.ContentVersionByID(t.Context(), attachment.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, attachment.ContentVersionID)
 	build, err := s.RenditionBuild(t.Context(), attachment.BuildID)
 	require.NoError(t, err)
 	vaultID, err := uuid.Parse(s.VaultID())
@@ -139,18 +139,16 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 		TargetKind: RenditionRootEmbeddingSet, TargetID: chunk.ID,
 		FencingToken: 1, RecordedAt: embeddingCatalogTime,
 	}))
-	version, err := s.ContentVersionByID(t.Context(), versionID)
-	require.NoError(t, err)
-	other, err := s.CreateFile(t.Context(), s.RootID(), "shared.pdf",
+	version := mustVersion(t, s, versionID)
+	other := mustFile(t, s, s.RootID(), "shared.pdf",
 		version.BlobHash, version.Size, version.MimeType)
-	require.NoError(t, err)
 	otherAttachment := RenditionAttachmentRecord{
 		ID: fakeHash("94"), VaultID: s.VaultID(), ContentVersionID: other.CurrentVersionID,
 		BuildID: citation.BuildID, Profile: profile, AttachedAt: embeddingCatalogTime,
 	}
 	require.NoError(t, publishRenditionForTest(t, s, otherAttachment, embeddingCatalogTime, fakeHash("93")))
 	otherCitation := citationForAttachment(t, s, otherAttachment.ID)
-	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
+	_, err := s.PurgeDerivatives(t.Context(), PurgeRequest{AttachmentIDs: []string{attachmentID}})
 	require.NoError(t, err)
 	_, err = loadRenditionAttachment(t.Context(), s.db, attachmentID)
 	require.NoError(t, err, "the embedding root must leave the purged attachment retained")
@@ -158,4 +156,51 @@ func TestRetainedTextCitationSuppression(t *testing.T) {
 	require.ErrorIs(t, err, document.ErrCitationUnavailable)
 	_, err = s.RetainedTextCitation(t.Context(), otherCitation)
 	require.NoError(t, err, "purge must not deny the unaffected shared attachment")
+}
+
+func TestRetainedTextChecksLegacySegments(t *testing.T) {
+	t.Parallel()
+	build := RenditionBuildRecord{
+		ProviderOperationID: legacyPlainTextProvider,
+		MarkdownChecksum:    testSHA256([]byte("one\ntwo")),
+		LexicalSegments:     []RenditionLexicalSegmentRecord{{Text: "one\n"}, {Text: "two"}},
+	}
+	text, err := build.RetainedText()
+	require.NoError(t, err)
+	require.Equal(t, "one\ntwo", string(text.Inline))
+
+	build.LexicalSegments = build.LexicalSegments[:1]
+	_, err = build.RetainedText()
+	require.ErrorIs(t, err, document.ErrCitationIntegrity)
+}
+
+func TestLegacyCitationSurvivesEditAndRestart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "docbank.db")
+	s, err := Open(ctx, path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	seedLegacyMigrationRow(t, s, "notes.txt", "91", ExtractionResult{
+		Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: "old notes",
+	})
+	report, err := s.MigrateLegacyPlainText(ctx)
+	require.NoError(t, err)
+	node, err := s.NodeByPath(ctx, "/notes.txt")
+	require.NoError(t, err)
+	view, err := s.ActiveRendition(ctx, node.CurrentVersionID, report.ProfileFingerprint)
+	require.NoError(t, err)
+	citation := citationForAttachment(t, s, view.Attachment.ID)
+	_, _, err = s.ReplaceContent(ctx, node.ID, node.Revision, fakeHash("92"), 9, "text/plain")
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+	s, err = Open(ctx, path)
+	require.NoError(t, err)
+
+	_, err = s.ActiveRendition(ctx, node.CurrentVersionID, report.ProfileFingerprint)
+	require.ErrorIs(t, err, ErrNotFound)
+	text, err := s.RetainedTextCitation(ctx, citation)
+	require.NoError(t, err)
+	require.Equal(t, "old", string(text.Inline[citation.Start:citation.End]))
 }

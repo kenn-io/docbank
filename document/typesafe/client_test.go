@@ -16,12 +16,9 @@ import (
 	"testing/synctest"
 	"time"
 
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return fn(request) }
 
 type countingSecrets struct {
 	calls atomic.Int32
@@ -49,7 +46,7 @@ func newTestClient(t *testing.T, response string) *Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return jsonResponse(response, request), nil
 	})
 	return client
@@ -62,7 +59,7 @@ func jsonResponse(body string, request *http.Request) *http.Response {
 func TestRerankPerCandidateSendsExactSystemOneBody(t *testing.T) {
 	var bodies []string
 	client := newTestClient(t, "")
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		body, err := io.ReadAll(request.Body)
 		if err != nil {
 			t.Fatal(err)
@@ -88,7 +85,7 @@ func TestRerankBatchedSendsOneCallWithIndexedQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var body string
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		value, err := io.ReadAll(request.Body)
 		if err != nil {
 			t.Fatal(err)
@@ -126,7 +123,7 @@ func TestRerankRejectsOverBoundRequestsBeforeSecretsOrEgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		return nil, errors.New("unexpected provider request")
 	})
@@ -183,7 +180,7 @@ func TestRerankPreservesEmptyCandidateBeforeSecretAndProvider(t *testing.T) {
 	}
 	var requests atomic.Int32
 	var body []byte
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		requests.Add(1)
 		body, err = io.ReadAll(request.Body)
 		if err != nil {
@@ -216,7 +213,7 @@ func TestRerankBoundsResponseRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	var read atomic.Int64
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: &countingReader{reader: strings.NewReader(strings.Repeat("x", 65537)), reads: &read}, Request: request}, nil
 	})
 	if _, err := client.Rerank(context.Background(), RerankRequest{Query: "q", Candidates: []string{"x"}}); !errors.Is(err, ErrCapacityResponse) {
@@ -232,7 +229,7 @@ func TestRerankBoundsResponseRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exactClient.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	exactClient.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return jsonResponse(valid, request), nil
 	})
 	if _, err := exactClient.Rerank(context.Background(), RerankRequest{Query: "q", Candidates: []string{"x"}}); err != nil {
@@ -243,7 +240,7 @@ func TestRerankBoundsResponseRead(t *testing.T) {
 func TestRerankClassifiesStatusBeforeReadingBody(t *testing.T) {
 	client := newTestClient(t, "")
 	body := &readFailingBody{}
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusTooManyRequests,
 			Header:     http.Header{"Retry-After": []string{"7"}},
@@ -274,7 +271,7 @@ func TestRerankClassifiesStatusBeforeReadingBody(t *testing.T) {
 func TestRerankRejectsContentTypeBeforeReadingBody(t *testing.T) {
 	client := newTestClient(t, "")
 	body := &readFailingBody{}
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": []string{"text/html"}},
@@ -339,7 +336,7 @@ func TestRerankRejectsMalformedAnswersWithoutPartialScores(t *testing.T) {
 	} {
 		client := newTestClient(t, body)
 		if name == "wrong media type" {
-			client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(body)), Request: request}, nil
 			})
 		}
@@ -358,7 +355,7 @@ func TestRerankRejectsMalformedAnswersWithoutPartialScores(t *testing.T) {
 func TestRerankErrorsAndReceiptsCarryNoProviderText(t *testing.T) {
 	for _, status := range []int{http.StatusUnprocessableEntity, 529} {
 		client := newTestClient(t, "")
-		client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader("private-body-marker")), Request: request}, nil
 		})
 		result, err := client.Rerank(context.Background(), RerankRequest{Query: "private-query", Candidates: []string{"private-candidate"}})
@@ -383,7 +380,7 @@ func TestRerankNeverExceedsMaxConcurrentCalls(t *testing.T) {
 		var active, maximum atomic.Int32
 		entered := make(chan struct{}, 10)
 		release := make(chan struct{})
-		client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			current := active.Add(1)
 			for {
 				old := maximum.Load()
@@ -427,7 +424,7 @@ func TestRerankDistinguishesClientTimeoutFromCallerCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			<-request.Context().Done()
 			return nil, request.Context().Err()
 		})
@@ -447,7 +444,7 @@ func TestRerankDistinguishesClientTimeoutFromCallerCancellation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			<-request.Context().Done()
 			return nil, request.Context().Err()
 		})
@@ -500,7 +497,7 @@ func (body *cancelingBody) Close() error { return nil }
 func TestRerankReportsResponseBodyCancellation(t *testing.T) {
 	client := newTestClient(t, "")
 	body := &cancelingBody{started: make(chan struct{}), release: make(chan struct{})}
-	client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		go func() {
 			<-request.Context().Done()
 			close(body.release)
@@ -534,7 +531,7 @@ func TestRerankClassifiesTransportFailures(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			client := newTestClient(t, "")
-			client.http.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, test.cause })
+			client.http.Transport = mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) { return nil, test.cause })
 			_, err := client.Rerank(context.Background(), RerankRequest{Query: "q", Candidates: []string{"x"}})
 			if !errors.Is(err, test.kind) {
 				t.Fatalf("got %v", err)
@@ -586,7 +583,7 @@ func TestCaptureReplayMatchesClientEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client.http.Transport = roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client.http.Transport = mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				body, readErr := io.ReadAll(request.Body)
 				if readErr != nil {
 					return nil, readErr

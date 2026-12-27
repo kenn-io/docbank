@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"sync"
 	"testing"
 
@@ -14,8 +13,7 @@ func TestMailboxTransferAtomicPublicationAndConcurrentRetry(t *testing.T) {
 	ctx := t.Context()
 	f := newEmailFixture(t, s, "seed.eml")
 	require.NoError(t, s.RegisterMailboxArchive(ctx, MailboxArchive{ID: "external-synthetic", Owner: "one", Description: "Synthetic exported EML"}))
-	run, err := s.BeginIngest(ctx, "mailbox", "Synthetic EML transfer")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "mailbox", "Synthetic EML transfer")
 	p := MailboxTransferPublication{Owner: "one", Run: run, Request: MailboxTransferRequest{ArchiveID: "external-synthetic", Reference: "message-1", SHA256: fakeHash("00"), Size: 1, Settings: "settings-v1", DestinationID: s.RootID(), Name: "message.eml"}, Email: f.publication}
 	source, err := emailVersion(ctx, s.db, f.publication.ContentVersionID)
 	require.NoError(t, err)
@@ -23,15 +21,13 @@ func TestMailboxTransferAtomicPublicationAndConcurrentRetry(t *testing.T) {
 	p.Request.Size = source.Size
 	var before int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&before))
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER fail_mailbox_receipt BEFORE INSERT ON mailbox_transfer_receipts BEGIN SELECT RAISE(ABORT,'synthetic rollback between message and receipt'); END`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `CREATE TRIGGER fail_mailbox_receipt BEFORE INSERT ON mailbox_transfer_receipts BEGIN SELECT RAISE(ABORT,'synthetic rollback between message and receipt'); END`)
 	_, err = s.PublishMailboxTransfer(ctx, p)
 	require.Error(t, err)
 	var after int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&after))
 	require.Equal(t, before, after)
-	_, err = s.db.ExecContext(t.Context(), `DROP TRIGGER fail_mailbox_receipt`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DROP TRIGGER fail_mailbox_receipt`)
 	var wg sync.WaitGroup
 	results := make([]MailboxTransferReceipt, 4)
 	errs := make([]error, 4)
@@ -50,10 +46,8 @@ func TestMailboxTransferAtomicPublicationAndConcurrentRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, children.Relations, 1)
 	require.NoError(t, s.ValidateMetadata(ctx))
-	var out bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &out))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(out.Bytes())))
+	out := exportMetadata(t, s)
+	restored := restoreMetadata(t, out)
 	again, err := restored.PublishMailboxTransfer(ctx, p)
 	require.NoError(t, err)
 	require.Equal(t, receipt, again)

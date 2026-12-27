@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"fmt"
@@ -22,15 +21,13 @@ func checkExportSourceRetryFreezesHistoricalMembershipAndProtectsPrune(t *testin
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("a1"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("a1"), 12, "text/plain")
 	request := bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}
 	calls := 0
 	resolve := func(context.Context) ([]bundle.Member, error) { calls++; return request.Members, nil }
 	first, err := s.CreateExportSource(t.Context(), "owner", request, resolve)
 	require.NoError(t, err)
-	next, _, err := s.ReplaceContent(t.Context(), n.ID, n.Revision, fakeHash("a2"), 13, "text/plain")
-	require.NoError(t, err)
+	next, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("a2"), 13, "text/plain")
 	retry, err := s.CreateExportSource(t.Context(), "owner", request, resolve)
 	require.NoError(t, err)
 	require.Equal(t, first, retry)
@@ -48,8 +45,7 @@ func checkExportSourceRetryFreezesHistoricalMembershipAndProtectsPrune(t *testin
 func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("d1"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("d1"), 12, "text/plain")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
 	require.NoError(t, err)
 	plan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
@@ -65,10 +61,8 @@ func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
 	require.Greater(t, current.Epoch, claim.Epoch)
 	require.NoError(t, s.CancelExportJob(t.Context(), "owner", job.ID))
 	require.ErrorIs(t, s.CheckExportClaim(t.Context(), current), bundle.ErrFenced)
-	var metadata bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &metadata))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
+	metadata := exportMetadata(t, s)
+	restored := restoreMetadata(t, metadata)
 	_, err = restored.ExportPlan(t.Context(), "owner", plan.ID)
 	require.ErrorIs(t, err, ErrNotFound)
 	var docs []bundle.Document
@@ -76,18 +70,14 @@ func TestExportJobsFenceRestartCancelAndPortableAuthority(t *testing.T) {
 	require.Len(t, docs, 1)
 	// Cancellation drops the two-hour job extension. After the admission
 	// window and terminal record expire, exact prune protection is released.
-	_, err = s.db.ExecContext(t.Context(), `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, job.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE export_jobs SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, job.ID)
 	expired, err := s.ExpiredExportJobs(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, []string{job.ID}, expired)
 	require.NoError(t, s.DeleteExpiredExportJob(t.Context(), job.ID))
-	_, err = s.db.ExecContext(t.Context(), `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, plan.ID)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, source.ID)
-	require.NoError(t, err)
-	next, _, err := s.ReplaceContent(t.Context(), n.ID, n.Revision, fakeHash("d2"), 13, "text/plain")
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE export_plans SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, plan.ID)
+	mustExec(t, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=?`, source.ID)
+	next, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("d2"), 13, "text/plain")
 	_, err = s.PruneContentVersions(t.Context(), n.ID, next.Revision, VersionPruneSelector{AllPrior: true}, true)
 	require.ErrorIs(t, err, bundle.ErrRetained, "expired authority still protects its versions until cleanup")
 	require.NoError(t, s.CleanupExportAuthority(t.Context()))
@@ -102,13 +92,11 @@ func checkExportSealReportsFirstFailureInMemberOrder(t *testing.T, open func(*te
 	s.exportChunkSize = 2
 	members := make([]bundle.Member, 4)
 	for i := range members {
-		n, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("member-%d.txt", i), fakeHash(fmt.Sprintf("a%d", i)), int64(i+1), "text/plain")
-		require.NoError(t, err)
+		n := mustFile(t, s, s.RootID(), fmt.Sprintf("member-%d.txt", i), fakeHash(fmt.Sprintf("a%d", i)), int64(i+1), "text/plain")
 		members[i] = bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size, Revision: n.Revision}
 	}
 	trashed := members[3]
-	_, _, err := s.Trash(t.Context(), trashed.NodeID, trashed.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, trashed.NodeID, trashed.Revision)
 	members = members[:3]
 	seal := func(members ...bundle.Member) error {
 		_, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: members}, nil)
@@ -164,11 +152,9 @@ func checkExportChunksSealExactVersionsAndRejectChangedRetries(t *testing.T, ope
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("b1"), 1, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("b1"), 1, "text/plain")
 	old := bundle.Member{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}
-	next, _, err := s.ReplaceContent(t.Context(), n.ID, n.Revision, fakeHash("b2"), 2, "text/plain")
-	require.NoError(t, err)
+	next, _ := mustReplace(t, s, n.ID, n.Revision, fakeHash("b2"), 2, "text/plain")
 	members := []bundle.Member{old, {NodeID: n.ID, VersionID: next.CurrentVersionID, SHA256: next.BlobHash, Size: next.Size}}
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "upload", Total: 2, MemberHash: ExportMemberHash(members)}, nil)
 	require.NoError(t, err)
@@ -185,8 +171,7 @@ func checkExportPlanPinsRolesAndCannotInventMissingText(t *testing.T, open func(
 	t.Helper()
 	t.Parallel()
 	s := open(t)
-	n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("c1"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("c1"), 12, "text/plain")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
 	require.NoError(t, err)
 	_, err = s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "text"}}})
@@ -195,8 +180,7 @@ func checkExportPlanPinsRolesAndCannotInventMissingText(t *testing.T, open func(
 	plan, err := s.CreateExportPlan(t.Context(), "owner", request)
 	require.NoError(t, err)
 	require.NotEmpty(t, plan.Fingerprint)
-	_, _, err = s.ReplaceContent(t.Context(), n.ID, n.Revision, fakeHash("c2"), 13, "text/plain")
-	require.NoError(t, err)
+	mustReplace(t, s, n.ID, n.Revision, fakeHash("c2"), 13, "text/plain")
 	retry, err := s.CreateExportPlan(t.Context(), "owner", request)
 	require.NoError(t, err)
 	require.Equal(t, plan, retry)
@@ -222,10 +206,8 @@ func checkExportPlanFailureRollsBackAdmissionAndAllowsRetry(t *testing.T, open f
 		BuildID: build.ID, Profile: profile, AttachedAt: nowRFC3339(),
 	}
 	require.NoError(t, publishRenditionForTest(t, s, attachment, nowRFC3339(), fakeHash("c1")))
-	first, err := s.NodeByPath(t.Context(), "/synthetic-source-a.pdf")
-	require.NoError(t, err)
-	second, err := s.NodeByPath(t.Context(), "/synthetic-source-b.pdf")
-	require.NoError(t, err)
+	first := mustNodeAt(t, s, "/synthetic-source-a.pdf")
+	second := mustNodeAt(t, s, "/synthetic-source-b.pdf")
 	source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{first.ID, second.ID}}, nil)
 	require.NoError(t, err)
 	request := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "text"}}}
@@ -315,8 +297,7 @@ func TestExportPlanReadUsesRetentionWithoutExtendingAdmission(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		s := newTestStore(t)
-		n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("e1"), 12, "text/plain")
-		require.NoError(t, err)
+		n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("e1"), 12, "text/plain")
 		source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{n.ID}}, nil)
 		require.NoError(t, err)
 		request := bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}}
@@ -344,8 +325,7 @@ func TestExportJobsClaimByCreationTimeThenID(t *testing.T) {
 		t.Run(delay.String(), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				s := newTestStore(t)
-				n, err := s.CreateFile(t.Context(), s.RootID(), "synthetic.txt", fakeHash("e2"), 12, "text/plain")
-				require.NoError(t, err)
+				n := mustFile(t, s, s.RootID(), "synthetic.txt", fakeHash("e2"), 12, "text/plain")
 				source, err := s.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.New().String(), Kind: "nodes", NodeIDs: []int64{n.ID}}, nil)
 				require.NoError(t, err)
 				plan, err := s.CreateExportPlan(t.Context(), "owner", bundle.PlanRequest{OperationID: uuid.New().String(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
@@ -373,14 +353,12 @@ func TestExportPathCache(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	paths := make(map[int64]string)
-	folder, err := s.Mkdir(t.Context(), s.RootID(), "folder")
-	require.NoError(t, err)
+	folder := mustDir(t, s, s.RootID(), "folder")
 	for _, file := range []struct {
 		parent int64
 		name   string
 	}{{s.RootID(), "one.txt"}, {s.RootID(), "two.txt"}, {folder.ID, "nested.txt"}} {
-		n, err := s.CreateFile(t.Context(), file.parent, file.name, fakeHash("a1"), 12, "text/plain")
-		require.NoError(t, err)
+		n := mustFile(t, s, file.parent, file.name, fakeHash("a1"), 12, "text/plain")
 		d := bundle.Document{NodeID: n.ID, Name: file.name}
 		require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, sql.NullInt64{Int64: file.parent, Valid: true}, paths))
 		expected, err := pathOf(t.Context(), s.db, n.ID)
@@ -393,8 +371,7 @@ func TestExportPathCache(t *testing.T) {
 	for i := range 1024 {
 		full[int64(-i-1)] = "/other"
 	}
-	n, err := s.CreateFile(t.Context(), folder.ID, "later.txt", fakeHash("a1"), 12, "text/plain")
-	require.NoError(t, err)
+	n := mustFile(t, s, folder.ID, "later.txt", fakeHash("a1"), 12, "text/plain")
 	d := bundle.Document{NodeID: n.ID, Name: "later.txt"}
 	require.NoError(t, setExportDocumentPath(t.Context(), s.db, &d, sql.NullInt64{Int64: folder.ID, Valid: true}, full))
 	require.Equal(t, map[int64]string{folder.ID: "/folder"}, full)

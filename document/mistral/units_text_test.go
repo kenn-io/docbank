@@ -17,6 +17,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 func TestTextProviderResponseAuthorization(t *testing.T) {
@@ -45,14 +46,13 @@ func TestTextProviderResponseAuthorization(t *testing.T) {
 		t.Run(test.format, func(t *testing.T) {
 			candidate, found := CandidateFormatByID(test.format)
 			require.True(t, found)
-			authorization, err := policy.Authorize(manifest, test.format)
-			require.NoError(t, err)
+			authorization := mustAuthorize(t, policy, manifest, test.format)
 			prepared := prepareTextDocument(t, policy, candidate, test.content)
 			var requests atomic.Int64
 			var uploaded []byte
-			client, err := NewClient(policy, ClientConfig{
+			client := mustClient(t, policy, ClientConfig{
 				APIKey: "synthetic-key", MaxRetries: 1,
-				HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+				HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 					requests.Add(1)
 					body, readErr := io.ReadAll(request.Body)
 					if readErr != nil {
@@ -67,6 +67,7 @@ func TestTextProviderResponseAuthorization(t *testing.T) {
 						return nil, unmarshalErr
 					}
 					encoded := strings.TrimPrefix(envelope.Document.URL, "data:"+candidate.MediaType+";base64,")
+					var err error
 					uploaded, err = base64.StdEncoding.DecodeString(encoded)
 					if err != nil {
 						return nil, fmt.Errorf("decode synthetic upload: %w", err)
@@ -77,9 +78,7 @@ func TestTextProviderResponseAuthorization(t *testing.T) {
 					}, nil
 				})},
 			})
-			require.NoError(t, err)
-			result, err := client.Process(t.Context(), prepared, authorization)
-			require.NoError(t, err)
+			result := mustProcess(t, client, prepared, authorization)
 			assert.Equal(t, 1, result.UnitsProcessed)
 			assert.Equal(t, int64(1), requests.Load())
 			assert.Equal(t, test.content, uploaded)

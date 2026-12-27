@@ -41,14 +41,35 @@ const members = [
   },
 ];
 
-function json(value: unknown, etag?: string): Response {
-  return new Response(JSON.stringify(value), {
-    headers: {
-      "Content-Type": "application/json",
-      ...(etag ? { ETag: etag } : {}),
+const listing = () => Response.json({ items: [collection], total: 1, limit: 100, offset: 0 });
+
+const labelReply = (fields: object = {}, etag = '"3"') =>
+  Response.json(
+    {
+      ingest_id: collectionID,
+      label: collection.label,
+      revision: 3,
+      updated_at: collection.label_updated_at,
+      ...fields,
     },
+    { headers: { ETag: etag } },
+  );
+
+const memberPage = () =>
+  Response.json({ collection, items: members, total: 2, limit: 100, offset: 0 });
+
+// The listing, members and label of the one collection.
+const collectionReply = (url: string) =>
+  url.includes("/members?") ? memberPage() : url.endsWith("/label") ? labelReply() : listing();
+
+const openDrawer = (session = "session", props = {}) =>
+  render(CollectionsDrawer, {
+    session,
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    onopenmember: vi.fn(),
+    ...props,
   });
-}
 
 afterEach(() => {
   cleanup();
@@ -58,14 +79,6 @@ afterEach(() => {
 
 describe("collections drawer", () => {
   it("changes coverage profiles without reloading collection browsing", async () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       value: vi.fn(),
       configurable: true,
@@ -76,9 +89,9 @@ describe("collections drawer", () => {
       requests.push(url);
       if (url.includes("/quality")) {
         if (url.includes("profile=review"))
-          return new Response(JSON.stringify({ title: "Quality unavailable" }), { status: 503 });
+          return Response.json({ title: "Quality unavailable" }, { status: 503 });
         const chosen = url.includes("profile=archive");
-        return json({
+        return Response.json({
           collection: {
             ...collection,
             coverage: {
@@ -100,31 +113,17 @@ describe("collections drawer", () => {
           spikes: [],
         });
       }
-      if (url.includes("/members?"))
-        return json({ collection, items: members, total: 2, limit: 100, offset: 0 });
-      if (url.endsWith("/label"))
-        return json(
-          {
-            ingest_id: collectionID,
-            label: collection.label,
-            revision: 3,
-            updated_at: collection.label_updated_at,
-          },
-          '"3"',
-        );
-      return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+      return collectionReply(url);
     });
-    render(CollectionsDrawer, {
-      session: "session",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: vi.fn(),
-    });
+    openDrawer();
     await fireEvent.click(
       await screen.findByRole("button", { name: "Browse import Discovery batch" }),
     );
     await fireEvent.click(screen.getByRole("button", { name: "Quality" }));
     await screen.findByText("Choose a processing profile to see text processing counts.");
+    expect(screen.getByRole("combobox", { name: /Coverage profile/ }).ariaLabel).toBe(
+      "Coverage profile: Choose a profile",
+    );
     await fireEvent.click(screen.getByRole("combobox", { name: /Coverage profile/ }));
     await fireEvent.click(await screen.findByRole("option", { name: "archive" }));
     await screen.findByText("Complete: 2");
@@ -141,7 +140,7 @@ describe("collections drawer", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("/quality"))
-        return json({
+        return Response.json({
           collection: {
             ...collection,
             coverage: {
@@ -160,26 +159,9 @@ describe("collections drawer", () => {
           duplicate_documents: 0,
           spikes: [],
         });
-      if (url.includes("/members?"))
-        return json({ collection, items: members, total: 2, limit: 100, offset: 0 });
-      if (url.endsWith("/label"))
-        return json(
-          {
-            ingest_id: collectionID,
-            label: collection.label,
-            revision: 3,
-            updated_at: collection.label_updated_at,
-          },
-          '"3"',
-        );
-      return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+      return collectionReply(url);
     });
-    render(CollectionsDrawer, {
-      session: "session",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: vi.fn(),
-    });
+    openDrawer();
     await fireEvent.click(
       await screen.findByRole("button", { name: "Browse import Discovery batch" }),
     );
@@ -190,28 +172,10 @@ describe("collections drawer", () => {
   it("starts a new query from the exact selected collection identity", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
-      if (url.includes("/members?"))
-        return json({ collection, items: members, total: 2, limit: 100, offset: 0 });
-      if (url.endsWith("/label"))
-        return json(
-          {
-            ingest_id: collectionID,
-            label: collection.label,
-            revision: 3,
-            updated_at: collection.label_updated_at,
-          },
-          '"3"',
-        );
-      return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+      return collectionReply(url);
     });
     const onnewquery = vi.fn();
-    render(CollectionsDrawer, {
-      session: "session",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: vi.fn(),
-      onnewquery,
-    });
+    openDrawer("session", { onnewquery });
     await fireEvent.click(
       await screen.findByRole("button", { name: "Browse import Discovery batch" }),
     );
@@ -222,38 +186,19 @@ describe("collections drawer", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url === "/api/v1/collections?limit=100&offset=0") {
-        return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+        return listing();
       }
       if (url === `/api/v1/collections/${collectionID}/members?limit=100&offset=0`) {
-        return json({
-          collection,
-          items: members,
-          total: 2,
-          limit: 100,
-          offset: 0,
-        });
+        return memberPage();
       }
       if (url === `/api/v1/collections/${collectionID}/label`) {
-        return json(
-          {
-            ingest_id: collectionID,
-            label: collection.label,
-            revision: collection.label_revision,
-            updated_at: collection.label_updated_at,
-          },
-          '"3"',
-        );
+        return labelReply();
       }
       throw new Error(`unexpected request: ${url}`);
     });
     const openMember = vi.fn();
 
-    render(CollectionsDrawer, {
-      session: "short-lived",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: openMember,
-    });
+    openDrawer("short-lived", { onopenmember: openMember });
 
     const card = await screen.findByRole("button", {
       name: "Browse import Discovery batch",
@@ -280,61 +225,35 @@ describe("collections drawer", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init = {}) => {
       const url = String(input);
       if (url === "/api/v1/collections?limit=100&offset=0") {
-        return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+        return listing();
       }
       if (url.endsWith("/members?limit=100&offset=0")) {
-        return json({ collection, items: members, total: 2, limit: 100, offset: 0 });
+        return memberPage();
       }
       if (url.endsWith("/label") && init.method === "PUT") {
         requests.push(init);
         labelWrites += 1;
         if (labelWrites === 1) {
-          return new Response(
-            JSON.stringify({ code: "stale_revision", detail: "Label changed elsewhere" }),
-            { status: 412, headers: { "Content-Type": "application/json" } },
+          return Response.json(
+            { code: "stale_revision", detail: "Label changed elsewhere" },
+            { status: 412 },
           );
         }
-        return json(
-          {
-            ingest_id: collectionID,
-            label: null,
-            revision: 5,
-            updated_at: "2026-09-09T15:00:00Z",
-          },
-          '"5"',
-        );
+        return labelReply({ label: null, revision: 5, updated_at: "2026-09-09T15:00:00Z" }, '"5"');
       }
       if (url.endsWith("/label")) {
         labelReads += 1;
         return labelReads === 1
-          ? json(
-              {
-                ingest_id: collectionID,
-                label: "Discovery batch",
-                revision: 3,
-                updated_at: collection.label_updated_at,
-              },
-              '"3"',
-            )
-          : json(
-              {
-                ingest_id: collectionID,
-                label: "Externally labeled",
-                revision: 4,
-                updated_at: "2026-09-09T14:45:00Z",
-              },
+          ? labelReply()
+          : labelReply(
+              { label: "Externally labeled", revision: 4, updated_at: "2026-09-09T14:45:00Z" },
               '"4"',
             );
       }
       throw new Error(`unexpected request: ${url}`);
     });
 
-    render(CollectionsDrawer, {
-      session: "short-lived",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: vi.fn(),
-    });
+    openDrawer("short-lived");
     await fireEvent.click(
       await screen.findByRole("button", { name: "Browse import Discovery batch" }),
     );
@@ -362,18 +281,13 @@ describe("collections drawer", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
       const session = new Headers(init?.headers).get("X-Docbank-Web-Session");
       if (session === "old-session") {
-        return json({ items: [collection], total: 1, limit: 100, offset: 0 });
+        return listing();
       }
       if (session === "fresh-session") return fresh;
       throw new Error(`unexpected session: ${session}`);
     });
 
-    const view = render(CollectionsDrawer, {
-      session: "old-session",
-      onclose: vi.fn(),
-      onauthfailure: vi.fn(),
-      onopenmember: vi.fn(),
-    });
+    const view = openDrawer("old-session");
     await screen.findByRole("button", { name: "Browse import Discovery batch" });
 
     await view.rerender({ session: "fresh-session" });
@@ -382,7 +296,7 @@ describe("collections drawer", () => {
     });
     expect(screen.getByText("Loading…")).toBeTruthy();
 
-    resolveFresh(json({ items: [], total: 0, limit: 100, offset: 0 }));
+    resolveFresh(Response.json({ items: [], total: 0, limit: 100, offset: 0 }));
     expect(await screen.findByText(/No imports yet/)).toBeTruthy();
   });
 });
@@ -420,25 +334,11 @@ it.each([
 ])("shows the source description: $display", async ({ source, display }) => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input).includes("/members?"))
-      return json({ collection: source, items: [], total: 0, limit: 100, offset: 0 });
-    if (String(input).endsWith("/label"))
-      return json(
-        {
-          ingest_id: collectionID,
-          label: collection.label,
-          revision: 3,
-          updated_at: collection.label_updated_at,
-        },
-        '"3"',
-      );
-    return json({ items: [source], total: 1, limit: 100, offset: 0 });
+      return Response.json({ collection: source, items: [], total: 0, limit: 100, offset: 0 });
+    if (String(input).endsWith("/label")) return labelReply();
+    return Response.json({ items: [source], total: 1, limit: 100, offset: 0 });
   });
-  render(CollectionsDrawer, {
-    session: "synthetic",
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-    onopenmember: vi.fn(),
-  });
+  openDrawer("synthetic");
   const row = await screen.findByRole("button", { name: "Browse import Discovery batch" });
   expect(row.getAttribute("title")).toBe(display);
   await fireEvent.click(row);

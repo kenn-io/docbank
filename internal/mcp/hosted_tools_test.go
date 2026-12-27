@@ -129,9 +129,7 @@ func newHostedToolDaemon(t *testing.T) *daemonLease {
 		}
 	}))
 	t.Cleanup(daemon.Close)
-	return newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, ""), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	return leaseTo(daemon.URL, "")
 }
 
 func newHostedToolClient(t *testing.T, lease *daemonLease) *sdkmcp.ClientSession {
@@ -353,7 +351,7 @@ func TestHostedListVaultsUsesSeparateProvenConnectionsForStalledProviders(t *tes
 
 	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
 		return provenConn, nil
-	}, func(*daemonconn.Connection) error { return nil })
+	}, keepConnection)
 	client := newHostedToolClient(t, lease)
 
 	vaults := hostedToolOutput(t, client, "list_hosted_vaults", map[string]any{})
@@ -519,9 +517,7 @@ func TestHostedToolsForwarderApprovalProvenanceAndLongURL(t *testing.T) {
 
 	daemon := httptest.NewServer(forwarder)
 	t.Cleanup(daemon.Close)
-	lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-		return daemonconn.New(daemon.URL, ""), nil
-	}, func(*daemonconn.Connection) error { return nil })
+	lease := leaseTo(daemon.URL, "")
 
 	client := newHostedToolClient(t, lease)
 

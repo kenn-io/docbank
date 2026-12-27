@@ -82,9 +82,8 @@ func TestMediaOperationRollsBackMutationBeforeInvalidReceipt(t *testing.T) {
 		Verb: "submit_supplied_media", RequestSHA256: strings.Repeat("b", 64),
 	}
 	_, err := s.withMediaOperation(t.Context(), op, func(tx *sql.Tx) (string, error) {
-		_, err := tx.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
+		mustExec(t, tx, `INSERT INTO media_sources VALUES('source','supplied_media','','',$1,$2)`,
 			strings.Repeat("c", 64), nowRFC3339())
-		require.NoError(t, err)
 		return `{`, nil
 	})
 	require.Error(t, err)

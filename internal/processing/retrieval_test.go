@@ -25,8 +25,7 @@ func TestHybridSearcherUsesRealStoreBindingAuthority(t *testing.T) {
 func checkHybridSearcherUsesRealStoreBindingAuthority(t *testing.T, makeFixture publicationFixtureFactory) {
 	t.Helper()
 	fixture, fake, embedding, request := embeddingWorkerWithFixture(t, makeFixture, document.EmbeddingInputOriginalFile, "alternate")
-	_, err := embedding.ScanOnce(t.Context())
-	require.NoError(t, err)
+	mustScanOnce(t, embedding)
 	var metadata bytes.Buffer
 	require.NoError(t, fixture.catalog.ExportMetadata(t.Context(), &metadata))
 	heads := make(map[string]string)
@@ -49,16 +48,14 @@ func checkHybridSearcherUsesRealStoreBindingAuthority(t *testing.T, makeFixture 
 	spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 	require.NoError(t, err)
 	require.Len(t, spaces, 1)
-	index, err := NewIndexWorker(IndexWorkerConfig{
+	index := mustIndexWorker(t, IndexWorkerConfig{
 		Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext,
 		Owner: "retrieval-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 		ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 			return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 		},
 	})
-	require.NoError(t, err)
-	_, err = index.Rebuild(t.Context(), spaces[0])
-	require.NoError(t, err)
+	mustRebuild(t, index, spaces[0])
 	provider := &embeddingWorkerProvider{runtime: fake.runtime, binding: "query", descriptor: fake.descriptor}
 	searcher, err := retrieval.NewSearcher(retrieval.SearcherConfig{
 		Backend: fixture.catalog, Encoders: provider, Owner: "retrieval-test", LeaseDuration: time.Minute,
@@ -101,29 +98,24 @@ func TestHybridSearchRevalidatesUnembeddedMatchesAfterQueryEmbedding(t *testing.
 				query = "synthetic"
 			}
 			fixture, fake, worker, request := newRealEmbeddingWorker(t, document.EmbeddingInputOriginalFile)
-			_, err := worker.ScanOnce(t.Context())
-			require.NoError(t, err)
+			mustScanOnce(t, worker)
 			spaces, err := fixture.catalog.ListVectorIndexSpaces(t.Context())
 			require.NoError(t, err)
 			require.Len(t, spaces, 1)
-			index, err := NewIndexWorker(IndexWorkerConfig{
+			index := mustIndexWorker(t, IndexWorkerConfig{
 				Catalog: fixture.catalog, Mutate: newTestOperationGate().MutateContext,
 				Owner: "race-test", BuildLease: time.Minute, ReaderLease: time.Minute, IdleDelay: time.Millisecond,
 				ReadVectorSet: func(ctx context.Context, member store.VectorIndexMember) ([]byte, error) {
 					return fixture.catalog.ReadVectorIndexVectorSet(ctx, fixture.blobs, member)
 				},
 			})
-			require.NoError(t, err)
-			_, err = index.Rebuild(t.Context(), spaces[0])
-			require.NoError(t, err)
+			mustRebuild(t, index, spaces[0])
 			parent, err := fixture.catalog.Mkdir(t.Context(), fixture.catalog.RootID(), "before")
 			require.NoError(t, err)
-			changing, err := fixture.catalog.CreateFile(t.Context(), parent.ID, "change.txt", strings.Repeat("c", 64), 1, "text/plain")
-			require.NoError(t, err)
+			changing := mustFile(t, fixture.catalog, parent.ID, "change.txt", strings.Repeat("c", 64), 1, "text/plain")
 			require.NoError(t, fixture.catalog.RecordExtraction(t.Context(), store.ExtractionResult{BlobHash: changing.BlobHash,
 				Extractor: "plain-text", ExtractorVersion: 1, Status: store.ExtractionOK, Text: query + " old-version excerpt"}))
-			kept, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), query+"-keep.txt", strings.Repeat("d", 64), 1, "text/plain")
-			require.NoError(t, err)
+			kept := mustFile(t, fixture.catalog, fixture.catalog.RootID(), query+"-keep.txt", strings.Repeat("d", 64), 1, "text/plain")
 			provider := &pausedQueryEncoder{embeddingWorkerProvider: &embeddingWorkerProvider{runtime: fake.runtime, binding: "query", descriptor: fake.descriptor},
 				entered: make(chan struct{}), resume: make(chan struct{})}
 			release := sync.OnceFunc(func() { close(provider.resume) })
@@ -172,8 +164,7 @@ func TestHybridSearchRevalidatesUnembeddedMatchesAfterQueryEmbedding(t *testing.
 				require.NoError(t, lookupErr)
 				_, _, err = fixture.catalog.Move(t.Context(), indexed.ID, fixture.catalog.RootID(), "renamed.png", indexed.Revision)
 			case "ancestor moved":
-				parent, err = fixture.catalog.NodeByID(t.Context(), parent.ID)
-				require.NoError(t, err)
+				parent = mustNode(t, fixture.catalog, parent.ID)
 				_, _, err = fixture.catalog.Move(t.Context(), parent.ID, fixture.catalog.RootID(), "after", parent.Revision)
 			}
 			require.NoError(t, err)

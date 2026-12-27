@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/media"
@@ -29,7 +30,6 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
-	"go.kenn.io/kit/kennembed/embedserver"
 )
 
 type kitMediaBackend struct {

@@ -17,6 +17,8 @@ import (
 	_ "image/png"  // Register only supported raster image decoders.
 	"io"
 	"net/url"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -303,13 +305,16 @@ func sanitizeWithLimits(ctx context.Context, out *htmlOutput, body []byte, messa
 			case "script", "style", "iframe", "object", "embed", "svg", "canvas", "audio", "video", "link", "meta", "base":
 				out.WriteString(`<span class="warning">[active content omitted: ` + out.escape(n.Data) + `]</span>`)
 				return nil
+			case "title":
+				// Mail programs never show the document title.
+				return nil
 			case "img":
 				return inlineImage(ctx, out, n, message, parts, open)
 			}
 		}
 		tag := n.Type == html.ElementNode && strings.Contains(allowed, " "+n.Data+" ")
 		if tag {
-			out.WriteString("<" + n.Data + ">")
+			out.WriteString("<" + n.Data + listNumbering(n) + ">")
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			if err := walk(c, depth+1); err != nil {
@@ -321,7 +326,7 @@ func sanitizeWithLimits(ctx context.Context, out *htmlOutput, body []byte, messa
 		}
 		if n.Type == html.ElementNode && n.Data == "a" {
 			for _, a := range n.Attr {
-				if a.Key == "href" && (strings.HasPrefix(a.Val, "https://") || strings.HasPrefix(a.Val, "http://") || strings.HasPrefix(a.Val, "mailto:")) {
+				if a.Key == "href" && printableLink(a.Val) {
 					out.WriteString(" (" + out.escape(a.Val) + ")")
 				}
 			}
@@ -329,6 +334,31 @@ func sanitizeWithLimits(ctx context.Context, out *htmlOutput, body []byte, messa
 		return nil
 	}
 	return walk(n, 0)
+}
+
+// listNumbering returns the attributes that decide a list's numbers. Numbers are
+// parsed and written again, so no sender text reaches the renderer.
+func listNumbering(n *html.Node) string {
+	var attributes strings.Builder
+	for _, a := range n.Attr {
+		switch {
+		case n.Data == "ol" && a.Key == "reversed":
+			attributes.WriteString(" reversed")
+		case n.Data == "ol" && a.Key == "start", n.Data == "li" && a.Key == "value":
+			if number, err := strconv.ParseInt(strings.TrimSpace(a.Val), 10, 32); err == nil {
+				attributes.WriteString(" " + a.Key + `="` + strconv.FormatInt(number, 10) + `"`)
+			}
+		}
+	}
+	return attributes.String()
+}
+
+// printableLink reports whether a link address is printed after its text.
+// URL schemes ignore letter case.
+func printableLink(href string) bool {
+	return slices.ContainsFunc([]string{"https://", "http://", "mailto:"}, func(prefix string) bool {
+		return len(href) >= len(prefix) && strings.EqualFold(href[:len(prefix)], prefix)
+	})
 }
 
 func inlineImage(ctx context.Context, out *htmlOutput, n *html.Node, message document.EmailMessageV1, parts map[string]document.EmailPartV1, open OpenArtifact) error {

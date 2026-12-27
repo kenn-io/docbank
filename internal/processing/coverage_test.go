@@ -4,6 +4,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -20,8 +21,8 @@ func TestMetadataQualificationSurvivesToolchainChanges(t *testing.T) {
 		version     string
 		fingerprint string
 	}{
-		{"go1.27.0", "6b2be39643d0712b92d4dc325129896c1c90e4717c1f658a5d3eaf65fcd26133"},
-		{"go1.27.1", "cf02676e3d7130ada54f1bcf06f54bdd96240a4d99b30abb0dddb869ab122c42"},
+		{"go1.27.0", "f0fb4cd6e1b4c52a9ca076790dcf922b58bfc0f56d373576b03850006b5f49de"},
+		{"go1.27.1", "cedb7b6dff3e3ae1082a78dc26100304b4c748f79bd1928539d920f5d0763950"},
 	} {
 		t.Run(test.version, func(t *testing.T) {
 			t.Parallel()
@@ -79,18 +80,18 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 	t.Parallel()
 	record, err := ComputeFormatCoverage(nil, SourceMetadataImplementationID)
 	require.NoError(t, err)
-	assert.Len(t, record.Formats, 52)
+	assert.Len(t, record.Formats, 53)
 	assert.Equal(t, SourceMetadataImplementationID, record.GeneratedBy.ExtractorID)
 
 	qualifiedDetect := map[string]bool{
 		"csv": true, "doc": true, "docx": true, "eml": true, "epub": true,
 		"gif": true, "jpeg": true, "json": true, "jsonl": true,
-		"latex": true, "mp4": true, "pdf": true, "png": true, "webp": true,
+		"latex": true, "mp4": true, "odp": true, "pdf": true, "png": true, "webp": true,
 		"xml": true, "yaml": true,
 	}
 	qualifiedMetadata := map[string]bool{
 		"calendar": true, "docx": true, "eml": true, "gif": true, "jpeg": true,
-		"mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
+		"m4a": true, "mp3": true, "mp4": true, "pdf": true, "png": true, "pptx": true,
 		"tiff": true, "webp": true, "xlsx": true,
 	}
 	for _, format := range record.Formats {
@@ -113,7 +114,7 @@ func TestFormatCoverageComposesQualifiedOwnersWithoutInflatingClaims(t *testing.
 
 func TestFormatCoverageUsesExecutedSyntheticProviderQualification(t *testing.T) {
 	t.Parallel()
-	descriptor := syntheticMarkdownCoverageDescriptor(t)
+	descriptor := SyntheticMarkdownCoverageDescriptor(t)
 	record, err := ComputeFormatCoverage([]document.RenditionDescriptor{descriptor}, SourceMetadataImplementationID)
 	require.NoError(t, err)
 	text := processingFormatByID(t, record, "pdf").Capabilities[document.CapabilityText]
@@ -162,4 +163,23 @@ func processingFormatByID(
 	}
 	require.FailNow(t, "format absent from coverage", id)
 	return document.FormatCapabilityV1{}
+}
+
+func SyntheticMarkdownCoverageDescriptor(t *testing.T) document.RenditionDescriptor {
+	t.Helper()
+	descriptor := mustRenditionDescriptor(t, document.RenditionDescriptor{
+		ID: "synthetic-markdown", ContractVersion: document.RenditionProviderContractVersion,
+		PolicyFingerprint: strings.Repeat("b", 64),
+		TrustBoundary:     document.RenditionTrustOperatorNetwork,
+		ReturnsMarkdown:   true,
+		ReturnsStructured: true,
+		SupportedFormats: []document.RenditionFormatCapability{{
+			MediaFamily: "pdf", MediaType: "application/pdf",
+			InputKind: document.RenditionInputOriginalFile,
+		}},
+		ArtifactRoles: []document.EvidenceArtifactRole{
+			document.EvidenceArtifactMarkdown, document.EvidenceArtifactStructured,
+		},
+	})
+	return descriptor
 }

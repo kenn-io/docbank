@@ -2,14 +2,17 @@ package providerutil
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"net/http/httptrace"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -75,8 +78,9 @@ func (response Response) Success() bool {
 // Do performs one request. It returns an error only when the exchange could
 // not be completed or a 2xx body is unusable; a non-2xx response with a
 // complete body returns nil so the caller can classify it, usually through
-// Provider.StatusError. Submission-stage failures other than caller
-// cancellation are wrapped as ambiguous submissions.
+// Provider.StatusError. A failed submission is ambiguous unless the caller
+// canceled or the transport never obtained a connection for an upload or
+// synchronous result.
 func (executor *Executor) Do(operation *Operation, usage *Usage, request Request) (Response, error) {
 	if err := operation.Check(); err != nil {
 		return Response{}, err
@@ -95,11 +99,20 @@ func (executor *Executor) Do(operation *Operation, usage *Usage, request Request
 		abortUpload(completion, err)
 		return Response{}, err
 	}
+	var attempted, connected atomic.Bool
+	if _, ok := cmp.Or(executor.HTTP.Transport, http.DefaultTransport).(*http.Transport); ok && (request.Stage == StageResult || request.Upload != nil) {
+		// A later dial failure cannot rule out a send on an earlier connection.
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) { attempted.Store(true) },
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}
+		httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(httpRequest.Context(), trace))
+	}
 	usage.Requests++
 	httpResponse, err := executor.HTTP.Do(httpRequest)
 	if err != nil {
 		abortUpload(completion, err)
-		return Response{}, executor.failure(operation, request.Stage, "request failed", err)
+		return Response{}, executor.failure(operation, request.Stage, "request failed", err, attempted.Load() && !connected.Load())
 	}
 	defer func() { _ = httpResponse.Body.Close() }()
 	response := Response{
@@ -126,7 +139,7 @@ func (executor *Executor) Do(operation *Operation, usage *Usage, request Request
 	}
 	if completion != nil {
 		if uploadErr := completion.wait(requestCtx); uploadErr != nil {
-			return response, executor.failure(operation, request.Stage, "upload did not complete", uploadErr)
+			return response, executor.failure(operation, request.Stage, "upload did not complete", uploadErr, false)
 		}
 	}
 	if err := executor.validateBody(request, response); err != nil {
@@ -188,9 +201,15 @@ func (executor *Executor) responseMediaType(request Request) string {
 }
 
 // failure classifies a request that produced no usable response: the
-// operation's own end wins, then a transient transport failure.
-func (executor *Executor) failure(operation *Operation, stage Stage, message string, cause error) error {
+// operation's own end wins over transport failures.
+func (executor *Executor) failure(operation *Operation, stage Stage, message string, cause error, unsent bool) error {
 	err := operation.Check()
+	if unsent {
+		if err != nil {
+			return err
+		}
+		return executor.Provider.Classified(document.RenditionErrorCapacity, string(executor.Provider)+" "+message, cause)
+	}
 	if err == nil {
 		err = executor.Provider.Classified(document.RenditionErrorTransient,
 			string(executor.Provider)+" "+message, cause)

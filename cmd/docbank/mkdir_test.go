@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json/v2"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,20 +12,16 @@ import (
 func TestMkdirCLICreatesExactDirectory(t *testing.T) {
 	_ = setupVaultHome(t)
 
-	out, err := runCLI(t, "mkdir", "/Projects")
-	require.NoError(t, err)
+	out := mustCLI(t, "mkdir", "/Projects")
 	assert.Contains(t, out, "created id:")
 	assert.Contains(t, out, `"/Projects"`)
 
-	out, err = runCLI(t, "mkdir", "/Projects/2026/", "--json")
-	require.NoError(t, err)
-	var node api.Node
-	require.NoError(t, json.Unmarshal([]byte(out), &node))
+	node := cliJSON[api.Node](t, "mkdir", "/Projects/2026/", "--json")
 	assert.Equal(t, "/Projects/2026", node.Path)
 	assert.Equal(t, "2026", node.Name)
 	assert.Equal(t, "dir", node.Kind)
 
-	_, err = runCLI(t, "mkdir", "/Projects/2026")
+	_, err := runCLI(t, "mkdir", "/Projects/2026")
 	require.ErrorContains(t, err, "name already exists")
 	_, err = runCLI(t, "mkdir", "/Missing/Child")
 	require.ErrorContains(t, err, "not found")

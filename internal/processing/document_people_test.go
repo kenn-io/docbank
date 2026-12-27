@@ -79,8 +79,12 @@ func TestRebuildDocumentPeopleDrainsMultipleBatches(t *testing.T) {
 			require.NoError(t, err)
 			versions = append(versions, file.CurrentVersionID)
 		}
+		before := catalog.WriteRevision()
 		require.NoError(t, RebuildDocumentEvents(t.Context(), catalog))
+		afterEvents := catalog.WriteRevision()
+		require.Less(t, afterEvents-before, uint64(len(versions)), "timeline restore must group writes by page")
 		require.NoError(t, RebuildDocumentPeople(t.Context(), catalog))
+		require.Less(t, catalog.WriteRevision()-afterEvents, uint64(len(versions)), "people restore must group writes by page")
 		for _, version := range versions {
 			_, head, err := catalog.DocumentPeopleForVersion(t.Context(), version)
 			require.NoError(t, err)
@@ -248,4 +252,12 @@ func TestDocumentPeopleResolutionDoesNotAssertRetiredPerson(t *testing.T) {
 	}
 	output, _ := ResolveDocumentPeople(input)
 	require.Empty(t, output.Edges)
+}
+
+func TestResolveDocumentPeoplePublicationRejectsOversizedInputs(t *testing.T) {
+	t.Parallel()
+	_, err := resolveDocumentPeoplePublication(store.DocumentPeopleInputs{
+		Actors: []store.DocumentPeopleActor{{EvidenceID: strings.Repeat("x", 8<<20)}},
+	})
+	require.ErrorIs(t, err, store.ErrPeopleInputsTooLarge)
 }

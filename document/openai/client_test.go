@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/providerhttp"
 )
 
@@ -113,7 +114,7 @@ func TestEmbedEnforcesItemTotalRequestResponseAndBatchBounds(t *testing.T) {
 			test.mutateProfile(&profile)
 			profile.Descriptor = hostedDescriptorFor(t, profile)
 			var requests atomic.Int32
-			client := newHostedTestClient(t, profile, hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newHostedTestClient(t, profile, mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return hostedJSONResponse(request, http.StatusOK, test.response), nil
 			}))
@@ -147,7 +148,7 @@ func TestEmbedRejectsAuthorizationBeyondProfile(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			profile := hostedTestProfile(t)
-			client := newHostedTestClient(t, profile, hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newHostedTestClient(t, profile, mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				t.Fatal("invalid authorization reached the provider")
 				return nil, errors.New("unexpected provider request")
 			}))
@@ -165,10 +166,10 @@ func TestEmbedRejectsAuthorizationBeyondProfile(t *testing.T) {
 func TestEmbedRequiresValidNamedAPIKeyWithoutLeakingResolverDetails(t *testing.T) {
 	profile := hostedTestProfile(t)
 	tests := map[string]SecretResolver{
-		"empty":         hostedSecrets{"secret:openai": ""},
-		"whitespace":    hostedSecrets{"secret:openai": "sk synthetic"},
-		"control":       hostedSecrets{"secret:openai": "sk-synthetic\nPRIVATE"},
-		"invalid UTF-8": hostedSecrets{"secret:openai": string([]byte{'s', 'k', '-', 0xff})},
+		"empty":         mediatest.Secrets{"secret:openai": ""},
+		"whitespace":    mediatest.Secrets{"secret:openai": "sk synthetic"},
+		"control":       mediatest.Secrets{"secret:openai": "sk-synthetic\nPRIVATE"},
+		"invalid UTF-8": mediatest.Secrets{"secret:openai": string([]byte{'s', 'k', '-', 0xff})},
 		"resolver": secretResolverFunc(func(context.Context, string) (string, error) {
 			return "", errors.New("PRIVATE_RESOLVER_DETAIL")
 		}),
@@ -176,7 +177,7 @@ func TestEmbedRequiresValidNamedAPIKeyWithoutLeakingResolverDetails(t *testing.T
 	for name, resolver := range tests {
 		t.Run(name, func(t *testing.T) {
 			var requests atomic.Int32
-			client := newHostedTestClient(t, profile, resolver, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newHostedTestClient(t, profile, resolver, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				requests.Add(1)
 				return hostedJSONResponse(request, http.StatusInternalServerError, "PRIVATE_BODY"), nil
 			}))
@@ -211,7 +212,7 @@ func TestEmbedClassifiesHTTPAndTransportFailuresWithoutLeakingBodies(t *testing.
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			profile := hostedTestProfile(t)
-			client := newHostedTestClient(t, profile, hostedSecrets{"secret:openai": "sk-PRIVATE"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client := newHostedTestClient(t, profile, mediatest.Secrets{"secret:openai": "sk-PRIVATE"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				response := hostedJSONResponse(request, test.status, "PRIVATE_PROVIDER_BODY")
 				response.Header.Set("Retry-After", test.retryAfter)
 				if test.status == http.StatusTemporaryRedirect {
@@ -229,14 +230,14 @@ func TestEmbedClassifiesHTTPAndTransportFailuresWithoutLeakingBodies(t *testing.
 	}
 
 	transportErr := errors.New("PRIVATE_TRANSPORT_DETAIL")
-	client := newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-PRIVATE"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-PRIVATE"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, transportErr
 	}))
 	_, err := client.Embed(context.Background(), oneHostedInput(), hostedAuthorization(client.descriptor, 1))
 	require.ErrorIs(t, err, ErrTransientResponse)
 	assert.NotContains(t, err.Error(), "PRIVATE")
 
-	client = newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-PRIVATE"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client = newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-PRIVATE"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
 			Body: &failingBody{err: errors.New("PRIVATE_RESPONSE_READ_DETAIL")}, Request: request,
@@ -250,7 +251,7 @@ func TestEmbedClassifiesHTTPAndTransportFailuresWithoutLeakingBodies(t *testing.
 func TestEmbedClassifiesSealedPolicyFailuresAsPermanent(t *testing.T) {
 	for _, policyErr := range []error{providerhttp.ErrAddressDenied, providerhttp.ErrCertificatePin, providerhttp.ErrDestinationDenied} {
 		t.Run(policyErr.Error(), func(t *testing.T) {
-			client := newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, fmt.Errorf("PRIVATE_TRANSPORT_DETAIL: %w", policyErr)
 			}))
 			_, err := client.Embed(context.Background(), oneHostedInput(), hostedAuthorization(client.descriptor, 1))
@@ -287,7 +288,7 @@ func TestEmbedDistinguishesRequestTimeoutFromCallerCancellation(t *testing.T) {
 						return "sk-synthetic", nil
 					})
 					var bodyDone chan struct{}
-					client := newHostedTestClient(t, hostedTestProfile(t), secrets, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					client := newHostedTestClient(t, hostedTestProfile(t), secrets, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 						if phase == "request" {
 							return nil, waitForContext(request.Context())
 						}
@@ -324,7 +325,7 @@ func TestEmbedDistinguishesRequestTimeoutFromCallerCancellation(t *testing.T) {
 
 func TestEmbedPreservesCancellationAndRefusesRedirectReplay(t *testing.T) {
 	started := make(chan struct{})
-	client := newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client := newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		close(started)
 		<-request.Context().Done()
 		return nil, request.Context().Err()
@@ -340,7 +341,7 @@ func TestEmbedPreservesCancellationAndRefusesRedirectReplay(t *testing.T) {
 	require.ErrorIs(t, <-done, context.Canceled)
 
 	var calls atomic.Int32
-	client = newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	client = newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		calls.Add(1)
 		return &http.Response{
 			StatusCode: http.StatusTemporaryRedirect,
@@ -356,7 +357,7 @@ func TestEmbedPreservesCancellationAndRefusesRedirectReplay(t *testing.T) {
 
 func hostedClientReturning(t *testing.T, status int, mediaType, body string) *Client {
 	t.Helper()
-	return newHostedTestClient(t, hostedTestProfile(t), hostedSecrets{"secret:openai": "sk-synthetic"}, roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	return newHostedTestClient(t, hostedTestProfile(t), mediatest.Secrets{"secret:openai": "sk-synthetic"}, mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		response := hostedJSONResponse(request, status, body)
 		response.Header.Set("Content-Type", mediaType)
 		return response, nil

@@ -8,8 +8,6 @@ const id = "11111111-1111-4111-8111-111111111111",
   hash = "a".repeat(64),
   future = "2099-01-01T00:00:00Z";
 const members = [{ node_id: 1, version_id: id, sha256: hash, size: 12 }];
-const response = (value: unknown) =>
-  new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -36,7 +34,7 @@ async function harness() {
         created_at: "2026-01-01T00:00:00Z",
         expires_at: future,
       };
-      return response(source);
+      return Response.json(source);
     }
     if (path.endsWith("/plans")) {
       plan = {
@@ -55,10 +53,10 @@ async function harness() {
         created_at: source.created_at,
         expires_at: future,
       };
-      return response(plan);
+      return Response.json(plan);
     }
     if (path.endsWith("/preview"))
-      return response({
+      return Response.json({
         plan_id: plan.id,
         fingerprint: hash,
         member_hash: memberHash,
@@ -97,7 +95,7 @@ async function harness() {
       job = { ...job, state: "canceled", sequence: 2 };
       return new Response(null, { status: 204 });
     }
-    return response(job);
+    return Response.json(job);
   });
   const session = new ExportSession("s", (next) => (state = next));
   session.choose({ label: "Selected documents", members }, [{ role: "original" }]);
@@ -132,7 +130,7 @@ it.each(["source", "roles"])(
     const pending = h.session.preview();
     await requested;
     h.session.close();
-    respond(response({}));
+    respond(Response.json({}));
     await pending;
     expect(h.state().reviewed).toBeUndefined();
     h.session.dispose();
@@ -158,7 +156,7 @@ it("discovers recipes against the same sealed source later used by preview", asy
   h.fetcher.mockImplementation((url, init) => {
     if (String(url).endsWith("/email-pdf-recipes"))
       return Promise.resolve(
-        response({
+        Response.json({
           source_id: String(url).split("/").at(-2),
           member_hash: memberHash,
           total: 1,
@@ -217,9 +215,12 @@ it.each(["start", "reconnect"] as const)(
       let refuse = action === "start";
       h.fetcher.mockImplementation(async (url, init) => {
         if (String(url).endsWith("/jobs"))
-          return new Response(JSON.stringify({ detail: "Admission refused" }), {
-            status: refuse ? status : 503,
-          });
+          return Response.json(
+            { detail: "Admission refused" },
+            {
+              status: refuse ? status : 503,
+            },
+          );
         if (String(url).includes("/jobs/")) return new Response(null, { status: 404 });
         return original(url, init);
       });
@@ -276,6 +277,50 @@ it.each(["job", "events"])("retains admission when the %s read expires", async (
   h.session.dispose();
 });
 
+it("drops a held job the server has deleted", async () => {
+  const h = await harness();
+  await h.session.preview();
+  await h.session.start();
+  expect(h.state().active?.job?.state).toBe("queued");
+  h.fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await h.session.reconnect();
+  expect(h.state().active).toBeUndefined();
+  expect(h.state().reviewed).toBeUndefined();
+  expect(h.state().status).toBe("error");
+  h.session.dispose();
+});
+
+it("stops offering a ZIP the server has deleted when its download is refused", async () => {
+  const h = await harness();
+  const original = h.fetcher.getMockImplementation()!;
+  h.fetcher.mockImplementation(async (url, init) => {
+    const path = String(url);
+    if (path.endsWith("/download")) return new Response(null, { status: 404 });
+    const result = await original(url, init);
+    if (!path.includes("/jobs/") || path.includes("/events")) return result;
+    return Response.json({
+      ...(await result.json()),
+      state: "completed",
+      sequence: 2,
+      completed_roles: 1,
+      completed_bytes: 12,
+      receipt: {
+        format: "docbank-bundle-v1",
+        plan_fingerprint: hash,
+        sha256: hash,
+        size: 512,
+        entries: 4,
+      },
+    });
+  });
+  await h.session.preview();
+  await h.session.start();
+  expect(h.state().status).toBe("completed");
+  await h.session.download("Gone.zip");
+  expect(h.state().status).toBe("expired");
+  h.session.dispose();
+});
+
 it("validates download filenames and retains completed exports through ticket retries and pending downloads", async () => {
   const h = await harness();
   const original = h.fetcher.getMockImplementation()!;
@@ -312,12 +357,12 @@ it("validates download filenames and retains completed exports through ticket re
           entries: 4,
         },
       };
-      return response(completed);
+      return Response.json(completed);
     }
     if (path.endsWith("/download")) {
       requestedNames.push(JSON.parse(String(init?.body)).basename);
       if (ticketStatus) return new Response(null, { status: ticketStatus });
-      return response({
+      return Response.json({
         url: `/api/daemon/web-download/file?ticket=${"a".repeat(43)}`,
         receipt: completed.receipt,
       });
@@ -357,7 +402,7 @@ it("validates download filenames and retains completed exports through ticket re
   expect(h.fetcher.mock.calls.filter(([, init]) => init?.method === "DELETE")).toHaveLength(0);
   expect(h.state().active?.plan).toBe(reviewed?.plan);
   respond(
-    response({
+    Response.json({
       url: `/api/daemon/web-download/file?ticket=${"a".repeat(43)}`,
       receipt: completed!.receipt,
     }),
@@ -442,8 +487,8 @@ it.each(["close", "settings"])(
         sourceIDs.push(operationID);
         failedID ||= operationID;
         if (operationID === failedID)
-          return new Response(
-            JSON.stringify({ detail: "Source preparation failed", code: "export_conflict" }),
+          return Response.json(
+            { detail: "Source preparation failed", code: "export_conflict" },
             { status: 409 },
           );
       }
@@ -499,8 +544,8 @@ it.each(["close", "settings"])(
       });
     expect(signal?.aborted).toBe(true);
     respond(
-      new Response(
-        JSON.stringify({ detail: "Source preparation failed", code: "export_conflict" }),
+      Response.json(
+        { detail: "Source preparation failed", code: "export_conflict" },
         { status: 409 },
       ),
     );
@@ -556,7 +601,7 @@ it.each([false, true])(
     h.fetcher.mockImplementation(async (url, init) => {
       if (String(url).includes("/problems")) {
         if (pageFails) return new Response(null, { status: 503 });
-        return response({
+        return Response.json({
           plan_id: h.state().reviewed!.plan.id,
           fingerprint: hash,
           after: 0,
@@ -613,7 +658,7 @@ it("asks for an attachment set and keeps the explicit choice across option chang
   h.fetcher.mockImplementation((url, init) => {
     if (String(url).includes("/attachment-publications"))
       return Promise.resolve(
-        response({
+        Response.json({
           source_id: String(url).split("/").at(-2),
           member_hash: memberHash,
           after: 0,
@@ -679,7 +724,7 @@ it.each([503, 410])(
       }
       const result = await original(url, init);
       if (path.endsWith("/plans"))
-        return response({
+        return Response.json({
           ...(await result.json()),
           counts: {
             messages: 0,
@@ -702,7 +747,7 @@ it.each([503, 410])(
           bytes: 0,
           unavailable_reason: "No retained text",
         });
-        return response(preview);
+        return Response.json(preview);
       }
       return result;
     });
@@ -746,7 +791,7 @@ it.each(["canceled", "completed", "failed"])(
       const result = await original(url, init);
       if (terminal !== "canceled" && path.includes("/jobs/") && !path.includes("/events")) {
         const job = await result.json();
-        return response({
+        return Response.json({
           ...job,
           state: terminal,
           sequence: 2,
@@ -809,7 +854,7 @@ it.each([
         const result = await original(url, init);
         if (String(url).includes("/jobs/") && !String(url).includes("/events")) {
           const job = await result.json();
-          return response({
+          return Response.json({
             ...job,
             state: "completed",
             sequence: 2,
@@ -851,9 +896,12 @@ it.each([
       return;
     }
     respond(
-      new Response(JSON.stringify({ detail: failure.detail, code: failure.code }), {
-        status: failure.status,
-      }),
+      Response.json(
+        { detail: failure.detail, code: failure.code },
+        {
+          status: failure.status,
+        },
+      ),
     );
     await pending;
     expect(h.state().active).toEqual(active);

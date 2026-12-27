@@ -3,30 +3,22 @@ package store
 import (
 	"bytes"
 	"encoding/json/v2"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedNodeCreationInheritsMembershipAndRoundTrips(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
 
-	directory, err := s.Mkdir(t.Context(), scope.ID, "2026")
-	require.NoError(t, err)
-	file, err := s.CreateFile(
-		t.Context(), directory.ID, "return.txt", fakeHash("ac1"), 31, "text/plain",
-	)
-	require.NoError(t, err)
+	directory := mustDir(t, s, scope.ID, "2026")
+	file := mustFile(t, s, directory.ID, "return.txt", fakeHash("ac1"), 31, "text/plain")
 	require.NoError(t, s.ValidateMetadata(t.Context()))
 
 	var sequence, allocationCount, scopeCount, baselineCount int64
@@ -55,30 +47,16 @@ func TestAuditedNodeCreationInheritsMembershipAndRoundTrips(t *testing.T) {
 	require.NoError(t, rows.Err())
 	assert.Equal(t, []int64{directory.ID, file.ID}, inherited)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes())))
-	var roundTrip bytes.Buffer
-	require.NoError(t, restored.ExportMetadata(t.Context(), &roundTrip))
-	assert.Equal(t, exported.Bytes(), roundTrip.Bytes())
-	restoredFile, err := restored.NodeByPath(t.Context(), "/Projects/2026/return.txt")
-	require.NoError(t, err)
+	_, restored := assertAuditMetadataRoundTrip(t, s)
+	restoredFile := mustNodeAt(t, restored, "/Projects/2026/return.txt")
 	assert.Equal(t, file.ID, restoredFile.ID)
 	assert.Equal(t, file.CurrentVersionID, restoredFile.CurrentVersionID)
 }
 
 func TestAuditedMkdirPathRecordsInheritedCreation(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
+	s := newTestStore(t)
+	auditProjects(t, s)
 
 	created, path, err := s.MkdirPath(t.Context(), "/Projects/2027")
 	require.NoError(t, err)
@@ -94,29 +72,20 @@ func TestAuditedMkdirPathRecordsInheritedCreation(t *testing.T) {
 
 func TestAuditedNodeCreationImportRejectsMembershipRetarget(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	created, err := s.Mkdir(t.Context(), scope.ID, "retargeted")
-	require.NoError(t, err)
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
+	created := mustDir(t, s, scope.ID, "retargeted")
 	var initialBaseline string
 	require.NoError(t, s.db.QueryRowContext(t.Context(),
 		`SELECT digest FROM audit_baselines WHERE operation_id=?`, testAuditOperationID,
 	).Scan(&initialBaseline))
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, s)
 	malformed := retargetAuditMembership(
-		t, exported.Bytes(), uint64(created.ID), initialBaseline,
+		t, exported, uint64(created.ID), initialBaseline,
 	)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "membership")
 	var auditRows int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
@@ -125,25 +94,16 @@ func TestAuditedNodeCreationImportRejectsMembershipRetarget(t *testing.T) {
 
 func TestAuditedNodeCreationImportRejectsCrossVaultBaseline(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err = s.Mkdir(t.Context(), scope.ID, "cross-vault")
-	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
+	mustDir(t, s, scope.ID, "cross-vault")
+	exported := exportMetadata(t, s)
 	malformed := rewriteCreatedBaselineVault(
-		t, exported.Bytes(), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+		t, exported, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
 	)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "enrollment_baseline.vault_id")
 	var auditRows int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
@@ -152,28 +112,17 @@ func TestAuditedNodeCreationImportRejectsCrossVaultBaseline(t *testing.T) {
 
 func TestAuditedNodeCreationImportRejectsProtectedVersionReuse(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "source.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	created, err := s.CreateFile(
-		t.Context(), scope.ID, "collision.txt", fakeHash("ac3"), 23, "text/plain",
-	)
-	require.NoError(t, err)
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(t.Context(), &exported))
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
+	created := mustFile(t, s, scope.ID, "collision.txt", fakeHash("ac3"), 23, "text/plain")
+	exported := exportMetadata(t, s)
 	malformed := rewriteCreatedVersionCollision(
-		t, exported.Bytes(), created.ID, created.CurrentVersionID,
+		t, exported, created.ID, created.CurrentVersionID,
 		metadataVersionOld, metadataHashVersion,
 	)
 
-	restored, err := Open(t.Context(), filepath.Join(t.TempDir(), "restored.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, restored.Close()) })
-	err = restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
+	restored := newTestStore(t)
+	err := restored.ImportMetadata(t.Context(), bytes.NewReader(malformed))
 	require.ErrorContains(t, err, "reuses protected content version "+metadataVersionOld)
 	var auditRows int64
 	require.NoError(t, restored.db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM audit_records`).Scan(&auditRows))
@@ -182,19 +131,13 @@ func TestAuditedNodeCreationImportRejectsProtectedVersionReuse(t *testing.T) {
 
 func TestAuditedNodeCreationRollsBackWholeOperation(t *testing.T) {
 	t.Parallel()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "vault.db"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	seedMetadataRoundTrip(t, s)
-	scope, err := s.NodeByPath(t.Context(), "/Projects")
-	require.NoError(t, err)
-	seedInitialAuditAuthority(t, s, scope.ID)
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_creation_scope_advance
+	s := newTestStore(t)
+	scope := auditProjects(t, s)
+	mustExec(t, s.db, `CREATE TRIGGER reject_creation_scope_advance
 		BEFORE UPDATE ON audit_scopes BEGIN
 		SELECT RAISE(ABORT, 'forced audited creation failure'); END`)
-	require.NoError(t, err)
 
-	_, err = s.CreateFile(
+	_, err := s.CreateFile(
 		t.Context(), scope.ID, "rollback.txt", fakeHash("ac2"), 19, "text/plain",
 	)
 	require.ErrorContains(t, err, "forced audited creation failure")
@@ -235,7 +178,7 @@ func retargetAuditMembership(
 }
 
 type auditRecordRewriteFixture struct {
-	wrapper metadataAuditRecord
+	wrapper audithistory.MetadataAuditRecord
 	record  audit.Record
 }
 
@@ -244,7 +187,7 @@ func rewriteCreatedBaselineVault(t *testing.T, input []byte, vaultID string) []b
 	return rewriteCreatedOperation(t, input, createdOperationRewrite{
 		baseline: func(record audit.Record) audit.Record {
 			return mustReplaceAuditRecordField(
-				t, record, auditVaultIDField, mustAuditUUID(t, vaultID),
+				t, record, audithistory.AuditVaultIDField, mustAuditUUID(t, vaultID),
 			)
 		},
 	})
@@ -258,13 +201,13 @@ func rewriteCreatedVersionCollision(
 	protectedVersion := mustAuditUUID(t, protectedVersionID)
 	return rewriteCreatedOperation(t, input, createdOperationRewrite{
 		baseline: func(record audit.Record) audit.Record {
-			states, err := auditRecordListField(record, "member_states")
+			states, err := audithistory.AuditRecordListField(record, "member_states")
 			require.NoError(t, err)
 			require.Len(t, states, 1)
 			states[0] = mustReplaceAuditRecordField(
 				t, states[0], "current_version_id", protectedVersion,
 			)
-			versions, err := auditRecordListField(record, "versions")
+			versions, err := audithistory.AuditRecordListField(record, "versions")
 			require.NoError(t, err)
 			require.Len(t, versions, 1)
 			versions[0] = mustReplaceAuditRecordField(
@@ -281,12 +224,12 @@ func rewriteCreatedVersionCollision(
 			record = mustReplaceAuditRecordField(
 				t, record, "resulting_current_version_id", protectedVersion,
 			)
-			kind, err := auditTextField(record, "event_kind")
+			kind, err := audithistory.AuditTextField(record, "event_kind")
 			require.NoError(t, err)
 			if kind != "content_create" {
 				return record
 			}
-			post, err := auditNestedField(record, "post")
+			post, err := audithistory.AuditNestedField(record, "post")
 			require.NoError(t, err)
 			post = mustReplaceAuditRecordField(t, post, "version_id", protectedVersion)
 			return mustReplaceAuditRecordField(t, record, "post", audit.Nested(post))
@@ -339,17 +282,17 @@ func rewriteCreatedOperation(
 			Type string `json:"type"`
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
-		if header.Type != metadataAuditRecordType {
+		if header.Type != vaultrecord.MetadataAuditRecordType {
 			continue
 		}
-		var wrapper metadataAuditRecord
+		var wrapper audithistory.MetadataAuditRecord
 		require.NoError(t, json.Unmarshal(line, &wrapper))
 		record, err := audit.UnmarshalJSONRecord(wrapper.Record)
 		require.NoError(t, err)
 		records[wrapper.Digest] = auditRecordRewriteFixture{wrapper: wrapper, record: record}
 	}
 
-	rewrites := make(map[string]metadataAuditRecord)
+	rewrites := make(map[string]audithistory.MetadataAuditRecord)
 	rewrite := func(oldDigest string, record audit.Record) string {
 		raw, err := audit.MarshalJSONRecord(record)
 		require.NoError(t, err)
@@ -363,7 +306,7 @@ func rewriteCreatedOperation(
 		if record.Kind != "enrollment_baseline" {
 			return false
 		}
-		cause, err := auditTextField(record, "cause")
+		cause, err := audithistory.AuditTextField(record, "cause")
 		return err == nil && cause == "node_create"
 	})
 	if plan.baseline != nil {
@@ -371,21 +314,21 @@ func rewriteCreatedOperation(
 	}
 	newBaseline := rewrite(oldBaseline, baseline)
 
-	operationID, err := auditUUIDField(baseline, auditOperationIDField)
+	operationID, err := audithistory.AuditUUIDField(baseline, audithistory.AuditOperationIDField)
 	require.NoError(t, err)
 	rewrittenEvents := make(map[string]audit.Record)
 	for digest, fixture := range records {
-		if fixture.record.Kind != auditEventField {
+		if fixture.record.Kind != audithistory.AuditEventField {
 			continue
 		}
-		event, eventErr := auditNestedField(fixture.record, auditEventField)
+		event, eventErr := audithistory.AuditNestedField(fixture.record, audithistory.AuditEventField)
 		require.NoError(t, eventErr)
-		eventOperationID, eventErr := auditUUIDField(event, auditOperationIDField)
+		eventOperationID, eventErr := audithistory.AuditUUIDField(event, audithistory.AuditOperationIDField)
 		require.NoError(t, eventErr)
 		if eventOperationID != operationID {
 			continue
 		}
-		baselineValue, eventErr := auditField(event, "baseline_digest")
+		baselineValue, eventErr := audithistory.AuditField(event, "baseline_digest")
 		require.NoError(t, eventErr)
 		if eventBaseline, ok := baselineValue.DigestValue(); ok && eventBaseline == oldBaseline {
 			event = mustReplaceAuditRecordField(
@@ -396,10 +339,10 @@ func rewriteCreatedOperation(
 			event = plan.event(event)
 		}
 		wrapper := mustReplaceAuditRecordField(
-			t, fixture.record, auditEventField, audit.Nested(event),
+			t, fixture.record, audithistory.AuditEventField, audit.Nested(event),
 		)
 		rewrite(digest, wrapper)
-		eventID, eventErr := auditDigestField(event, "event_id")
+		eventID, eventErr := audithistory.AuditDigestField(event, "event_id")
 		require.NoError(t, eventErr)
 		rewrittenEvents[eventID] = event
 	}
@@ -409,33 +352,33 @@ func rewriteCreatedOperation(
 		if record.Kind != "canonical_mutation" {
 			return false
 		}
-		bindings, err := auditRecordListField(record, "baselines")
+		bindings, err := audithistory.AuditRecordListField(record, "baselines")
 		if err != nil || len(bindings) != 1 {
 			return false
 		}
-		digest, err := auditDigestField(bindings[0], "baseline_digest")
+		digest, err := audithistory.AuditDigestField(bindings[0], "baseline_digest")
 		return err == nil && digest == oldBaseline
 	})
-	bindings, err := auditRecordListField(mutation, "baselines")
+	bindings, err := audithistory.AuditRecordListField(mutation, "baselines")
 	require.NoError(t, err)
-	bindings[0], err = replaceAuditRecordField(
+	bindings[0], err = audithistory.ReplaceAuditRecordField(
 		bindings[0], "baseline_digest", mustAuditDigest(t, newBaseline),
 	)
 	require.NoError(t, err)
-	mutation, err = replaceAuditRecordField(
+	mutation, err = audithistory.ReplaceAuditRecordField(
 		mutation, "baselines", audit.List(audit.Nested(bindings[0])),
 	)
 	require.NoError(t, err)
-	events, err := auditRecordListField(mutation, "events")
+	events, err := audithistory.AuditRecordListField(mutation, "events")
 	require.NoError(t, err)
 	for index := range events {
-		eventID, eventErr := auditDigestField(events[index], "event_id")
+		eventID, eventErr := audithistory.AuditDigestField(events[index], "event_id")
 		require.NoError(t, eventErr)
 		if replacement, ok := rewrittenEvents[eventID]; ok {
 			events[index] = replacement
 		}
 	}
-	mutation, err = replaceAuditRecordField(
+	mutation, err = audithistory.ReplaceAuditRecordField(
 		mutation, "events", audit.List(auditNestedValues(events)...),
 	)
 	require.NoError(t, err)
@@ -445,10 +388,10 @@ func rewriteCreatedOperation(
 		if record.Kind != "scope_chain_entry" {
 			return false
 		}
-		digest, err := auditDigestField(record, "mutation_hash")
+		digest, err := audithistory.AuditDigestField(record, "mutation_hash")
 		return err == nil && digest == oldMutation
 	})
-	scopeEntry, err = replaceAuditRecordField(
+	scopeEntry, err = audithistory.ReplaceAuditRecordField(
 		scopeEntry, "mutation_hash", mustAuditDigest(t, newMutation),
 	)
 	require.NoError(t, err)
@@ -458,10 +401,10 @@ func rewriteCreatedOperation(
 		if record.Kind != "allocation_entry" {
 			return false
 		}
-		digest, err := auditDigestField(record, "mutation_hash")
+		digest, err := audithistory.AuditDigestField(record, "mutation_hash")
 		return err == nil && digest == oldMutation
 	})
-	allocation, err = replaceAuditRecordField(
+	allocation, err = audithistory.ReplaceAuditRecordField(
 		allocation, "mutation_hash", mustAuditDigest(t, newMutation),
 	)
 	require.NoError(t, err)
@@ -473,8 +416,8 @@ func rewriteCreatedOperation(
 		}
 		require.NoError(t, json.Unmarshal(line, &header))
 		switch header.Type {
-		case metadataAuditRecordType:
-			var wrapper metadataAuditRecord
+		case vaultrecord.MetadataAuditRecordType:
+			var wrapper audithistory.MetadataAuditRecord
 			require.NoError(t, json.Unmarshal(line, &wrapper))
 			if replacement, ok := rewrites[wrapper.Digest]; ok {
 				lines[index], err = json.Marshal(replacement)
@@ -522,7 +465,7 @@ func mustReplaceAuditRecordField(
 	t *testing.T, record audit.Record, name string, value audit.Value,
 ) audit.Record {
 	t.Helper()
-	result, err := replaceAuditRecordField(record, name, value)
+	result, err := audithistory.ReplaceAuditRecordField(record, name, value)
 	require.NoError(t, err)
 	return result
 }

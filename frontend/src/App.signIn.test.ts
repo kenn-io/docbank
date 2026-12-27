@@ -14,15 +14,13 @@ afterEach(() => {
   history.replaceState(null, "", "/");
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it("offers the API key and clears it after rejected sign-in", async () => {
   history.replaceState(null, "", "/");
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/daemon/web-auth")
-      return new Response(JSON.stringify({ enabled: true }));
-    return new Response(JSON.stringify({ detail: "invalid API key" }), { status: 401 });
+    if (String(input) === "/api/daemon/web-auth") return Response.json({ enabled: true });
+    return Response.json({ detail: "invalid API key" }, { status: 401 });
   });
   render(App);
   const field = await screen.findByLabelText("API key");
@@ -42,10 +40,10 @@ it("offers the API key and clears it after rejected sign-in", async () => {
 
 it("offers the docbank web command when API-key sign-in is off", async () => {
   history.replaceState(null, "", "/");
-  const reply = new Response(JSON.stringify({ enabled: false }));
+  const reply = Response.json({ enabled: false });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     if (String(input) === "/api/daemon/web-auth") return reply;
-    return new Response(JSON.stringify({ detail: "unauthorized" }), { status: 401 });
+    return Response.json({ detail: "unauthorized" }, { status: 401 });
   });
   render(App);
   await waitFor(() => expect(reply.bodyUsed).toBe(true));
@@ -62,14 +60,6 @@ it("shows sign-in before the final duration revoke finishes", async () => {
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   let rejectRevoke!: (cause: Error) => void;
   history.replaceState(null, "", "/");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     if (url === "/api/daemon/telemetry/events" && init?.method === "POST")
@@ -121,359 +111,88 @@ it("shows sign-in before the final duration revoke finishes", async () => {
 
 it("clears an open Manage tags dialog after session expiry before signing in again", async () => {
   history.replaceState(null, "", "/");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const root = {
-    id: 1,
-    parent_id: null,
-    name: "",
-    kind: "dir",
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/",
-  };
-  const file = {
-    id: 3,
-    parent_id: 1,
-    name: "readme.txt",
-    kind: "file",
-    size: 10,
-    mime_type: "text/plain",
-    current_version_id: "33333333-1111-4111-8111-111111111111",
-    blob_hash: "3".repeat(64),
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/readme.txt",
-  };
-  const tax = {
-    id: "33333333-3333-4333-8333-333333333333",
-    name: "tax",
-    revision: 1,
-    assignment_count: 1,
-  };
-  const json = (value: unknown, status = 200) =>
-    new Response(JSON.stringify(value), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
-  let logins = 0;
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/daemon/web-auth") return json({ enabled: true });
-    if (url.endsWith("/login")) {
-      logins += 1;
-      return json({
-        enabled: true,
-        session: { token: `tab-token-${logins}`, upload_secret: `proof-${logins}` },
-      });
-    }
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/3") return json(file);
-    if (url === "/api/v1/nodes/3/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === `/api/v1/nodes/3/tags/${tax.id}` && init?.method === "DELETE")
-      return json({ detail: "session expired" }, 401);
-    if (
-      new URL(url, window.location.href).pathname === "/api/daemon/web-session" &&
-      init?.method === "DELETE"
-    )
-      return new Response(null, { status: 204 });
-    if (url.includes("processing-profiles")) return json([]);
-    return json({ items: [], total: 0, limit: 1000, offset: 0 });
-  });
-
+  const fixture = delayedReplyFixture(isTagRemoval);
   render(App);
-  const key = await screen.findByLabelText("API key");
-  await fireEvent.input(key, { target: { value: "synthetic-master-key" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
+  await fixture.signIn();
   await fireEvent.click(await screen.findByRole("cell", { name: "readme.txt" }));
   await screen.findByRole("group", { name: "Assigned tags" });
   await fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
   const dialog = await screen.findByRole("dialog", { name: "Manage tags for readme.txt" });
-  expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain(
-    "/api/v1/nodes/3/tags?limit=1000&offset=0",
-  );
+  expect(fixture.urls()).toContain("/api/v1/nodes/3/tags?limit=1000&offset=0");
   expect(dialog.textContent).toContain("tax");
   await fireEvent.click(within(dialog).getByRole("button", { name: "Remove tag tax" }));
+  await fixture.started;
+  fixture.resolveDelayed(Response.json({ detail: "session expired" }, { status: 401 }));
   await screen.findByLabelText("API key");
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Manage tags for readme.txt" })).toBeNull(),
   );
 
-  const reLoginKey = screen.getByLabelText("API key");
-  await fireEvent.input(reLoginKey, { target: { value: "synthetic-master-key" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
+  await fixture.signIn();
   expect(screen.queryByRole("dialog", { name: "Manage tags for readme.txt" })).toBeNull();
-  expect(logins).toBe(2);
-  expect(
-    fetchMock.mock.calls.some(
-      ([input, init]) =>
-        String(input) === `/api/v1/nodes/3/tags/${tax.id}` && init?.method === "DELETE",
-    ),
-  ).toBe(true);
+  expect(fixture.state.logins).toBe(2);
 });
 
 it("keeps a new sign-in after an old tag request returns a delayed 401", async () => {
   history.replaceState(null, "", "/");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const root = {
-    id: 1,
-    parent_id: null,
-    name: "",
-    kind: "dir",
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/",
-  };
-  const file = {
-    id: 3,
-    parent_id: 1,
-    name: "readme.txt",
-    kind: "file",
-    size: 10,
-    mime_type: "text/plain",
-    current_version_id: "33333333-1111-4111-8111-111111111111",
-    blob_hash: "3".repeat(64),
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/readme.txt",
-  };
-  const tax = {
-    id: "33333333-3333-4333-8333-333333333333",
-    name: "tax",
-    revision: 1,
-    assignment_count: 1,
-  };
-  const json = (value: unknown, status = 200) =>
-    new Response(JSON.stringify(value), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
-  let resolveDelete!: (response: Response) => void;
-  let markDeleteStarted!: () => void;
-  const delayedDelete = new Promise<Response>((resolve) => {
-    resolveDelete = resolve;
-  });
-  const deleteStarted = new Promise<void>((resolve) => {
-    markDeleteStarted = resolve;
-  });
-  let logins = 0;
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/daemon/web-auth") return json({ enabled: true });
-    if (url.endsWith("/login")) {
-      logins += 1;
-      return json({
-        enabled: true,
-        session: { token: `tab-token-${logins}`, upload_secret: `proof-${logins}` },
-      });
-    }
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/3") return json(file);
-    if (url === "/api/v1/nodes/3/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === `/api/v1/nodes/3/tags/${tax.id}` && init?.method === "DELETE") {
-      markDeleteStarted();
-      return delayedDelete;
-    }
-    if (
-      new URL(url, window.location.href).pathname === "/api/daemon/web-session" &&
-      init?.method === "DELETE"
-    )
-      return new Response(null, { status: 204 });
-    if (url.includes("processing-profiles")) return json([]);
-    return json({ items: [], total: 0, limit: 1000, offset: 0 });
-  });
-
+  const fixture = delayedReplyFixture(isTagRemoval);
   render(App);
-  const key = await screen.findByLabelText("API key");
-  await fireEvent.input(key, { target: { value: "synthetic-master-key" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
+  await fixture.signIn();
   await fireEvent.click(await screen.findByRole("cell", { name: "readme.txt" }));
   await screen.findByRole("group", { name: "Assigned tags" });
   await fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
   const dialog = await screen.findByRole("dialog", { name: "Manage tags for readme.txt" });
   await fireEvent.click(within(dialog).getByRole("button", { name: "Remove tag tax" }));
-  await deleteStarted;
+  await fixture.started;
 
   const signOut = document.querySelector<HTMLButtonElement>('button[aria-label="Sign out"]');
   expect(signOut).not.toBeNull();
   await fireEvent.click(signOut!);
-  await screen.findByLabelText("API key");
-  const reLoginKey = screen.getByLabelText("API key");
-  await fireEvent.input(reLoginKey, { target: { value: "synthetic-master-key" } });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
+  await fixture.signIn();
 
-  resolveDelete(json({ detail: "old session expired" }, 401));
+  fixture.resolveDelayed(Response.json({ detail: "old session expired" }, { status: 401 }));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
   expect(screen.queryByLabelText("API key")).toBeNull();
-  expect(logins).toBe(2);
-  expect(
-    fetchMock.mock.calls.some(
-      ([input, init]) =>
-        String(input) === `/api/v1/nodes/3/tags/${tax.id}` && init?.method === "DELETE",
-    ),
-  ).toBe(true);
+  expect(fixture.state.logins).toBe(2);
 });
 
 it("ignores a delayed trash success after signing in again", async () => {
   history.replaceState(null, "", "/");
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const root = {
-    id: 1,
-    parent_id: null,
-    name: "",
-    kind: "dir",
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/",
+  const fixture = delayedReplyFixture((url) => url === "/api/v1/nodes/3/trash");
+  const selectFile = async () => {
+    await fireEvent.click(await screen.findByRole("cell", { name: "readme.txt" }));
+    await screen.findByRole("group", { name: "Assigned tags" });
   };
-  const file = {
-    id: 3,
-    parent_id: 1,
-    name: "readme.txt",
-    kind: "file",
-    size: 10,
-    mime_type: "text/plain",
-    current_version_id: "33333333-1111-4111-8111-111111111111",
-    blob_hash: "3".repeat(64),
-    revision: 1,
-    created_at: "2026-09-09T00:00:00Z",
-    modified_at: "2026-09-09T00:00:00Z",
-    path: "/readme.txt",
-  };
-  const tax = {
-    id: "33333333-3333-4333-8333-333333333333",
-    name: "tax",
-    revision: 1,
-    assignment_count: 1,
-  };
-  const json = (value: unknown, status = 200) =>
-    new Response(JSON.stringify(value), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
-  let resolveTrash!: (response: Response) => void;
-  let markTrashStarted!: () => void;
-  const delayedTrash = new Promise<Response>((resolve) => {
-    resolveTrash = resolve;
-  });
-  const trashStarted = new Promise<void>((resolve) => {
-    markTrashStarted = resolve;
-  });
-  let logins = 0;
-  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/daemon/web-auth") return json({ enabled: true });
-    if (url.endsWith("/login")) {
-      logins += 1;
-      return json({
-        enabled: true,
-        session: { token: `tab-token-${logins}`, upload_secret: `proof-${logins}` },
-      });
-    }
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/3") return json(file);
-    if (url === "/api/v1/nodes/3/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/3/trash") {
-      markTrashStarted();
-      return delayedTrash;
-    }
-    if (
-      new URL(url, window.location.href).pathname === "/api/daemon/web-session" &&
-      init?.method === "DELETE"
-    )
-      return new Response(null, { status: 204 });
-    if (url.includes("processing-profiles")) return json([]);
-    return json({ items: [], total: 0, limit: 1000, offset: 0 });
-  });
-  const rootLoads = () =>
-    fetchMock.mock.calls.filter(([input]) => String(input) === "/api/v1/path?path=%2F").length;
 
   render(App);
-  await fireEvent.input(await screen.findByLabelText("API key"), {
-    target: { value: "synthetic-master-key" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
-  await fireEvent.click(await screen.findByRole("cell", { name: "readme.txt" }));
-  await screen.findByRole("group", { name: "Assigned tags" });
+  await fixture.signIn();
+  await selectFile();
   await fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
-  await trashStarted;
+  await fixture.started;
 
   await fireEvent.click(
     document.querySelector<HTMLButtonElement>('button[aria-label="Sign out"]')!,
   );
-  await fireEvent.input(await screen.findByLabelText("API key"), {
-    target: { value: "synthetic-master-key" },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Sign out" });
-  await fireEvent.click(await screen.findByRole("cell", { name: "readme.txt" }));
-  await screen.findByRole("group", { name: "Assigned tags" });
-  const loadsBeforeReply = rootLoads();
+  await fixture.signIn();
+  await selectFile();
+  const loadsBeforeReply = fixture.rootLoads();
 
-  resolveTrash(json({ ...file, revision: 2, trashed_at: "2026-09-10T00:00:00Z" }));
+  fixture.resolveDelayed(
+    Response.json({ ...fixture.file, revision: 2, trashed_at: "2026-09-10T00:00:00Z" }),
+  );
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(screen.getByRole("group", { name: "Assigned tags" })).toBeTruthy();
-  expect(rootLoads()).toBe(loadsBeforeReply);
-  expect(logins).toBe(2);
+  expect(fixture.rootLoads()).toBe(loadsBeforeReply);
+  expect(fixture.state.logins).toBe(2);
 });
 
+const isTagRemoval = (url: string, init?: RequestInit) =>
+  url === "/api/v1/nodes/3/tags/33333333-3333-4333-8333-333333333333" && init?.method === "DELETE";
+
 function delayedReplyFixture(isDelayed: (url: string, init?: RequestInit) => boolean) {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   const root = {
     id: 1,
     parent_id: null,
@@ -519,11 +238,6 @@ function delayedReplyFixture(isDelayed: (url: string, init?: RequestInit) => boo
     revision: 1,
     assignment_count: 1,
   };
-  const json = (value: unknown, status = 200) =>
-    new Response(JSON.stringify(value), {
-      status,
-      headers: { "Content-Type": "application/json" },
-    });
   let resolveDelayed!: (response: Response) => void;
   let markStarted!: () => void;
   const delayed = new Promise<Response>((resolve) => {
@@ -539,31 +253,31 @@ function delayedReplyFixture(isDelayed: (url: string, init?: RequestInit) => boo
       markStarted();
       return delayed;
     }
-    if (url === "/api/daemon/web-auth") return json({ enabled: true });
+    if (url === "/api/daemon/web-auth") return Response.json({ enabled: true });
     if (url.endsWith("/login")) {
       state.logins += 1;
-      return json({
+      return Response.json({
         enabled: true,
         session: { token: `tab-token-${state.logins}`, upload_secret: `proof-${state.logins}` },
       });
     }
-    if (url === "/api/v1/path?path=%2F") return json(root);
+    if (url === "/api/v1/path?path=%2F") return Response.json(root);
     if (url === "/api/v1/nodes/1/children?limit=1000&offset=0")
-      return json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
+      return Response.json({ directory: root, items: [file], total: 1, limit: 1000, offset: 0 });
     if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/nodes/3") return json(file);
+      return Response.json({ items: [tax], total: 1, limit: 1000, offset: 0 });
+    if (url === "/api/v1/nodes/3") return Response.json(file);
     if (url === "/api/v1/nodes/3/tags?limit=1000&offset=0")
-      return json({ items: [tax], total: 1, limit: 1000, offset: 0 });
+      return Response.json({ items: [tax], total: 1, limit: 1000, offset: 0 });
     if (url === "/api/v1/trash?limit=100")
-      return json({ items: [trashed], total: 1, limit: 1000, offset: 0 });
+      return Response.json({ items: [trashed], total: 1, limit: 1000, offset: 0 });
     if (
       new URL(url, window.location.href).pathname === "/api/daemon/web-session" &&
       init?.method === "DELETE"
     )
       return new Response(null, { status: 204 });
-    if (url.includes("processing-profiles")) return json([]);
-    return json({ items: [], total: 0, limit: 1000, offset: 0 });
+    if (url.includes("processing-profiles")) return Response.json([]);
+    return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
   });
   const signIn = async () => {
     await fireEvent.input(await screen.findByLabelText("API key"), {
@@ -584,8 +298,9 @@ function delayedReplyFixture(isDelayed: (url: string, init?: RequestInit) => boo
   };
   const rootLoads = () =>
     fetchMock.mock.calls.filter(([input]) => String(input) === "/api/v1/path?path=%2F").length;
+  const urls = () => fetchMock.mock.calls.map(([input]) => String(input));
   return {
-    json,
+    urls,
     file,
     trashed,
     tax,
@@ -609,7 +324,7 @@ it("ignores a delayed restore success after signing in again", async () => {
   await fixture.signInAgainAndSelect();
   const loadsBeforeReply = fixture.rootLoads();
 
-  fixture.resolveDelayed(fixture.json({ ...fixture.trashed, revision: 3, trashed_at: null }));
+  fixture.resolveDelayed(Response.json({ ...fixture.trashed, revision: 3, trashed_at: null }));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(screen.getByRole("group", { name: "Assigned tags" })).toBeTruthy();
@@ -618,10 +333,6 @@ it("ignores a delayed restore success after signing in again", async () => {
 });
 
 it("ignores a delayed tag rename success after signing in again", async () => {
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
   history.replaceState(null, "", "/");
   const fixture = delayedReplyFixture(
     (url, init) =>
@@ -644,7 +355,7 @@ it("ignores a delayed tag rename success after signing in again", async () => {
   await fixture.started;
   await fixture.signInAgainAndSelect();
 
-  fixture.resolveDelayed(fixture.json({ ...fixture.tax, name: "renamed-tax", revision: 2 }));
+  fixture.resolveDelayed(Response.json({ ...fixture.tax, name: "renamed-tax", revision: 2 }));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   expect(screen.queryByText("renamed-tax")).toBeNull();

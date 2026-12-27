@@ -71,6 +71,10 @@ func (c *workerCatalogStub) RecordExtraction(context.Context, store.ExtractionRe
 	return nil
 }
 
+func (c *workerCatalogStub) TextAdded() <-chan struct{} {
+	return nil
+}
+
 type workerBlobReaderStub struct {
 	calls atomic.Int32
 }
@@ -411,5 +415,56 @@ func TestWorkerUsesBatchedStartupSeedingOutsideMutationGate(t *testing.T) {
 		cancel2()
 		require.NoError(t, <-done2)
 		assert.Zero(t, noopMutateCalls.Load(), "discovery scan with no missing work must not acquire the mutation gate")
+	})
+}
+
+func TestWorkerIndexesWindowsText(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
+	w, err := NewTextExtractWorker(s, blobs, nil)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name, mime, content, query string
+		want                       int
+	}{
+		{"bank.csv", "text/csv", "Betrag;M\xf6belhaus", "Möbelhaus", 1},
+		{"marked.txt", "text/plain", "\ufeffcafé \xff marked", "café marked", 1},
+		{"oversize.txt", "text/plain", "expanded " + strings.Repeat("\x80", int(MaxExtractTextBytes/3)+1), "expanded", 0},
+		{"little.txt", "text/plain", "\xff\xfez\x00e\x00b\x00r\x00a\x00c\x00o\x00r\x00n\x00", "zebracorn", 1},
+		{"big.txt", "text/plain", "\xfe\xff\x00o\x00t\x00t\x00e\x00r", "otter", 1},
+		{"unmarked.txt", "text/plain", "fox\x00", "fox", 0},
+	} {
+		hash, size, err := blobs.WriteContext(ctx, strings.NewReader(tc.content))
+		require.NoError(t, err)
+		_, err = s.CreateFile(ctx, s.RootID(), tc.name, hash, size, tc.mime)
+		require.NoError(t, err)
+		count, err := w.ScanOnce(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
+		hits, _, err := s.SearchPage(ctx, tc.query, 10)
+		require.NoError(t, err)
+		assert.Len(t, hits, tc.want, tc.name)
+	}
+	pending, err := s.PendingTextExtractions(ctx, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}
+
+func TestWorkerWakesOnTextAdd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		s, blobs := packageImportStorage(t, sqlitePackageImportCatalog)
+		worker, err := NewTextExtractWorker(s, blobs, nil)
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), nil)
+		require.NoError(t, supervisor.StartWorker("text", worker.Run))
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		synctest.Wait()
+
+		storeFile(t, s, blobs, "first.md", []byte("first aurora note"), "text/markdown")
+		synctest.Wait()
+		require.Len(t, mustSearchPage(t, s, "aurora"), 1)
 	})
 }

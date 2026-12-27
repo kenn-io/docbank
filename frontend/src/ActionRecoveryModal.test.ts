@@ -144,18 +144,23 @@ class MemoryJournal implements ActionRecoveryJournal {
   }
 }
 
+const openRecovery = (journal: ActionRecoveryJournal, action: PersistedAction, props = {}) =>
+  render(ActionRecoveryModal, {
+    session: "session",
+    sessionVaultID: vaultID,
+    journal,
+    initialAction: action,
+    tag,
+    onprogress: vi.fn(),
+    onclose: vi.fn(),
+    onauthfailure: vi.fn(),
+    ...props,
+  });
+
 beforeEach(() => {
   vi.stubGlobal("crypto", webcrypto);
   vi.stubGlobal("indexedDB", new IDBFactory());
   vi.stubGlobal("IDBKeyRange", IDBKeyRange);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
   vi.stubGlobal("URL", {
     createObjectURL: vi.fn(() => "blob:checkpoint"),
     revokeObjectURL: vi.fn(),
@@ -178,9 +183,12 @@ it.each([
   if (expired) {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       expect(String(input)).toBe("/api/v1/audit/status");
-      return new Response(JSON.stringify({ detail: message, code: "unauthorized" }), {
-        status: 401,
-      });
+      return Response.json(
+        { detail: message, code: "unauthorized" },
+        {
+          status: 401,
+        },
+      );
     });
   } else {
     journal.confirmResume = async () => {
@@ -188,16 +196,7 @@ it.each([
     };
   }
   const onauthfailure = vi.fn();
-  render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: action,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure,
-  });
+  openRecovery(journal, action, { onauthfailure });
   await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   await screen.findByText(message);
   expect(onauthfailure).toHaveBeenCalledTimes(expired ? 1 : 0);
@@ -208,35 +207,23 @@ it("applies a fresh action without downloading or reading a recovery file", asyn
   const journal = new MemoryJournal(action);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (String(input) === "/api/v1/audit/status") {
-      return new Response(JSON.stringify({ vault_id: vaultID }), { status: 200 });
+      return Response.json({ vault_id: vaultID });
     }
     const request = JSON.parse(String(init?.body));
-    return new Response(
-      JSON.stringify({
-        version: 1,
-        operation_id: request.operation_id,
-        request_digest: action.batches[0].request_digest,
-        tag_id: tag.id,
-        assign: true,
-        tag_revision: 2,
-        assignment_count: 1,
-        completed_at: "2026-09-11T00:00:00.000000000Z",
-        nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
-      }),
-      { status: 200 },
-    );
+    return Response.json({
+      version: 1,
+      operation_id: request.operation_id,
+      request_digest: action.batches[0].request_digest,
+      tag_id: tag.id,
+      assign: true,
+      tag_revision: 2,
+      assignment_count: 1,
+      completed_at: "2026-09-11T00:00:00.000000000Z",
+      nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
+    });
   });
 
-  render(ActionRecoveryModal, {
-    session: "browser-session-secret",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: action,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(journal, action, { session: "browser-session-secret" });
 
   expect(screen.getByText("Adds “Review” to 1 document.")).toBeTruthy();
   expect(screen.queryByText(/recovery/i)).toBeNull();
@@ -256,15 +243,9 @@ it("refuses a mismatched vault and explains stale actions require a new action",
   const action = await prepared();
   const stale = { ...action, state: "stale" as const, checkpoint_verified: true };
   const journal = new MemoryJournal(stale);
-  render(ActionRecoveryModal, {
+  openRecovery(journal, stale, {
     session: "fresh-session",
     sessionVaultID: "99999999-9999-4999-8999-999999999999",
-    journal,
-    initialAction: stale,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
   });
 
   expect(screen.getByText("This run belongs to a different vault.")).toBeTruthy();
@@ -285,34 +266,22 @@ it("retries an uncertain batch with the exact retained operation and revisions",
   let sent: unknown;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (String(input) === "/api/v1/audit/status") {
-      return new Response(JSON.stringify({ vault_id: vaultID }), { status: 200 });
+      return Response.json({ vault_id: vaultID });
     }
     sent = JSON.parse(String(init?.body));
-    return new Response(
-      JSON.stringify({
-        version: 1,
-        operation_id: uncertain.batches[0].operation_id,
-        request_digest: uncertain.batches[0].request_digest,
-        tag_id: tag.id,
-        assign: true,
-        tag_revision: 2,
-        assignment_count: 1,
-        completed_at: "2026-09-11T00:00:00.000000000Z",
-        nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
-      }),
-      { status: 200 },
-    );
+    return Response.json({
+      version: 1,
+      operation_id: uncertain.batches[0].operation_id,
+      request_digest: uncertain.batches[0].request_digest,
+      tag_id: tag.id,
+      assign: true,
+      tag_revision: 2,
+      assignment_count: 1,
+      completed_at: "2026-09-11T00:00:00.000000000Z",
+      nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
+    });
   });
-  render(ActionRecoveryModal, {
-    session: "fresh-session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: uncertain,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(journal, uncertain, { session: "fresh-session" });
 
   expect(screen.getByText(/result is unknown/)).toBeTruthy();
   await fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -324,16 +293,7 @@ it("shows a paused reload as retained work that needs explicit resume", async ()
   const base = await prepared();
   const paused: PersistedAction = { ...base, state: "paused", checkpoint_verified: true };
   const journal = new MemoryJournal(paused);
-  render(ActionRecoveryModal, {
-    session: "fresh-session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: paused,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(journal, paused, { session: "fresh-session" });
 
   expect(screen.getByText("Paused · 0 of 1 document done")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
@@ -350,16 +310,7 @@ it("keeps a deleted-tag action available for checkpoint export and abandonment",
   };
   const journal = new MemoryJournal(action);
   const onclose = vi.fn();
-  render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: action,
-    tag: null,
-    onprogress: vi.fn(),
-    onclose,
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(journal, action, { tag: null, onclose });
   expect(screen.getByText("This tag no longer exists.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
   expect(
@@ -377,16 +328,7 @@ it("drops a never-sent action on Cancel and keeps a started one for later", asyn
   const fresh = await ActionJournal.open(vaultID);
   await fresh.prepare(untouched);
   const onclose = vi.fn();
-  render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal: fresh,
-    initialAction: untouched,
-    tag,
-    onprogress: vi.fn(),
-    onclose,
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(fresh, untouched, { onclose });
   await fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(onclose).toHaveBeenCalledOnce());
   expect(await fresh.load()).toBeNull();
@@ -395,16 +337,7 @@ it("drops a never-sent action on Cancel and keeps a started one for later", asyn
   const paused: PersistedAction = { ...untouched, state: "paused", checkpoint_verified: true };
   const started = new MemoryJournal(paused);
   const closeStarted = vi.fn();
-  render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal: started,
-    initialAction: paused,
-    tag,
-    onprogress: vi.fn(),
-    onclose: closeStarted,
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(started, paused, { onclose: closeStarted });
   await fireEvent.click(screen.getByRole("button", { name: "Finish later" }));
   expect(closeStarted).toHaveBeenCalledOnce();
   expect(started.action).not.toBeNull();
@@ -424,16 +357,7 @@ it.each(["sending", "uncertain", "resumed", "replaced"] as const)(
     await journal.prepare(action);
     const otherTab = await ActionJournal.open(vaultID);
     const onclose = vi.fn();
-    render(ActionRecoveryModal, {
-      session: "session",
-      sessionVaultID: vaultID,
-      journal,
-      initialAction: action,
-      tag,
-      onprogress: vi.fn(),
-      onclose,
-      onauthfailure: vi.fn(),
-    });
+    openRecovery(journal, action, { onclose });
     if (progress === "replaced") {
       await otherTab.abandon();
       await otherTab.prepare(await prepared());
@@ -458,16 +382,7 @@ it.each(["sending", "uncertain", "resumed", "replaced"] as const)(
 
 it("shows exact file-supplied identities before target confirmation", async () => {
   const action = { ...(await prepared()), checkpoint_verified: true };
-  render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal: new MemoryJournal(action),
-    initialAction: action,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  openRecovery(new MemoryJournal(action), action);
   await fireEvent.click(screen.getByText("Review documents"));
   expect(screen.getByRole("cell", { name: "7" })).toBeTruthy();
   expect(screen.getByText(member.content_version_id)).toBeTruthy();
@@ -485,39 +400,27 @@ it("retains an in-flight receipt without publishing to a replaced recovery view"
   });
   let sent = false;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/v1/audit/status")
-      return new Response(JSON.stringify({ vault_id: vaultID }));
+    if (String(input) === "/api/v1/audit/status") return Response.json({ vault_id: vaultID });
     sent = true;
     return response;
   });
-  const view = render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: action,
-    tag,
-    onprogress,
-    onclose: vi.fn(),
-    onauthfailure: vi.fn(),
-  });
+  const view = openRecovery(journal, action, { onprogress });
   await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   await waitFor(() => expect(sent).toBe(true));
   await view.unmount();
   onprogress.mockClear();
   finish(
-    new Response(
-      JSON.stringify({
-        version: 1,
-        operation_id: action.batches[0].operation_id,
-        request_digest: action.batches[0].request_digest,
-        tag_id: tag.id,
-        assign: true,
-        tag_revision: 2,
-        assignment_count: 1,
-        completed_at: "2026-09-11T00:00:00.000000000Z",
-        nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
-      }),
-    ),
+    Response.json({
+      version: 1,
+      operation_id: action.batches[0].operation_id,
+      request_digest: action.batches[0].request_digest,
+      tag_id: tag.id,
+      assign: true,
+      tag_revision: 2,
+      assignment_count: 1,
+      completed_at: "2026-09-11T00:00:00.000000000Z",
+      nodes: [{ node_id: 7, expected_revision: 3, revision: 4, changed: true }],
+    }),
   );
   await waitFor(() => expect(journal.action?.batches[0].receipt).toBeDefined());
   expect(onprogress).not.toHaveBeenCalled();
@@ -533,22 +436,16 @@ it("does not expire the session from a replaced view's pending error reload", as
   const load = vi.spyOn(journal, "load").mockResolvedValueOnce(action).mockReturnValue(reloading);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
     String(input) === "/api/v1/audit/status"
-      ? new Response(JSON.stringify({ vault_id: vaultID }))
-      : new Response(JSON.stringify({ code: "unauthorized", detail: "Session expired" }), {
-          status: 401,
-        }),
+      ? Response.json({ vault_id: vaultID })
+      : Response.json(
+          { code: "unauthorized", detail: "Session expired" },
+          {
+            status: 401,
+          },
+        ),
   );
   const onauthfailure = vi.fn();
-  const view = render(ActionRecoveryModal, {
-    session: "session",
-    sessionVaultID: vaultID,
-    journal,
-    initialAction: action,
-    tag,
-    onprogress: vi.fn(),
-    onclose: vi.fn(),
-    onauthfailure,
-  });
+  const view = openRecovery(journal, action, { onauthfailure });
   await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
   await view.unmount();

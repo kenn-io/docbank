@@ -30,12 +30,11 @@ func TestBackupReaderWithoutVault(t *testing.T) {
 		require.Greater(t, size, int64(64<<20))
 	}
 	source := filepath.Join(t.TempDir(), "source")
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: source})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: source})
 	inputs := t.TempDir()
 	var hashes []string
 	var extraPath string
+	var err error
 	for i, name := range []string{"content.bin", "catalog.bin"} {
 		file, createErr := os.Create(filepath.Join(inputs, name))
 		require.NoError(t, createErr)
@@ -169,9 +168,7 @@ func (w backupReaderWriter) Write(p []byte) (int, error) { return w(p) }
 
 func TestBackupReaderBackupContention(t *testing.T) {
 	t.Parallel()
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: filepath.Join(t.TempDir(), "source")})
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "source")})
 	createRangeFixture(t, vault, "/content.txt", []byte("archived content"))
 	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "repository"))
 	require.NoError(t, err)

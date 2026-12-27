@@ -15,8 +15,7 @@ func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, coverage.Published)
 
-	trashed, _, err := s.Trash(t.Context(), version.NodeID, UnconditionalRev)
-	require.NoError(t, err)
+	trashed := mustTrash(t, s, version.NodeID, UnconditionalRev)
 	coverage, err = s.DocumentPeopleCoverage(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, coverage.Published)
@@ -31,16 +30,14 @@ func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, coverage.Published)
 
-	updated, _, err := s.ReplaceContent(t.Context(), restored.ID, restored.Revision, fakeHash("a8"), 1, "text/plain")
-	require.NoError(t, err)
+	updated, _ := mustReplace(t, s, restored.ID, restored.Revision, fakeHash("a8"), 1, "text/plain")
 	coverage, err = s.DocumentPeopleCoverage(t.Context())
 	require.NoError(t, err)
 	require.Zero(t, coverage.Published)
 	require.EqualValues(t, 1, coverage.Pending, "the old version does not count as current coverage")
 
-	receipt, err := s.PruneContentVersions(t.Context(), updated.ID, updated.Revision,
-		VersionPruneSelector{VersionIDs: []string{version.ID}}, true)
-	require.NoError(t, err)
+	receipt := mustPrune(t, s, updated.ID, updated.Revision,
+		VersionPruneSelector{VersionIDs: []string{version.ID}})
 	require.Equal(t, 1, receipt.DeletedVersions)
 	var edges int
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM document_people WHERE content_version_id=?`, version.ID).Scan(&edges))
@@ -48,8 +45,7 @@ func TestDocumentPeopleCoverageTracksRetainedLifecycle(t *testing.T) {
 	_, _, err = s.PersonByID(t.Context(), person.PersonID)
 	require.NoError(t, err, "pruning derived links retains person authority")
 
-	_, _, err = s.Trash(t.Context(), receipt.Node.ID, receipt.Node.Revision)
-	require.NoError(t, err)
+	mustTrash(t, s, receipt.Node.ID, receipt.Node.Revision)
 	_, err = s.TrashEmpty(t.Context(), 0, true)
 	require.NoError(t, err)
 	coverage, err = s.DocumentPeopleCoverage(t.Context())
@@ -65,8 +61,7 @@ func TestChangedSourceEvidenceRemovesDocumentPeople(t *testing.T) {
 	before, err := s.DocumentPeopleCoverage(t.Context())
 	require.NoError(t, err)
 
-	_, err = s.PublishSourceMetadata(t.Context(), version.BlobHash, fakeHash("a7"), mustSourceMetadata(t, "changed"))
-	require.NoError(t, err)
+	mustPublishMetadata(t, s, version.BlobHash, fakeHash("a7"), mustSourceMetadata(t, "changed"))
 	_, _, err = s.DocumentPeopleForVersion(t.Context(), version.ID)
 	require.ErrorIs(t, err, ErrNotFound)
 	var edges int
@@ -77,8 +72,7 @@ func TestChangedSourceEvidenceRemovesDocumentPeople(t *testing.T) {
 	require.Greater(t, after.PublicationEpoch, before.PublicationEpoch)
 	require.Zero(t, after.Published)
 	require.EqualValues(t, 1, after.Pending)
-	_, _, err = s.PersonByID(t.Context(), person.PersonID)
-	require.NoError(t, err)
+	mustPersonByID(t, s, person.PersonID)
 }
 
 func TestEmailDerivativePurgeInvalidatesPeopleAndPreservesManualAuthority(t *testing.T) {
@@ -94,11 +88,10 @@ func TestEmailDerivativePurgeInvalidatesPeopleAndPreservesManualAuthority(t *tes
 		requireDocumentEventInputsSHA256(t, s, target), mustMarshalDocumentEvents(t, record))
 	require.NoError(t, err)
 	person := publishLifecycleDocumentPeople(t, s, published.Version.ID)
-	assertion, err := s.AssertDocumentPerson(t.Context(), PersonDocumentAssertion{
+	assertion := mustAssertPerson(t, s, PersonDocumentAssertion{
 		ContentVersionID: published.Version.ID, PersonID: person.PersonID,
 		Role: "author", Action: "assert", Note: "Synthetic operator assignment", Revision: 1,
 	})
-	require.NoError(t, err)
 	publishLifecycleDocumentPeople(t, s, published.Version.ID)
 
 	_, err = s.PurgeDerivatives(t.Context(), PurgeRequest{ContentVersionIDs: []string{published.Version.ID}})
@@ -120,10 +113,8 @@ func TestEmailDerivativePurgeInvalidatesPeopleAndPreservesManualAuthority(t *tes
 
 func publishLifecycleDocumentPeople(t *testing.T, s *Store, versionID string) Person {
 	t.Helper()
-	input, err := s.PrepareDocumentPeopleInputs(t.Context(), versionID)
-	require.NoError(t, err)
-	_, err = s.PublishDocumentPeople(t.Context(), documentPeoplePublicationForInput(t, input))
-	require.NoError(t, err)
+	input := mustPeopleInputs(t, s, versionID)
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, input))
 	edges, _, err := s.DocumentPeopleForVersion(t.Context(), versionID)
 	require.NoError(t, err)
 	require.NotEmpty(t, edges)

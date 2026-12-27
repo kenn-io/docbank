@@ -190,7 +190,7 @@ func TestPDFFilterRejectsInvalidOperands(t *testing.T) {
 		text string
 		want string
 	}{
-		{"tag:urgent", "unknown tag reference"},
+		{"tag:urgent", "unknown tag reference: urgent"},
 		{"name:report", "PDF filters require PDF fact fields"},
 		{"report", "PDF filters require PDF fact fields"},
 		{"pdf_encrypted:yes", "invalid pdf_encrypted operand"},

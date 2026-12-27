@@ -5,7 +5,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
-	"strings"
+
 	"testing"
 	"time"
 
@@ -25,10 +25,7 @@ func TestVersionFactsRoutes(t *testing.T) {
 	for _, kind := range []string{"dates", "people"} {
 		path := fmt.Sprintf("/api/v1/versions/%s/%s", node.CurrentVersionID, kind)
 		for _, query := range []string{"", "?disclosure=full"} {
-			res, body := get(t, ts, path+query, nil)
-			require.Equal(t, http.StatusOK, res.StatusCode, body)
-			var result map[string]any
-			require.NoError(t, json.Unmarshal([]byte(body), &result))
+			result := getJSON[map[string]any](t, ts, path+query)
 			require.Equal(t, node.CurrentVersionID, result["content_version_id"])
 		}
 		res, body := get(t, ts, path+"?timezone=UTC", nil)
@@ -97,9 +94,7 @@ func TestVersionFactsPDFMetadata(t *testing.T) {
 	_, err = processing.BackfillDocumentPeopleTargets(t.Context(), s, []store.DocumentPeopleTarget{{ContentVersionID: node.CurrentVersionID}})
 	require.NoError(t, err)
 	res, body := get(t, ts, fmt.Sprintf("/api/v1/versions/%s/dates", node.CurrentVersionID), nil)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	var dates api.VersionDates
-	require.NoError(t, json.Unmarshal([]byte(body), &dates))
+	dates := decodeReply[api.VersionDates](t, http.StatusOK, res, body)
 	require.Equal(t, "published", dates.State)
 	require.NotNil(t, dates.Primary)
 	require.Equal(t, "created_date", dates.Primary.Reason)
@@ -122,9 +117,7 @@ func TestVersionFactsPDFMetadata(t *testing.T) {
 	require.False(t, modified.Primary)
 	require.Equal(t, "2026-03-11T00:00:00", modified.DateValue)
 	res, body = get(t, ts, fmt.Sprintf("/api/v1/versions/%s/people", node.CurrentVersionID), nil)
-	require.Equal(t, http.StatusOK, res.StatusCode, body)
-	var people api.VersionPeople
-	require.NoError(t, json.Unmarshal([]byte(body), &people))
+	people := decodeReply[api.VersionPeople](t, http.StatusOK, res, body)
 	require.Len(t, people.Unresolved, 1)
 	require.Equal(t, "J. PELLHAM", people.Unresolved[0].RawLabel)
 	require.Equal(t, "author", people.Unresolved[0].Role)
@@ -149,10 +142,7 @@ func TestVersionFactsBrowserHiddenAuthorization(t *testing.T) {
 	t.Parallel()
 	ts, s := newTestServer(t, nil)
 	ctx := t.Context()
-	hash, size, err := s.Blobs.WriteContext(ctx, strings.NewReader("synthetic JPEG"))
-	require.NoError(t, err)
-	node, err := s.CreateFile(ctx, s.RootID(), "hidden.jpg", hash, size, "image/jpeg")
-	require.NoError(t, err)
+	node := createStoredFile(t, s, s.RootID(), "hidden.jpg", "synthetic JPEG", "image/jpeg")
 	asset, err := s.PhotoAssetForNode(ctx, node.ID)
 	require.NoError(t, err)
 	require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))

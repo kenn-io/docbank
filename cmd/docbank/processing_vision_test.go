@@ -16,13 +16,12 @@ func TestProcessingVisionFingerprints(t *testing.T) {
 	t.Setenv("DOCBANK_HOME", home)
 	deployment := strings.Repeat("a", 64)
 	for _, task := range []string{vision.ProviderID, document.FaceDetectionProviderID} {
-		output, err := runCLI(t, "processing", "vision-fingerprints", "--task", task, "--model", "synthetic-vision", "--trust-boundary", "hosted_provider", "--endpoint", "https://vision.example.com", "--deployment-fingerprint", deployment)
-		require.NoError(t, err)
+		output := mustCLI(t, "processing", "vision-fingerprints", "--task", task, "--model", "synthetic-vision", "--trust-boundary", "hosted_provider", "--endpoint", "https://vision.example.com", "--deployment-fingerprint", deployment)
 		var fingerprints struct {
 			Descriptor string `toml:"descriptor_fingerprint"`
 			Disclosure string `toml:"disclosure_fingerprint"`
 		}
-		_, err = toml.Decode(output, &fingerprints)
+		_, err := toml.Decode(output, &fingerprints)
 		require.NoError(t, err)
 		descriptor, err := vision.Descriptor(task, "synthetic-vision", document.RenditionTrustHostedProvider)
 		require.NoError(t, err)

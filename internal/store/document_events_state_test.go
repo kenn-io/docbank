@@ -27,10 +27,8 @@ func TestDocumentEventDeriverFingerprint(t *testing.T) {
 func TestDirtyRevisionDoesNotInvalidateOtherVersions(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	a, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
-	require.NoError(t, err)
-	b, err := s.CreateFile(t.Context(), s.RootID(), "b.txt", fakeHash("b1"), 1, "text/plain")
-	require.NoError(t, err)
+	a := mustFile(t, s, s.RootID(), "a.txt", fakeHash("a1"), 1, "text/plain")
+	b := mustFile(t, s, s.RootID(), "b.txt", fakeHash("b1"), 1, "text/plain")
 	mark := func(id string) {
 		require.NoError(t, s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
 			return markDocumentEventDirtyTx(t.Context(), tx, id, "test")
@@ -71,8 +69,7 @@ func checkDocumentEventStateAndRecipeAreLazyAndIdempotent(t *testing.T, open fun
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, firstFingerprint))
 	require.Zero(t, documentEventStateCount(t, s), "an empty vault stays pristine")
 
-	_, err = s.CreateFile(ctx, s.RootID(), "recipe.txt", fakeHash("recipe"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "recipe.txt", fakeHash("recipe"), 1, "text/plain")
 	require.NoError(t, s.EnsureDocumentEventRecipe(ctx, firstFingerprint))
 	state, err = s.DocumentEventStateRow(ctx, firstFingerprint)
 	require.NoError(t, err)
@@ -117,8 +114,7 @@ func TestDocumentEventIdleMaintenanceNeedsNoWriteTransaction(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			s := newTestStore(t)
 			if state != "empty" {
-				_, err := s.CreateFile(t.Context(), s.RootID(), "idle.txt", fakeHash("de"), 1, "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), "idle.txt", fakeHash("de"), 1, "text/plain")
 				require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), DocumentEventsDeriverFingerprint))
 			}
 			if state == "running" {
@@ -137,10 +133,8 @@ func TestDocumentEventIdleMaintenanceNeedsNoWriteTransaction(t *testing.T) {
 func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first.txt", fakeHash("01"), 11, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second.txt", fakeHash("02"), 12, "")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.txt", fakeHash("01"), 11, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second.txt", fakeHash("02"), 12, "")
 	fingerprint := fakeHash("f1")
 
 	targets, err := s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 100)
@@ -160,21 +154,19 @@ func checkMissingDocumentEventTargetsUsesEpochRevisionAndUUIDCursor(t *testing.T
 	_, err = s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 0)
 	require.Error(t, err)
 
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_attempts(
+	mustExec(t, s.db, `INSERT INTO document_event_attempts(
 		content_version_id,input_epoch,input_revision,inputs_sha256,state,diagnostic_json,attempted_at
 	) VALUES($1,$2,$3,$4,$5,$6,$7)`, first.CurrentVersionID, 1, 0, fakeHash("a1"),
 		"unavailable", []byte(`[]`), "2020-01-01T00:00:00Z")
-	require.NoError(t, err)
 	targets, err = s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 100)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.Equal(t, second.CurrentVersionID, targets[0].ContentVersionID)
 	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), fingerprint))
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO document_event_attempts(
+	mustExec(t, s.db, `INSERT INTO document_event_attempts(
 		content_version_id,input_epoch,input_revision,inputs_sha256,state,diagnostic_json,attempted_at
 	) VALUES($1,$2,$3,$4,$5,$6,$7)`, second.CurrentVersionID, 1, 0, fakeHash("a2"),
 		"failed", []byte(`[]`), "2020-01-01T00:00:00Z")
-	require.NoError(t, err)
 	targets, err = s.MissingDocumentEventTargetsAfter(t.Context(), fingerprint, "", 100)
 	require.NoError(t, err)
 	require.Empty(t, targets)
@@ -213,8 +205,7 @@ func byTargetID(targets []DocumentEventTarget, id string) DocumentEventTarget {
 func TestDocumentEventRecipeSerializesConcurrentSameRecipe(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "concurrent.txt", fakeHash("same"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "concurrent.txt", fakeHash("same"), 1, "text/plain")
 	fingerprint := fakeHash("aa")
 
 	const callers = 8
@@ -278,9 +269,8 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 	require.NoError(t, err)
 	require.Empty(t, targets, "a matching terminal attempt must prevent hot retry")
 
-	_, err = s.db.ExecContext(t.Context(), `UPDATE document_event_attempts SET attempted_at=$1 WHERE content_version_id=$2`,
+	mustExec(t, s.db, `UPDATE document_event_attempts SET attempted_at=$1 WHERE content_version_id=$2`,
 		"2020-01-01T00:00:00Z", version.ID)
-	require.NoError(t, err)
 	require.NoError(t, s.RecordDocumentEventAttempt(
 		t.Context(), target, digest, "unavailable", diagnostics,
 	))
@@ -324,8 +314,7 @@ func checkDocumentEventAttemptsFenceInputsAndStopTerminalRetry(t *testing.T, ope
 func checkDocumentEventRebuildReceiptIsAtomicAndIdempotent(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "rebuild.txt", fakeHash("b1"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "rebuild.txt", fakeHash("b1"), 1, "text/plain")
 	require.NoError(t, s.EnsureDocumentEventRecipe(t.Context(), fakeHash("a1")))
 	operationID := "00000000-0000-4000-8000-000000000001"
 	requestDigest := fakeHash("b1")
@@ -365,8 +354,7 @@ func checkDocumentEventRebuildReceiptIsAtomicAndIdempotent(t *testing.T, open fu
 func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "concurrent-rebuild.txt", fakeHash("c1"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "concurrent-rebuild.txt", fakeHash("c1"), 1, "text/plain")
 	operationID := "10000000-0000-4000-8000-000000000001"
 	digest := fakeHash("c1")
 
@@ -405,13 +393,11 @@ func TestDocumentEventRebuildConcurrentReplayBumpsOnce(t *testing.T) {
 func TestDocumentEventRebuildRollsBackEpochWhenReceiptInsertFails(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "rollback.txt", fakeHash("d1"), 1, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `CREATE TRIGGER reject_document_event_build
+	mustFile(t, s, s.RootID(), "rollback.txt", fakeHash("d1"), 1, "text/plain")
+	mustExec(t, s.db, `CREATE TRIGGER reject_document_event_build
 		BEFORE INSERT ON document_event_builds BEGIN SELECT RAISE(ABORT, 'reject build'); END`)
-	require.NoError(t, err)
 
-	_, err = s.StartDocumentEventRebuild(t.Context(),
+	_, err := s.StartDocumentEventRebuild(t.Context(),
 		"20000000-0000-4000-8000-000000000001", fakeHash("d1"))
 	require.ErrorContains(t, err, "reject build")
 	require.Zero(t, documentEventStateCount(t, s), "epoch creation must roll back with receipt")
@@ -420,10 +406,8 @@ func TestDocumentEventRebuildRollsBackEpochWhenReceiptInsertFails(t *testing.T) 
 func checkDocumentEventBuildRefreshCountsCurrentTerminalAttempts(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s := open(t)
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first-build.txt", fakeHash("e1"), 1, "text/plain")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second-build.txt", fakeHash("e2"), 1, "text/plain")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first-build.txt", fakeHash("e1"), 1, "text/plain")
+	second := mustFile(t, s, s.RootID(), "second-build.txt", fakeHash("e2"), 1, "text/plain")
 	build, err := s.StartDocumentEventRebuild(t.Context(),
 		"30000000-0000-4000-8000-000000000001", fakeHash("e1"))
 	require.NoError(t, err)
@@ -435,9 +419,8 @@ func checkDocumentEventBuildRefreshCountsCurrentTerminalAttempts(t *testing.T, o
 	_, err = s.PublishDocumentEvents(t.Context(), firstTarget, DocumentEventsDeriverFingerprint,
 		requireDocumentEventInputsSHA256(t, s, firstTarget), firstCanonical)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM document_event_heads WHERE content_version_id=$1`,
+	mustExec(t, s.db, `DELETE FROM document_event_heads WHERE content_version_id=$1`,
 		first.CurrentVersionID)
-	require.NoError(t, err)
 	targets, err := s.MissingDocumentEventTargetsAfter(
 		t.Context(), DocumentEventsDeriverFingerprint, "", 10,
 	)

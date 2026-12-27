@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
-	"go.kenn.io/docbank/internal/store"
 )
 
 func TestExportExplicitCollapsePreservesAllOccurrenceReceipts(t *testing.T) {
@@ -24,25 +23,21 @@ func TestExportExplicitCollapsePreservesAllOccurrenceReceipts(t *testing.T) {
 	var nodes []int64
 	for _, name := range []string{"first.eml", "second.eml"} {
 		target := f.add(t, name, emailPipelineSource, "message/rfc822")
-		view, err := EnsureEmailTarget(t.Context(), f.catalog, f.blobs, f.spool, target)
-		require.NoError(t, err)
-		_, err = PublishEmailDocuments(t.Context(), f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, name))
-		require.NoError(t, err)
+		view := mustEmailTarget(t, f.catalog, f.blobs, f.spool, target)
+		mustPublishEmail(t, f.catalog, f.blobs, pipelineDocumentRequest(t, f, view, name))
 		nodes = append(nodes, target.Version.NodeID)
 	}
 	source, err := f.catalog.CreateExportSource(t.Context(), "owner", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "nodes", NodeIDs: nodes}, nil)
 	require.NoError(t, err)
 	r := bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}, {Role: "attachment_original"}}}
-	preserved, err := f.catalog.CreateExportPlan(t.Context(), "owner", r)
-	require.NoError(t, err)
+	preserved := mustExportPlan(t, f.catalog, r)
 	require.Equal(t, 6, preserved.RoleEntries)
 	r.OperationID = uuid.NewString()
 	raw, err := json.Marshal(r)
 	require.NoError(t, err)
 	raw = append(raw[:len(raw)-1], []byte(",\"duplicate_policy\":\"collapse_exact_content\"}")...)
 	require.NoError(t, json.Unmarshal(raw, &r))
-	plan, err := f.catalog.CreateExportPlan(t.Context(), "owner", r)
-	require.NoError(t, err)
+	plan := mustExportPlan(t, f.catalog, r)
 	require.Equal(t, 2, plan.Total)
 	require.Equal(t, 6, plan.Rows())
 	require.Equal(t, 3, plan.RoleEntries)
@@ -85,8 +80,7 @@ func TestExportExplicitCollapsePreservesAllOccurrenceReceipts(t *testing.T) {
 			if packaging == "volumes" {
 				r.OperationID = uuid.NewString()
 				r.VolumeLimits = &bundle.VolumeLimits{Roles: 1, RoleBytes: 1 << 20}
-				p, err = f.catalog.CreateExportPlan(t.Context(), "owner", r)
-				require.NoError(t, err)
+				p = mustExportPlan(t, f.catalog, r)
 			}
 			file, err := os.Create(filepath.Join(t.TempDir(), "collapsed.zip"))
 			require.NoError(t, err)
@@ -160,8 +154,7 @@ func TestExportExplicitCollapsePreservesAllOccurrenceReceipts(t *testing.T) {
 	}
 	var metadata bytes.Buffer
 	require.NoError(t, f.catalog.ExportMetadata(t.Context(), &metadata))
-	restored, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "collapsed-restored.db"))
-	require.NoError(t, err)
+	restored := mustOpenStore(t, filepath.Join(t.TempDir(), "collapsed-restored.db"))
 	t.Cleanup(func() { require.NoError(t, restored.Close()) })
 	require.NoError(t, restored.ImportMetadata(t.Context(), bytes.NewReader(metadata.Bytes())))
 	require.NoError(t, restored.ValidateMetadata(t.Context()))

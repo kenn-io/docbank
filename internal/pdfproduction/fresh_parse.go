@@ -311,7 +311,7 @@ func (f *freshIndex) page(ctx context.Context, number int, a PageArtifact, recip
 	if err != nil {
 		return nil, err
 	}
-	advances, err := parseFreshContent(ctx, content, unicode, widths, a)
+	advances, err := parseFreshContent(ctx, content, unicode, widths, a, recipe.WriterVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -361,7 +361,7 @@ func (f *freshIndex) fontWidths(ctx context.Context, id, gidID int, unicode map[
 	return widths, nil
 }
 
-func parseFreshContent(ctx context.Context, content []byte, unicode map[uint16]string, widths map[uint16]int, a PageArtifact) ([]float64, error) {
+func parseFreshContent(ctx context.Context, content []byte, unicode map[uint16]string, widths map[uint16]int, a PageArtifact, version string) ([]float64, error) {
 	pageWidth, err := freshPhysicalPointDecimal(a.Page.Width)
 	if err != nil {
 		return nil, err
@@ -387,7 +387,7 @@ func parseFreshContent(ctx context.Context, content []byte, unicode map[uint16]s
 		var size int64
 		if i < len(a.Runs) {
 			run := a.Runs[i]
-			text, box = run.Text, runPlacement(run, a.Layout.Source)
+			text, box = run.Text, runPlacement(run, a.Layout.Source, version)
 			size = run.FontSizeMilliPoints
 		} else {
 			e := a.Endorsements[i-len(a.Runs)]

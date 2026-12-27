@@ -469,6 +469,10 @@ must already define the same mappings exactly.
 
 ### What does the restore report mean?
 
+If you cancel before receiving the report, check the target before retrying.
+The daemon may already have installed the database. Cancellation won't undo
+a completed restore.
+
 Interactive restore shows `metadata`, `attachments`, `extras`, `integrity`,
 and `statistics` progress as separate stages. Passing `--json` suppresses
 progress and returns one report containing physical layout counts and the
@@ -511,3 +515,7 @@ not a live-vault subdirectory. Because its files are write-once, a completed
 repository is suitable for `rsync`, `rclone`, cloud-drive sync, filesystem
 snapshots, or removable media. Sync after `backup create` completes, and never
 edit repository packs, indexes, manifests, locks, or configuration by hand.
+
+On macOS, Docbank cannot set up a new backup repository on an exFAT drive, or
+restore a vault onto one. Use a drive formatted as APFS or Mac OS Extended. A
+finished repository that you copy there can still be listed and restored.

@@ -28,8 +28,7 @@ func checkLexicalSearchIndexesPostgres(t *testing.T) {
 		if i == 2047 {
 			name, text = "mércury-invoice.pdf", "mercury invoice"
 		}
-		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
 		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
 	}
 	_, err := setup.ExecContext(ctx, `ANALYZE documents.nodes; ANALYZE documents.extracted_text`)
@@ -81,8 +80,7 @@ func BenchmarkPostgresContentSearch(b *testing.B) {
 	text := strings.Repeat("ordinary background prose ", 2048) + "needle retained evidence"
 	for i := range 1000 {
 		name := fmt.Sprintf("document-%04d.txt", i)
-		node, err := s.CreateFile(b.Context(), s.RootID(), name, testSHA256([]byte(name)), int64(len(text)), "text/plain")
-		require.NoError(b, err)
+		node := mustFile(b, s, s.RootID(), name, testSHA256([]byte(name)), int64(len(text)), "text/plain")
 		require.NoError(b, s.RecordExtraction(b.Context(), ExtractionResult{BlobHash: node.BlobHash, Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: text}))
 	}
 	b.ReportAllocs()
@@ -102,8 +100,7 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	ctx := t.Context()
 	var alpha Node
 	for _, name := range []string{"beta.txt", "alpha.txt"} {
-		node, err := s.CreateFile(ctx, s.RootID(), name, testSHA256([]byte(name)), 3, "text/plain")
-		require.NoError(t, err)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 3, "text/plain")
 		text := "needle beta evidence"
 		if name == "alpha.txt" {
 			alpha = node
@@ -151,4 +148,50 @@ func checkLexicalExcerptsSnapshotPostgres(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, after, 2)
 	require.Contains(t, after[0].Excerpt, "replacement evidence")
+}
+
+// A headline reads the original text, which the folded query alone can't mark.
+func checkLexicalExcerptsMarkStoredWordsPostgres(t *testing.T) {
+	t.Helper()
+	t.Parallel()
+	s := newPostgresQueryStore(t)
+	ctx := t.Context()
+	filler := strings.Repeat("filler words here ", 60)
+	var many strings.Builder
+	for i := range 30000 {
+		fmt.Fprintf(&many, "café%d ", i)
+	}
+	crowded, _, _ := strings.Cut(many.String(), "café1001 ")
+	for i, test := range []struct {
+		name, text, query string
+		marked            []string
+	}{
+		{"accent", filler + "Müller", "muller", []string{"\x01Müller\x02"}},
+		{"combining mark", filler + "Mu\u0308ller", "muller", []string{"\x01Mu\u0308ller\x02"}},
+		{"phrase", filler + "Anna Müller", `"anna muller"`, []string{"\x01Anna\x02 \x01Müller\x02"}},
+		{"keeps a preview that already marks a word", "Anna Schmidt " + filler + "Anna Müller", `"anna muller"`, []string{"\x01Anna\x02 Schmidt"}},
+		{"more spellings than one query holds", many.String(), "cafe", []string{"\x01café"}},
+		{"hyphenated", "Müller-Smith met Smith", "muller", []string{"\x01Müller\x02"}},
+		{"word too long to index", "jálapeño jalape" + strings.Repeat("ñ", 1100), "jalape", []string{"\x01jálapeño\x02"}},
+		{"control byte before punctuation", "\x01— café Müller", "muller", []string{"\x01Müller\x02"}},
+		{"source highlight markers", "\x01secret\x02 " + filler + "Müller", "muller", []string{"\x01Müller\x02"}},
+		{"one word with more spellings than the cap", "müller " + crowded, "cafe muller", []string{"\x01müller\x02"}},
+		{"typed and folded spelling", "Straße and Strasse", "Straße", []string{"\x01Straße\x02 and \x01Strasse\x02"}},
+	} {
+		name := fmt.Sprintf("excerpt-%d.txt", i)
+		node := mustFile(t, s, s.RootID(), name, testSHA256([]byte(name)), 1, "text/plain")
+		require.NoError(t, s.RecordExtraction(ctx, ExtractionResult{BlobHash: node.BlobHash,
+			Extractor: "synthetic", ExtractorVersion: 1, Status: ExtractionOK, Text: test.text}))
+		var rowID int64
+		require.NoError(t, s.db.QueryRowContext(ctx, `SELECT id FROM extracted_text WHERE blob_hash=$1`, node.BlobHash).Scan(&rowID))
+		excerpts, err := postgresContentExcerpts(ctx, s.db, test.query, "", []int64{rowID})
+		require.NoError(t, err, test.name)
+		require.Len(t, excerpts, 1, test.name)
+		for _, marked := range test.marked {
+			require.Contains(t, excerpts[0], marked, test.name)
+		}
+		if test.name == "hyphenated" {
+			require.NotContains(t, excerpts[0], "\x01Smith")
+		}
+	}
 }

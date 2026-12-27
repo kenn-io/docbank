@@ -10,15 +10,13 @@ import (
 
 func TestMissLogConfigDefaultsAndBounds(t *testing.T) {
 	dir := privateTestConfigDir(t)
-	cfg, err := Load(dir)
-	require.NoError(t, err)
+	cfg := mustLoad(t, dir)
 	require.False(t, cfg.MissLog.Enabled)
 	require.Equal(t, 90, cfg.MissLog.RetentionDays)
 	require.Equal(t, 5000, cfg.MissLog.MaxRecords)
 
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "config.toml"), []byte("[miss_log]\nenabled=false\nretention_days=0\nmax_records=0\n"), 0o600))
-	cfg, err = Load(dir)
-	require.NoError(t, err)
+	cfg = mustLoad(t, dir)
 	require.Zero(t, cfg.MissLog.RetentionDays)
 	require.Zero(t, cfg.MissLog.MaxRecords)
 

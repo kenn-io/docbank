@@ -20,7 +20,6 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
@@ -70,13 +69,7 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	output := exportCall(t, server, "answer_question", map[string]any{"question": "observatory"})
 	require.Equal(t, "ANSWERED", output["status"])
 	passages, ok := output["passages"].([]any)
@@ -132,13 +125,7 @@ func TestAnswerQuestionRerankRevokedConsent(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.RevokeConsent(t.Context())
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	output := exportCall(t, server, "answer_question", map[string]any{"question": "observatory", "rerank": true})
 	reranking := schemaMap(t, schemaMap(t, output["receipt"])["reranking"])
 	require.Equal(t, "degraded", reranking["outcome"])
@@ -562,13 +549,7 @@ func TestSearchRerankRelevanceFollowsDemotedResults(t *testing.T) {
 	require.NoError(t, err)
 	_, err = service.GrantConsent(t.Context(), processing.ConsentGrantRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
 	require.NoError(t, err)
-	cfg := config.Default()
-	cfg.Server.APIKey = "synthetic-export-key"
-	apiServer := api.NewServer(api.Deps{Store: f.catalog, Blobs: f.blobs, Processing: service, Cfg: cfg, VaultRoot: os.Getenv("DOCBANK_HOME")})
-	t.Cleanup(apiServer.Close)
-	httpServer := httptest.NewServer(apiServer.Handler())
-	t.Cleanup(httpServer.Close)
-	server := newServerWithOptionsAndDaemon(testImplementation(), ServerOptions{}, exportTestLease(t, httpServer.URL))
+	server := newSearchProcessingServer(t, f, service)
 	args := map[string]any{"query": "renewal", "mode": "lexical", "profile": name, "filters": map[string]any{}, "rerank": true}
 	search := func() []any {
 		hits, ok := exportCall(t, server, "search_documents", args)["results"].([]any)

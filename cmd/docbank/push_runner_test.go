@@ -47,12 +47,13 @@ type fixture struct {
 	connection *daemonconn.Connection
 	baseURL    string
 	// dial opens an in-memory connection to the fixture daemon.
-	dial      func(ctx context.Context, network, address string) (net.Conn, error)
-	store     *store.Store
-	blobs     *blob.Store
-	vaultRoot string
-	uploads   atomic.Int64
-	drop      atomic.Bool
+	dial         func(ctx context.Context, network, address string) (net.Conn, error)
+	store        *store.Store
+	blobs        *blob.Store
+	vaultRoot    string
+	uploads      atomic.Int64
+	stallUploads atomic.Bool
+	drop         atomic.Bool
 	// truncateReceipt sends success headers and only part of a committed receipt.
 	truncateReceipt atomic.Bool
 	// listings counts cursor list requests. In watch mode every scan with
@@ -68,7 +69,8 @@ type fixture struct {
 	// with that answer's status, and before the connection is closed.
 	afterDroppedCommit atomic.Pointer[func(status int)]
 	// unavailable is the status for the next refused upload.
-	unavailable atomic.Int64
+	unavailable    atomic.Int64
+	failUploadName atomic.Pointer[string]
 	// impostor makes the endpoint behave like a listener that captured the
 	// port: it cannot prove the key and records what it receives.
 	impostor     atomic.Bool
@@ -169,8 +171,16 @@ func newFixture(t *testing.T, configure ...func(*config.Config)) *fixture {
 		}
 		if r.URL.Path == "/api/v1/push/uploads" {
 			f.uploads.Add(1)
+			if name := f.failUploadName.Load(); name != nil && r.URL.Query().Get("name") == *name {
+				f.unavailable.Store(http.StatusInternalServerError)
+			}
 			if hook := f.onUpload.Swap(nil); hook != nil {
 				(*hook)()
+			}
+			if f.stallUploads.Swap(false) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				<-r.Context().Done()
+				return
 			}
 			if status := f.unavailable.Swap(0); status != 0 {
 				w.Header().Set("Content-Type", "application/problem+json")
@@ -328,6 +338,25 @@ func TestPushRejectsDelayedUpload(t *testing.T) {
 	}
 }
 
+func TestPushLeavesOutTheLocalVault(t *testing.T) {
+	f := newFixture(t)
+	dir := t.TempDir()
+	vault := filepath.Join(dir, "vault")
+	t.Setenv("DOCBANK_HOME", vault)
+	require.NoError(t, os.MkdirAll(filepath.Join(vault, "logs"), 0700))
+	for _, ref := range []string{"notes.txt", "vault/config.toml", "vault/logs/daemon.log"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, ref), []byte(ref), 0600))
+	}
+	report, err := executePush(t.Context(), f.connection, options(dir))
+	require.NoError(t, err)
+	assert.Equal(t, 1, report.Added)
+	_, err = f.store.NodeByPath(t.Context(), "/archive/vault")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	t.Chdir(filepath.Join(vault, "logs"))
+	_, err = executePush(t.Context(), f.connection, options("."))
+	require.ErrorContains(t, err, "inside the local vault")
+}
+
 func TestPushFolderResumesWithoutUploadsAndKeepsDeletedDocuments(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
@@ -440,6 +469,8 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		f.truncateReceipt.Store(true)
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -452,6 +483,7 @@ func TestPushWatchRecoversAfterCommittedReceiptIsInterrupted(t *testing.T) {
 		}
 		report, err := executePush(ctx, f.connection, opts)
 		require.ErrorIs(t, err, context.Canceled, "watch must recover by refreshing the committed cursor")
+		assert.Empty(t, status.String(), "a failed upload is not an outage")
 		assert.Equal(t, []string{"skipped"}, outcomes)
 		assert.Equal(t, pushReport{Skipped: 1}, report)
 		assert.EqualValues(t, 1, f.uploads.Load(), "the committed upload must not be repeated")
@@ -763,6 +795,8 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
 				opts := options(dir)
 				opts.Watch = true
+				var status bytes.Buffer
+				opts.Status = &status
 				opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
 				opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
 				events := make(chan string, 4)
@@ -776,6 +810,7 @@ func TestPushWatchRetriesAfterTheDaemonIsUnavailable(t *testing.T) {
 				assert.Empty(t, done, "a failed upload does not end watch mode")
 				cancel()
 				require.ErrorIs(t, <-done, context.Canceled)
+				assert.Empty(t, status.String(), "a failed upload is not an outage")
 			})
 		})
 	}
@@ -1087,10 +1122,152 @@ func TestPushChecksTrashedCursorBeforeReading(t *testing.T) {
 		read = true
 		return errors.New("unexpected source read")
 	}
-	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}, cursors: cursors}
+	p := &pusher{connection: f.connection, opts: options(dir), report: &pushReport{}, trashed: map[string]struct{}{}}
+	p.setCursors(cursors)
 	_, err = p.push(t.Context(), ingest.FolderFile{Ref: "a.txt", File: file, Info: info, Progress: progress})
 	require.ErrorIs(t, err, store.ErrPushSourceTrashed)
 	require.False(t, read, "the trash refusal must precede hashing")
+}
+
+func TestPushWatchCountsWaitingAfterPathChanges(t *testing.T) {
+	for _, replacement := range []string{"missing", "directory", "parent replaced by file", "parent replaced by symlink", "source link changed"} {
+		t.Run(replacement, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				parent := filepath.Join(dir, "sub")
+				require.NoError(t, os.Mkdir(parent, 0700))
+				file := filepath.Join(parent, "gone.txt")
+				require.NoError(t, os.WriteFile(file, []byte("first"), 0600))
+				if replacement == "source link changed" {
+					link := filepath.Join(t.TempDir(), "source")
+					if err := os.Symlink(dir, link); err != nil {
+						t.Skipf("cannot link the source directory: %v", err)
+					}
+					dir = link
+				}
+				opts := options(dir)
+				opts.Watch = true
+				f.unavailable.Store(http.StatusServiceUnavailable)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var report pushReport
+				done := make(chan error, 1)
+				go func() {
+					var err error
+					report, err = executePush(ctx, f.connection, opts)
+					done <- err
+				}()
+				time.Sleep(40 * time.Second)
+				require.EqualValues(t, 1, f.uploads.Load())
+				switch replacement {
+				case "source link changed":
+					require.NoError(t, os.Remove(dir))
+					require.NoError(t, os.Symlink(t.TempDir(), dir))
+				case "parent replaced by symlink":
+					moved := filepath.Join(t.TempDir(), "moved")
+					require.NoError(t, os.Rename(parent, moved))
+					if err := os.Symlink(moved, parent); err != nil {
+						t.Skipf("cannot create symlink: %v", err)
+					}
+				case "missing":
+					require.NoError(t, os.Remove(file))
+				case "directory":
+					require.NoError(t, os.Remove(file))
+					require.NoError(t, os.Mkdir(file, 0700))
+				case "parent replaced by file":
+					require.NoError(t, os.Remove(file))
+					require.NoError(t, os.Remove(parent))
+					require.NoError(t, os.WriteFile(parent, []byte("replacement"), 0600))
+				}
+				cancel()
+				err := <-done
+				if replacement == "source link changed" {
+					assert.Equal(t, 1, report.Waiting)
+					return
+				}
+				require.ErrorIs(t, err, context.Canceled)
+				require.Zero(t, report.Waiting)
+				if replacement != "parent replaced by file" {
+					require.NotErrorIs(t, err, errPushFilesFailed)
+				}
+			})
+		})
+	}
+}
+
+func TestPushWatchCountsInterruptedFile(t *testing.T) {
+	for _, stage := range []string{"upload", "cursors"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				f := newFixture(t)
+				dir := t.TempDir()
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+				opts := options(dir)
+				opts.Watch = true
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if stage == "upload" {
+					stop := func() {
+						f.stallUploads.Store(true)
+						cancel()
+					}
+					f.onUpload.Store(&stop)
+				} else {
+					// The first listing is the startup read; the second belongs to a scan.
+					stall := func(listings int64) {
+						if listings == 2 {
+							f.stallListings.Store(1)
+							cancel()
+						}
+					}
+					f.onListing.Store(&stall)
+				}
+				report, err := executePush(ctx, f.connection, opts)
+				require.ErrorIs(t, err, errPushFilesFailed)
+				assert.Equal(t, pushReport{Waiting: 1}, report)
+				if stage == "cursors" {
+					assert.Zero(t, f.uploads.Load())
+				}
+			})
+		})
+	}
+}
+
+func TestPushWatchCountsUnansweredRetryAfterRestoreAsWaiting(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "file.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		_, err := executePush(t.Context(), f.connection, opts)
+		require.NoError(t, err)
+		node, err := f.store.NodeByPath(t.Context(), "/archive/file.txt")
+		require.NoError(t, err)
+		_, _, err = f.store.Trash(t.Context(), node.ID, node.Revision)
+		require.NoError(t, err)
+		opts.Watch = true
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		opts.Failure = func(string, error) error {
+			trashed, err := f.store.NodeByID(t.Context(), node.ID)
+			require.NoError(t, err)
+			_, _, err = f.store.Restore(t.Context(), node.ID, trashed.Revision)
+			require.NoError(t, err)
+			stall := func(int64) {
+				f.stallListings.Store(1)
+				cancel()
+			}
+			f.onListing.Store(&stall)
+			return nil
+		}
+		report, err := executePush(ctx, f.connection, opts)
+		require.ErrorIs(t, err, errPushFilesFailed)
+		assert.Equal(t, pushReport{Waiting: 1}, report)
+	})
 }
 
 func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
@@ -1152,7 +1329,7 @@ func TestPushWatchPushesADocumentRestoredFromTrash(t *testing.T) {
 				assert.Equal(t, before+1, f.uploads.Load())
 				assert.Empty(t, failures)
 				cancel()
-				assert.Equal(t, 1, (<-done).Failed)
+				assert.Equal(t, pushReport{Failed: 1, Updated: 1}, <-done)
 			})
 		})
 	}
@@ -1423,6 +1600,8 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
 		opts := options(dir)
 		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
 		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
 		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
 		events := make(chan string, 4)
@@ -1436,6 +1615,44 @@ func TestPushWatchSurvivesAnOutageAtStartup(t *testing.T) {
 		assert.Empty(t, done)
 		cancel()
 		require.ErrorIs(t, <-done, context.Canceled)
+		assert.Equal(t, 1, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 1, strings.Count(status.String(), "daemon is responding again, resuming push"))
+	})
+}
+
+// A successful history read ends the outage, even when nothing needed
+// uploading, so the next outage is reported too.
+func TestPushWatchReportsTheNextOutageAfterRecoveringWithoutAnUpload(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("first"), 0600))
+		opts := options(dir)
+		opts.Folder.SettleTime = config.Duration(100 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(20 * time.Millisecond)
+		_, err := executePush(t.Context(), f.connection, opts)
+		require.NoError(t, err)
+		connection := f.connect(t) // A new connection has yet to prove the key.
+		f.challengeOutages.Store(1)
+		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
+		events := make(chan string, 8)
+		opts.Progress = func(ref, outcome string) error { events <- ref + " " + outcome; return nil }
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := executePush(ctx, connection, opts); done <- err }()
+		require.Equal(t, "a.txt skipped", next(t, events, "the daemon's answer"))
+		require.EqualValues(t, 1, f.challengeFails.Load(), "the startup read met the outage")
+		f.truncateListing.Store(http.StatusServiceUnavailable)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("second"), 0600))
+		require.Equal(t, "b.txt added", next(t, events, "the upload after the second outage"))
+		cancel()
+		require.Error(t, <-done)
+		assert.Equal(t, 2, strings.Count(status.String(), "cannot push to the daemon, will keep trying: "))
+		assert.Equal(t, 2, strings.Count(status.String(), "daemon is responding again, resuming push"))
 	})
 }
 
@@ -1477,4 +1694,133 @@ func next[T any](t *testing.T, ch <-chan T, what string) T {
 	require.FailNowf(t, "timed out", "waiting for %s", what)
 	var zero T
 	return zero
+}
+
+// One é is one character (NFC) in composed and two (NFD) in decomposed.
+func TestPushTreatsBothUnicodeFormsAsOneSource(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt"
+	const mixed, otherMixed = "\u00e9e\u0301.txt", "e\u0301\u00e9.txt"
+	for _, tc := range []struct {
+		name          string
+		before, after map[string]string
+		first, second pushReport
+		kept          []string // Acceptable contents of the one document.
+	}{
+		{name: "stored composed", before: map[string]string{composed: "one"}, after: map[string]string{decomposed: "one"},
+			first: pushReport{Added: 1}, second: pushReport{Skipped: 1}, kept: []string{"one"}},
+		{name: "stored decomposed", before: map[string]string{decomposed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "stored mixed", before: map[string]string{mixed: "one"}, after: map[string]string{composed: "two"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1}, kept: []string{"two"}},
+		{name: "both forms", before: map[string]string{composed: "one", decomposed: "two"},
+			first: pushReport{Added: 1, Failed: 1}, second: pushReport{Skipped: 1, Failed: 1}, kept: []string{"two"}},
+		{name: "two other forms", before: map[string]string{composed: "one"}, after: map[string]string{mixed: "two", otherMixed: "three"},
+			first: pushReport{Added: 1}, second: pushReport{Updated: 1, Failed: 1}, kept: []string{"three"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := newFixture(t)
+			if tc.after == nil {
+				tc.after = tc.before
+			}
+			for i, run := range []struct {
+				files map[string]string
+				want  pushReport
+			}{{tc.before, tc.first}, {tc.after, tc.second}} {
+				dir := t.TempDir()
+				for name, content := range run.files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
+				}
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				if len(entries) != len(run.files) {
+					t.Skip("this filesystem treats both forms as one name")
+				}
+				report, err := executePush(t.Context(), f.connection, options(dir))
+				if run.want.Failed > 0 {
+					require.ErrorIs(t, err, errPushFilesFailed, "push %d", i+1)
+				} else {
+					require.NoError(t, err, "push %d", i+1)
+				}
+				assert.Equal(t, run.want, report, "push %d", i+1)
+			}
+			cursors, err := f.store.PushCursors(t.Context(), "laptop", "", 10)
+			require.NoError(t, err)
+			require.Len(t, cursors, 1)
+			assert.Contains(t, tc.kept, readNode(t, f, cursors[0].NodeID))
+		})
+	}
+}
+
+// Stored sources from before this rule can hold two spellings of one name.
+func TestPushSourceRefWithSeveralSpellings(t *testing.T) {
+	t.Parallel()
+	const composed, decomposed, mixed = "\u00e9\u00e9.txt", "e\u0301e\u0301.txt", "\u00e9e\u0301.txt"
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, mixed), []byte("one"), 0o600))
+	info, err := os.Lstat(filepath.Join(dir, mixed))
+	require.NoError(t, err)
+	p := &pusher{opts: options(dir), claims: map[string]string{}}
+
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}, decomposed: {NodeID: 8}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.ErrorContains(t, err, "separate documents")
+	ref, err := p.sourceRef(ingest.FolderFile{Ref: decomposed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, decomposed, ref)
+
+	// The stored name can come back while another file uses its document.
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	_, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, composed), []byte("two"), 0o600))
+	second, err := os.Lstat(filepath.Join(dir, composed))
+	require.NoError(t, err)
+	if os.SameFile(info, second) {
+		t.Skip("this filesystem treats both forms as one name")
+	}
+	_, err = p.sourceRef(ingest.FolderFile{Ref: composed, Info: second})
+	require.ErrorContains(t, err, "two files")
+	require.NoError(t, os.Remove(filepath.Join(dir, composed)))
+
+	// Push skips links, so one left at the stored name is not a second file.
+	if err := os.Symlink(mixed, filepath.Join(dir, composed)); err != nil {
+		t.Skipf("cannot create a link beside the file here: %v", err)
+	}
+	p.setCursors(map[string]api.PushSourceCursor{composed: {NodeID: 7}})
+	ref, err = p.sourceRef(ingest.FolderFile{Ref: mixed, Info: info})
+	require.NoError(t, err)
+	assert.Equal(t, composed, ref)
+}
+
+func TestPushWatchOneFailingFileDoesNotRepeatConnectionMessages(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		f := newFixture(t)
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("retry"), 0600))
+		f.failUploadName.Store(new("a.txt"))
+		opts := options(dir)
+		opts.Folder.SettleTime = config.Duration(200 * time.Millisecond)
+		opts.Folder.ScanInterval = config.Duration(50 * time.Millisecond)
+		opts.Watch = true
+		var status bytes.Buffer
+		opts.Status = &status
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		events := make(chan string, 4)
+		opts.Progress = func(ref, _ string) error { events <- ref; return nil }
+		done := make(chan error, 1)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("first"), 0600))
+		go func() { _, err := executePush(ctx, f.connection, opts); done <- err }()
+		require.Equal(t, "b.txt", next(t, events, "first upload"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "c.txt"), []byte("second"), 0600))
+		require.Equal(t, "c.txt", next(t, events, "second upload"))
+		cancel()
+		require.ErrorIs(t, <-done, context.Canceled)
+		require.GreaterOrEqual(t, f.uploads.Load(), int64(4))
+		assert.LessOrEqual(t, strings.Count(status.String(), "cannot push to the daemon"), 1)
+		assert.NotContains(t, status.String(), "daemon is responding again")
+	})
 }

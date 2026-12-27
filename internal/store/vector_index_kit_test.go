@@ -152,8 +152,7 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	published := publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{})
 	require.Equal(t, 2, published.RowCount)
 
-	node, err := d.s.CreateFile(t.Context(), d.s.RootID(), "added.pdf", hashVectorIndexTest("added"), 20, "application/pdf")
-	require.NoError(t, err)
+	node := mustFile(t, d.s, d.s.RootID(), "added.pdf", hashVectorIndexTest("added"), 20, "application/pdf")
 	added := embeddingSetFixture(t.Context(), d.s, node.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
 	require.NoError(t, d.s.StageEmbeddingSet(t.Context(), added))
 	require.NoError(t, d.s.PublishEmbeddingHead(t.Context(), EmbeddingHeadRecord{
@@ -195,8 +194,7 @@ func checkVectorIndexUpdatesPublishedGenerationInPlace(t *testing.T, open func(*
 	assert.Equal(t, added.VectorSet.ID, neighbors[0].SetID, "the saved set is searchable")
 	require.NoError(t, d.s.ReleaseVectorIndexGeneration(t.Context(), lease.ID, lease.FencingToken, now))
 
-	_, _, err = d.s.Trash(t.Context(), node.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, node.ID, UnconditionalRev)
 	source, err = d.s.CaptureVectorIndexSource(t.Context(), d.space)
 	require.NoError(t, err)
 	claim, claimed, err = d.s.ClaimVectorIndexBuild(t.Context(), d.space, source.ManifestChecksum, "incremental", now, time.Hour)
@@ -374,8 +372,7 @@ func TestVectorIndexViewRanksEachMetric(t *testing.T) {
 			if tc.metric != document.VectorMetricCosine {
 				f = imageFixtureWithMetric(t, f, tc.metric)
 			}
-			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic metric ranking")
-			require.NoError(t, err)
+			run := mustIngestRun(t, f.s, "cli", "synthetic metric ranking")
 			index := newCursorIndexFixture(f)
 			for i, values := range corpus {
 				// Hours apart, so no two photos stack.
@@ -543,10 +540,8 @@ func TestVectorIndexSQLiteResolvesCutoffTiesPastKNNLimit(t *testing.T) {
 	// Create two files with genuine VectorSetV1 payloads where setLow.ID < setHigh.ID
 	// lexicographically, and give setHigh 4,096 identical rows while setLow has 1 row.
 	s, _, profile, _ := seedEmbeddingCatalog(t, s)
-	nodeHigh, err := s.CreateFile(ctx, s.RootID(), "high.pdf", hashVectorIndexTest("tie-high"), 20, "application/pdf")
-	require.NoError(t, err)
-	nodeLow, err := s.CreateFile(ctx, s.RootID(), "low.pdf", hashVectorIndexTest("tie-low"), 20, "application/pdf")
-	require.NoError(t, err)
+	nodeHigh := mustFile(t, s, s.RootID(), "high.pdf", hashVectorIndexTest("tie-high"), 20, "application/pdf")
+	nodeLow := mustFile(t, s, s.RootID(), "low.pdf", hashVectorIndexTest("tie-low"), 20, "application/pdf")
 	var profileV1 document.ProcessingProfileV1
 	require.NoError(t, json.Unmarshal(profile.CanonicalProfile, &profileV1))
 	_, fingerprints, err := document.CanonicalProfile(profileV1)
@@ -732,8 +727,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	ctx := t.Context()
 	now := time.Now().UTC()
 	d := newVectorIndexDocuments(t, open, 2)
-	extraNode, err := d.s.CreateFile(ctx, d.s.RootID(), "ephemeral.pdf", hashVectorIndexTest("ephemeral"), 20, "application/pdf")
-	require.NoError(t, err)
+	extraNode := mustFile(t, d.s, d.s.RootID(), "ephemeral.pdf", hashVectorIndexTest("ephemeral"), 20, "application/pdf")
 	extra := embeddingSetFixture(ctx, d.s, extraNode.CurrentVersionID, d.first.ProcessingProfileFingerprint, d.first.InputKind, d.first.BindingID, "")
 	require.NoError(t, d.s.StageEmbeddingSet(ctx, extra))
 	require.NoError(t, d.s.PublishEmbeddingHead(ctx, EmbeddingHeadRecord{
@@ -749,8 +743,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	publishVectorIndexForTest(t, d.s, d.space, now, vectorIndexPublish{Vectors: baseVectors})
 
 	// 1. Fenced worker cannot remove rows after a replacement worker takes over.
-	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, extraNode.ID, UnconditionalRev)
 	trashedSource, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)
 	oldClaim, claimed, err := d.s.ClaimVectorIndexBuild(ctx, d.space, trashedSource.ManifestChecksum, "old-worker", now, time.Hour)
@@ -807,8 +800,7 @@ func checkVectorIndexConcurrencyAndIsolation(t *testing.T, open func(*testing.T)
 	var maxKeyBefore int64
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT MAX(set_key) FROM vector_index_sets`).Scan(&maxKeyBefore))
 
-	_, _, err = d.s.Trash(ctx, extraNode.ID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, extraNode.ID, UnconditionalRev)
 	afterTrash := publishVectorIndexForTest(t, d.s, d.space, now.Add(3*time.Second), vectorIndexPublish{Vectors: baseVectors})
 	require.Equal(t, 2, afterTrash.RowCount)
 	// Scoped search on the leased view must classify the concurrent removal as stale_index, not missing-row HTTP 500.
@@ -998,8 +990,7 @@ func TestVectorIndexReclaimRetainsPartialProgressUntilMembershipChanges(t *testi
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT n.id FROM nodes n
 		JOIN embedding_sets e ON e.content_version_id=n.current_version_id
 		WHERE e.vector_set_id=$1`, missing.VectorSetID).Scan(&missingNodeID))
-	_, _, err = d.s.Trash(ctx, missingNodeID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, missingNodeID, UnconditionalRev)
 	removed, err = d.s.ReclaimVectorIndexGenerations(ctx, now.Add(5*time.Second))
 	require.NoError(t, err)
 	assert.Equal(t, 1, removed, "obsolete partial generation must be reclaimed once membership changes")
@@ -1229,8 +1220,7 @@ func checkVectorIndexHalfvecOverflowPostgres(t *testing.T) {
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[0].SetID).Scan(&firstNodeID))
-	_, _, err = d.s.Trash(ctx, firstNodeID, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, firstNodeID, UnconditionalRev)
 	pending, err = d.s.VectorIndexPublicationPending(ctx, d.space)
 	require.NoError(t, err)
 	assert.True(t, pending, "authoritative membership change must re-enable publication")
@@ -1423,8 +1413,7 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 	require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT cv.node_id FROM embedding_sets es
 		JOIN content_versions cv ON cv.version_id=es.content_version_id
 		WHERE es.vector_set_id=$1`, d.rows[1].SetID).Scan(&node1))
-	_, _, err := d.s.Trash(ctx, node1, UnconditionalRev)
-	require.NoError(t, err)
+	mustTrash(t, d.s, node1, UnconditionalRev)
 
 	vecA := vectorIndexQuery(1, 0)
 	vecB := vectorIndexQuery(0, 1)
@@ -1439,18 +1428,18 @@ func checkVectorIndexIncrementalUpdateReplacesMissingStorage(t *testing.T, newSt
 		var kitGenID int64
 		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT id FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&kitGenID))
 		chunksTable := pgx.Identifier{pgschema.VectorSchema(d.s.postgresSchema), fmt.Sprintf("vector_store_chunks_g%d", kitGenID)}.Sanitize()
-		_, err = d.s.writeDB.ExecContext(ctx, `DROP TABLE `+chunksTable)
+		_, err := d.s.writeDB.ExecContext(ctx, `DROP TABLE `+chunksTable)
 		require.NoError(t, err)
 	} else {
 		var ordinal int64
 		require.NoError(t, d.s.db.QueryRowContext(ctx, `SELECT ordinal FROM vector_store_generations WHERE gen_key=$1`, g1.ID).Scan(&ordinal))
-		_, err = d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ordinal))
+		_, err := d.s.writeDB.ExecContext(ctx, fmt.Sprintf(`DROP TABLE vector_store_v%d`, ordinal))
 		require.NoError(t, err)
 	}
 
 	// Restore document 1 so membership grows from {A} to {A, B}, then run a
 	// routine incremental update (rebuild=false).
-	_, _, err = d.s.Restore(ctx, node1, UnconditionalRev)
+	_, _, err := d.s.Restore(ctx, node1, UnconditionalRev)
 	require.NoError(t, err)
 	source, err := d.s.CaptureVectorIndexSource(ctx, d.space)
 	require.NoError(t, err)

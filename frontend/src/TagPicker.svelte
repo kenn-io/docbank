@@ -6,6 +6,8 @@
     autoReposition,
     dismissable,
     floatingPopoverStyle,
+    foldText,
+    isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { onDestroy, tick } from "svelte";
@@ -89,7 +91,7 @@
     catalog.filter(
       (tag) =>
         !excludedTagIDs.includes(tag.id) &&
-        (!searchable || tag.name.toLocaleLowerCase().includes(typedName.toLocaleLowerCase())),
+        (!searchable || foldText(tag.name).includes(foldText(typedName))),
     ),
   );
   const canCreate = $derived(
@@ -244,6 +246,7 @@
   }
 
   function onInputKeydown(event: KeyboardEvent): void {
+    if (isComposingKey(event)) return;
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!open) void show();

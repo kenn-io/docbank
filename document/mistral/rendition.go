@@ -19,10 +19,7 @@ import (
 	"go.kenn.io/docbank/internal/recordtime"
 )
 
-const (
-	renditionProviderID = "mistral.ocr-v1"
-	renditionProvider   = providerutil.Provider("Mistral")
-)
+const renditionProvider = providerutil.Provider("Mistral")
 
 var _ document.RenditionProvider = (*RenditionClient)(nil)
 
@@ -66,8 +63,8 @@ func NewRenditionProvider(
 	if err != nil {
 		return nil, err
 	}
-	if descriptor.ID != renditionProviderID {
-		return nil, fmt.Errorf("mistral rendition descriptor ID must be %s", renditionProviderID)
+	if descriptor.ID != document.MistralOCRProviderID {
+		return nil, fmt.Errorf("mistral rendition descriptor ID must be %s", document.MistralOCRProviderID)
 	}
 	if descriptor.TrustBoundary != document.RenditionTrustHostedProvider ||
 		!descriptor.ReturnsMarkdown || !descriptor.ReturnsStructured || len(descriptor.ArtifactRoles) != 0 {
@@ -226,7 +223,7 @@ func (client *RenditionClient) Render(
 func (client *RenditionClient) verifySource(ctx context.Context,
 	source []byte, metadata document.AuthorizedUploadMetadata,
 ) (CandidateFormat, int64, error) {
-	candidate, err := formatdetect.DetectFormat(bytes.NewReader(source), int64(len(source)), metadata.MediaType)
+	candidate, err := DetectFormat(bytes.NewReader(source), int64(len(source)), metadata.MediaType)
 	if err != nil {
 		return CandidateFormat{}, 0, renditionProvider.Classified(document.RenditionErrorUnsupportedInput,
 			"Mistral input format could not be verified", err)
@@ -469,7 +466,7 @@ func classifyRenditionError(cause error) error {
 	}
 	if permanent, ok := errors.AsType[*permanentResponseError](cause); ok {
 		code, message := renditionProvider.StatusClass(providerutil.StageResult, permanent.status)
-		return renditionProvider.Classified(code, message, cause)
+		return renditionProvider.Classified(code, message, providerutil.Refusal(code, cause))
 	}
 	switch {
 	case errors.Is(cause, ErrInvalidSource):

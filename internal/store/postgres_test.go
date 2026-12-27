@@ -48,8 +48,7 @@ func TestPostgresPoolBindingPostgres(t *testing.T) {
 	require.NoError(t, first.Close())
 	require.NoError(t, second.Close())
 	s.db.SetMaxIdleConns(0)
-	_, err = s.Mkdir(t.Context(), s.RootID(), "bound")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "bound")
 	var wrong int
 	require.NoError(t, setup.QueryRowContext(t.Context(), `SELECT count(*) FROM other.nodes WHERE name='bound'`).Scan(&wrong))
 	require.Zero(t, wrong)

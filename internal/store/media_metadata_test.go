@@ -14,9 +14,8 @@ import (
 func TestMediaMetadataExportKeepsIdentityAndDropsPrivateRefs(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('s','remote_recording','cap.cloud','app',?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('s','remote_recording','cap.cloud','app',?,?)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
 	tx, err := s.db.BeginTx(t.Context(), &sql.TxOptions{ReadOnly: true})
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback()) }()
@@ -31,34 +30,24 @@ func TestMediaMetadataExportKeepsIdentityAndDropsPrivateRefs(t *testing.T) {
 func TestMediaMetadataRoundTripSanitizesRuntimeAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	ctx := t.Context()
-	recording, err := s.CreateFile(ctx, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
-	require.NoError(t, err)
-	caption, err := s.CreateFile(ctx, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
-	require.NoError(t, err)
+	recording := mustFile(t, s, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
+	caption := mustFile(t, s, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
 	stamp := nowRFC3339()
 	opID := "00000000-0000-4000-8000-000000000010"
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`,
 		strings.Repeat("c", 64), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
 		recording.CurrentVersionID, `{}`, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_occurrences VALUES(
+	mustExec(t, s.db, `INSERT INTO media_occurrences VALUES(
 		'occurrence','source','source-version','operator','remote-ref','1','recording.mp3','','','{}',1,?,NULL)`, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_input_artifacts VALUES(
+	mustExec(t, s.db, `INSERT INTO media_input_artifacts VALUES(
 		'input','occurrence','source','source-version',?,'caption','supplied','cap.cloud','en',?,?)`,
 		caption.CurrentVersionID, fakeHash("b2"), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_operations VALUES(?, 'operator','submit_remote_recording',?,
+	mustExec(t, s.db, `INSERT INTO media_operations VALUES(?, 'operator','submit_remote_recording',?,
 		'source','{"outcome":"queued"}',?,?)`, opID, strings.Repeat("d", 64), stamp, stamp)
-	require.NoError(t, err)
 
-	var exported bytes.Buffer
-	require.NoError(t, s.ExportMetadata(ctx, &exported))
-	restored := newTestStore(t)
-	require.NoError(t, restored.ImportMetadata(ctx, bytes.NewReader(exported.Bytes())))
+	exported := exportMetadata(t, s)
+	restored := restoreMetadata(t, exported)
 	for _, table := range []string{
 		"media_sources", "media_source_versions", "media_occurrences", "media_input_artifacts", "media_operations",
 	} {
@@ -78,8 +67,7 @@ func TestMediaMetadataRestoreKeepsProcessingReceipts(t *testing.T) {
 	request := suppliedMediaPublicationFixture(t, s)
 	consent := testProviderAuthorizationRequest()
 	consent.Principal = request.Operation.Principal
-	_, err := s.GrantConsent(ctx, grantRequestForAuthorization(consent, nil))
-	require.NoError(t, err)
+	grantConsentFor(t, s, consent)
 	authorization, err := s.AuthorizeProviderOperation(ctx, consent)
 	require.NoError(t, err)
 	consent.PriorAuthorization = &authorization
@@ -148,9 +136,8 @@ func TestMediaMetadataRestoreKeepsProcessingReceipts(t *testing.T) {
 func TestMediaMetadataMissingCurrentTableFailsValidation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.db.ExecContext(t.Context(), `DROP TABLE media_input_artifacts`)
-	require.NoError(t, err)
-	err = s.ExportMetadata(t.Context(), &bytes.Buffer{})
+	mustExec(t, s.db, `DROP TABLE media_input_artifacts`)
+	err := s.ExportMetadata(t.Context(), &bytes.Buffer{})
 	require.ErrorContains(t, err, "media_input_artifacts")
 }
 
@@ -158,24 +145,18 @@ func TestPruneContentVersionsRetainsMediaOriginalAndInputAuthority(t *testing.T)
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	created, err := s.CreateFile(ctx, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
-	require.NoError(t, err)
-	updated, _, err := s.ReplaceContent(ctx, created.ID, created.Revision, fakeHash("b2"), 20, "audio/mpeg")
-	require.NoError(t, err)
+	created := mustFile(t, s, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
+	updated, _ := mustReplace(t, s, created.ID, created.Revision, fakeHash("b2"), 20, "audio/mpeg")
 	stamp := nowRFC3339()
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
 		strings.Repeat("c", 64), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
 		created.CurrentVersionID, `{}`, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_occurrences VALUES(
+	mustExec(t, s.db, `INSERT INTO media_occurrences VALUES(
 		'occurrence','source','source-version','operator','ref','1','','','','{}',1,?,NULL)`, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_input_artifacts VALUES(
+	mustExec(t, s.db, `INSERT INTO media_input_artifacts VALUES(
 		'input','occurrence','source','source-version',?,'recording','supplied','','',?,?)`,
 		created.CurrentVersionID, fakeHash("a1"), stamp)
-	require.NoError(t, err)
 
 	preview, err := s.PruneContentVersions(ctx, created.ID, updated.Revision,
 		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, false)
@@ -188,8 +169,7 @@ func TestPruneContentVersionsRetainsMediaOriginalAndInputAuthority(t *testing.T)
 		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	require.False(t, run.Changed)
-	_, err = s.ContentVersionByID(ctx, created.CurrentVersionID)
-	require.NoError(t, err)
+	mustVersion(t, s, created.CurrentVersionID)
 }
 
 func TestPruneContentVersionsRetainsMediaRevertAncestryIncludingAllPrior(t *testing.T) {
@@ -206,9 +186,8 @@ func TestPruneContentVersionsRetainsMediaRevertAncestryIncludingAllPrior(t *test
 			reverted, revertVersion, _, err := s.RevertContent(
 				ctx, created.ID, replaced.Revision, created.CurrentVersionID)
 			require.NoError(t, err)
-			_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
+			mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
 				strings.Repeat("c", 64), nowRFC3339())
-			require.NoError(t, err)
 			require.NoError(t, s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
 				ID: "source-version", SourceID: "source", Revision: 1,
 				ContentVersionID: revertVersion.ID, CaptureJSON: "{}",
@@ -258,9 +237,8 @@ func TestPruneContentVersionsRetainsMediaRevertAncestryIncludingAllPrior(t *test
 		reverted, pinnedRevert, _, err := s.RevertContent(
 			ctx, created.ID, replaced.Revision, created.CurrentVersionID)
 		require.NoError(t, err)
-		_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
+		mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
 			strings.Repeat("c", 64), nowRFC3339())
-		require.NoError(t, err)
 		require.NoError(t, s.PublishMediaSourceVersion(ctx, MediaSourceVersionInput{
 			ID: "source-version", SourceID: "source", Revision: 1,
 			ContentVersionID: pinnedRevert.ID, CaptureJSON: "{}",
@@ -313,16 +291,13 @@ func TestMediaMetadataRejectsNonObjectTimestampClaim(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	file, err := s.CreateFile(ctx, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
-	require.NoError(t, err)
+	file := mustFile(t, s, s.RootID(), "recording.mp3", fakeHash("a1"), 10, "audio/mpeg")
 	stamp := nowRFC3339()
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','supplied_media','','',?,?)`,
 		strings.Repeat("c", 64), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_source_versions VALUES('source-version','source',1,?,?,?)`,
 		file.CurrentVersionID, `[]`, stamp)
-	require.NoError(t, err)
-	err = s.ExportMetadata(ctx, &bytes.Buffer{})
+	err := s.ExportMetadata(ctx, &bytes.Buffer{})
 	require.ErrorContains(t, err, "capture claim")
 }
 
@@ -330,19 +305,15 @@ func TestMediaInputArtifactBytesBelongToBackupAuthority(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	caption, err := s.CreateFile(ctx, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
-	require.NoError(t, err)
+	caption := mustFile(t, s, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
 	stamp := nowRFC3339()
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`,
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`,
 		strings.Repeat("c", 64), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_occurrences VALUES(
+	mustExec(t, s.db, `INSERT INTO media_occurrences VALUES(
 		'occurrence','source',NULL,'operator','ref','1','','','','{}',1,?,NULL)`, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `INSERT INTO media_input_artifacts VALUES(
+	mustExec(t, s.db, `INSERT INTO media_input_artifacts VALUES(
 		'input','occurrence','source',NULL,?,'caption','supplied','cap.cloud','en',?,?)`,
 		caption.CurrentVersionID, fakeHash("b2"), stamp)
-	require.NoError(t, err)
 	snapshot, err := s.BeginMetadataSnapshot(ctx)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, snapshot.Close()) }()
@@ -356,15 +327,11 @@ func TestRevokedCaptionIsHiddenFromRenditionResolution(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	caption, err := s.CreateFile(ctx, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
-	require.NoError(t, err)
+	caption := mustFile(t, s, s.RootID(), "caption.vtt", fakeHash("b2"), 20, "text/vtt")
 	stamp := nowRFC3339()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`, strings.Repeat("c", 64), stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO media_occurrences VALUES('occurrence','source',NULL,'operator','ref','1','','','','{}',0,?,?)`, stamp, stamp)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `INSERT INTO media_input_artifacts VALUES('input','occurrence','source',NULL,?,'caption','supplied','cap.cloud','en',?,?)`, caption.CurrentVersionID, caption.BlobHash, stamp)
-	require.NoError(t, err)
+	mustExec(t, s.db, `INSERT INTO media_sources VALUES('source','remote_recording','cap.cloud','app',?,?)`, strings.Repeat("c", 64), stamp)
+	mustExec(t, s.db, `INSERT INTO media_occurrences VALUES('occurrence','source',NULL,'operator','ref','1','','','','{}',0,?,?)`, stamp, stamp)
+	mustExec(t, s.db, `INSERT INTO media_input_artifacts VALUES('input','occurrence','source',NULL,?,'caption','supplied','cap.cloud','en',?,?)`, caption.CurrentVersionID, caption.BlobHash, stamp)
 	t.Run("exact", func(t *testing.T) {
 		matches, _, err := s.CompatibleRenditions(ctx, CompatibleRenditionsQuery{NodeID: caption.ID, VersionID: caption.CurrentVersionID}, "operator", ProcessingProfileRecord{})
 		require.NoError(t, err)
@@ -381,12 +348,10 @@ func TestRevokedCaptionIsHiddenFromRenditionResolution(t *testing.T) {
 func TestMediaMetadataImportRequiresPristineMediaTables(t *testing.T) {
 	t.Parallel()
 	source := newTestStore(t)
-	var exported bytes.Buffer
-	require.NoError(t, source.ExportMetadata(t.Context(), &exported))
+	exported := exportMetadata(t, source)
 	target := newTestStore(t)
-	_, err := target.db.ExecContext(t.Context(), `INSERT INTO media_sources VALUES('existing','supplied_media','','',?,?)`,
+	mustExec(t, target.db, `INSERT INTO media_sources VALUES('existing','supplied_media','','',?,?)`,
 		strings.Repeat("a", 64), nowRFC3339())
-	require.NoError(t, err)
-	err = target.ImportMetadata(t.Context(), bytes.NewReader(exported.Bytes()))
+	err := target.ImportMetadata(t.Context(), bytes.NewReader(exported))
 	require.ErrorContains(t, err, "not pristine")
 }

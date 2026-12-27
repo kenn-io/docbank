@@ -22,8 +22,7 @@ func TestFolderScanNeverFollowsSymlinksAndRejectsRootReplacement(t *testing.T) {
 	require.NoError(t, os.Symlink(filepath.Join(outside, "private.txt"), filepath.Join(dir, "file-link")))
 	require.NoError(t, os.Symlink(outside, filepath.Join(dir, "directory-link")))
 	count := 0
-	scanner, err := NewFolderScanner(config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, _ FolderFile) error { count++; return nil }, failOnReject(t))
-	require.NoError(t, err)
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive", SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)}, func(_ context.Context, _ FolderFile) error { count++; return nil }, failOnReject(t))
 	require.NoError(t, scanner.ScanOnce(t.Context(), 1))
 	assert.Zero(t, count)
 	root, err := scanner.openRoot()
@@ -43,7 +42,7 @@ func TestFolderScanReportsRootReplacementDuringOneShotScan(t *testing.T) {
 	}
 	oldRoot := dir + "-old"
 	processed := 0
-	scanner, err := NewFolderScanner(config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive",
+	scanner := mustFolderScanner(t, config.WatchConfig{Name: "laptop", Source: dir, Destination: "/archive",
 		SettleTime: config.Duration(time.Second), ScanInterval: config.Duration(time.Second)},
 		func(_ context.Context, _ FolderFile) error {
 			processed++
@@ -55,10 +54,9 @@ func TestFolderScanReportsRootReplacementDuringOneShotScan(t *testing.T) {
 			}
 			return nil
 		}, failOnReject(t))
-	require.NoError(t, err)
 	t.Cleanup(func() { _ = os.RemoveAll(oldRoot) })
 
-	err = scanner.ScanOnce(t.Context(), 1)
+	err := scanner.ScanOnce(t.Context(), 1)
 	require.ErrorIs(t, err, ErrSourceChanged)
 	assert.Equal(t, 1, processed, "one-shot scan must stop when its pinned root is replaced")
 }

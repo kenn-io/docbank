@@ -69,8 +69,7 @@ func TestPhotoStackPagingMatchesGroups(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := newImageEmbeddingCatalogFixture(t)
-			run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic indexed photo run")
-			require.NoError(t, err)
+			run := mustIngestRun(t, f.s, "cli", "synthetic indexed photo run")
 			index := newCursorIndexFixture(f)
 			ids := make([]string, len(tc.seconds))
 			for i, second := range tc.seconds {
@@ -101,8 +100,7 @@ func TestPhotoStackPagingMatchesGroups(t *testing.T) {
 	}
 	t.Run("indexed and unindexed neighbors", func(t *testing.T) {
 		f := newImageEmbeddingCatalogFixture(t)
-		run, err := f.s.BeginIngest(t.Context(), "cli", "synthetic mixed-vector frames")
-		require.NoError(t, err)
+		run := mustIngestRun(t, f.s, "cli", "synthetic mixed-vector frames")
 		index := newCursorIndexFixture(f)
 		var ids []string
 		for i := range 4 {
@@ -119,8 +117,7 @@ func TestPhotoStackPagingMatchesGroups(t *testing.T) {
 	t.Run("interleaved folders with equal timestamps across page boundaries", func(t *testing.T) {
 		t.Parallel()
 		s := newTestStore(t)
-		run, err := s.BeginIngest(t.Context(), "cli", "synthetic interleaved bursts")
-		require.NoError(t, err)
+		run := mustIngestRun(t, s, "cli", "synthetic interleaved bursts")
 		steps := []int{0, 1, 3, 2, 0, 1, 1, 3, 3, 2, 1, 0, 2, 3, 1, 2, 0, 3, 1, 1}
 		base := time.Date(2024, 6, 10, 12, 0, 0, 0, time.UTC)
 		var ids []string
@@ -185,8 +182,7 @@ func assertPhotoStackSpanPages(t *testing.T, s *Store, ids []string, want [][]st
 func TestPhotoJumpMatchesWalk(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic timeline jump")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic timeline jump")
 	var ids []string
 	for i, stamp := range []string{"2025-02-05T00:00:00Z", "2025-01-02T03:00:00Z", "2025-01-02T00:00:01Z", "2025-01-01T23:59:59Z", "2024-12-31T23:59:59Z", "2024-12-31T23:00:00-12:00", "2024-12-01T00:00:00Z", ""} {
 		ids = append(ids, stackPhoto(t, s, run, fmt.Sprintf("/jump/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond))
@@ -202,11 +198,9 @@ func TestPhotoJumpMatchesWalk(t *testing.T) {
 			if filtered {
 				request.Query.Filters.AssetIDs = ids[1:]
 			}
-			walk, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			walk := mustBrowse(t, s, request, nil)
 			request.JumpMonth = "2024-12"
-			jump, err := s.ListPhotoAssets(t.Context(), request, nil)
-			require.NoError(t, err)
+			jump := mustBrowse(t, s, request, nil)
 			require.NotEmpty(t, jump.Items)
 			require.Equal(t, ids[1], jump.Items[0].AssetID)
 			index := slices.IndexFunc(walk.Items, func(row PhotoBrowseRow) bool { return row.AssetID == jump.Items[0].AssetID })
@@ -219,8 +213,7 @@ func TestPhotoJumpMatchesWalk(t *testing.T) {
 func TestPhotoJumpGrouping(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic jump grouping")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic jump grouping")
 	var ids []string
 	start := time.Date(2024, 1, 31, 21, 0, 0, 0, time.UTC)
 	for i := range 13 {
@@ -238,8 +231,7 @@ func TestPhotoJumpGrouping(t *testing.T) {
 				}
 				walk, _ := stackPages(t, s, request)
 				request.JumpMonth = "2024-01"
-				page, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				want := ids[len(ids)-1]
 				if filtered {
 					want = ids[len(ids)-2]
@@ -248,8 +240,7 @@ func TestPhotoJumpGrouping(t *testing.T) {
 				all := rowIDs(page.Items)
 				request.JumpMonth = ""
 				for page.Next != nil {
-					page, err = s.ListPhotoAssets(t.Context(), request, page.Next)
-					require.NoError(t, err)
+					page = mustBrowse(t, s, request, page.Next)
 					all = append(all, rowIDs(page.Items)...)
 				}
 				full := slices.Concat(walk...)
@@ -266,21 +257,17 @@ func TestPhotoJumpBeforeOldestDatedPhoto(t *testing.T) {
 			t.Run(fmt.Sprintf("stacks=%t/undated=%t", stacks, undated), func(t *testing.T) {
 				t.Parallel()
 				s := newTestStore(t)
-				run, err := s.BeginIngest(t.Context(), "cli", "synthetic old jump")
-				require.NoError(t, err)
+				run := mustIngestRun(t, s, "cli", "synthetic old jump")
 				stackPhoto(t, s, run, "/photos/dated.jpg", "2025-01-01T00:00:00Z", document.SourceMetadataPrecisionSecond)
 				want := []string{}
 				if undated {
-					node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "undated.jpg", browseHash("undated"), 20, "image/jpeg", "/photos/undated.jpg", "")
-					require.NoError(t, err)
-					asset, err := s.PhotoAssetForNode(t.Context(), node.ID)
-					require.NoError(t, err)
+					node := mustIngestExact(t, s, run, s.RootID(), "undated.jpg", browseHash("undated"), 20, "image/jpeg", "/photos/undated.jpg", "")
+					asset := mustAssetOf(t, s, node.ID)
 					want = append(want, asset.ID)
 				}
 				request := captureRequest(t, "desc")
 				request.Stacks, request.PageSize, request.JumpMonth = stacks, 1, "2020-01"
-				page, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				require.Equal(t, want, rowIDs(page.Items))
 				require.Nil(t, page.Next)
 			})
@@ -298,8 +285,7 @@ func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
 			t.Run(fmt.Sprintf("chain=%d/stacks=%t", chain, stacks), func(t *testing.T) {
 				t.Parallel()
 				s := newTestStore(t)
-				run, err := s.BeginIngest(t.Context(), "cli", "synthetic timelapse")
-				require.NoError(t, err)
+				run := mustIngestRun(t, s, "cli", "synthetic timelapse")
 				ids := []string{stackPhoto(t, s, run, "/timelapse/anchor.jpg", "2024-02-01T22:00:00Z", document.SourceMetadataPrecisionSecond)}
 				start := time.Date(2024, 2, 2, 1, 0, 0, 0, time.UTC)
 				for i := range chain {
@@ -308,8 +294,7 @@ func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
 				}
 				request := captureRequest(t, "desc")
 				request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = stacks, 5, "2024-01", 6
-				page, err := s.ListPhotoAssets(t.Context(), request, nil)
-				require.NoError(t, err)
+				page := mustBrowse(t, s, request, nil)
 				want := ids[0]
 				if chain == 6 {
 					want = ids[len(ids)-1]
@@ -323,8 +308,7 @@ func TestPhotoJumpSessionScanIsBounded(t *testing.T) {
 func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic crossing timelapse")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic crossing timelapse")
 	// One burst stack crosses the padded end of January, 2024-02-02.
 	older := stackPhoto(t, s, run, "/crossing/old.jpg", "2024-02-01T23:59:59Z", document.SourceMetadataPrecisionSecond)
 	middle := stackPhoto(t, s, run, "/crossing/mid.jpg", "2024-02-02T00:00:00Z", document.SourceMetadataPrecisionSecond)
@@ -336,8 +320,7 @@ func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
 	}
 	request := captureRequest(t, "desc")
 	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 6
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	// The chain after the start is 7 rows, over the budget of 6. The stack moves
 	// the start to its newest photo, and the 6 rows from there must not earn a
 	// second budget that reaches the top.
@@ -347,16 +330,14 @@ func TestPhotoJumpSessionBudgetSpansCrossingStack(t *testing.T) {
 func TestPhotoJumpKeepsStackAtInclusiveBoundary(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic boundary stack")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic boundary stack")
 	older := stackPhoto(t, s, run, "/crossing/old.jpg", "2024-02-02T00:00:00Z", document.SourceMetadataPrecisionSecond)
 	newer := stackPhoto(t, s, run, "/crossing/new.jpg", "2024-02-02T00:00:01Z", document.SourceMetadataPrecisionSecond)
 	stackPhoto(t, s, run, "/chain/a.jpg", "2024-02-02T03:00:01Z", document.SourceMetadataPrecisionSecond)
 	stackPhoto(t, s, run, "/chain/b.jpg", "2024-02-02T06:00:01Z", document.SourceMetadataPrecisionSecond)
 	request := captureRequest(t, "desc")
 	request.Stacks, request.PageSize, request.JumpMonth, request.sessionRows = true, 1, "2024-01", 1
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, []string{newer, older}, rowIDs(page.Items))
 	require.Len(t, page.Stacks, 1)
 }
@@ -364,15 +345,13 @@ func TestPhotoJumpKeepsStackAtInclusiveBoundary(t *testing.T) {
 func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic crossing stack")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic crossing stack")
 	older := stackPhoto(t, s, run, "/crossing/old.jpg", "2024-02-01T23:59:59Z", document.SourceMetadataPrecisionSecond)
 	newer := stackPhoto(t, s, run, "/crossing/new.jpg", "2024-02-02T00:00:01Z", document.SourceMetadataPrecisionSecond)
 	request := captureRequest(t, "desc")
 	request.Stacks, request.PageSize = true, 1
 	request.JumpMonth = "2024-01"
-	page, err := s.ListPhotoAssets(t.Context(), request, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, request, nil)
 	require.Equal(t, []string{newer, older}, rowIDs(page.Items))
 	require.Len(t, page.Stacks, 1)
 }
@@ -380,8 +359,7 @@ func TestPhotoJumpMonthsKeepsCrossingStack(t *testing.T) {
 func TestPhotoJumpCursorContinues(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	run, err := s.BeginIngest(t.Context(), "cli", "synthetic jump pagination")
-	require.NoError(t, err)
+	run := mustIngestRun(t, s, "cli", "synthetic jump pagination")
 	for i, stamp := range []string{"2025-04-01T00:00:00Z", "2024-12-20T00:00:00Z", "2024-12-10T00:00:00Z", "2024-11-01T00:00:00Z"} {
 		stackPhoto(t, s, run, fmt.Sprintf("/jump-page/%d.jpg", i), stamp, document.SourceMetadataPrecisionSecond)
 	}
@@ -390,12 +368,10 @@ func TestPhotoJumpCursorContinues(t *testing.T) {
 		request.Stacks, request.PageSize = stacks, 2
 		walk, _ := stackPages(t, s, request)
 		request.JumpMonth = "2024-12"
-		page, err := s.ListPhotoAssets(t.Context(), request, nil)
-		require.NoError(t, err)
+		page := mustBrowse(t, s, request, nil)
 		require.NotNil(t, page.Next)
 		request.JumpMonth = ""
-		next, err := s.ListPhotoAssets(t.Context(), request, page.Next)
-		require.NoError(t, err)
+		next := mustBrowse(t, s, request, page.Next)
 		all := append(rowIDs(page.Items), rowIDs(next.Items)...)
 		full := slices.Concat(walk...)
 		index := slices.Index(full, all[0])

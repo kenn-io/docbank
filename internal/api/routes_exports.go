@@ -300,17 +300,29 @@ func registerExportRoutes(mux *http.ServeMux, api huma.API, d Deps, g *Operation
 			return nil, NewError(400, "validation", "invalid export job")
 		}
 		var job bundle.Job
-		admit := func() error {
+		queue := func() error {
 			return g.MutateContext(ctx, func() error { var err error; job, err = d.Store.QueueExportJob(ctx, owner, in.Body); return err })
 		}
-		if browserSessionRequest(ctx) {
-			active, e := sessions.withActiveOwner(owner, admit)
-			err = e
-			if !active && err == nil {
-				err = bundle.ErrExpired
+		admit := func() error {
+			if !browserSessionRequest(ctx) {
+				return queue()
 			}
-		} else {
-			err = admit()
+			active, err := sessions.withActiveOwner(owner, queue)
+			if !active && err == nil {
+				return bundle.ErrExpired
+			}
+			return err
+		}
+		err = admit()
+		// Release takes the worker lock before the gate, outside the session lock.
+		if errors.Is(err, store.ErrExportJobsFull) {
+			released, e := d.Exports.ReleaseBrowserExports(ctx, "", 1)
+			if e != nil {
+				return nil, exportProblem(e)
+			}
+			if released > 0 {
+				err = admit()
+			}
 		}
 		if err != nil {
 			return nil, exportProblem(err)

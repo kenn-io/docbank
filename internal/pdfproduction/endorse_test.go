@@ -36,8 +36,7 @@ func TestEndorseFractionalStripNeverTouchesSourcePixels(t *testing.T) {
 	r.Page.Height = 10001
 	r.Pixels = image.NewNRGBA(image.Rect(0, 0, 300, 301))
 	draw.Draw(r.Pixels, r.Pixels.Bounds(), image.NewUniform(color.NRGBA{R: 120, G: 50, B: 20, A: 255}), image.Point{}, draw.Src)
-	r, err := Burn(r, nil, recipe)
-	require.NoError(t, err)
+	r = mustBurn(t, r, nil, recipe)
 	output := r.Page
 	output.Height += 5000
 	output.FrameSHA256 = digest([]byte("fractional strip"))
@@ -54,8 +53,7 @@ func endorsementFixture(t *testing.T) (Raster, redaction.PageLayout, []redaction
 	t.Helper()
 	r, recipe := whiteRaster(t)
 	mask := redaction.Box{Page: 1, FrameSHA256: r.Page.FrameSHA256, X0: 1000, Y0: 1000, X1: 9000, Y1: 4000}
-	r, err := Burn(r, []redaction.Box{mask}, recipe)
-	require.NoError(t, err)
+	r = mustBurn(t, r, []redaction.Box{mask}, recipe)
 	output := r.Page
 	output.Height += 5000
 	output.FrameSHA256 = digest([]byte("endorsement output"))

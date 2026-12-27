@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 )
 
 const invalidModelBody = `{"object":"error","message":"Invalid model: mistral-ocr-4-0","type":"invalid_model","code":"1500"}`
@@ -28,8 +29,7 @@ func TestClientProcessStreamsVerifiedDocumentAndReturnsNeutralEvidence(t *testin
 	content := testPDF("synthetic")
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, content)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 
 	var requestBody []byte
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -47,8 +47,7 @@ func TestClientProcessStreamsVerifiedDocumentAndReturnsNeutralEvidence(t *testin
 	defer server.Close()
 	client := newServerClient(t, server, policy, ClientConfig{APIKey: "synthetic-key"})
 
-	result, err := client.Process(t.Context(), prepared, authorization)
-	require.NoError(t, err)
+	result := mustProcess(t, client, prepared, authorization)
 	assert.Equal(t, "mistral-ocr-4-1", result.ReturnedModel)
 	assert.Equal(t, 1, result.UnitsProcessed)
 	require.NotNil(t, result.ProviderBytes)
@@ -84,11 +83,10 @@ func TestClientProcessStreamsVerifiedDocumentAndReturnsNeutralEvidence(t *testin
 func TestClientRejectsChangedReleasedAndCrossPolicyDocumentsBeforeUpload(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	manifest := syntheticManifest(t, policy, true)
-	authorization, err := policy.Authorize(manifest, "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, manifest, "pdf")
 	clientWithoutRequests := func(policy Policy) *Client {
 		client, clientErr := NewClient(policy, ClientConfig{APIKey: "synthetic-key", HTTPClient: &http.Client{
-			Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 				return nil, errors.New("unexpected provider request")
 			}),
 		}})
@@ -99,7 +97,7 @@ func TestClientRejectsChangedReleasedAndCrossPolicyDocumentsBeforeUpload(t *test
 
 	changed := prepareTestDocument(t, policy, testPDF("first"))
 	require.NoError(t, os.WriteFile(changed.path, testPDF("other"), 0o600))
-	_, err = client.Process(t.Context(), changed, authorization)
+	_, err := client.Process(t.Context(), changed, authorization)
 	require.ErrorContains(t, err, "hash mismatch")
 
 	if runtime.GOOS != "windows" {
@@ -149,8 +147,7 @@ func TestClientRejectsChangedReleasedAndCrossPolicyDocumentsBeforeUpload(t *test
 func TestClientClassifiesResponsesAndDoesNotFollowRedirects(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("x"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 
 	tests := []struct {
 		name             string
@@ -191,6 +188,7 @@ func TestClientClassifiesResponsesAndDoesNotFollowRedirects(t *testing.T) {
 				values := policy.Values()
 				casePolicy = testPolicy(t, values.MaxDocumentBytes, values.MaxUnits)
 				casePolicy.values.MaxResponseBytes = test.maxBytes
+				var err error
 				casePolicy.digest, err = policyValuesDigest(casePolicy.values)
 				require.NoError(t, err)
 				caseAuthorization.policyDigest = casePolicy.digest
@@ -216,7 +214,7 @@ func TestClientClassifiesResponsesAndDoesNotFollowRedirects(t *testing.T) {
 	}))
 	defer redirect.Close()
 	client := newServerClient(t, redirect, policy, ClientConfig{})
-	_, err = client.Process(t.Context(), prepared, authorization)
+	_, err := client.Process(t.Context(), prepared, authorization)
 	require.ErrorContains(t, err, "unexpected HTTP 307")
 	assert.False(t, targetCalled)
 }
@@ -224,8 +222,7 @@ func TestClientClassifiesResponsesAndDoesNotFollowRedirects(t *testing.T) {
 func TestClientReverifiesDocumentBeforeRetry(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("original"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	requests := 0
 	mutating := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		requests++
@@ -237,7 +234,7 @@ func TestClientReverifiesDocumentBeforeRetry(t *testing.T) {
 	}))
 	defer mutating.Close()
 	client := newServerClient(t, mutating, policy, ClientConfig{})
-	_, err = client.Process(t.Context(), prepared, authorization)
+	_, err := client.Process(t.Context(), prepared, authorization)
 	require.ErrorContains(t, err, "hash mismatch")
 	assert.Equal(t, 1, requests)
 }
@@ -245,8 +242,7 @@ func TestClientReverifiesDocumentBeforeRetry(t *testing.T) {
 func TestClientDoesNotRetryReleasedDocument(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("release-during-backoff"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	synctest.Test(t, func(t *testing.T) {
 		firstResponse := make(chan struct{})
 		requests := 0
@@ -281,11 +277,10 @@ func TestClientUploadsVerifiedSnapshot(t *testing.T) {
 	content := testPDF("original")
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, content)
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
-	client, err := NewClient(policy, ClientConfig{
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key",
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 			require.NoError(t, os.WriteFile(prepared.path, testPDF("modified"), 0o600))
 			body, readErr := io.ReadAll(request.Body)
 			require.NoError(t, readErr)
@@ -309,23 +304,20 @@ func TestClientUploadsVerifiedSnapshot(t *testing.T) {
 			}, nil
 		})},
 	})
-	require.NoError(t, err)
-	_, err = client.Process(t.Context(), prepared, authorization)
-	require.NoError(t, err)
+	mustProcess(t, client, prepared, authorization)
 }
 
 func TestClientRejectsSuccessfulResponseForIncompleteUpload(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("incomplete"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	// The retry waits out the one-second fallback backoff on fake time.
 	synctest.Test(t, func(t *testing.T) {
 		requests := 0
-		client, err := NewClient(policy, ClientConfig{
+		client := mustClient(t, policy, ClientConfig{
 			APIKey:     "synthetic-key",
 			MaxRetries: 1,
-			HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				requests++
 				require.NoError(t, request.Body.Close())
 				return &http.Response{
@@ -336,9 +328,8 @@ func TestClientRejectsSuccessfulResponseForIncompleteUpload(t *testing.T) {
 				}, nil
 			})},
 		})
-		require.NoError(t, err)
 
-		_, err = client.Process(t.Context(), prepared, authorization)
+		_, err := client.Process(t.Context(), prepared, authorization)
 		require.ErrorIs(t, err, ErrTransientResponse)
 		require.ErrorContains(t, err, "stream Mistral OCR request")
 		assert.Equal(t, 2, requests)
@@ -349,13 +340,12 @@ func TestClientRejectsSuccessfulResponseForIncompleteUpload(t *testing.T) {
 func TestClientReadsEarlySuccessResponseWhileUploadContinues(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("early-response"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	synctest.Test(t, func(t *testing.T) {
 		bridgeDone := make(chan error, 1)
-		client, err := NewClient(policy, ClientConfig{
+		client := mustClient(t, policy, ClientConfig{
 			APIKey: "synthetic-key",
-			HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				responseReader, responseWriter := io.Pipe()
 				go func() {
 					_, responseErr := io.WriteString(responseWriter, testSuccessfulResponse)
@@ -371,11 +361,9 @@ func TestClientReadsEarlySuccessResponseWhileUploadContinues(t *testing.T) {
 				}, nil
 			})},
 		})
-		require.NoError(t, err)
 
 		// A Process or upload that never finished would deadlock the bubble.
-		_, err = client.Process(t.Context(), prepared, authorization)
-		require.NoError(t, err)
+		mustProcess(t, client, prepared, authorization)
 		require.NoError(t, <-bridgeDone)
 	})
 }
@@ -383,8 +371,7 @@ func TestClientReadsEarlySuccessResponseWhileUploadContinues(t *testing.T) {
 func TestClientCancellationStopsEarlyResponseAndUpload(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("cancel-early-response"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	synctest.Test(t, func(t *testing.T) {
 		requestStarted := make(chan struct{})
 		responseReader, responseWriter := io.Pipe()
@@ -392,9 +379,9 @@ func TestClientCancellationStopsEarlyResponseAndUpload(t *testing.T) {
 			_ = responseReader.Close()
 			_ = responseWriter.Close()
 		})
-		client, err := NewClient(policy, ClientConfig{
+		client := mustClient(t, policy, ClientConfig{
 			APIKey: "synthetic-key",
-			HTTPClient: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				close(requestStarted)
 				return &http.Response{
 					StatusCode: http.StatusOK,
@@ -404,7 +391,6 @@ func TestClientCancellationStopsEarlyResponseAndUpload(t *testing.T) {
 				}, nil
 			})},
 		})
-		require.NoError(t, err)
 		ctx, cancel := context.WithCancel(t.Context())
 		result := make(chan error, 1)
 		go func() {
@@ -422,8 +408,7 @@ func TestClientCancellationStopsEarlyResponseAndUpload(t *testing.T) {
 func TestClientPreservesRequestAccounting(t *testing.T) {
 	policy := testPolicy(t, 1024, 10)
 	prepared := prepareTestDocument(t, policy, testPDF("x"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 
 	for _, test := range []struct {
 		name        string
@@ -471,10 +456,9 @@ func TestClientPreservesRequestAccounting(t *testing.T) {
 					_, writeErr := io.WriteString(w, testSuccessfulResponse)
 					assert.NoError(t, writeErr)
 				}))
-				client, err := NewClient(policy, ClientConfig{
+				client := mustClient(t, policy, ClientConfig{
 					APIKey: "synthetic-key", HTTPClient: server.Client(), MaxRetries: 1,
 				})
-				require.NoError(t, err)
 				ctx := t.Context()
 				if test.deadline {
 					var cancel context.CancelFunc
@@ -501,8 +485,7 @@ func TestClientPreservesRequestAccounting(t *testing.T) {
 func TestClientRejectsProviderUnitContractDrift(t *testing.T) {
 	policy := testPolicy(t, 1024, 3)
 	prepared := prepareTestDocument(t, policy, testPDF("x"))
-	authorization, err := policy.Authorize(syntheticManifest(t, policy, true), "pdf")
-	require.NoError(t, err)
+	authorization := mustAuthorize(t, policy, syntheticManifest(t, policy, true), "pdf")
 	for _, test := range []struct {
 		name string
 		body string
@@ -564,14 +547,13 @@ func newServerClient(t *testing.T, server *httptest.Server, policy Policy, confi
 	transport := server.Client().Transport
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
-	config.HTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	config.HTTPClient = &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		clone := request.Clone(request.Context())
 		clone.URL.Scheme = target.Scheme
 		clone.URL.Host = target.Host
 		return transport.RoundTrip(clone)
 	})}
-	client, err := NewClient(policy, config)
-	require.NoError(t, err)
+	client := mustClient(t, policy, config)
 	return client
 }
 
@@ -602,24 +584,16 @@ func TestNewClientValidatesAndAppliesTransportBounds(t *testing.T) {
 		})
 	}
 
-	client, err := NewClient(policy, ClientConfig{
+	client := mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key", HTTPClient: &http.Client{},
 	})
-	require.NoError(t, err)
 	assert.Equal(t, DefaultMaxRetries, client.maxRetries)
 	assert.Equal(t, DefaultMaxRetryDelay, client.maxRetryDelay)
 	assert.Equal(t, DefaultTimeout, client.http.Timeout)
 
-	client, err = NewClient(policy, ClientConfig{
+	client = mustClient(t, policy, ClientConfig{
 		APIKey: "synthetic-key", Timeout: time.Minute,
 		HTTPClient: &http.Client{Timeout: 10 * time.Minute},
 	})
-	require.NoError(t, err)
 	assert.Equal(t, time.Minute, client.http.Timeout)
-}
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (function roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) {
-	return function(request)
 }

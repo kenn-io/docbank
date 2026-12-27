@@ -9,14 +9,12 @@ import (
 	"sync/atomic"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
-
-// Keep the stored prefix compatible with existing provenance records.
-const callerSuppliedSourceKindPrefix = "embedded:"
 
 func publicProvenanceSourceKind(kind string) string {
 	if query.IsEmbeddedSourceKind(kind) {
-		return kind[len(callerSuppliedSourceKindPrefix):]
+		return kind[len(vaultrecord.CallerSuppliedSourceKindPrefix):]
 	}
 	return kind
 }
@@ -25,7 +23,7 @@ func publicProvenanceSourceKind(kind string) string {
 // that is published with its first imported file. Holding a run grants no
 // metadata authority by itself.
 type IngestRun struct {
-	record           metadataIngest
+	record           vaultrecord.MetadataIngest
 	operationalWatch bool
 	initialLabel     *string
 	state            *ingestRunState
@@ -85,7 +83,7 @@ func (s *Store) BeginCallerSuppliedIngest(
 	if err := validateUTF8Field("caller-supplied provenance source kind", sourceKind); err != nil {
 		return IngestRun{}, err
 	}
-	return s.beginIngest(ctx, callerSuppliedSourceKindPrefix+sourceKind, sourceDesc, false)
+	return s.beginIngest(ctx, vaultrecord.CallerSuppliedSourceKindPrefix+sourceKind, sourceDesc, false)
 }
 
 func (s *Store) beginIngest(
@@ -98,8 +96,8 @@ func (s *Store) beginIngest(
 	if err != nil {
 		return IngestRun{}, fmt.Errorf("allocating ingest id: %w", err)
 	}
-	record := metadataIngest{
-		Type: metadataIngestType, ID: id, StartedAt: catalogTimestamp(),
+	record := vaultrecord.MetadataIngest{
+		Type: vaultrecord.MetadataIngestType, ID: id, StartedAt: catalogTimestamp(),
 		SourceKind: sourceKind, SourceDesc: sourceDesc,
 	}
 	if err := validateIngestRecord(record); err != nil {
@@ -199,7 +197,7 @@ func (s *Store) ensureIngestRunTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	if err != nil {
 		return false, fmt.Errorf("checking ingest run insertion: %w", err)
 	}
-	stored := metadataIngest{Type: metadataIngestType}
+	stored := vaultrecord.MetadataIngest{Type: vaultrecord.MetadataIngestType}
 	if err := tx.QueryRowContext(ctx,
 		`SELECT id,started_at,source_kind,source_desc FROM ingests WHERE id=$1`,
 		run.record.ID).Scan(
@@ -266,7 +264,7 @@ func resolveIngestCandidatesQueryTx(ctx context.Context, tx *sql.Tx, blobHash st
 }
 
 func findIngestMatchTx(ctx context.Context, tx *sql.Tx, parentID int64, name, blobHash, sourceKind, sourceRef string) (int64, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	candidateQuery, err := resolveIngestCandidatesQueryTx(ctx, tx, blobHash, parentID)
 	if err != nil {
 		return 0, err
@@ -297,7 +295,7 @@ func findIngestMatchTx(ctx context.Context, tx *sql.Tx, parentID int64, name, bl
 			} else if storedSourceKind.String == sourceKind && !query.IsEmbeddedSourceKind(storedSourceKind.String) {
 				// Operational origins use normalized local basenames. Embedded
 				// references are opaque and must never be treated as paths.
-				originName, err := NormalizeName(filepath.Base(originalPath.String))
+				originName, err := vaultrecord.NormalizeName(filepath.Base(originalPath.String))
 				match = err == nil && originName == name
 			}
 			if match {
@@ -322,7 +320,7 @@ func resolveIngestNameTx(
 	ctx context.Context,
 	tx *sql.Tx, parentID int64, name, blobHash, sourceKind, sourceRef string,
 ) (string, int64, bool, error) {
-	base, ext := splitSuffix(name)
+	base, ext := vaultrecord.SplitSuffix(name)
 	existingID, err := findIngestMatchTx(ctx, tx, parentID, name, blobHash, sourceKind, sourceRef)
 	if err != nil || existingID != 0 {
 		return "", existingID, existingID != 0, err
@@ -350,7 +348,7 @@ func resolveIngestNameTx(
 		n, inNameFamily := parseSuffix(sibling, base, ext)
 		// File suffix parsing also reserves noncanonical ordinals such as
 		// '(02)'. Directories have always reserved only the exact candidate.
-		if inNameFamily && (kind == "file" || sibling == suffixedName(base, ext, n)) {
+		if inNameFamily && (kind == "file" || sibling == vaultrecord.SuffixedName(base, ext, n)) {
 			taken[n] = true
 		}
 	}
@@ -359,14 +357,14 @@ func resolveIngestNameTx(
 	}
 	for n := 1; ; n++ {
 		if !taken[n] {
-			return suffixedName(base, ext, n), 0, false, nil
+			return vaultrecord.SuffixedName(base, ext, n), 0, false, nil
 		}
 	}
 }
 
 // FindUploadedFile finds an existing upload without changing vault authority.
 func (s *Store) FindUploadedFile(ctx context.Context, parentID int64, name, hash string, size int64) (Node, bool, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return Node{}, false, err
 	}
@@ -407,19 +405,19 @@ func (s *Store) IngestFilePlanned(ctx context.Context, run IngestRun, plan Inges
 	return receipt.Node, added, err
 }
 
-// IngestFileExact imports one already-durable blob under exactly name. Unlike
-// bulk migration it never suffixes or adopts an existing same-content node;
-// a watched source needs its configured source identity to remain one-to-one.
+// IngestFileExact creates a new document and never adopts an existing node.
+// A taken name returns ErrExists, unless a document from the same watch holds
+// it. The new document then gets a numbered suffix.
 func (s *Store) IngestFileExact(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
 		originalPath, originalMtime, ingestFileOptions{exact: true}, physical...)
 	return receipt.Node, err
 }
 
-// IngestFileExactTagged imports a new document and assigns existing tags atomically.
-func (s *Store) IngestFileExactTagged(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, tags []string, physical ...BlobPhysical) (Node, error) {
+// IngestFileExactTagged works like IngestFileExact and assigns existing tags atomically.
+func (s *Store) IngestFileExactTagged(ctx context.Context, run IngestRun, parentID int64, name, blobHash string, size int64, mimeType, originalPath, originalMtime string, tags []string, queue bool, physical ...BlobPhysical) (Node, error) {
 	receipt, _, _, err := s.ingestFile(ctx, run, parentID, name, blobHash, size, mimeType,
-		originalPath, originalMtime, ingestFileOptions{exact: true, tags: tags}, physical...)
+		originalPath, originalMtime, ingestFileOptions{exact: true, tags: tags, queue: queue}, physical...)
 	return receipt.Node, err
 }
 
@@ -436,6 +434,7 @@ func (s *Store) IngestFileExactWithReceipt(
 }
 
 type ingestFileOptions struct {
+	queue             bool
 	tags              []string
 	exact             bool
 	completeReceipt   bool
@@ -478,7 +477,7 @@ func (s *Store) ingestFileTx(
 	size int64, mimeType, originalPath, originalMtime string, options ingestFileOptions,
 	physical ...BlobPhysical,
 ) (ContentWriteReceipt, bool, IngestDirectoryResolution, error) {
-	name, err := NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 	}
@@ -495,7 +494,7 @@ func (s *Store) ingestFileTx(
 		recordedMtime = &originalMtime
 	}
 	provenance := metadataProvenance{
-		Type: metadataProvenanceType, NodeID: 1, IngestID: run.record.ID,
+		Type: vaultrecord.MetadataProvenanceType, NodeID: 1, IngestID: run.record.ID,
 		OriginalPath: originalPath, OriginalMTime: recordedMtime,
 	}
 	if err := validateProvenanceFields(provenance); err != nil {
@@ -529,8 +528,21 @@ func (s *Store) ingestFileTx(
 			parentID, name).Scan(&existingID)
 		switch {
 		case err == nil:
-			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("creating exact ingest %q under node %d: %w",
-				name, parentID, ErrExists)
+			var sameWatch bool
+			if run.operationalWatch {
+				err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM watch_sources WHERE node_id=$1 AND watch_name=$2)`,
+					existingID, storedString(s.postgresSchema != "", run.record.SourceDesc)).Scan(&sameWatch)
+				if err != nil {
+					return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("checking watch for node %d: %w", existingID, err)
+				}
+			}
+			if !sameWatch {
+				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("creating exact ingest %q under node %d: %w", name, parentID, ErrExists)
+			}
+			finalName, err = nextFreeNameTx(ctx, tx, parentID, name)
+			if err != nil {
+				return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
+			}
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("checking exact ingest name %q: %w", name, err)
@@ -651,11 +663,11 @@ func (s *Store) ingestFileTx(
 		storedString(s.postgresSchema != "", provenance.OriginalPath), provenance.OriginalMTime, provenance.Supersedes); err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("recording provenance for %q: %w", finalName, err)
 	}
-	binding := ProvenanceVersionBinding{
+	binding := vaultrecord.ProvenanceVersionBinding{
 		ProvenanceIdentity: provenance.Identity,
 		ContentVersionID:   version.ID,
 		ObservedAt:         run.record.StartedAt,
-		BasisRef:           provenanceVersionBindingBasis,
+		BasisRef:           vaultrecord.ProvenanceVersionBindingBasis,
 	}
 	if err := s.bindProvenanceVersionTx(ctx, tx, binding); err != nil {
 		return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, fmt.Errorf("binding provenance for %q: %w", finalName, err)
@@ -663,7 +675,7 @@ func (s *Store) ingestFileTx(
 	if run.operationalWatch {
 		if err := insertWatchSourceTx(
 			ctx, tx, run.record.SourceDesc, provenance.OriginalPath,
-			receipt.Node.ID, blobHash, size, s.postgresSchema != "",
+			receipt.Node.ID, blobHash, size, s.postgresSchema != "", options.queue, version.ID,
 		); err != nil {
 			return ContentWriteReceipt{}, false, IngestDirectoryResolution{}, err
 		}
@@ -732,7 +744,7 @@ func (s *Store) ingestFileTx(
 
 func insertWatchSourceTx(
 	ctx context.Context,
-	tx *sql.Tx, watchName, sourceRef string, nodeID int64, blobHash string, size int64, postgres bool,
+	tx *sql.Tx, watchName, sourceRef string, nodeID int64, blobHash string, size int64, postgres, queue bool, versionID string,
 ) error {
 	record := metadataWatchSource{
 		Type: metadataWatchSourceType, WatchName: watchName, SourceRef: sourceRef,
@@ -742,9 +754,9 @@ func insertWatchSourceTx(
 		return fmt.Errorf("validating watched source %q/%q: %w", watchName, sourceRef, err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size)
-		 VALUES($1,$2,$3,$4,$5)`,
-		storedString(postgres, watchName), storedString(postgres, sourceRef), nodeID, blobHash, size,
+		`INSERT INTO watch_sources(watch_name,source_ref,node_id,blob_hash,size,pending_version_id)
+		 VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN $7 ELSE NULL END)`,
+		storedString(postgres, watchName), storedString(postgres, sourceRef), nodeID, blobHash, size, queue, versionID,
 	); err != nil {
 		return fmt.Errorf("recording watched source %q/%q: %w", watchName, sourceRef, err)
 	}

@@ -56,6 +56,10 @@ var (
 	// ErrRenditionUploadInvalid means the upload metadata can never be sent
 	// to a provider.
 	ErrRenditionUploadInvalid = errors.New("rendition upload is invalid")
+	// ErrRenditionRequestRefused means the provider itself refused the
+	// submitted file. Docbank's own policy checks share the policy_rejected
+	// class and don't carry it.
+	ErrRenditionRequestRefused = errors.New("the provider refused the request")
 )
 
 var errRenditionAuthorizationPolicyMismatch = fmt.Errorf(
@@ -209,6 +213,8 @@ type AuthorizedUploadMetadata struct {
 	// InputBinding identifies an exact retained auxiliary input selected before
 	// admission. It is empty for providers that consume only the original.
 	InputBinding string `json:"input_binding,omitempty"`
+	// Rereads names the build with skipped scanned pages that this one replaces.
+	Rereads string `json:"rereads,omitempty"`
 }
 
 // RenditionAuthorization binds one provider invocation to exact input and output limits.

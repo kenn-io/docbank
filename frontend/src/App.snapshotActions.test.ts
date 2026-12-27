@@ -160,23 +160,64 @@ async function pages(total = 51): Promise<[SnapshotPage, SnapshotPage]> {
   ];
 }
 
+// Serves the requests every frozen-result session makes. `route` answers first, and a request
+// neither of them knows goes to `otherwise`.
+function serveSnapshot(
+  first: SnapshotPage,
+  route: (url: string, init?: RequestInit) => unknown = () => undefined,
+  otherwise?: () => Response,
+) {
+  const root = {
+    id: 1000,
+    name: "",
+    kind: "dir",
+    path: "/",
+    revision: 1,
+    size: 0,
+    created_at: "2026-09-11T00:00:00Z",
+    modified_at: "2026-09-11T00:00:00Z",
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = String(input);
+    const own = await route(url, init);
+    if (own) return own as Response;
+    if (url === "/api/v1/path?path=%2F") return Response.json(root);
+    if (url.includes("/children?"))
+      return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
+    if (url === "/api/v1/tags?limit=1000&offset=0")
+      return Response.json({ items: [tag], total: 1, limit: 1000, offset: 0 });
+    if (url === "/api/v1/queries/parse")
+      return Response.json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
+    if (url === "/api/v1/workspace/queries") return Response.json(first);
+    if (otherwise) return otherwise();
+    throw new Error(`unexpected request: ${url} ${String(init?.method)}`);
+  });
+}
+
+// Signs in with the saved query, runs it 50 per page and waits for its first row.
+async function openSnapshot() {
+  history.replaceState(
+    null,
+    "",
+    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
+  );
+  render(App);
+  await searchFiftyPerPage();
+  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+}
+
+async function chooseReviewTag() {
+  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
+    target: { value: "Rev" },
+  });
+  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+}
+
 beforeEach(() => {
   journalState.action = null;
   journalState.pageReads = 0;
   journalState.pageReadsBeforePrepare = -1;
   vi.stubGlobal("crypto", webcrypto);
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Element.prototype, "scrollIntoView", {
-    configurable: true,
-    value: vi.fn(),
-  });
 });
 
 afterEach(() => {
@@ -184,17 +225,11 @@ afterEach(() => {
   history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  Reflect.deleteProperty(Element.prototype, "scrollIntoView");
 });
 
 it.each([false, true])(
   "captures all targets and keeps recovery reachable when the tag was deleted: %s",
   async (deleted) => {
-    history.replaceState(
-      null,
-      "",
-      `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-    );
     const [first, second] = await pages();
     const requests: string[] = [];
     const root = {
@@ -207,42 +242,37 @@ it.each([false, true])(
       created_at: "2026-09-11T00:00:00Z",
       modified_at: "2026-09-11T00:00:00Z",
     };
-    const json = (value: unknown) =>
-      new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       requests.push(url);
-      if (url === "/api/v1/path?path=%2F") return json(root);
+      if (url === "/api/v1/path?path=%2F") return Response.json(root);
       if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0")
-        return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
+        return Response.json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
       if (url === "/api/v1/tags?limit=1000&offset=0")
-        return json({ items: [tag], total: 1, limit: 1000, offset: 0 });
+        return Response.json({ items: [tag], total: 1, limit: 1000, offset: 0 });
       if (url === `/api/v1/tags/${tag.id}`)
-        return deleted
-          ? new Response(JSON.stringify({ code: "not_found" }), { status: 404 })
-          : json(tag);
+        return deleted ? Response.json({ code: "not_found" }, { status: 404 }) : Response.json(tag);
       if (url === "/api/v1/queries/parse")
-        return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
-      if (url === "/api/v1/workspace/queries") return json(first);
-      if (url === "/api/v1/pages/runtime") return json({ runtime_available: false });
+        return Response.json({
+          query,
+          query_fingerprint: first.query_fingerprint,
+          dependencies: [],
+        });
+      if (url === "/api/v1/workspace/queries") return Response.json(first);
+      if (url === "/api/v1/pages/runtime") return Response.json({ runtime_available: false });
       if (url.includes("/pages")) {
         journalState.pageReads++;
-        return json(second);
+        return Response.json(second);
       }
-      if (url === "/api/v1/audit/status") return json({ vault_id: vaultID });
+      if (url === "/api/v1/audit/status") return Response.json({ vault_id: vaultID });
       throw new Error(`unexpected request: ${url} ${String(init?.method)}`);
     });
 
-    render(App);
-    await searchFiftyPerPage();
-    await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+    await openSnapshot();
     await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
     expect(screen.getByText("1 selected")).toBeTruthy();
     await fireEvent.click(screen.getByRole("button", { name: "Tag all…" }));
-    await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-      target: { value: "Rev" },
-    });
-    await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+    await chooseReviewTag();
     await fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
 
     await screen.findByRole("button", { name: "Apply" }, { timeout: 10_000 });
@@ -262,11 +292,6 @@ it.each([false, true])(
 );
 
 it("shows validated receipt overlays without refreshing frozen membership, counts, order, or hash", async () => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-  );
   const [first, second] = await pages();
   const before = {
     member_hash: first.member_hash,
@@ -275,34 +300,13 @@ it("shows validated receipt overlays without refreshing frozen membership, count
   };
   const requests: string[] = [];
   let changed = false;
-  const root = {
-    id: 1000,
-    name: "",
-    kind: "dir",
-    path: "/",
-    revision: 1,
-    size: 0,
-    created_at: "2026-09-11T00:00:00Z",
-    modified_at: "2026-09-11T00:00:00Z",
-  };
-  const json = (value: unknown) =>
-    new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
+  serveSnapshot(first, async (url, init) => {
     requests.push(url);
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0")
-      return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tag], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/queries/parse")
-      return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
-    if (url === "/api/v1/workspace/queries") return json(first);
-    if (url.includes("/pages")) return json(second);
-    if (url === "/api/v1/audit/status") return json({ vault_id: vaultID });
-    if (url === `/api/v1/tags/${tag.id}`) return json(tag);
+    if (url.includes("/pages")) return Response.json(second);
+    if (url === "/api/v1/audit/status") return Response.json({ vault_id: vaultID });
+    if (url === `/api/v1/tags/${tag.id}`) return Response.json(tag);
     if (url === "/api/v1/batch/tags/preview")
-      return json({
+      return Response.json({
         tag_id: tag.id,
         tag_revision: changed ? 3 : 2,
         nodes: [{ node_id: 1, revision: changed ? 4 : 3, assigned: changed }],
@@ -310,7 +314,7 @@ it("shows validated receipt overlays without refreshing frozen membership, count
     if (url === "/api/v1/batch/tags") {
       const request = JSON.parse(String(init?.body));
       changed = true;
-      return json({
+      return Response.json({
         version: 1,
         operation_id: request.operation_id,
         request_digest: await batchTagRequestDigest(request),
@@ -322,12 +326,9 @@ it("shows validated receipt overlays without refreshing frozen membership, count
         nodes: [{ node_id: 1, expected_revision: 3, revision: 4, changed: true }],
       });
     }
-    throw new Error(`unexpected request: ${url}`);
   });
 
-  render(App);
-  await searchFiftyPerPage();
-  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+  await openSnapshot();
   const table = screen.getByRole("table", { name: "Snapshot documents" });
   const beforeRows = within(table)
     .getAllByRole("row")
@@ -335,10 +336,7 @@ it("shows validated receipt overlays without refreshing frozen membership, count
     .map((tableRow) => tableRow.textContent);
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   await fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
 
   await screen.findByText("Added: Review", {}, { timeout: 10_000 });
@@ -360,10 +358,7 @@ it("shows validated receipt overlays without refreshing frozen membership, count
   await screen.findByText("Added “Review” to 1 document.");
   await fireEvent.click(screen.getByRole("button", { name: "Done" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag all…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   await fireEvent.click(await screen.findByRole("button", { name: "Continue" }));
   await screen.findByRole("button", { name: "Apply" }, { timeout: 10_000 });
   expect(journalState.action?.batches[0].request.nodes[0]).toEqual({ node_id: 1, revision: 4 });
@@ -376,23 +371,7 @@ it.each([
   { pending: "tag", discard: "Lock web session" },
   { pending: "pages", discard: "Cancel" },
 ])("discards a capture waiting for $pending after $discard", async ({ pending, discard }) => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-  );
   const [first, second] = await pages(pending === "pages" ? 51 : 1);
-  const root = {
-    id: 1000,
-    name: "",
-    kind: "dir",
-    path: "/",
-    revision: 1,
-    size: 0,
-    created_at: "2026-09-11T00:00:00Z",
-    modified_at: "2026-09-11T00:00:00Z",
-  };
-  const json = (value: unknown) => new Response(JSON.stringify(value));
   let release!: (response: Response) => void;
   const delayed = new Promise<Response>((resolve) => {
     release = resolve;
@@ -401,41 +380,32 @@ it.each([
   let captureSignal: AbortSignal | undefined;
   // Set once Continue is pressed, so the searches before it are not held.
   let armed = false;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url.includes("/children?"))
-      return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tag], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/queries/parse")
-      return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
-    if (url === "/api/v1/workspace/queries") return json(first);
-    const stage = url.includes("/pages")
-      ? "pages"
-      : url === "/api/v1/audit/status"
-        ? "audit"
-        : url === `/api/v1/tags/${tag.id}`
-          ? "tag"
-          : undefined;
-    if (armed && (stage === "pages" || stage === "audit"))
-      captureSignal = init?.signal ?? undefined;
-    if (armed && stage === pending) {
-      waiting = true;
-      return delayed;
-    }
-    if (stage)
-      return json(stage === "pages" ? second : stage === "audit" ? { vault_id: vaultID } : tag);
-    return json({});
-  });
-  render(App);
-  await searchFiftyPerPage();
-  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+  serveSnapshot(
+    first,
+    async (url, init) => {
+      const stage = url.includes("/pages")
+        ? "pages"
+        : url === "/api/v1/audit/status"
+          ? "audit"
+          : url === `/api/v1/tags/${tag.id}`
+            ? "tag"
+            : undefined;
+      if (armed && (stage === "pages" || stage === "audit"))
+        captureSignal = init?.signal ?? undefined;
+      if (armed && stage === pending) {
+        waiting = true;
+        return delayed;
+      }
+      if (stage)
+        return Response.json(
+          stage === "pages" ? second : stage === "audit" ? { vault_id: vaultID } : tag,
+        );
+    },
+    () => Response.json({}),
+  );
+  await openSnapshot();
   await fireEvent.click(screen.getByRole("button", { name: "Tag all…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   const next = await screen.findByRole("button", { name: "Continue" });
   armed = true;
   await fireEvent.click(next);
@@ -450,7 +420,11 @@ it.each([
   } finally {
     // Deliberately deliver the old response even after abort to exercise the
     // operation guard as well as cancellation of the transport.
-    release(json(pending === "pages" ? second : pending === "audit" ? { vault_id: vaultID } : tag));
+    release(
+      Response.json(
+        pending === "pages" ? second : pending === "audit" ? { vault_id: vaultID } : tag,
+      ),
+    );
   }
   await delayed;
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -459,24 +433,8 @@ it.each([
 });
 
 it("disables tagging during reruns and ignores the old selection's late receipt", async () => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-  );
   const [first] = await pages(1);
   const replacement = { ...first, snapshot_id: "1123456789abcdef0123456789abcdef" };
-  const root = {
-    id: 1000,
-    name: "",
-    kind: "dir",
-    path: "/",
-    revision: 1,
-    size: 0,
-    created_at: "2026-09-11T00:00:00Z",
-    modified_at: "2026-09-11T00:00:00Z",
-  };
-  const json = (value: unknown) => new Response(JSON.stringify(value));
   let finishRun!: (response: Response) => void;
   const rerun = new Promise<Response>((resolve) => {
     finishRun = resolve;
@@ -487,19 +445,11 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
   });
   let creates = 0;
   let confirmedReceipt: unknown;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url.includes("/children?"))
-      return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [tag], total: 1, limit: 1000, offset: 0 });
-    if (url === "/api/v1/queries/parse")
-      return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
-    if (url === "/api/v1/workspace/queries") return ++creates === 1 ? json(first) : rerun;
-    if (url === "/api/v1/audit/status") return json({ vault_id: vaultID });
+  serveSnapshot(first, async (url, init) => {
+    if (url === "/api/v1/workspace/queries") return ++creates === 1 ? Response.json(first) : rerun;
+    if (url === "/api/v1/audit/status") return Response.json({ vault_id: vaultID });
     if (url === "/api/v1/batch/tags/preview")
-      return json({
+      return Response.json({
         tag_id: tag.id,
         tag_revision: 2,
         nodes: [{ node_id: 1, revision: 3, assigned: false }],
@@ -519,17 +469,11 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
       };
       return mutation;
     }
-    throw new Error(`unexpected request: ${url}`);
   });
-  render(App);
-  await searchFiftyPerPage();
-  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+  await openSnapshot();
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   await fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
   await waitFor(() => expect(confirmedReceipt).toBeDefined());
   await fireEvent.click(screen.getByRole("button", { name: "Filter", hidden: true }));
@@ -544,9 +488,9 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
     );
     expect(screen.queryByRole("dialog", { name: "Tag selected documents" })).toBeNull();
   } finally {
-    finishRun(json(replacement));
+    finishRun(Response.json(replacement));
     await screen.findByText(replacement.snapshot_id);
-    finishMutation(json(confirmedReceipt));
+    finishMutation(Response.json(confirmedReceipt));
   }
   await mutation;
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -554,11 +498,6 @@ it("disables tagging during reruns and ignores the old selection's late receipt"
 });
 
 it("refreshes the view and tag catalog after recovery closes", async () => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-  );
   const [first] = await pages();
   const fresh = {
     ...first,
@@ -566,52 +505,29 @@ it("refreshes the view and tag catalog after recovery closes", async () => {
     rows: first.rows.map((row) => (row.node_id === 1 ? { ...row, revision: 5 } : row)),
   };
   const writes: { nodes: { node_id: number; revision: number }[] }[] = [];
-  const root = {
-    id: 1000,
-    name: "",
-    kind: "dir",
-    path: "/",
-    revision: 1,
-    size: 0,
-    created_at: "2026-09-11T00:00:00Z",
-    modified_at: "2026-09-11T00:00:00Z",
-  };
-  const json = (value: unknown) => new Response(JSON.stringify(value));
   const searches: Record<string, unknown>[] = [];
   let catalogReads = 0;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url.includes("/children?"))
-      return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === `/api/v1/tags/${tag.id}`) return json(tag);
+  serveSnapshot(first, async (url, init) => {
+    if (url === `/api/v1/tags/${tag.id}`) return Response.json(tag);
     if (url === "/api/v1/tags?limit=1000&offset=0") {
       catalogReads++;
-      return json({ items: [tag], total: 1, limit: 1000, offset: 0 });
+      return Response.json({ items: [tag], total: 1, limit: 1000, offset: 0 });
     }
-    if (url === "/api/v1/queries/parse")
-      return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
     if (url === "/api/v1/workspace/queries") {
       searches.push(JSON.parse(String(init?.body)));
-      return json(searches.length === 1 ? first : fresh);
+      return Response.json(searches.length === 1 ? first : fresh);
     }
     if (url === "/api/v1/batch/tags") {
       const request = JSON.parse(String(init?.body));
       writes.push(request);
       if (writes.length === 1) throw new TypeError("Lost response");
-      return json(await receiptFor(request));
+      return Response.json(await receiptFor(request));
     }
-    throw new Error(`unexpected request: ${url}`);
   });
-  render(App);
-  await searchFiftyPerPage();
-  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+  await openSnapshot();
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   await fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
   const warning = await screen.findByText(
     "Docbank couldn't confirm the tag change. Check the documents' tags before trying again.",
@@ -626,54 +542,28 @@ it("refreshes the view and tag catalog after recovery closes", async () => {
   await screen.findByText(fresh.snapshot_id);
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Tag selected…" }));
-  await fireEvent.input(screen.getByRole("combobox", { name: "Tag" }), {
-    target: { value: "Rev" },
-  });
-  await fireEvent.click(screen.getByRole("option", { name: "Review (0)" }));
+  await chooseReviewTag();
   await fireEvent.click(screen.getByRole("button", { name: "Apply" }));
   await waitFor(() => expect(writes).toHaveLength(2));
   expect(writes[1].nodes).toEqual([{ node_id: 1, revision: 5 }]);
 });
 
 it("keeps the snapshot selection when a report adopts a changed version", async () => {
-  history.replaceState(
-    null,
-    "",
-    `/#web_session=fresh-session&web_upload_secret=proof&query=${encodeURIComponent(JSON.stringify(query))}`,
-  );
   const [first] = await pages();
-  const root = {
-    id: 1000,
-    name: "",
-    kind: "dir",
-    path: "/",
-    revision: 1,
-    size: 0,
-    created_at: "2026-09-11T00:00:00Z",
-    modified_at: "2026-09-11T00:00:00Z",
-  };
   const selected = { node_id: 1, version_id: row(1).content_version_id, sha256: row(1).blob_hash };
   const current = { ...selected, version_id: "00000000-0000-4000-8000-000000000999" };
   let snapshotRequests = 0;
-  const json = (value: unknown) =>
-    new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const url = String(input);
-    if (url === "/api/v1/path?path=%2F") return json(root);
-    if (url === "/api/v1/nodes/1000/children?limit=1000&offset=0")
-      return json({ directory: root, items: [], total: 0, limit: 1000, offset: 0 });
+  serveSnapshot(first, async (url, init) => {
     if (url === "/api/v1/tags?limit=1000&offset=0")
-      return json({ items: [], total: 0, limit: 1000, offset: 0 });
-    if (url === "/api/v1/queries/parse")
-      return json({ query, query_fingerprint: first.query_fingerprint, dependencies: [] });
+      return Response.json({ items: [], total: 0, limit: 1000, offset: 0 });
     if (url === "/api/v1/workspace/queries") {
       snapshotRequests++;
-      return json(first);
+      return Response.json(first);
     }
     if (url.startsWith("/api/v1/search-exports?") || url.startsWith("/api/v1/collections?"))
-      return json({ items: [], total: 0 });
+      return Response.json({ items: [], total: 0 });
     if (url === "/api/v1/search-exports/selection")
-      return json([
+      return Response.json([
         {
           selected,
           current,
@@ -683,15 +573,15 @@ it("keeps the snapshot selection when a report adopts a changed version", async 
         },
       ]);
     if (url === "/api/v1/search-exports" && init?.method === "POST")
-      return new Response(JSON.stringify({ code: "report_selection_changed" }), {
-        status: 409,
-        headers: { "Content-Type": "application/problem+json" },
-      });
-    throw new Error(`unexpected request: ${url}`);
+      return Response.json(
+        { code: "report_selection_changed" },
+        {
+          status: 409,
+          headers: { "Content-Type": "application/problem+json" },
+        },
+      );
   });
-  render(App);
-  await searchFiftyPerPage();
-  await screen.findByRole("cell", { name: "/records/report-1.pdf" });
+  await openSnapshot();
   await fireEvent.click(screen.getByRole("checkbox", { name: "Select /records/report-1.pdf" }));
   await fireEvent.click(screen.getByRole("button", { name: "Report selected documents" }));
   const drawer = await screen.findByRole("dialog", { name: "Search term report" });

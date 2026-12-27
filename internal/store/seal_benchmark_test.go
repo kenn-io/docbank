@@ -55,8 +55,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 			require.NoError(b, err)
 
 			b.StopTimer()
-			_, err = s.db.ExecContext(b.Context(), `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
-			require.NoError(b, err)
+			mustExec(b, s.db, `DELETE FROM collection_snapshots WHERE snapshot_id=$1`, sealed.SnapshotID)
 			b.StartTimer()
 		}
 	})
@@ -84,8 +83,7 @@ func benchmarkSeal(b *testing.B, s *Store, owner *sql.DB) {
 			require.NoError(b, err)
 
 			b.StopTimer()
-			_, err = s.db.ExecContext(b.Context(), `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
-			require.NoError(b, err)
+			mustExec(b, s.db, `UPDATE export_sources SET expires_at='2000-01-01T00:00:00.000000000Z' WHERE id=$1`, source.ID)
 			require.NoError(b, s.CleanupExportAuthority(b.Context()))
 			b.StartTimer()
 		}

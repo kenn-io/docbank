@@ -162,10 +162,9 @@ func TestProduceVisualPreviewConvertsEmbeddedColor(t *testing.T) {
 			t.Parallel()
 			produce := func(source []byte) []byte {
 				digest := sha256.Sum256(source)
-				product, err := ProduceVisualPreview(t.Context(), bytes.NewReader(source), VisualPreviewTarget{
+				product := mustVisualPreview(t, bytes.NewReader(source), VisualPreviewTarget{
 					SourceSHA256: hex.EncodeToString(digest[:]), Size: int64(len(source)), MediaType: test.mediaType,
 				})
-				require.NoError(t, err)
 				require.Equal(t, document.VisualPreviewReady, product.Preview.State)
 				return product.Output
 			}

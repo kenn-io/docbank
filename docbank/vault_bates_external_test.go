@@ -26,9 +26,7 @@ func TestEmbeddedBatesPlanningAndReservationAPI(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		vaultRoot := t.TempDir()
-		vault, err := docbank.New(t.Context(), docbank.Config{Root: vaultRoot})
-		require.NoError(t, err)
-		t.Cleanup(func() { require.NoError(t, vault.Close()) })
+		vault := docbank.OpenTestVault(t, docbank.Config{Root: vaultRoot})
 
 		root := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(root, "VOL001", "DATA"), 0o700))

@@ -28,27 +28,22 @@ func TestPDFTextOmissionOnlyCompletesWithoutEmbeddingRequests(t *testing.T) {
 	portable := source.portable
 	portable.Rendition = new(*portable.Rendition)
 	portable.Rendition.AdapterContract = pdftext.AdapterContract
-	service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: renderer, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
-	require.NoError(t, err)
+	service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: renderer, EmbeddingProviders: source.embedders, Tokenizers: source.tokenizers}}})
 	t.Cleanup(service.Stop)
 	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles["pdf"], nil))
-	receipt, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDFTextPages([]string{""}, false)))
-	require.NoError(t, err)
+	receipt := mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDFTextPages([]string{""}, false)))
 	node, err := fixture.catalog.NodeByPath(t.Context(), "/source.pdf")
 	require.NoError(t, err)
-	node, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
+	node, _ = mustReplace(t, fixture.catalog, node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 	setup := &LocalTextSetup{Service: service, Selected: "pdf"}
 	err = setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 	require.NoError(t, err)
 	require.Empty(t, setup.skips, "PDF rendering must publish rather than skip the source")
 	require.Zero(t, calls.Load())
 	profile := service.profiles["pdf"]
-	jobs, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID, profile.record.Fingerprint)
-	require.NoError(t, err)
+	jobs := mustEmbeddingJobs(t, fixture.catalog, node.CurrentVersionID, profile.record.Fingerprint)
 	require.Empty(t, jobs)
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, node.CurrentVersionID)
 	gate := service.gate
 	service.gate = &localTextGrantGate{workerTestGate: newWorkerTestGate(), err: errors.New("unexpected empty-generation write")}
 	ids, err := service.runEmbeddings(t.Context(), version, profile, "", "", "", nil, processingRunOptions{})
@@ -58,10 +53,8 @@ func TestPDFTextOmissionOnlyCompletesWithoutEmbeddingRequests(t *testing.T) {
 	require.Zero(t, calls.Load())
 
 	// The same configured embedder still receives readable page text.
-	receipt, err = fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDFTextPages([]string{"synthetic readable text"}, false)))
-	require.NoError(t, err)
-	node, _, err = fixture.catalog.ReplaceContent(t.Context(), node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
-	require.NoError(t, err)
+	receipt = mustWriteBlob(t, fixture.blobs, bytes.NewReader(mediatest.PDFTextPages([]string{"synthetic readable text"}, false)))
+	node, _ = mustReplace(t, fixture.catalog, node.ID, node.Revision, receipt.Hash, receipt.Size, "application/pdf", processingBlobPhysical(t, receipt))
 	err = setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name})
 	require.NoError(t, err)
 	require.Positive(t, calls.Load())

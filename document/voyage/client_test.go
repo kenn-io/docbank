@@ -21,7 +21,6 @@ import (
 	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/voyage"
-	"go.kenn.io/docbank/document/voyage/voyagetest"
 )
 
 // wire mirrors the provider request and response shapes for the fake server.
@@ -69,10 +68,6 @@ func decodeRequest(t *testing.T, r *http.Request) wireRequest {
 	return request
 }
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
 func newServerClient(t *testing.T, server *httptest.Server, policy voyage.Policy, config voyage.ClientConfig) *voyage.Client {
 	t.Helper()
 	if config.APIKey == "" {
@@ -81,7 +76,7 @@ func newServerClient(t *testing.T, server *httptest.Server, policy voyage.Policy
 	target, err := url.Parse(server.URL)
 	require.NoError(t, err)
 	transport := server.Client().Transport
-	config.HTTPClient = &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	config.HTTPClient = &http.Client{Transport: mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		clone := request.Clone(request.Context())
 		clone.URL.Scheme = target.Scheme
 		clone.URL.Host = target.Host
@@ -97,7 +92,7 @@ func newServerClient(t *testing.T, server *httptest.Server, policy voyage.Policy
 // deadlines run on fake time. Like a real transport, it returns the request
 // context's error when the context ends before the handler responds.
 func handlerTransport(handler http.Handler) http.RoundTripper {
-	return roundTripFunc(func(request *http.Request) (*http.Response, error) {
+	return mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 		recorder := httptest.NewRecorder()
 		served := make(chan struct{})
 		go func() {
@@ -135,8 +130,7 @@ func mediaInput(t *testing.T, data []byte) *voyage.Media {
 
 func fullAuthorizations(t *testing.T, policy voyage.Policy, passed ...string) []voyage.Authorization {
 	t.Helper()
-	manifest, err := voyagetest.SyntheticManifest(policy, passed...)
-	require.NoError(t, err)
+	manifest := mustManifest(t, policy, passed...)
 	authorizations, err := policy.AuthorizeAll(manifest)
 	require.NoError(t, err)
 	return authorizations
@@ -336,8 +330,7 @@ func TestEmbedDocumentsRejectsMismatchedMetadataAndForeignAuthorizations(t *test
 	_, err = client.EmbedDocuments(t.Context(), []voyage.Input{{Parts: []voyage.Part{{Media: empty}}}}, authorizations)
 	require.ErrorIs(t, err, voyage.ErrInvalidInput)
 
-	other, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.Policy{MaxBytes: 1 << 20, AllowStill: true}})
-	require.NoError(t, err)
+	other := mustPolicy(t, voyage.PolicyConfig{Media: media.Policy{MaxBytes: 1 << 20, AllowStill: true}})
 	foreign := fullAuthorizations(t, other)
 	png := mediaInput(t, mediatest.PNG(4, 4, color.White))
 	_, err = client.EmbedDocuments(t.Context(), []voyage.Input{{Parts: []voyage.Part{{Media: png}}}}, foreign)
@@ -487,8 +480,7 @@ func zeroVectorJSON() string {
 }
 
 func TestRequestAndResponseLimitsFailBoundedly(t *testing.T) {
-	policy, err := voyage.NewPolicy(voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxRequestBytes: 2048, MaxResponseBytes: 64, MaxBatchItems: 2})
-	require.NoError(t, err)
+	policy := mustPolicy(t, voyage.PolicyConfig{Media: media.DefaultPolicy(), MaxRequestBytes: 2048, MaxResponseBytes: 64, MaxBatchItems: 2})
 	// The synthetic manifest is dated today, which a bubble's clock precedes.
 	authorizations := fullAuthorizations(t, policy)
 	// The oversized response is retried once, with backoff on fake time.
@@ -602,7 +594,7 @@ func TestHTTPFailureClassificationDoesNotDependOnBodyReadability(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var reads atomic.Int32
-			transport := roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			transport := mediatest.RoundTripFunc(func(request *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: tt.status,
 					Header:     make(http.Header),

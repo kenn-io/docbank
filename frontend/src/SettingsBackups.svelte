@@ -196,7 +196,7 @@
         status={backup.folder === folder && backup.at
           ? `Backed up ${backup.at} to ${backup.folder}`
           : ""}
-        error={backupError}
+        error={backup.folder === folder ? backupError : ""}
       >
         <Button
           disabled={!folder}

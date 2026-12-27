@@ -500,6 +500,12 @@ it("submits original expanding names and leaves out invalid or over-cap operands
       key: "44444444-4444-4444-8444-444444444444",
       label: "Trip_2024",
     },
+    {
+      dimension: "tags",
+      field: "tag_ids",
+      key: "55555555-5555-4555-8555-555555555555",
+      label: "paid_in_full",
+    },
   ] as const;
   const view = render(FacetSidebar, {
     facets: [facet("camera", { values }), facet("location", { values: [values[1]] })],

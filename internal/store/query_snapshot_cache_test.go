@@ -25,8 +25,7 @@ func TestQuerySnapshotCachePagesAreOpaqueOwnedAndCallerIsolated(t *testing.T) {
 			s := newTestStoreWithDriver(t, driverCase.driver)
 			for i := range 51 {
 				name := strings.Repeat("0", 2-len(string(rune('0'+i/10)))) + string(rune('0'+i/10)) + string(rune('0'+i%10)) + ".txt"
-				_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("cache-"+name), int64(i+1), "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), name, fakeHash("cache-"+name), int64(i+1), "text/plain")
 			}
 
 			now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
@@ -88,8 +87,7 @@ func TestQuerySnapshotCacheReservationsEvictionAndExpiry(t *testing.T) {
 	t.Parallel()
 	t.Run("capacity pressure expires handles before evicting live rows", func(t *testing.T) {
 		s := newTestStore(t)
-		_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("pressure-expiry"), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "a.txt", fakeHash("pressure-expiry"), 1, "text/plain")
 		now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 		advanceDuringBuild := false
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
@@ -122,8 +120,7 @@ func TestQuerySnapshotCacheReservationsEvictionAndExpiry(t *testing.T) {
 
 	t.Run("publication releases unused batch reservations", func(t *testing.T) {
 		s := newTestStore(t)
-		_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("batch-reservation"), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "a.txt", fakeHash("batch-reservation"), 1, "text/plain")
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 			Limits: snapshotCacheLimits{MaxRows: 2},
 		})
@@ -145,8 +142,7 @@ func TestQuerySnapshotCacheReservationsEvictionAndExpiry(t *testing.T) {
 	t.Run("incremental row admission releases failed build", func(t *testing.T) {
 		s := newTestStore(t)
 		for _, name := range []string{"a.txt", "b.txt"} {
-			_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("admit-"+name), 1, "text/plain")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), name, fakeHash("admit-"+name), 1, "text/plain")
 		}
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 			Limits: snapshotCacheLimits{MaxRows: 1}, HMACKey: bytes.Repeat([]byte{1}, 32),
@@ -159,8 +155,7 @@ func TestQuerySnapshotCacheReservationsEvictionAndExpiry(t *testing.T) {
 
 	t.Run("complete least recently used handle is evicted", func(t *testing.T) {
 		s := newTestStore(t)
-		_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("lru"), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "a.txt", fakeHash("lru"), 1, "text/plain")
 		ids := append(bytes.Repeat([]byte{1}, snapshotIDBytes), bytes.Repeat([]byte{2}, snapshotIDBytes)...)
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 			Limits: snapshotCacheLimits{MaxHandles: 1}, Rand: bytes.NewReader(ids), HMACKey: bytes.Repeat([]byte{3}, 32),
@@ -178,8 +173,7 @@ func TestQuerySnapshotCacheReservationsEvictionAndExpiry(t *testing.T) {
 
 	t.Run("idle and absolute deadlines are checked without sleeping", func(t *testing.T) {
 		s := newTestStore(t)
-		_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("ttl"), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), "a.txt", fakeHash("ttl"), 1, "text/plain")
 		now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 			Now: func() time.Time { return now }, HMACKey: bytes.Repeat([]byte{4}, 32),
@@ -246,8 +240,7 @@ func TestQuerySnapshotCacheReplacementPreservesAcceptedHandle(t *testing.T) {
 func TestQuerySnapshotCacheRevokeAndShutdownCancelBuilders(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("cancel"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("cancel"), 1, "text/plain")
 
 	entered := make(chan string, 2)
 	release := make(chan struct{})
@@ -309,8 +302,7 @@ func TestQuerySnapshotCacheRevokeAndShutdownCancelBuilders(t *testing.T) {
 func TestQuerySnapshotCacheRejectsBusyAndCanceledAdmission(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("busy"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("busy"), 1, "text/plain")
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{
@@ -341,7 +333,7 @@ func TestQuerySnapshotCacheRejectsBusyAndCanceledAdmission(t *testing.T) {
 	for range querySnapshotMaxBuilders {
 		<-entered
 	}
-	_, err = service.Create(t.Context(), "third", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
+	_, err := service.Create(t.Context(), "third", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
 	require.ErrorIs(t, err, ErrSnapshotBusy)
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -354,8 +346,7 @@ func TestQuerySnapshotCacheRejectsBusyAndCanceledAdmission(t *testing.T) {
 func TestQuerySnapshotCachePreparationPanicReleasesReservation(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("snapshot-panic"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("snapshot-panic"), 1, "text/plain")
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{
 		HMACKey: bytes.Repeat([]byte{0x77}, 32),
 		ChargeHook: func(context.Context, string, int64, int64) error {
@@ -378,8 +369,7 @@ func TestQuerySnapshotCachePreparationPanicReleasesReservation(t *testing.T) {
 func TestQuerySnapshotCursorRejectsValidlySignedWrongBounds(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "a.txt", fakeHash("cursor"), 1, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "a.txt", fakeHash("cursor"), 1, "text/plain")
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{HMACKey: bytes.Repeat([]byte{7}, 32)})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	page, err := service.Create(t.Context(), "owner", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
@@ -424,8 +414,7 @@ func TestQuerySnapshotCacheConcurrentPageAndRevoke(t *testing.T) {
 	s := newTestStore(t)
 	for i := range 51 {
 		name := string(rune('a'+i%26)) + string(rune('a'+i/26)) + ".txt"
-		_, err := s.CreateFile(t.Context(), s.RootID(), name, fakeHash("race-"+name), 1, "text/plain")
-		require.NoError(t, err)
+		mustFile(t, s, s.RootID(), name, fakeHash("race-"+name), 1, "text/plain")
 	}
 	service := NewQuerySnapshotService(s)
 	page, err := service.Create(t.Context(), "owner", SnapshotRequest{Query: snapshotTestQuery(t, `{}`), PageSize: 50})
@@ -459,20 +448,16 @@ func TestCaptureDayCountsPreservePageableSnapshots(t *testing.T) {
 		t.Run(driverCase.name, func(t *testing.T) {
 			s := newTestStoreWithDriver(t, driverCase.driver)
 			for i := range 51 {
-				_, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("doc-%02d.txt", i), fakeHash(fmt.Sprintf("counts-doc-%d", i)), 1, "text/plain")
-				require.NoError(t, err)
+				mustFile(t, s, s.RootID(), fmt.Sprintf("doc-%02d.txt", i), fakeHash(fmt.Sprintf("counts-doc-%d", i)), 1, "text/plain")
 			}
-			photo, err := s.CreateFile(t.Context(), s.RootID(), "photo.jpg", fakeHash("counts-photo"), 1, "image/jpeg")
-			require.NoError(t, err)
+			photo := mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("counts-photo"), 1, "image/jpeg")
 			service := newQuerySnapshotService(s, querySnapshotServiceOptions{Limits: snapshotCacheLimits{MaxHandles: 1}})
 			t.Cleanup(func() { require.NoError(t, service.Close()) })
 			first, err := service.Create(t.Context(), "owner", SnapshotRequest{Query: snapshotTestQuery(t, `{}`), PageSize: 50})
 			require.NoError(t, err)
 			baseline := service.stats()
-			tag, err := s.CreateTag(t.Context(), strings.Repeat("x", 65<<10))
-			require.NoError(t, err)
-			_, err = s.AssignTag(t.Context(), tag.ID, photo.ID, photo.Revision)
-			require.NoError(t, err)
+			tag := mustTag(t, s, strings.Repeat("x", 65<<10))
+			mustAssignTag(t, s, tag.ID, photo.ID, photo.Revision)
 			request := SnapshotRequest{Query: snapshotTestQuery(t, `{}`), FacetsOnly: true, Facets: []string{"capture_day"}}
 			for range 10 {
 				counts, err := service.CreateFacets(t.Context(), "owner", request)
@@ -497,8 +482,7 @@ func TestCaptureDayCountsPreservePageableSnapshots(t *testing.T) {
 func TestCaptureDayCountsEvictIdleSnapshotsWhenBytesAreFull(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "photo.jpg", fakeHash("counts-evict"), 1, "image/jpeg")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("counts-evict"), 1, "image/jpeg")
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 	idle, err := service.Create(t.Context(), "documents", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
@@ -516,8 +500,7 @@ func TestCaptureDayCountsEvictIdleSnapshotsWhenBytesAreFull(t *testing.T) {
 func TestCaptureDayCountsUseSeparateBuilderSlots(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
-	_, err := s.CreateFile(t.Context(), s.RootID(), "photo.jpg", fakeHash("counts-slots"), 1, "image/jpeg")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("counts-slots"), 1, "image/jpeg")
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var block sync.Once
@@ -537,7 +520,7 @@ func TestCaptureDayCountsUseSeparateBuilderSlots(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := service.CreateFacets(t.Context(), "photos", request); done <- err }()
 	<-entered
-	_, err = service.Create(t.Context(), "documents", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
+	_, err := service.Create(t.Context(), "documents", SnapshotRequest{Query: snapshotTestQuery(t, `{}`)})
 	require.NoError(t, err)
 	_, err = service.CreateFacets(t.Context(), "documents", request)
 	require.ErrorIs(t, err, ErrSnapshotBusy)
@@ -550,8 +533,7 @@ func TestCaptureDayCountsCancellationKeepsReservationsUntilStopped(t *testing.T)
 	for _, revoke := range []bool{false, true} {
 		t.Run(strconv.FormatBool(revoke), func(t *testing.T) {
 			s := newTestStore(t)
-			_, err := s.CreateFile(t.Context(), s.RootID(), "photo.jpg", fakeHash("counts-cancel"), 1, "image/jpeg")
-			require.NoError(t, err)
+			mustFile(t, s, s.RootID(), "photo.jpg", fakeHash("counts-cancel"), 1, "image/jpeg")
 			entered := make(chan struct{})
 			release := make(chan struct{})
 			service := newQuerySnapshotService(s, querySnapshotServiceOptions{Limits: snapshotCacheLimits{MaxBuilders: 1}, ChargeHook: func(ctx context.Context, _ string, _, bytes int64) error {
@@ -569,7 +551,7 @@ func TestCaptureDayCountsCancellationKeepsReservationsUntilStopped(t *testing.T)
 			done := make(chan error, 1)
 			go func() { _, err := service.CreateFacets(ctx, "owner", request); done <- err }()
 			<-entered
-			_, err = service.CreateFacets(t.Context(), "other", request)
+			_, err := service.CreateFacets(t.Context(), "other", request)
 			require.ErrorIs(t, err, ErrSnapshotBusy)
 			if revoke {
 				service.Revoke("owner")
@@ -591,51 +573,74 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 	t.Parallel()
 	setup := func(t *testing.T, opts querySnapshotServiceOptions) (*Store, *QuerySnapshotService, ProcessingProfileRecord, Node, Node, Node, SnapshotPage) {
 		t.Helper()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		second, err := s.CreateFile(t.Context(), s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		third, err := s.CreateFile(t.Context(), s.RootID(), "third.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
-
+		s, profile, first := publishedPinStore(t)
+		second := pinFile(t, s, "second.pdf")
+		third := pinFile(t, s, "third.pdf")
 		service := newQuerySnapshotService(s, opts)
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
-		page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		page, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		require.NoError(t, err)
 		require.Equal(t, "rendition", page.Generation.Kind)
 		require.NotEmpty(t, page.Generation.GenerationID)
 		return s, service, profile, first, second, third, page
 	}
 
-	t.Run("revoke releases pin so next publication collects superseded generation", func(t *testing.T) {
-		t.Parallel()
-		s, service, profile, first, second, third, page := setup(t, querySnapshotServiceOptions{})
-		gen1 := page.Generation.GenerationID
-		assert.Equal(t, []LexicalGenerationRoot{{GenerationID: gen1, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
+	releases := []struct {
+		name    string
+		options func(now *time.Time) querySnapshotServiceOptions
+		release func(*testing.T, *QuerySnapshotService, *time.Time, SnapshotPage)
+	}{
+		{name: "revoke", release: func(_ *testing.T, service *QuerySnapshotService, _ *time.Time, _ SnapshotPage) {
+			service.Revoke("owner-a")
+		}},
+		{name: "close", release: func(t *testing.T, service *QuerySnapshotService, _ *time.Time, _ SnapshotPage) {
+			t.Helper()
 
-		// Publishing a second rendition advances the lexical head; the active snapshot pins gen1.
-		collectionCoveragePublish(t, s, second, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
-		require.NoError(t, err)
-		plan, err := s.DerivativeGCPlan(t.Context())
-		require.NoError(t, err)
-		assert.NotContains(t, plan.LexicalGenerations, gen1)
+			require.NoError(t, service.Close())
+		}},
+		{
+			name: "expiry",
+			options: func(now *time.Time) querySnapshotServiceOptions {
+				return querySnapshotServiceOptions{Now: func() time.Time { return *now }}
+			},
+			release: func(t *testing.T, service *QuerySnapshotService, now *time.Time, page SnapshotPage) {
+				t.Helper()
 
-		service.Revoke("owner-a")
-		assert.Empty(t, s.LeasedLexicalGenerationRoots())
+				*now = now.Add(querySnapshotIdleTTL + time.Second)
+				_, err := service.CopyMembers(t.Context(), "owner-a", page.SnapshotID, page.MemberHash)
+				require.ErrorIs(t, err, ErrSnapshotGone)
+			},
+		},
+	}
+	for _, test := range releases {
+		t.Run(test.name+" releases pin so the next publication collects the generation", func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
+			var options querySnapshotServiceOptions
+			if test.options != nil {
+				options = test.options(&now)
+			}
+			s, service, profile, first, second, third, page := setup(t, options)
+			gen1 := page.Generation.GenerationID
+			assert.Equal(t, []LexicalGenerationRoot{{GenerationID: gen1, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
 
-		// A subsequent head flip collects the now-unpinned superseded generation.
-		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
-		require.ErrorIs(t, err, ErrRenditionTextStale)
-	})
+			// A second publication advances the lexical head; the active snapshot pins gen1.
+			collectionCoveragePublish(t, s, second, profile, "complete")
+			_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
+			require.NoError(t, err)
+			plan, err := s.DerivativeGCPlan(t.Context())
+			require.NoError(t, err)
+			assert.NotContains(t, plan.LexicalGenerations, gen1)
+
+			test.release(t, service, &now, page)
+			assert.Empty(t, s.LeasedLexicalGenerationRoots())
+
+			// A subsequent head flip collects the now-unpinned superseded generation.
+			collectionCoveragePublish(t, s, third, profile, "complete")
+			_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
+			require.ErrorIs(t, err, ErrRenditionTextStale)
+		})
+	}
 
 	t.Run("LRU eviction releases old pin", func(t *testing.T) {
 		t.Parallel()
@@ -645,10 +650,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		gen1 := page.Generation.GenerationID
 		collectionCoveragePublish(t, s, second, profile, "complete")
 
-		secondPage, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		secondPage, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		require.NoError(t, err)
 		require.NotEqual(t, gen1, secondPage.Generation.GenerationID)
 		assert.Equal(t, []LexicalGenerationRoot{{GenerationID: secondPage.Generation.GenerationID, ReaderCount: 1}}, s.LeasedLexicalGenerationRoots())
@@ -660,48 +662,10 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		require.NoError(t, err)
 	})
 
-	t.Run("expiry releases pin", func(t *testing.T) {
-		t.Parallel()
-		now := time.Date(2026, 9, 11, 12, 0, 0, 0, time.UTC)
-		s, service, profile, first, second, third, page := setup(t, querySnapshotServiceOptions{
-			Now: func() time.Time { return now },
-		})
-		collectionCoveragePublish(t, s, second, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
-		require.NoError(t, err)
-
-		now = now.Add(querySnapshotIdleTTL + time.Second)
-		_, err = service.CopyMembers(t.Context(), "owner-a", page.SnapshotID, page.MemberHash)
-		require.ErrorIs(t, err, ErrSnapshotGone)
-		assert.Empty(t, s.LeasedLexicalGenerationRoots())
-
-		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
-		require.ErrorIs(t, err, ErrRenditionTextStale)
-	})
-
-	t.Run("close releases pin", func(t *testing.T) {
-		t.Parallel()
-		s, service, profile, first, second, third, page := setup(t, querySnapshotServiceOptions{})
-		collectionCoveragePublish(t, s, second, profile, "complete")
-		require.NoError(t, service.Close())
-		assert.Empty(t, s.LeasedLexicalGenerationRoots())
-
-		collectionCoveragePublish(t, s, third, profile, "complete")
-		_, err := s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
-		require.ErrorIs(t, err, ErrRenditionTextStale)
-	})
-
 	t.Run("publication after pin during snapshot build preserves pinned generation", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		second, err := s.CreateFile(t.Context(), s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, first := publishedPinStore(t)
+		second := pinFile(t, s, "second.pdf")
 
 		var publishOnce sync.Once
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{
@@ -716,10 +680,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-		page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		page, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		require.NoError(t, err)
 		head, err := s.ActiveLexicalGeneration(t.Context())
 		require.NoError(t, err)
@@ -730,14 +691,8 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("pre-pin collection triggers confirmation and retries onto newer generation", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		second, err := s.CreateFile(t.Context(), s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, _ := publishedPinStore(t)
+		second := pinFile(t, s, "second.pdf")
 		gen1, err := s.ActiveLexicalGeneration(t.Context())
 		require.NoError(t, err)
 
@@ -760,10 +715,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-		page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		page, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		require.NoError(t, err)
 		gen2, err := s.ActiveLexicalGeneration(t.Context())
 		require.NoError(t, err)
@@ -785,14 +737,8 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("cancellation during pin retry releases lease and reservations", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		second, err := s.CreateFile(t.Context(), s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, _ := publishedPinStore(t)
+		second := pinFile(t, s, "second.pdf")
 
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
@@ -808,10 +754,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-		_, err = service.Create(ctx, "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		_, err := service.Create(ctx, "owner-a", renditionCoverageRequest(t, profile))
 		require.ErrorIs(t, err, context.Canceled)
 		assert.Equal(t, 2, attempts)
 		assert.Empty(t, s.LeasedLexicalGenerationRoots())
@@ -825,8 +768,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		profile := catalogProcessingProfile(t, false)
 		nodes := make([]Node, 5)
 		for i := range nodes {
-			node, err := s.CreateFile(t.Context(), s.RootID(), fmt.Sprintf("file-%d.pdf", i), catalogSourceHash, 20, "application/pdf")
-			require.NoError(t, err)
+			node := mustFile(t, s, s.RootID(), fmt.Sprintf("file-%d.pdf", i), catalogSourceHash, 20, "application/pdf")
 			nodes[i] = node
 		}
 		collectionCoveragePublish(t, s, nodes[0], profile, "complete")
@@ -841,10 +783,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-		_, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		_, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		require.ErrorIs(t, err, ErrSnapshotBusy)
 		assert.Empty(t, s.LeasedLexicalGenerationRoots())
 		assert.Equal(t, snapshotCacheStats{}, service.stats())
@@ -852,12 +791,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("facets-only, aborted, and post-commit revoked saved query runs do not leak lexical leases", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, _ := publishedPinStore(t)
 		saved, err := s.CreateSavedQuery(t.Context(), "All", "", SavedQueryKindQuery, []byte(`{}`))
 		require.NoError(t, err)
 
@@ -895,12 +829,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("panic inside retained lexical read releases lease", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, _, _ := publishedPinStore(t)
 
 		assert.PanicsWithValue(t, "simulated reader panic", func() {
 			_, _, _ = s.withLexicalGenerationReadLease(t.Context(), true, func(metadataQuerier, LexicalGeneration) error {
@@ -912,12 +841,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("uncontended snapshot creation does not block on an unrelated storage writer", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, _ := publishedPinStore(t)
 
 		service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
@@ -947,10 +871,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 		createCtx, cancelCreate := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancelCreate()
-		page, err := service.Create(createCtx, "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		page, err := service.Create(createCtx, "owner-a", renditionCoverageRequest(t, profile))
 		releaseWriter()
 		waited = true
 		require.NoError(t, <-done)
@@ -980,12 +901,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 
 	t.Run("in-flight collector spanning read-to-pin triggers confirmation and retries", func(t *testing.T) {
 		t.Parallel()
-		s := newTestStore(t)
-		seedRenditionCatalogVersions(t, s)
-		profile := catalogProcessingProfile(t, false)
-		first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-		require.NoError(t, err)
-		collectionCoveragePublish(t, s, first, profile, "complete")
+		s, profile, first := publishedPinStore(t)
 		gen1, err := s.ActiveLexicalGeneration(t.Context())
 		require.NoError(t, err)
 
@@ -1039,10 +955,7 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		})
 		t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-		page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-			Query:    snapshotTestQuery(t, `{}`),
-			Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-		})
+		page, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 		if !waited {
 			releaseCommit()
 			waited = true
@@ -1055,6 +968,31 @@ func TestQuerySnapshotCachePinsLexicalGenerationUntilSnapshotRemoved(t *testing.
 		_, err = s.ResolveRenditionText(t.Context(), snapshotRenditionBinding(first, profile, page))
 		require.NoError(t, err)
 	})
+}
+
+// publishedPinStore publishes first.pdf's rendition. Files added with pinFile
+// share its source, so publishing one of them advances the lexical head.
+func publishedPinStore(t *testing.T) (s *Store, profile ProcessingProfileRecord, first Node) {
+	t.Helper()
+	s = newTestStore(t)
+	seedRenditionCatalogVersions(t, s)
+	profile = catalogProcessingProfile(t, false)
+	first = mustFile(t, s, s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
+	collectionCoveragePublish(t, s, first, profile, "complete")
+	return s, profile, first
+}
+
+func pinFile(t *testing.T, s *Store, name string) Node {
+	t.Helper()
+	return mustFile(t, s, s.RootID(), name, catalogSourceHash, 20, "application/pdf")
+}
+
+func renditionCoverageRequest(t *testing.T, profile ProcessingProfileRecord) SnapshotRequest {
+	t.Helper()
+	return SnapshotRequest{
+		Query:    snapshotTestQuery(t, `{}`),
+		Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
+	}
 }
 
 func snapshotRenditionBinding(node Node, profile ProcessingProfileRecord, page SnapshotPage) RenditionTextBinding {
@@ -1079,12 +1017,9 @@ func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing
 	s := open(t)
 	seedRenditionCatalogVersions(t, s)
 	profile := catalogProcessingProfile(t, false)
-	first, err := s.CreateFile(t.Context(), s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
-	second, err := s.CreateFile(t.Context(), s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
-	third, err := s.CreateFile(t.Context(), s.RootID(), "third.pdf", catalogSourceHash, 20, "application/pdf")
-	require.NoError(t, err)
+	first := mustFile(t, s, s.RootID(), "first.pdf", catalogSourceHash, 20, "application/pdf")
+	second := mustFile(t, s, s.RootID(), "second.pdf", catalogSourceHash, 20, "application/pdf")
+	third := mustFile(t, s, s.RootID(), "third.pdf", catalogSourceHash, 20, "application/pdf")
 	collectionCoveragePublish(t, s, first, profile, "complete")
 
 	// Snapshot creation and pin confirmation must stay silent on photo events.
@@ -1092,10 +1027,7 @@ func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing
 	service := newQuerySnapshotService(s, querySnapshotServiceOptions{})
 	t.Cleanup(func() { require.NoError(t, service.Close()) })
 
-	page, err := service.Create(t.Context(), "owner-a", SnapshotRequest{
-		Query:    snapshotTestQuery(t, `{}`),
-		Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-	})
+	page, err := service.Create(t.Context(), "owner-a", renditionCoverageRequest(t, profile))
 	require.NoError(t, err)
 	require.Equal(t, "rendition", page.Generation.Kind)
 	require.NotEmpty(t, page.Generation.GenerationID)
@@ -1122,10 +1054,7 @@ func checkQuerySnapshotLexicalGenerationPinning(t *testing.T, open func(*testing
 			collectionCoveragePublish(t, s, third, profile, "complete")
 		})
 	}
-	retriedPage, err := service.Create(t.Context(), "owner-b", SnapshotRequest{
-		Query:    snapshotTestQuery(t, `{}`),
-		Coverage: CoverageSelection{Configuration: "configured", ProfileFingerprint: profile.Fingerprint},
-	})
+	retriedPage, err := service.Create(t.Context(), "owner-b", renditionCoverageRequest(t, profile))
 	s.beforeLexicalPinHook = nil
 	require.NoError(t, err)
 	head, err := s.ActiveLexicalGeneration(t.Context())

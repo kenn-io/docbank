@@ -47,9 +47,7 @@ func TestEmbeddedEmailProcessingRunsConfiguredProvider(t *testing.T) {
 	}}
 	// Obtain the public execution identity from normal processing of the same
 	// synthetic bytes. This uses the production capability and upload preparation.
-	seed, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: options})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, seed.Close()) })
+	seed := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: options})
 	const csv = "item,count\nemailquasar,42\n"
 	source, err := seed.Put(t.Context(), "/source.csv", strings.NewReader(csv),
 		docbank.PutOptions{MediaType: "text/csv"})
@@ -65,9 +63,7 @@ func TestEmbeddedEmailProcessingRunsConfiguredProvider(t *testing.T) {
 	require.NoError(t, err)
 	identity := <-provider.seen
 
-	vault, err := docbank.New(t.Context(), docbank.Config{Root: t.TempDir(), Processing: options})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, vault.Close()) })
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: t.TempDir(), Processing: options})
 	raw := "Content-Type: text/csv\r\nContent-Disposition: attachment; filename=table.csv\r\n" +
 		"Content-Transfer-Encoding: base64\r\n\r\n" + base64.StdEncoding.EncodeToString([]byte(csv))
 	mail, err := vault.Put(t.Context(), "/source.eml", strings.NewReader(raw),

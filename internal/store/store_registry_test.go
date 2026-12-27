@@ -69,11 +69,9 @@ func checkBlobStoreRemovalRejectsActiveDestinationOperation(t *testing.T, open f
 		RequestDigest: fakeHash("92"), RequestJSON: `{}`, PlanJSON: `{}`,
 	})
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
+	mustExec(t, s.db, `UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
 		blobStoreLifecycleDetached, secondary.ID,
 	)
-	require.NoError(t, err)
 	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
 	_, err = s.BlobStoreBySelector(t.Context(), secondary.ID)
 	require.NoError(t, err)
@@ -102,19 +100,16 @@ func checkBlobStoreRemovalRequiresEmptyDetachedSecondary(t *testing.T, open func
 	require.ErrorIs(t, s.UnregisterBlobStore(t.Context(), secondary.ID), ErrBlobStoreState)
 
 	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO blobs(hash, size, created_at) VALUES($1, 1, $2)`,
+	mustExec(t, s.db, `INSERT INTO blobs(hash, size, created_at) VALUES($1, 1, $2)`,
 		hash, nowRFC3339(),
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash, store_id, generation, kind, encoding, stored_size, pack_eligible
 		) VALUES($1, $2, $3, 'loose', 'raw', 1, 1)`,
 		hash,
 		secondary.ID, "30000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
 	require.ErrorIs(t, s.DetachBlobStore(t.Context(), secondary.ID), ErrBlobStoreNotEmpty)
 }
 
@@ -134,13 +129,12 @@ func checkBlobStoreDetachRequiresCompletedPhysicalCleanup(t *testing.T, open fun
 		},
 	)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO storage_operation_cleanup(
 			operation_id,store_id,loose_hash,loose_encoding,pack_id
 		) VALUES($1,$2,$3,$4,'')`,
 		operation.ID, secondary.ID, fakeHash("92"), packstore.LooseEncodingRaw,
 	)
-	require.NoError(t, err)
 
 	require.ErrorIs(
 		t, s.DetachBlobStore(t.Context(), secondary.ID), ErrBlobStoreNotEmpty,
@@ -156,13 +150,12 @@ func checkEvacuationCleanupIncludesPackAfterMappingsAreRevoked(t *testing.T, ope
 	)
 	require.NoError(t, err)
 	require.NoError(t, s.RegisterBlobStore(t.Context(), secondary))
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_packs(
 			store_id,pack_id,entry_count,stored_bytes,created_at
 		) VALUES($1,$2,1,100,$3)`,
 		secondary.ID, "pack-after-mapping-revocation", nowRFC3339(),
 	)
-	require.NoError(t, err)
 	tx, err := s.db.BeginTx(t.Context(), nil)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, tx.Rollback()) }()
@@ -192,17 +185,14 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 
 	sharedHash := fakeHash("31")
 	soleHash := fakeHash("32")
-	_, err = s.CreateFile(ctx, s.RootID(), "shared.txt", sharedHash, 7, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "sole.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	mustFile(t, s, s.RootID(), "shared.txt", sharedHash, 7, "text/plain")
+	mustFile(t, s, s.RootID(), "sole.txt", soleHash, 9, "text/plain")
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',7,1)`,
 		sharedHash, secondary.ID, "31000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
 
 	inventory, err := s.BlobStoreInventory(ctx)
 	require.NoError(t, err)
@@ -215,23 +205,16 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 
 	// Shared content counts once in storage totals but once per live current
 	// document in the impact count. Historical and trashed references do not.
-	_, err = s.CreateFile(ctx, s.RootID(), "duplicate.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	historical, err := s.CreateFile(ctx, s.RootID(), "historical.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.ReplaceContent(ctx, historical.ID, historical.Revision, sharedHash, 7, "text/plain")
-	require.NoError(t, err)
-	trashed, err := s.CreateFile(ctx, s.RootID(), "trashed.txt", soleHash, 9, "text/plain")
-	require.NoError(t, err)
-	_, _, err = s.Trash(ctx, trashed.ID, trashed.Revision)
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "duplicate.txt", soleHash, 9, "text/plain")
+	historical := mustFile(t, s, s.RootID(), "historical.txt", soleHash, 9, "text/plain")
+	mustReplace(t, s, historical.ID, historical.Revision, sharedHash, 7, "text/plain")
+	trashed := mustFile(t, s, s.RootID(), "trashed.txt", soleHash, 9, "text/plain")
+	mustTrash(t, s, trashed.ID, trashed.Revision)
 
 	remoteHash := fakeHash("33")
-	_, err = s.CreateFile(ctx, s.RootID(), "remote.txt", remoteHash, 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	mustFile(t, s, s.RootID(), "remote.txt", remoteHash, 11, "text/plain")
+	mustExec(t, s.db, `
 		UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, secondary.ID, remoteHash)
-	require.NoError(t, err)
 
 	hash, err := packstore.ParseHash(soleHash)
 	require.NoError(t, err)
@@ -259,9 +242,7 @@ func checkBlobStoreInventoryReportsSoleAuthorityAndAffectedDocuments(t *testing.
 	}, inventory)
 
 	// Revoking a replica makes both current documents using it depend on primary.
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, sharedHash, secondary.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, sharedHash, secondary.ID)
 	inventory, err = s.BlobStoreInventory(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, int64(2), inventory[primary.ID].SoleAuthorityObjects)
@@ -286,38 +267,27 @@ func checkBlobStoreUnreadableObjectsAccountsForUnavailableReplicaSet(t *testing.
 	require.NoError(t, s.RegisterBlobStore(ctx, empty))
 
 	hash := fakeHash("41")
-	_, err = s.CreateFile(ctx, s.RootID(), "remote.txt", hash, 7, "text/plain")
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "remote.txt", hash, 7, "text/plain")
 	for index, storeID := range []string{first.ID, second.ID} {
-		_, err = s.db.ExecContext(ctx, `
+		mustExec(t, s.db, `
 			INSERT INTO blob_locations(
 				blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 			) VALUES($1,$2,$3,'loose','raw',7,1)`,
 			hash, storeID, fmt.Sprintf("41000000-0000-4000-8000-%012d", index+1),
 		)
-		require.NoError(t, err)
 	}
-	_, err = s.db.ExecContext(ctx,
-		`DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, hash, primary.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM blob_locations WHERE blob_hash=$1 AND store_id=$2`, hash, primary.ID)
 
-	_, err = s.CreateFile(ctx, s.RootID(), "local.txt", fakeHash("42"), 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "duplicate.txt", fakeHash("42"), 11, "text/plain")
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "shared.txt", fakeHash("43"), 13, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx, `
+	mustFile(t, s, s.RootID(), "local.txt", fakeHash("42"), 11, "text/plain")
+	mustFile(t, s, s.RootID(), "duplicate.txt", fakeHash("42"), 11, "text/plain")
+	mustFile(t, s, s.RootID(), "shared.txt", fakeHash("43"), 13, "text/plain")
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations
 		SELECT blob_hash, $1, generation, kind, encoding, stored_size, pack_eligible
 		FROM blob_locations WHERE blob_hash=$2 AND store_id=$3`,
 		first.ID, fakeHash("43"), primary.ID)
-	require.NoError(t, err)
-	_, err = s.CreateFile(ctx, s.RootID(), "secondary.txt", fakeHash("44"), 17, "text/plain")
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(ctx,
-		`UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, second.ID, fakeHash("44"))
-	require.NoError(t, err)
+	mustFile(t, s, s.RootID(), "secondary.txt", fakeHash("44"), 17, "text/plain")
+	mustExec(t, s.db, `UPDATE blob_locations SET store_id=$1 WHERE blob_hash=$2`, second.ID, fakeHash("44"))
 
 	for _, tc := range []struct {
 		name   string
@@ -401,31 +371,27 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	assert.Equal(t, "draining", draining.Lifecycle)
 
 	hash := fakeHash("d8")
-	_, err = s.db.ExecContext(t.Context(),
-		`INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
+	mustExec(t, s.db, `INSERT INTO blobs(hash,size,created_at) VALUES($1,4,$2)`,
 		hash, nowRFC3339(),
 	)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',4,1)`,
 		hash, secondary.ID, "40000000-0000-4000-8000-000000000001",
 	)
-	require.NoError(t, err)
 
 	_, err = s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
 	)
 	require.ErrorIs(t, err, ErrBlobStoreNotEmpty)
 
-	_, err = s.db.ExecContext(t.Context(), `
+	mustExec(t, s.db, `
 		INSERT INTO blob_locations(
 			blob_hash,store_id,generation,kind,encoding,stored_size,pack_eligible
 		) VALUES($1,$2,$3,'loose','raw',4,1)`,
 		hash, primary.ID, "40000000-0000-4000-8000-000000000002",
 	)
-	require.NoError(t, err)
 
 	require.NoError(t, s.RequestStorageOperationCancel(ctx, operation.ID))
 	_, err = s.FinalizeBlobStoreEvacuation(
@@ -436,11 +402,9 @@ func checkBlobStoreEvacuationRequiresVerifiedDestinationCoverage(t *testing.T, o
 	require.NoError(t, err)
 	require.Len(t, remaining.Candidates, 2)
 
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE storage_operations SET cancel_requested=0 WHERE operation_id=$1`,
+	mustExec(t, s.db, `UPDATE storage_operations SET cancel_requested=0 WHERE operation_id=$1`,
 		operation.ID,
 	)
-	require.NoError(t, err)
 	finalized, err := s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,
 	)
@@ -645,11 +609,9 @@ func checkDetachedBlobStoreEvacuationFinalizationRejectsCancellation(t *testing.
 	require.NoError(t, err)
 	_, err = s.ClaimStorageOperation(ctx, operation.ID)
 	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(),
-		`UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
+	mustExec(t, s.db, `UPDATE blob_stores SET lifecycle=$1 WHERE store_id=$2`,
 		blobStoreLifecycleDetached, secondary.ID,
 	)
-	require.NoError(t, err)
 
 	finalized, err := s.FinalizeBlobStoreEvacuation(
 		ctx, operation.ID, secondary.ID, primary.ID,

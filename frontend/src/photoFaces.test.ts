@@ -78,7 +78,11 @@ it("clears rows on navigation and ignores a late old page", async () => {
   let finish!: (page: api.PhotoFacePage) => void;
   const read = vi
     .spyOn(api, "listPhotoFaces")
-    .mockResolvedValueOnce(photoFacePage())
+    .mockResolvedValueOnce(
+      photoFacePage({
+        earlier_people: [{ person_id: "person-b", display_name: "Grace", state: "curated" }],
+      }),
+    )
     .mockImplementationOnce(
       () =>
         new Promise((resolve) => {
@@ -91,6 +95,7 @@ it("clears rows on navigation and ignores a late old page", async () => {
   const pending = faces.load("version-b");
   expect(faces.faces).toEqual([]);
   expect(faces.assertions).toEqual([]);
+  expect(faces.earlier).toEqual([]);
   await faces.load("version-c");
   finish(photoFacePage());
   await pending;

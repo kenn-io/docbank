@@ -1,7 +1,6 @@
 package processing
 
 import (
-	"bytes"
 	"context"
 	"testing"
 
@@ -17,35 +16,25 @@ func TestLocalTextMoveReusesHostedRendition(t *testing.T) {
 	renderer.descriptor.TrustBoundary = document.RenditionTrustHostedProvider
 	renderer.descriptor.Fingerprint = ""
 	var err error
-	renderer.descriptor, err = document.NewRenditionDescriptor(renderer.descriptor)
-	require.NoError(t, err)
+	renderer.descriptor = mustRenditionDescriptor(t, renderer.descriptor)
 	fixture, original := newLocalTextBackfillFixture(t, newWorkerProvider(t))
 	base := original.Service.profiles["pdf"]
 	hosted := base.portable
 	hosted.Rendition = new(*hosted.Rendition)
 	hosted.Rendition.Descriptor.Fingerprint = renderer.Descriptor().Fingerprint
 	hosted.Rendition.TrustBoundary = string(document.RenditionTrustHostedProvider)
-	source, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: hosted, RenditionProvider: renderer, RenditionDisclosure: RuntimeDisclosure{Endpoint: "https://extractor.example.org"}, EmbeddingProviders: base.embedders, Tokenizers: base.tokenizers}}})
-	require.NoError(t, err)
+	source := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: map[string]ProfileConfig{"pdf": {Profile: hosted, RenditionProvider: renderer, RenditionDisclosure: RuntimeDisclosure{Endpoint: "https://extractor.example.org"}, EmbeddingProviders: base.embedders, Tokenizers: base.tokenizers}}})
 	t.Cleanup(source.Stop)
 	// Exclude the helper's unrelated, unprocessed source from the live vault.
-	version, err := fixture.catalog.ContentVersionByID(t.Context(), fixture.versionID)
-	require.NoError(t, err)
-	_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
-	require.NoError(t, err)
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "indexed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	version := mustVersion(t, fixture.catalog, fixture.versionID)
+	mustTrash(t, fixture.catalog, version.NodeID, store.UnconditionalRev)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "indexed.pdf", mediatest.PDF(), "application/pdf")
 	selector := Selector{Profile: "pdf", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	plan, err := source.Plan(t.Context(), selector)
-	require.NoError(t, err)
-	_, err = source.Start(t.Context(), StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-	require.NoError(t, err)
+	plan := mustPlan(t, source, selector)
+	mustStart(t, source, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
 	require.Equal(t, 1, renderer.calls)
 	old := source.profiles["pdf"]
-	before, err := fixture.catalog.ActiveRendition(t.Context(), node.CurrentVersionID, old.record.Fingerprint)
-	require.NoError(t, err)
+	before := mustActiveRendition(t, fixture.catalog, node.CurrentVersionID, old.record.Fingerprint)
 	portable := old.portable
 	portable.Embeddings = append(portable.Embeddings[:0:0], portable.Embeddings...)
 	portable.Embeddings[0].AuthorizationFingerprint = workerHash("moved-text-transport")
@@ -63,8 +52,7 @@ func TestLocalTextMoveReusesHostedRendition(t *testing.T) {
 	require.NoError(t, err)
 	current := moved.profiles["pdf"]
 	require.NotEqual(t, old.record.Fingerprint, current.record.Fingerprint)
-	after, err := fixture.catalog.ActiveRendition(t.Context(), node.CurrentVersionID, current.record.Fingerprint)
-	require.NoError(t, err)
+	after := mustActiveRendition(t, fixture.catalog, node.CurrentVersionID, current.record.Fingerprint)
 	require.Equal(t, 1, renderer.calls, "an already-indexed document must reuse its hosted extractor output")
 	require.Equal(t, before.Build.ID, after.Build.ID)
 }

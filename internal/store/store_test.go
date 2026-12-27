@@ -60,13 +60,11 @@ func TestStorageMutationDuringReadSnapshot(t *testing.T) {
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&count))
 	require.Equal(t, 1, count)
 
-	_, err = s.Mkdir(t.Context(), s.RootID(), "inbox")
-	require.NoError(t, err)
+	mustDir(t, s, s.RootID(), "inbox")
 	require.NoError(t, tx.QueryRowContext(t.Context(), `SELECT count(*) FROM nodes`).Scan(&count))
 	require.Equal(t, 1, count, "the reader retains its original snapshot")
 	require.NoError(t, tx.Commit())
-	_, err = s.NodeByPath(t.Context(), "/inbox")
-	require.NoError(t, err)
+	mustNodeAt(t, s, "/inbox")
 }
 
 func TestStorageTransactionPreservesCancellationAfterRollback(t *testing.T) {
@@ -141,11 +139,10 @@ func TestOpenRejectsObsoletePreReleaseSchema(t *testing.T) {
 		Access: docsqlite.Create, TransactionMode: docsqlite.Immediate,
 	})
 	require.NoError(t, err)
-	_, err = db.ExecContext(t.Context(), `
+	mustExec(t, db, `
 		CREATE TABLE blobs (
 			hash TEXT PRIMARY KEY, size INTEGER NOT NULL, created_at TEXT NOT NULL
 		)`)
-	require.NoError(t, err)
 	require.NoError(t, db.Close())
 
 	_, err = Open(t.Context(), dbPath, driver)

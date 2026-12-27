@@ -22,8 +22,7 @@ func whiteRaster(t *testing.T) (Raster, redaction.Recipe) {
 func TestBurnDestroysPixels(t *testing.T) {
 	raster, recipe := whiteRaster(t)
 	box := redaction.Box{Page: 1, FrameSHA256: raster.Page.FrameSHA256, X0: 2000, Y0: 2000, X1: 4000, Y1: 4000}
-	out, err := Burn(raster, []redaction.Box{box}, recipe)
-	require.NoError(t, err)
+	out := mustBurn(t, raster, []redaction.Box{box}, recipe)
 	require.Equal(t, color.NRGBA{A: 255}, out.Pixels.NRGBAAt(75, 75))
 	require.Equal(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, out.Pixels.NRGBAAt(150, 150))
 	require.Equal(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, raster.Pixels.NRGBAAt(75, 75))
@@ -50,8 +49,7 @@ func TestPlanPixelsRoundsOutwardAndRejectsInvalidFrames(t *testing.T) {
 func TestBurnValidatesRasterAndFlattensAlpha(t *testing.T) {
 	raster, recipe := whiteRaster(t)
 	raster.Pixels.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 0})
-	out, err := Burn(raster, nil, recipe)
-	require.NoError(t, err)
+	out := mustBurn(t, raster, nil, recipe)
 	require.Equal(t, color.NRGBA{R: 255, G: 255, B: 255, A: 255}, out.Pixels.NRGBAAt(0, 0))
 	for _, mutate := range []func(*Raster){func(r *Raster) { r.Pixels = nil }, func(r *Raster) { r.DPI = 600 }, func(r *Raster) { r.Pixels = image.NewNRGBA(image.Rect(1, 1, 301, 301)) }, func(r *Raster) { r.Pixels.Pix = r.Pixels.Pix[:1] }} {
 		r, _ := whiteRaster(t)
@@ -60,6 +58,6 @@ func TestBurnValidatesRasterAndFlattensAlpha(t *testing.T) {
 		require.Error(t, err)
 	}
 	recipe.FontSHA256 = ""
-	_, err = Burn(raster, nil, recipe)
+	_, err := Burn(raster, nil, recipe)
 	require.Error(t, err)
 }

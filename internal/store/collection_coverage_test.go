@@ -33,8 +33,7 @@ func TestCollectionCoverageFiveStatesAndExactAuthority(t *testing.T) {
 	isolated, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", other.Fingerprint}, nil)
 	require.NoError(t, err)
 	require.Equal(t, CoverageCounts{Unprocessed: 5}, *isolated.Collection.Coverage.Counts)
-	_, _, err = s.ReplaceContent(t.Context(), nodes[0].ID, nodes[0].Revision, nodes[0].BlobHash, nodes[0].Size, nodes[0].MimeType)
-	require.NoError(t, err)
+	mustReplace(t, s, nodes[0].ID, nodes[0].Revision, nodes[0].BlobHash, nodes[0].Size, nodes[0].MimeType)
 	// Same bytes still create an exact new version; prior output cannot transfer.
 	updated, err := s.CollectionQuality(t.Context(), run.ID(), selection, nil)
 	require.NoError(t, err)
@@ -62,6 +61,45 @@ func TestCollectionCoverageRetainsActivatedOutputAfterFailure(t *testing.T) {
 	}
 }
 
+func TestCollectionCoverageServingTextSkipsExtractionCache(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain", "notes.txt", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	// Make SQLite raise an overflow if coverage reads the cached body.
+	s.db.SetMaxOpenConns(1)
+	mustExec(t, s.db, `CREATE TEMP VIEW extracted_text AS
+		SELECT blob_hash, status, abs(-9223372036854775808) AS text FROM main.extracted_text`)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.NotEmpty(t, got.Collection.Coverage.GenerationID)
+	require.Equal(t, CoverageCounts{Complete: 1}, *got.Collection.Coverage.Counts)
+}
+
+func TestCollectionCoverageFailedRunOnSearchableCSV(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "port,count\nharbor,3\n"
+	node, err := s.IngestFileExact(t.Context(), run, s.RootID(), "ports.csv", testSHA256([]byte(content)), int64(len(content)), "text/csv", "ports.csv", "")
+	require.NoError(t, err)
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: node.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+	collectionCoverageFail(t, s, node, profile, false)
+	hits, _, err := s.SearchPage(t.Context(), "harbor", 10)
+	require.NoError(t, err)
+	require.Len(t, hits, 1)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
+}
+
 func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	t.Parallel()
 	s, run, nodes, profile := collectionCoverageFixture(t, 1)
@@ -84,6 +122,26 @@ func TestCollectionCoverageNativeTextFollowsServingSearchPath(t *testing.T) {
 	hits, _, err = s.SearchPage(t.Context(), "nativeuniqueterm", 10)
 	require.NoError(t, err)
 	require.Empty(t, hits, "legacy native text stops serving after a rendition generation activates")
+}
+
+func TestCollectionCoverageOtherRenditionCannotSupplyNativeText(t *testing.T) {
+	t.Parallel()
+	s, run, _, profile := collectionCoverageFixture(t, 0)
+	const content = "harbor notes"
+	original := mustFile(t, s, s.RootID(), "notes.txt", testSHA256([]byte(content)), int64(len(content)), "text/plain")
+	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{
+		BlobHash: original.BlobHash, Extractor: legacyPlainTextExtractor, ExtractorVersion: legacyPlainTextExtractorVersion,
+		Status: ExtractionOK, Text: content,
+	}))
+
+	// The copy shares the cached text, but its rendition isn't from the plain-text provider.
+	duplicate, err := s.IngestFileExact(t.Context(), run, s.RootID(), "copy.txt", original.BlobHash, original.Size, original.MimeType, "copy.txt", "")
+	require.NoError(t, err)
+	collectionCoveragePublish(t, s, duplicate, profile, "complete")
+	other := catalogProcessingProfile(t, true)
+	got, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", other.Fingerprint}, nil)
+	require.NoError(t, err)
+	require.Equal(t, CoverageCounts{Unprocessed: 1}, *got.Collection.Coverage.Counts)
 }
 
 func TestCollectionCoverageSelectionAndUnavailableStates(t *testing.T) {
@@ -123,9 +181,8 @@ func TestCollectionCoverageStagedAndMismatchedGenerationAreUnprocessed(t *testin
 	require.NoError(t, err)
 	// Deliberately damage derivative membership; a read must neither repair it
 	// nor count a retained catalog head outside the generation that serves search.
-	_, err = s.db.ExecContext(t.Context(), `DELETE FROM rendition_lexical_stream_builds
+	mustExec(t, s.db, `DELETE FROM rendition_lexical_stream_builds
 		WHERE stream_id=(SELECT stream_id FROM rendition_lexical_generations WHERE generation_id=?)`, active.ID)
-	require.NoError(t, err)
 	mismatch, err := s.CollectionQuality(t.Context(), run.ID(), selection, nil)
 	require.NoError(t, err)
 	require.Equal(t, CoverageCounts{Unprocessed: 1}, *mismatch.Collection.Coverage.Counts)
@@ -142,8 +199,7 @@ func TestCollectionCoverageBrokenGenerationIsNotMissingCollection(t *testing.T) 
 	t.Parallel()
 	s, run, nodes, profile := collectionCoverageFixture(t, 1)
 	collectionCoveragePublish(t, s, nodes[0], profile, "complete")
-	_, err := s.db.ExecContext(t.Context(), `DELETE FROM rendition_lexical_generation_manifests`)
-	require.NoError(t, err)
+	mustExec(t, s.db, `DELETE FROM rendition_lexical_generation_manifests`)
 	t.Run("browsing ignores processing catalog", func(t *testing.T) {
 		_, _, err := s.Collections(t.Context(), 10, 0)
 		require.NoError(t, err)
@@ -157,7 +213,7 @@ func TestCollectionCoverageBrokenGenerationIsNotMissingCollection(t *testing.T) 
 		require.NoError(t, err)
 		require.Nil(t, got.Collection.Coverage.Counts)
 	})
-	_, err = s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
+	_, err := s.CollectionQuality(t.Context(), run.ID(), CoverageSelection{"configured", profile.Fingerprint}, nil)
 	require.Error(t, err)
 	require.NotErrorIs(t, err, ErrNotFound, "broken serving catalog must not become a missing-collection response")
 }
@@ -167,15 +223,14 @@ func TestCollectionCoverageSupersessionMultiImportAndEmptyRetainedCollection(t *
 	s, first, nodes, profile := collectionCoverageFixture(t, 1)
 	selection := CoverageSelection{"configured", profile.Fingerprint}
 	collectionCoveragePublish(t, s, nodes[0], profile, "complete")
-	second, err := s.BeginIngest(t.Context(), "watch", "Another synthetic import")
-	require.NoError(t, err)
+	second := mustIngestRun(t, s, "watch", "Another synthetic import")
 	addCollectionMembership(t, s, second, nodes[0].ID, "source.pdf", nil)
 	for _, id := range []string{first.ID(), second.ID()} {
 		got, err := s.CollectionQuality(t.Context(), id, selection, nil)
 		require.NoError(t, err)
 		require.Equal(t, CoverageCounts{Complete: 1}, *got.Collection.Coverage.Counts)
 	}
-	_, err = s.SetCollectionLabel(t.Context(), first.ID(), 1, new("Retained synthetic collection"))
+	_, err := s.SetCollectionLabel(t.Context(), first.ID(), 1, new("Retained synthetic collection"))
 	require.NoError(t, err)
 	var prior string
 	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT identity FROM provenance WHERE ingest_id=?`, first.ID()).Scan(&prior))
@@ -211,38 +266,30 @@ func TestCollectionCoverageLatestExactAttemptUsesWaiterAndJobTimes(t *testing.T)
 	first := renditionJobTestRequest(nodes[0].CurrentVersionID, profile)
 	first.ExecutionIdentity.Upload.SHA256 = nodes[0].BlobHash
 	first.ExecutionIdentity.Authorization.SourceSHA256 = nodes[0].BlobHash
-	grantRenditionJobConsent(t, s, first)
-	oldJob, _, err := s.EnqueueRenditionJob(t.Context(), first)
-	require.NoError(t, err)
+	oldJob, _ := queueRendition(t, s, first)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), oldJob.ID, "first-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, RenditionFailureTerminal, at.Add(time.Second)))
 	second := first
 	second.CapturedArtifactPolicy = []byte(strings.Replace(string(first.CapturedArtifactPolicy), `"max_count":1,"min_count":0`, `"max_count":2,"min_count":0`, 1))
-	newJob, newWaiter, err := s.EnqueueRenditionJob(t.Context(), second)
-	require.NoError(t, err)
+	newJob, newWaiter := mustEnqueueRendition(t, s, second)
 	require.NotEqual(t, oldJob.ID, newJob.ID)
 	// Only mutable attempt timestamps are controlled; jobs and exact waiters
 	// were created by their catalog APIs. New waiter activity beats old failure.
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_jobs SET updated_at='2026-01-01T00:00:00.000000000Z'`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_job_waiters SET updated_at='2026-01-01T00:00:00.000000000Z'`)
-	require.NoError(t, err)
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_job_waiters SET updated_at='2026-01-02T00:00:00.000000000Z' WHERE waiter_id=?`, newWaiter.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE rendition_jobs SET updated_at='2026-01-01T00:00:00.000000000Z'`)
+	mustExec(t, s.db, `UPDATE rendition_job_waiters SET updated_at='2026-01-01T00:00:00.000000000Z'`)
+	mustExec(t, s.db, `UPDATE rendition_job_waiters SET updated_at='2026-01-02T00:00:00.000000000Z' WHERE waiter_id=?`, newWaiter.ID)
 	got, err := s.CollectionQuality(t.Context(), run.ID(), selection, nil)
 	require.NoError(t, err)
 	require.Equal(t, CoverageCounts{Unprocessed: 1}, *got.Collection.Coverage.Counts)
 	// A later job transition also counts even if its waiter timestamp is older.
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_jobs SET updated_at='2026-01-03T00:00:00.000000000Z' WHERE job_id=?`, oldJob.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE rendition_jobs SET updated_at='2026-01-03T00:00:00.000000000Z' WHERE job_id=?`, oldJob.ID)
 	got, err = s.CollectionQuality(t.Context(), run.ID(), selection, nil)
 	require.NoError(t, err)
 	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
 	// Rejection is waiter-local and outranks a queued job for that exact waiter.
-	_, err = s.db.ExecContext(t.Context(), `UPDATE rendition_job_waiters SET state='rejected', updated_at='2026-01-04T00:00:00.000000000Z' WHERE waiter_id=?`, newWaiter.ID)
-	require.NoError(t, err)
+	mustExec(t, s.db, `UPDATE rendition_job_waiters SET state='rejected', updated_at='2026-01-04T00:00:00.000000000Z' WHERE waiter_id=?`, newWaiter.ID)
 	got, err = s.CollectionQuality(t.Context(), run.ID(), selection, nil)
 	require.NoError(t, err)
 	require.Equal(t, CoverageCounts{Failed: 1}, *got.Collection.Coverage.Counts)
@@ -255,10 +302,10 @@ func collectionCoverageFixture(tb testing.TB, count int) (*Store, IngestRun, []N
 
 func collectionCoverageFixtureWithStore(tb testing.TB, s *Store, count int) (*Store, IngestRun, []Node, ProcessingProfileRecord) {
 	tb.Helper()
-	run, err := s.BeginIngest(tb.Context(), "cli", "Synthetic coverage collection")
-	require.NoError(tb, err)
+	run := mustIngestRun(tb, s, "cli", "Synthetic coverage collection")
 	nodes := make([]Node, count)
 	for i := range nodes {
+		var err error
 		nodes[i], err = s.IngestFileExact(tb.Context(), run, s.RootID(), fmt.Sprintf("source-%d.pdf", i),
 			testSHA256([]byte(fmt.Sprintf("synthetic source %d", i))), 20, "application/pdf", fmt.Sprintf("source-%d.pdf", i), "")
 		require.NoError(tb, err)
@@ -320,11 +367,9 @@ func collectionCoverageFail(t *testing.T, s *Store, node Node, profile Processin
 	request := renditionJobTestRequest(node.CurrentVersionID, profile)
 	request.ExecutionIdentity.Upload.SHA256 = node.BlobHash
 	request.ExecutionIdentity.Authorization.SourceSHA256 = node.BlobHash
-	grantRenditionJobConsent(t, s, request)
-	job, _, err := s.EnqueueRenditionJob(t.Context(), request)
-	require.NoError(t, err)
+	job, _ := queueRendition(t, s, request)
 	at := time.Now().UTC().Add(time.Second)
-	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute)
+	claim, err := s.ClaimRenditionJob(t.Context(), job.ID, "coverage-worker", at, time.Minute, nil)
 	require.NoError(t, err)
 	if operator {
 		require.NoError(t, s.MarkRenditionJobOperatorRequired(t.Context(), claim, at.Add(time.Second)))

@@ -11,8 +11,7 @@ import (
 )
 
 func TestBuildSuppliedTextSourceEvidenceV1(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(100)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 100)
 	input := document.SuppliedText{Provider: "package", Text: "Cafe\u0301\r\nquenchwood"}
 	source, artifact, err := document.BuildSuppliedTextSourceEvidenceV1(input, policy)
 	require.NoError(t, err)
@@ -31,13 +30,11 @@ func TestBuildSuppliedTextSourceEvidenceV1(t *testing.T) {
 	require.NoError(t, json.Unmarshal(artifact.Payload, &retained))
 	require.Equal(t, "supplied-text/v1", retained.ContractVersion)
 	require.Equal(t, input.Text, retained.Text)
-	_, err = document.NormalizeEvidenceV1(source, policy)
-	require.NoError(t, err)
+	mustNormalizeEvidence(t, source, policy)
 }
 
 func TestBuildSuppliedTextSourceEvidenceV1RejectsInvalidText(t *testing.T) {
-	policy, err := document.NewEvidencePolicy(4)
-	require.NoError(t, err)
+	policy := mustEvidencePolicy(t, 4)
 	for _, input := range []document.SuppliedText{
 		{Provider: "package", Text: " \n"},
 		{Provider: "Package", Text: "word"},

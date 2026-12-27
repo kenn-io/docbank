@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/ocr"
 	"go.kenn.io/docbank/internal/winsecurity"
 	"golang.org/x/sys/windows"
@@ -50,7 +51,7 @@ func TestPrepareAndProcessRejectBroadWindowsDACLs(t *testing.T) {
 	require.NoError(t, err)
 	client, err := NewClient(policy, ClientConfig{
 		APIKey: "synthetic-key",
-		HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		HTTPClient: &http.Client{Transport: mediatest.RoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return nil, errors.New("unexpected provider request")
 		})},
 	})

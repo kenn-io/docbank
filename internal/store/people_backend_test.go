@@ -16,11 +16,9 @@ func checkPeopleSnapshotsPostgres(t *testing.T) {
 		t.Parallel()
 		s := newPostgresQueryStore(t)
 		ctx := t.Context()
-		person, err := s.CreatePerson(ctx, "Ada", "operator")
-		require.NoError(t, err)
+		person := mustPerson(t, s, "Ada", "operator")
 		person, identity := addTestPersonIdentity(t, s, person, "email", "ada@example.test", "synthetic-email")
-		before, err := s.PersonDetailPage(ctx, person.PersonID, PersonAssertionPage{})
-		require.NoError(t, err)
+		before := mustPersonDetail(t, s, person.PersonID, PersonAssertionPage{})
 		var writeErr error
 		reader := postgresSnapshotReader(t, s, func() {
 			writeErr = s.RemovePersonIdentity(ctx, person.PersonID, identity.IdentityID, person.Revision)
@@ -29,8 +27,7 @@ func checkPeopleSnapshotsPostgres(t *testing.T) {
 		require.NoError(t, writeErr)
 		require.NoError(t, err)
 		require.Equal(t, before, during)
-		after, err := s.PersonDetailPage(ctx, person.PersonID, PersonAssertionPage{})
-		require.NoError(t, err)
+		after := mustPersonDetail(t, s, person.PersonID, PersonAssertionPage{})
 		require.Empty(t, after.Identities)
 		require.Greater(t, after.Revision, before.Revision)
 	})
@@ -60,8 +57,7 @@ func checkPeopleSnapshotsPostgres(t *testing.T) {
 		ctx := t.Context()
 		node, version := seedPeopleVersion(t, s)
 		scope := CustodianScope{Kind: "document", NodeID: node, ContentVersionID: version}
-		assignment, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Records Team", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
-		require.NoError(t, err)
+		assignment := mustSetCustodian(t, s, CustodianRequest{Scope: scope, RawLabel: "Records Team", Rank: "primary", Basis: "operator_assigned", IfMatchRevision: 1})
 		var writeErr error
 		reader := postgresSnapshotReader(t, s, func() { writeErr = s.RetireCustodian(ctx, assignment.AssignmentID, assignment.Revision) })
 		items, total, err := reader.Custodians(ctx, scope, false, 10, 0)
@@ -79,10 +75,8 @@ func checkPeopleSnapshotsPostgres(t *testing.T) {
 		s := newPostgresQueryStore(t)
 		ctx := t.Context()
 		for _, uid := range []string{"old", "new"} {
-			person, err := s.CreatePerson(ctx, uid, "operator")
-			require.NoError(t, err)
-			_, err = s.LinkExternalIdentity(ctx, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: uid, UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
-			require.NoError(t, err)
+			person := mustPerson(t, s, uid, "operator")
+			mustLinkIdentity(t, s, PersonExternalIdentity{PersonID: person.PersonID, System: "msgvault", ArchiveID: "synthetic", UID: uid, UIDKind: "vcard_uid", UIDState: "current"}, person.Revision)
 		}
 		before, err := s.ResolveExternalPersonUID(ctx, "msgvault", "synthetic", "old")
 		require.NoError(t, err)
@@ -104,8 +98,7 @@ func checkPeopleSnapshotsPostgres(t *testing.T) {
 		t.Parallel()
 		s := newPostgresQueryStore(t)
 		ctx := t.Context()
-		person, err := s.CreatePerson(ctx, "Ada", "operator")
-		require.NoError(t, err)
+		person := mustPerson(t, s, "Ada", "operator")
 		request := PersonActorKeysRequest{PersonID: person.PersonID}
 		before, err := s.ActorKeysForPerson(ctx, request)
 		require.NoError(t, err)
@@ -133,18 +126,15 @@ func checkPeopleRollbackPostgres(t *testing.T) {
 			setup, owner, login := newTemplateDatabase(t)
 			s := openPostgresStore(t, owner, login)
 			ctx := t.Context()
-			person, err := s.CreatePerson(ctx, "Ada", "operator")
-			require.NoError(t, err)
+			person := mustPerson(t, s, "Ada", "operator")
 			person, identity := addTestPersonIdentity(t, s, person, "email", "ada@example.test", "synthetic-email")
-			other, err := s.CreatePerson(ctx, "Ada old", "operator")
-			require.NoError(t, err)
+			other := mustPerson(t, s, "Ada old", "operator")
 			node, face := faceForDecisionTest(t, s, "")
 			var undoID string
 			if operation == "undo" {
 				undoID = decideFaceForTest(t, s, node, face.FaceID, person.PersonID, "name").ReceiptID
 			}
-			detail, err := s.PersonDetailPage(ctx, person.PersonID, PersonAssertionPage{})
-			require.NoError(t, err)
+			detail := mustPersonDetail(t, s, person.PersonID, PersonAssertionPage{})
 			faces, assertions, photoNames, err := s.PhotoFacePersonNames(ctx, node.CurrentVersionID)
 			require.NoError(t, err)
 			var epoch, receipts, people int64
@@ -179,8 +169,7 @@ func checkPeopleRollbackPostgres(t *testing.T) {
 				err = s.withLogicalTx(ctx, func(tx *sql.Tx) error { _, _, err := s.OpenPersonCandidate(ctx, tx, input); return err })
 			}
 			require.ErrorContains(t, err, "permission denied for table "+table)
-			afterDetail, err := s.PersonDetailPage(ctx, person.PersonID, PersonAssertionPage{})
-			require.NoError(t, err)
+			afterDetail := mustPersonDetail(t, s, person.PersonID, PersonAssertionPage{})
 			require.Equal(t, detail, afterDetail)
 			afterOther, through, err := s.PersonByID(ctx, other.PersonID)
 			require.NoError(t, err)
@@ -224,20 +213,15 @@ func checkPeopleRetainedPackageCustodyPostgres(t *testing.T) {
 	// Package production remains SQLite-only. Exercise native custody writes
 	// against the validated retained catalog, not against fabricated package rows.
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
-	person, err := s.CreatePerson(ctx, "Ada", "operator")
-	require.NoError(t, err)
+	person := mustPerson(t, s, "Ada", "operator")
 	key, err := PackageRecordKey("VOL001.dat", 1, "DOC-A")
 	require.NoError(t, err)
 	scope := CustodianScope{Kind: "package", PackageID: pkg.PackageID}
-	def, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Default owner", Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
-	require.NoError(t, err)
+	def := mustSetCustodian(t, s, CustodianRequest{Scope: scope, RawLabel: "Default owner", Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
 	scope.PackageRecordID, scope.HasPackageRecordID = key, true
-	record, err := s.SetCustodian(ctx, CustodianRequest{Scope: scope, RawLabel: "Sender claim", Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
-	require.NoError(t, err)
-	alias, err := s.CreatePerson(ctx, "Former name", "operator")
-	require.NoError(t, err)
-	_, err = s.MergePersons(ctx, person.PersonID, alias.PersonID, uuid.NewString(), person.Revision, alias.Revision)
-	require.NoError(t, err)
+	record := mustSetCustodian(t, s, CustodianRequest{Scope: scope, RawLabel: "Sender claim", Rank: "primary", Basis: "package_column", SourceRef: "Custodian", IfMatchRevision: 1})
+	alias := mustPerson(t, s, "Former name", "operator")
+	mustMergePersons(t, s, person.PersonID, alias.PersonID, uuid.NewString(), person.Revision, alias.Revision)
 	resolved, err := s.ResolveCustodian(ctx, record.AssignmentID, alias.PersonID, record.Revision)
 	require.NoError(t, err)
 	require.Equal(t, record.AssignmentID, resolved.AssignmentID)

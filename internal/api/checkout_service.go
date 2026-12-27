@@ -636,10 +636,9 @@ func (s PhotoCheckoutService) copy(ctx context.Context, root *os.Root, destinati
 	if n != e.Size || hex.EncodeToString(digest.Sum(nil)) != e.Hash {
 		return false, errors.New("checkout staged bytes failed verification")
 	}
-	if err := stage.File.Close(); err != nil {
+	if err := stage.Close(); err != nil {
 		return false, err
 	}
-	stage.File = nil
 	retErr = s.mutateCheckout(ctx, func() error {
 		return s.Store.PublishPhotoCheckoutEntry(ctx, e, func() (bool, error) {
 			var err error

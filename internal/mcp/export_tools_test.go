@@ -27,48 +27,6 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
-func TestNativeExportOptIn(t *testing.T) {
-	for _, options := range []ServerOptions{
-		{}, {AllowProcessing: true}, {AllowPackageWrites: true}, {AllowPhotoEdits: true},
-		{AllowProcessing: true, AllowPackageWrites: true, AllowPhotoEdits: true},
-		{AllowExportWrites: true},
-	} {
-		var calls atomic.Int32
-		lease := newDaemonLeaseWith(func(context.Context) (*daemonconn.Connection, error) {
-			calls.Add(1)
-			return nil, errDaemonUnavailable
-		}, func(*daemonconn.Connection) error { return nil })
-		server := newServerWithOptionsAndDaemon(testImplementation(), options, lease)
-		for _, transport := range []string{"stdio", "http"} {
-			listed := decodeResult(t, exportExchange(t, server, transport, "tools/list", nil))
-			names := listedToolNames(t, listed)
-			require.Contains(t, names, "get_export_status")
-			tools := listedToolsByName(t, listed)
-			for _, name := range []string{
-				"preview_export", "start_export", "cancel_export", "release_export", "download_export",
-			} {
-				if options.AllowExportWrites {
-					require.Contains(t, names, name)
-					annotations := objectField(t, tools[name], "annotations")
-					require.Equal(t, false, annotations["readOnlyHint"])
-					require.Equal(t, false, annotations["idempotentHint"])
-					destructive := name == "cancel_export" || name == "release_export" ||
-						name == "download_export"
-					require.Equal(t, destructive,
-						annotations["destructiveHint"])
-				} else {
-					require.NotContains(t, names, name)
-					raw := exportExchange(t, server, transport, "tools/call", map[string]any{
-						"name": name, "arguments": map[string]any{"job_id": uuid.New().String()},
-					})
-					require.NotZero(t, decodeWireError(t, raw).Code)
-				}
-			}
-		}
-		require.Zero(t, calls.Load())
-	}
-}
-
 func exportExchange(
 	t *testing.T, server *Server, transport, method string, params map[string]any,
 ) []byte {

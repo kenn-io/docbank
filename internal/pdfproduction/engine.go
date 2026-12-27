@@ -71,7 +71,8 @@ const maxPDFFileBytes int64 = math.MaxUint32
 const maxPageCount = 100000
 const wasmSHA256 = "f651270c675cac90702b762f4b95d2b34e365cdb374065e40af016f4f0f304ea"
 const fontSHA256 = "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f"
-const writerVersion = "docbank-fresh-objects/v3"
+const writerVersion = redaction.LineWriterVersion
+const writerV3 = "docbank-fresh-objects/v3"
 const historicalWriterVersion = "docbank-fresh-objects/v2"
 
 func defaultRecipe() redaction.Recipe {
@@ -102,9 +103,11 @@ func QualifiedRecipesForDPI(dpi int) ([]redaction.Recipe, error) {
 	if err != nil {
 		return nil, err
 	}
+	v3 := current
+	v3.WriterVersion = writerV3
 	historical := current
 	historical.WriterVersion = historicalWriterVersion
-	return []redaction.Recipe{current, historical}, nil
+	return []redaction.Recipe{current, v3, historical}, nil
 }
 
 // QualifyRecipe requires an exact catalog entry, unlike the engine's resource
@@ -120,10 +123,9 @@ func QualifyRecipe(recipe redaction.Recipe) error {
 }
 
 // QualifiedImageWrapperRecipeSHA256 identifies every output-affecting
-// dependency of the deterministic image-only PDF wrapper. Bump
-// writerVersion whenever its byte serialization changes.
+// dependency of the deterministic image-only PDF wrapper. Its serialization last changed in v3.
 func QualifiedImageWrapperRecipeSHA256() string {
-	value := []byte("image-only-pdf-wrapper/v1\x00" + writerVersion + "\x00" + fontSHA256)
+	value := []byte("image-only-pdf-wrapper/v1\x00" + writerV3 + "\x00" + fontSHA256)
 	digest := sha256.Sum256(value)
 	return hex.EncodeToString(digest[:])
 }
@@ -131,7 +133,7 @@ func QualifiedImageWrapperRecipeSHA256() string {
 var ErrVerifierVersion = errors.New("verifier version differs from the recorded recipe; use recorded-byte recovery or a matching Docbank version")
 
 func validateRecipe(r redaction.Recipe) error {
-	if (r.WriterVersion != writerVersion && r.WriterVersion != historicalWriterVersion) || r.RendererSHA256 != wasmSHA256 || r.FontSHA256 != fontSHA256 || r.PaddingPixels != 2 {
+	if (r.WriterVersion != writerVersion && r.WriterVersion != writerV3 && r.WriterVersion != historicalWriterVersion) || r.RendererSHA256 != wasmSHA256 || r.FontSHA256 != fontSHA256 || r.PaddingPixels != 2 {
 		return ErrVerifierVersion
 	}
 	if r.Contract != "raster-redaction/v1" || r.DPI != 300 && r.DPI != 600 || r.PaddingPixels < 0 || r.PaddingPixels > 16384 ||

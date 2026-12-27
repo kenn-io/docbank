@@ -22,13 +22,12 @@ func TestPhotoFaceDetectionProfilesPlanAndFirstReadyTarget(t *testing.T) {
 func checkPhotoFaceDetectionProfilesPlanAndFirstReadyTarget(t *testing.T, makeFixture photoDescriptionFixtureFactory) {
 	t.Helper()
 	f := makeFixture(t)
-	ctx := t.Context()
+
 	service := f.newVisionServiceWith(t, map[string]string{"first": "detector-1", "second": "detector-2"}, document.FaceDetectionProviderID)
 	require.False(t, f.service.HasPhotoFaceDetectionProfiles())
 	require.True(t, service.HasPhotoFaceDetectionProfiles())
 	require.False(t, service.HasPhotoDescriptionProfiles())
-	plan, err := service.Plan(ctx, f.selector("first"))
-	require.NoError(t, err)
+	plan := mustPlan(t, service, f.selector("first"))
 	require.Contains(t, plan.Estimate.Scope, "finds faces")
 	require.Contains(t, plan.BackupConsequence, "Face boxes, measurements, and your decisions")
 	require.Contains(t, plan.BackupConsequence, "another scan and provider call")
@@ -36,8 +35,7 @@ func checkPhotoFaceDetectionProfilesPlanAndFirstReadyTarget(t *testing.T, makeFi
 	f.grant(t, service, "first")
 	f.grant(t, service, "second")
 	before, _ := f.counts()
-	targets, err := service.photoVisionTargets(t.Context(), nil, "", 50, 4, document.FaceDetectionProviderID)
-	require.NoError(t, err)
+	targets := mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 	require.Len(t, targets, 1)
 	require.Equal(t, "first", targets[0].profile)
 	probes, _ := f.counts()
@@ -66,8 +64,7 @@ func checkPhotoFaceDetectionFlow(t *testing.T, makeFixture photoDescriptionFixtu
 				f := makeFixture(t)
 				ctx := t.Context()
 				service := f.newVisionServiceWith(t, map[string]string{"faces": "detector-1"}, document.FaceDetectionProviderID)
-				targets, err := service.photoVisionTargets(ctx, nil, "", 50, 4, document.FaceDetectionProviderID)
-				require.NoError(t, err)
+				targets := mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 				require.Empty(t, targets)
 				// Settle a caption first. It must neither block detection nor be changed by it.
 				f.grant(t, f.service, "vision")
@@ -79,18 +76,16 @@ func checkPhotoFaceDetectionFlow(t *testing.T, makeFixture photoDescriptionFixtu
 				f.mu.Unlock()
 				job := f.enqueueFaceDetection(t, service)
 				f.runWorker(t, service)
-				saved, err := f.catalog.RenditionJobByID(ctx, job.ID)
-				require.NoError(t, err)
+				saved := mustRenditionJob(t, f.catalog, job.ID)
 				require.Equal(t, store.RenditionJobCompleted, saved.State)
-				faces, assertions, _, err := f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+				faces, assertions, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
 				require.Empty(t, assertions)
 				require.Len(t, faces, tc.faceCount)
 				require.Equal(t, suggestions, f.suggestions(t))
 				_, calls := f.counts()
 				require.Equal(t, 2, calls)
-				targets, err = service.photoVisionTargets(ctx, nil, "", 50, 4, document.FaceDetectionProviderID)
-				require.NoError(t, err)
+				targets = mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 				require.Empty(t, targets)
 				if tc.faceCount == 0 {
 					return
@@ -102,8 +97,7 @@ func checkPhotoFaceDetectionFlow(t *testing.T, makeFixture photoDescriptionFixtu
 				// A changed detector runs once.
 				service = f.newVisionServiceWith(t, map[string]string{"faces": "detector-2"}, document.FaceDetectionProviderID)
 				f.grant(t, service, "faces")
-				targets, err = service.photoVisionTargets(ctx, nil, "", 50, 4, document.FaceDetectionProviderID)
-				require.NoError(t, err)
+				targets = mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 				require.Len(t, targets, 1)
 				require.NoError(t, service.admitPhotoDescription(ctx, targets[0]))
 				f.runWorker(t, service)
@@ -127,7 +121,7 @@ func checkPhotoFaceDetectionPublicationFailureKeepsWorkerRunning(t *testing.T, m
 			ctx := t.Context()
 			service := f.newVisionServiceWith(t, map[string]string{"faces": "detector"}, document.FaceDetectionProviderID)
 			if mode == "capacity" {
-				for range document.MaxPhotoRecordsPerVersion {
+				for range document.MaxPhotoRecordsPerVersion { //nolint:kennlint // benchtest: fills a version up to its face limit
 					_, _, err := f.catalog.CreatePhotoFace(ctx, f.node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: .05, Height: .05}, "")
 					require.NoError(t, err)
 				}
@@ -137,16 +131,14 @@ func checkPhotoFaceDetectionPublicationFailureKeepsWorkerRunning(t *testing.T, m
 			f.mu.Unlock()
 			job := f.enqueueFaceDetection(t, service)
 			catalog := &auditingFaceDetectionCatalog{Store: f.catalog, enable: mode == "audit"}
-			worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: catalog, Blobs: f.blobs, Runtime: service.renditions, Gate: newTestOperationGate(), Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
-			require.NoError(t, err)
+			worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: catalog, Blobs: f.blobs, Runtime: service.renditions, Gate: newTestOperationGate(), Owner: "synthetic-worker", LeaseDuration: time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 			processed, err := worker.RunOne(ctx)
 			require.NoError(t, err, "one photo must not stop shared processing")
 			require.True(t, processed)
-			saved, err := f.catalog.RenditionJobByID(ctx, job.ID)
-			require.NoError(t, err)
+			saved := mustRenditionJob(t, f.catalog, job.ID)
 			require.Equal(t, store.RenditionJobFailed, saved.State)
 			if mode != "capacity" {
-				faces, _, _, err := f.catalog.PhotoFacePersonNames(ctx, f.node.CurrentVersionID)
+				faces, _, _, _, err := f.catalog.PhotoFacePeople(ctx, f.node.CurrentVersionID)
 				require.NoError(t, err)
 				require.Empty(t, faces, "rejected canonical publication creates no face")
 			}
@@ -191,8 +183,7 @@ func checkPhotoFaceDetectionAuditRefusesEgress(t *testing.T, makeFixture photoDe
 			} else {
 				f.grant(t, service, "faces")
 			}
-			plan, err := service.Plan(ctx, f.selector("faces"))
-			require.NoError(t, err)
+			plan := mustPlan(t, service, f.selector("faces"))
 			probesBefore, callsBefore := f.counts()
 			audit, err := f.catalog.PreviewInitialAudit(ctx, f.catalog.RootID(), "cli", nil)
 			require.NoError(t, err)
@@ -206,8 +197,7 @@ func checkPhotoFaceDetectionAuditRefusesEgress(t *testing.T, makeFixture photoDe
 			} else {
 				_, err = service.Start(ctx, StartRequest{Selector: f.selector("faces"), PlanFingerprint: plan.Fingerprint})
 				require.ErrorIs(t, err, store.ErrAuditMutationUnsupported)
-				targets, err := service.photoVisionTargets(ctx, nil, "", 50, 4, document.FaceDetectionProviderID)
-				require.NoError(t, err)
+				targets := mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 				require.Empty(t, targets)
 				probes, calls := f.counts()
 				require.Zero(t, probes+calls)
@@ -220,8 +210,7 @@ func (f *photoDescriptionFixture) enqueueFaceDetection(t *testing.T, service *Se
 	t.Helper()
 	ctx := t.Context()
 	f.grant(t, service, "faces")
-	targets, err := service.photoVisionTargets(ctx, nil, "", 50, 4, document.FaceDetectionProviderID)
-	require.NoError(t, err)
+	targets := mustPhotoVisionTargets(t, service, nil, document.FaceDetectionProviderID)
 	require.Len(t, targets, 1)
 	binding, err := service.photoDescriptionBinding(ctx, targets[0].version)
 	require.NoError(t, err)

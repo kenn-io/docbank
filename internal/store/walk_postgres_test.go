@@ -17,8 +17,7 @@ func checkWalkSnapshotPostgres(t *testing.T) {
 	ctx := t.Context()
 	var renamed Node
 	for _, name := range []string{"B", "Z", "_x", "a", "b", "café", "李"} {
-		n, err := s.Mkdir(ctx, s.RootID(), name)
-		require.NoError(t, err)
+		n := mustDir(t, s, s.RootID(), name)
 		if name == "Z" {
 			renamed = n
 		}
@@ -29,10 +28,8 @@ func checkWalkSnapshotPostgres(t *testing.T) {
 	first, err := walk.Next(ctx)
 	require.NoError(t, err)
 	require.Len(t, first, 2)
-	_, _, err = s.Move(ctx, renamed.ID, s.RootID(), "replacement", renamed.Revision)
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "new")
-	require.NoError(t, err)
+	mustMove(t, s, renamed.ID, s.RootID(), "replacement", renamed.Revision)
+	mustDir(t, s, s.RootID(), "new")
 	first = append(first, collectStoreWalk(t, walk)...)
 	var paths []string
 	for _, entry := range first {
@@ -63,8 +60,7 @@ func checkWalkSeeksPostgres(t *testing.T) {
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
 	for i := range 1000 {
-		_, err := s.Mkdir(ctx, s.RootID(), fmt.Sprintf("node-%04d", i))
-		require.NoError(t, err)
+		mustDir(t, s, s.RootID(), fmt.Sprintf("node-%04d", i))
 	}
 	for _, trash := range []bool{false, true} {
 		statement, args := walkSeekQuery(s.RootID(), trash, "node-0900", 0, false, true)
@@ -90,12 +86,9 @@ func checkWalkLongPathsAndByteOrderPostgres(t *testing.T) {
 	t.Helper()
 	s := newPostgresQueryStore(t)
 	ctx := t.Context()
-	a, err := s.Mkdir(ctx, s.RootID(), "a")
-	require.NoError(t, err)
-	_, err = s.Mkdir(ctx, s.RootID(), "a.z")
-	require.NoError(t, err)
-	parent, err := s.Mkdir(ctx, a.ID, "b")
-	require.NoError(t, err)
+	a := mustDir(t, s, s.RootID(), "a")
+	mustDir(t, s, s.RootID(), "a.z")
+	parent := mustDir(t, s, a.ID, "b")
 	want := []string{"/", "/a", "/a.z", "/a/b"}
 	path := "/a/b"
 	for depth := range 28 {
@@ -106,16 +99,14 @@ func checkWalkLongPathsAndByteOrderPostgres(t *testing.T) {
 			fmt.Fprintf(&label, "%x", hash)
 		}
 		name := label.String()
-		parent, err = s.Mkdir(ctx, parent.ID, name)
-		require.NoError(t, err)
+		parent = mustDir(t, s, parent.ID, name)
 		path += "/" + name
 		want = append(want, path)
 	}
 	require.Greater(t, len(path), 14<<10)
 	require.Less(t, len(path)+2, MaxWalkPathBytes)
 	for _, name := range []string{"b", "a"} {
-		_, err := s.Mkdir(ctx, parent.ID, name)
-		require.NoError(t, err)
+		mustDir(t, s, parent.ID, name)
 	}
 	want = append(want, path+"/a", path+"/b")
 	walk, err := s.BeginWalk(ctx, "/", 5, false)

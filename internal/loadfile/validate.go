@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 )
 
 type ValidateInput struct {
@@ -82,11 +84,19 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			volume, exists := volumes[fileRef.Volume]
 			var checkPDF func(io.ReadSeeker) error
 			var verifiedPageCount int
+			var passwordLocked bool
 			if in.PageCount != nil && (fileRef.Role == "native" || fileRef.Role == "produced_pdf") && strings.EqualFold(filepath.Ext(fileRef.RelPath), ".pdf") {
 				checkPDF = func(file io.ReadSeeker) error {
 					actual, countErr := in.PageCount(file)
 					if countErr != nil {
-						return addDiagnostic(packageDiagnostic("page_count_unavailable", record, countErr.Error()))
+						prefix := fileRef.Volume + "/" + fileRef.RelPath + ": "
+						d := packageDiagnostic("page_count_unavailable", record, prefix+countErr.Error())
+						if fileRef.Role == "native" && errors.Is(countErr, pdfcpu.ErrWrongPassword) {
+							passwordLocked = true
+							d.Severity = "warning"
+							d.Detail = fileRef.PasswordLockedDetail()
+						}
+						return addDiagnostic(d)
 					}
 					if declared := declaredPages[record.DocID]; declared > 0 && actual != declared {
 						return addDiagnostic(packageDiagnostic("page_count_mismatch", record, fmt.Sprintf("declared %d pages; source has %d", declared, actual)))
@@ -111,10 +121,12 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 				}
 			}
 			fileRef.VerifiedPageCount = verifiedPageCount
+			fileRef.PasswordLocked = passwordLocked
 			files = append(files, *fileRef)
 		}
 	}
-	for index, image := range in.Images {
+	for index := range in.Images {
+		image := &in.Images[index]
 		if err := ctx.Err(); err != nil {
 			return files, diagnostics, err
 		}
@@ -136,6 +148,9 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 			}
 		}
 		volume, exists := volumes[image.Volume]
+		if first, rest, found := splitVolumePath(image.RelPath); found && first == image.Volume {
+			image.RelPath = rest
+		}
 		ref := FileRef{Role: "page_image", Volume: image.Volume, RelPath: image.RelPath, Declared: image.RelPath}
 		var err error
 		if exists {
@@ -154,12 +169,79 @@ func Validate(ctx context.Context, in ValidateInput) ([]FileRef, []Diagnostic, e
 		}
 		files = append(files, ref)
 	}
+	if err := warnFileColumns(ctx, in, volumes, files, addDiagnostic); err != nil {
+		return files, diagnostics, err
+	}
 	for _, diagnostic := range familyCycleDiagnostics(in.Records) {
 		if err := addDiagnostic(diagnostic); err != nil {
 			return files, diagnostics, err
 		}
 	}
 	return files, diagnostics, nil
+}
+
+func warnFileColumns(ctx context.Context, in ValidateInput, volumes map[string]Volume, files []FileRef, addDiagnostic func(Diagnostic) error) error {
+	unimported := make(map[string]bool)
+	for name, info := range in.Resolver.inventory {
+		if info.Mode().IsRegular() {
+			unimported[strings.ToLower(name)] = true
+		}
+	}
+	for _, file := range files {
+		if name, err := in.Resolver.nameFor(volumes[file.Volume], file.RelPath); err == nil && file.Status == "available" {
+			delete(unimported, strings.ToLower(name))
+		}
+	}
+	type sourceColumn struct {
+		file    string
+		ordinal int
+	}
+	warned := make(map[sourceColumn]bool)
+	roots := make(map[string]string, len(volumes))
+	for name, volume := range volumes {
+		root := strings.ReplaceAll(in.Resolver.volumeRoot(volume), `\`, "/")
+		roots[strings.ToLower(name)] = strings.ToLower(root) + "/"
+	}
+	for _, record := range in.Records {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, field := range record.Fields {
+			key := sourceColumn{record.LoadFile, field.Ordinal}
+			if field.Canonical != "" || field.Raw == "" || warned[key] {
+				continue
+			}
+			if !matchesUnimportedFile(field.Raw, roots, unimported) {
+				continue
+			}
+			d := packageDiagnostic("unmapped_file", record, fmt.Sprintf("Column %q refers to a file Docbank won't import. If you used a --map file, map the column there. Otherwise, rename it in the load file to NATIVELINK for original documents or TEXTLINK for extracted text.", field.Column))
+			d.Column, d.Severity = field.Column, "warning"
+			if err := addDiagnostic(d); err != nil {
+				return err
+			}
+			warned[key] = true
+		}
+	}
+	return nil
+}
+
+func matchesUnimportedFile(raw string, roots map[string]string, unimported map[string]bool) bool {
+	path := strings.TrimLeft(slashPath(strings.ToLower(raw)), "/")
+	first, rest, found := strings.Cut(path, "/")
+	if root, known := roots[first]; found && known {
+		return unimported[root+rest]
+	}
+	for _, root := range roots {
+		if unimported[root+path] {
+			return true
+		}
+	}
+	return false
+}
+
+// PasswordLockedDetail identifies the locked PDF in preflight warnings and import gaps.
+func (f FileRef) PasswordLockedDetail() string {
+	return f.Volume + "/" + f.RelPath + ": PDF is password-locked"
 }
 
 func packageDiagnostic(code string, record Record, detail string) Diagnostic {

@@ -65,9 +65,8 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 					}
 					value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"relevance","direction":"desc"}}`)
 					value.Filters.CaptureAfter, value.Filters.CaptureBefore = tc.after, tc.before
-					_, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: value}, nil)
-					require.NoError(t, err)
-					_, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
+					mustBrowse(t, s, PhotoBrowseRequest{Query: value}, nil)
+					_, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 					require.NoError(t, err)
 					followup := value
 					followup.Filters.CaptureAfter, followup.Filters.CaptureBefore = tc.pickAfter, tc.pickBefore
@@ -79,8 +78,7 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 							groups++
 						}
 					})
-					got, err := s.ListPhotoAssets(ctx, request, nil)
-					require.NoError(t, err)
+					got := mustBrowse(t, s, request, nil)
 					if tc.seed {
 						require.Zero(t, groups)
 					} else {
@@ -88,8 +86,7 @@ func TestPhotoSearchTimelineSeedsYear(t *testing.T) {
 					}
 					zero := 0
 					s.photoSearchTest.budget = &zero
-					want, err := s.ListPhotoAssets(ctx, request, nil)
-					require.NoError(t, err)
+					want := mustBrowse(t, s, request, nil)
 					require.Equal(t, want, got)
 				})
 			}
@@ -151,17 +148,14 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 		node := browsePhotoNode(t, s, fmt.Sprintf("harbor-%d.jpg", i), browseHash(fmt.Sprint("timeline-hidden", i)), "image/jpeg")
 		browsePhotoMetadata(t, s, node, date, exifCapture(date))
 		if i != 1 {
-			asset, err := s.PhotoAssetForNode(ctx, node.ID)
-			require.NoError(t, err)
-			_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
-			require.NoError(t, err)
+			asset := mustAssetOf(t, s, node.ID)
+			mustHideAsset(t, s, asset.ID, asset.Revision, true)
 		}
 	}
 	value := snapshotTestQuery(t, `{"syntax":"advanced","text":"name:harbor","sort":{"field":"capture_time","direction":"desc"}}`)
 	selected := value
 	selected.Filters.CaptureAfter, selected.Filters.CaptureBefore = "2024-01-01", "2025-01-01"
-	page, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
-	require.NoError(t, err)
+	page := mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
 	timeline, err := s.MaterializeQuerySnapshot(ctx, SnapshotRequest{Query: value, FacetsOnly: true, Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	day := facetByDimension(t, timeline, "capture_day")
@@ -170,13 +164,10 @@ func TestPhotoSearchTimelineOverlapsYearAndKeepsHiddenSeparate(t *testing.T) {
 	require.Equal(t, "2023-01-01", day.Values[0].Key)
 	zero := 0
 	s.photoSearchTest.budget = &zero
-	want, err := s.ListPhotoAssets(ctx, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
-	require.NoError(t, err)
+	want := mustBrowse(t, s, PhotoBrowseRequest{Query: selected, Facets: []string{"year"}}, nil)
 	require.Equal(t, want, page)
 	s.photoSearchTest.budget = nil
-	token, _, err := s.UnlockPhotoHidden(ctx, "synthetic-passcode")
-	require.NoError(t, err)
-	hiddenCtx := WithPhotoHiddenToken(ctx, token)
+	hiddenCtx := unlockedContext(ctx, t, s, "synthetic-passcode")
 	hidden, err := s.ListPhotoAssets(hiddenCtx, PhotoBrowseRequest{Query: selected, Hidden: true, Facets: []string{"year"}}, nil)
 	require.NoError(t, err)
 	s.photoSearchTest.budget = &zero
@@ -197,8 +188,7 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 			putPhotoSuggestion(t, s, machine, document.PhotoDescription{Caption: "harbor"})
 			query := snapshotTestQuery(t, `{"syntax":"simple","text":"harbor","sort":{"field":"name","direction":"asc"}}`)
 			request := PhotoBrowseRequest{Query: query}
-			page, err := s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
+			page := mustBrowse(t, s, request, nil)
 			require.Len(t, page.Items, 2)
 			for _, item := range page.Items {
 				require.Equal(t, item.AssetID == machine.ID, item.MatchedAISuggestion)
@@ -215,8 +205,7 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 					queries++
 				}
 			})
-			page, err = s.ListPhotoAssets(ctx, request, nil)
-			require.NoError(t, err)
+			page = mustBrowse(t, s, request, nil)
 			require.Len(t, page.Items, 1)
 			require.Equal(t, plain.ID, page.Items[0].AssetID)
 			require.Zero(t, queries)
@@ -227,8 +216,7 @@ func TestPhotoSearchSuggestionBadgeCandidates(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					request.Query = snapshotTestQuery(t, tc.raw)
 					queries = 0
-					page, err := s.ListPhotoAssets(ctx, request, nil)
-					require.NoError(t, err)
+					page := mustBrowse(t, s, request, nil)
 					require.Len(t, page.Items, 1)
 					require.Equal(t, plain.ID, page.Items[0].AssetID)
 					require.Zero(t, queries)

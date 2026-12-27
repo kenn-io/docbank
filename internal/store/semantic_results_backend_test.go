@@ -51,8 +51,7 @@ func checkSemanticResultsUseCurrentDerivedEvidence(t *testing.T, open func(*test
 			require.NoError(t, err)
 			require.Len(t, checked.Candidates, 1)
 			require.Equal(t, 1, checked.Coverage.CompleteDocuments)
-			_, _, err = s.Trash(t.Context(), candidate.NodeID, UnconditionalRev)
-			require.NoError(t, err)
+			mustTrash(t, s, candidate.NodeID, UnconditionalRev)
 			_, err = s.RevalidateSearchCandidates(t.Context(), []SearchCandidateIdentity{evidence}, opts, record.ProcessingProfileFingerprint, record.BindingID)
 			require.ErrorIs(t, err, ErrVectorIndexSourceStale)
 		})
@@ -62,16 +61,12 @@ func checkSemanticResultsUseCurrentDerivedEvidence(t *testing.T, open func(*test
 func checkSemanticScopeFiltersAndExcerpts(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
 	s, record, _ := publishedVectorIndexFixture(t, open(t))
-	version, err := s.ContentVersionByID(t.Context(), record.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, record.ContentVersionID)
 	directory, err := s.MkdirAll(t.Context(), "/scope/nested")
 	require.NoError(t, err)
-	moved, _, err := s.Move(t.Context(), version.NodeID, directory.ID, "scoped.pdf", UnconditionalRev)
-	require.NoError(t, err)
-	tag, err := s.CreateTag(t.Context(), "semantic-scope")
-	require.NoError(t, err)
-	tagged, err := s.AssignTag(t.Context(), tag.ID, moved.ID, moved.Revision)
-	require.NoError(t, err)
+	moved := mustMove(t, s, version.NodeID, directory.ID, "scoped.pdf", UnconditionalRev)
+	tag := mustTag(t, s, "semantic-scope")
+	tagged := mustAssignTag(t, s, tag.ID, moved.ID, moved.Revision)
 	require.NoError(t, s.RecordExtraction(t.Context(), ExtractionResult{BlobHash: version.BlobHash, Extractor: "plain-text", ExtractorVersion: 1, Status: ExtractionOK, Text: "before\x00after"}))
 	source, err := s.CaptureVectorIndexSource(t.Context(), record.VectorSpace.ID)
 	require.NoError(t, err)
@@ -99,8 +94,7 @@ func checkSemanticScopeFiltersAndExcerpts(t *testing.T, open func(*testing.T) *S
 			scope := opts
 			switch excluded {
 			case "tag":
-				other, err := s.CreateTag(t.Context(), "other-tag")
-				require.NoError(t, err)
+				other := mustTag(t, s, "other-tag")
 				scope.TagID = other.ID
 			case "directory":
 				scope.UnderPath = "/outside-scope"
@@ -142,12 +136,10 @@ func checkSemanticResolutionSnapshotPostgres(t *testing.T) {
 		return nil
 	}))
 	require.NoError(t, connection.Close())
-	version, err := s.ContentVersionByID(t.Context(), record.ContentVersionID)
-	require.NoError(t, err)
+	version := mustVersion(t, s, record.ContentVersionID)
 	var changed bool
 	config.Tracer = &afterFirstSelect{run: func() {
-		_, _, err = s.Trash(t.Context(), version.NodeID, UnconditionalRev)
-		require.NoError(t, err)
+		mustTrash(t, s, version.NodeID, UnconditionalRev)
 		changed = true
 	}}
 	db := stdlib.OpenDB(*config)
