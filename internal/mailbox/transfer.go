@@ -187,7 +187,7 @@ func occurrenceReason(termination *document.EmailTerminationV1, labelNote string
 	if termination == nil || termination.Code != document.EmailDiagnosticDepthLimit {
 		return labelNote
 	}
-	const warning = "forwarded messages nested too deep to open, so they and their attachments were not saved separately (the original message is kept whole)"
+	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
 	if labelNote != "" {
 		return warning + "; " + labelNote
 	}

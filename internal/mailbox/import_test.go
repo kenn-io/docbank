@@ -368,7 +368,7 @@ func TestMailboxDeeplyForwardedMessage(t *testing.T) {
 		forward = fmt.Sprintf("Subject: Forward %d\nContent-Type: multipart/mixed; boundary=b%d\n\n--b%d\nContent-Type: text/plain\n\nSee attached.\n--b%d\nContent-Type: message/rfc822\nContent-Disposition: attachment\n\n%s\n--b%d--\n", i, i, i, i, forward, i)
 	}
 	forward = strings.TrimSuffix(forward, "--b7--\n") + "--b7\nContent-Type: text/plain\nContent-Disposition: attachment; filename=later.txt\n\nLater\n--b7--\n"
-	const warning = "forwarded messages nested too deep to open, so they and their attachments were not saved separately (the original message is kept whole)"
+	const warning = "message nested too deep to open fully, so parts from that point on, including ordinary attachments, may not be saved separately (the original message is kept whole)"
 	for _, mode := range []string{"new", "resume"} {
 		t.Run(mode, func(t *testing.T) {
 			message, reason := forward, warning
