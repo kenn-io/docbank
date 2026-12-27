@@ -54,6 +54,9 @@ func ReadTextChoice(root string) (config.LocalTextConfig, error) {
 		if err == nil && choice.Version != 1 {
 			err = fmt.Errorf("unsupported local-text format version %d", choice.Version)
 		}
+		if err == nil && choice.Off && choice.Profile == "" && choice.Server == "" && choice.Targets == nil {
+			return choice, nil
+		}
 		if err == nil && choice.Targets == nil && (choice.Profile == "" || (choice.Server != "auto" && choice.Server != "local")) {
 			err = errors.New("local-text selection requires a profile and auto or local server")
 		}
@@ -78,6 +81,31 @@ func SaveTextChoice(root string, choice config.LocalTextConfig) error {
 		return err
 	}
 	return atomicfile.WriteFile(filepath.Join(root, "local-text.json"), data)
+}
+
+func TextSwitch(root string, restartPending *atomic.Bool, followed config.LocalTextConfig, save func(string, config.LocalTextConfig) error) func(bool) error {
+	return func(enabled bool) error {
+		choice, err := ReadTextChoice(root)
+		if err != nil {
+			return err
+		}
+		if !enabled && choice.Profile == "" && choice.Targets == nil {
+			choice = followed
+		}
+		choice.Off = !enabled
+		if enabled && choice.Profile == "" && choice.Targets == nil {
+			err = os.Remove(filepath.Join(root, "local-text.json"))
+			if errors.Is(err, os.ErrNotExist) {
+				err = nil
+			}
+		} else {
+			err = save(root, choice)
+		}
+		if err == nil || errors.Is(err, atomicfile.ErrPublished) {
+			restartPending.Store(true)
+		}
+		return err
+	}
 }
 
 func TextSaver(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error, logger *slog.Logger) func(string, string) error {
@@ -200,14 +228,22 @@ func InheritedTextChoice(profiles map[string]processing.ProfileConfig) (config.L
 }
 
 func HasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
+	return textProvider(profiles) != ""
+}
+
+func textProvider(profiles map[string]processing.ProfileConfig) string {
+	kind := ""
 	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
-				return true
+				if strings.HasPrefix(profile.EmbeddingDisclosures[binding.Name].Endpoint, "managed://") {
+					return "local"
+				}
+				kind = "configured"
 			}
 		}
 	}
-	return false
+	return kind
 }
 
 func sharedLocalText() (config.LocalTextConfig, error) {
@@ -662,6 +698,16 @@ func firstConsentedQueryBinding(ctx context.Context, service *processing.Service
 
 func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase InheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
+	if startupChoice.Off && !restartPending {
+		status.Provider = textProvider(profiles)
+		if status.Provider != "" {
+			status.State, status.Reason = "off", "turned_off"
+			if status.Provider == "configured" {
+				return status, nil
+			}
+			return withDownloadSize(ctx, status)
+		}
+	}
 	facts := meaningFacts{followed: followed, phase: phase, pending: restartPending}
 	for _, profile := range service.Profiles() {
 		if len(profile.QueryEmbeddingBindings) == 0 {
@@ -732,6 +778,10 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
+	return withDownloadSize(ctx, status)
+}
+
+func withDownloadSize(ctx context.Context, status api.LocalTextStatus) (api.LocalTextStatus, error) {
 	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
 	if err != nil {
 		return status, fmt.Errorf("inspect local embeddings: %w", err)

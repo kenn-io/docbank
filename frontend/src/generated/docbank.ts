@@ -4109,6 +4109,18 @@ export interface LocalTextApplyRequest {
   server: LocalTextApplyRequestServer;
 }
 
+export interface LocalTextEnabledRequest {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  enabled: boolean;
+}
+
+export interface LocalTextEnabledResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  restart_required: boolean;
+}
+
 export interface LocalTextPlan {
   /** A URL to the JSON Schema for this object. */
   readonly $schema?: string;
@@ -4206,6 +4218,7 @@ export type LocalTextStatusReason = typeof LocalTextStatusReason[keyof typeof Lo
 export const LocalTextStatusReason = {
   '': '',
   consent_withdrawn: 'consent_withdrawn',
+  turned_off: 'turned_off',
 } as const;
 
 export type LocalTextStatusState = typeof LocalTextStatusState[keyof typeof LocalTextStatusState];
@@ -21173,6 +21186,44 @@ export const getDocumentProcessingJob = async (id: string, options?: Parameters<
     method: 'GET'
 
 
+  }
+);}
+
+
+
+export const getSetLocalTextEnabledUrl = () => {
+
+
+
+
+  return `/api/v1/processing/local/enabled`
+}
+
+/**
+ * @summary Turn search by meaning on or off without changing providers
+ */
+export const setLocalTextEnabled = async (localTextEnabledRequest: LocalTextEnabledRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextEnabledResult> => {
+
+    const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
+    if (!h) return {};
+    if (h instanceof Headers) return Object.fromEntries(h.entries());
+    if (Symbol.iterator in h) {
+      return Object.fromEntries(
+        Array.from(h as Iterable<Iterable<string>>, (entry) => Array.from(entry) as [string, string]),
+      );
+    }
+    const headers: Record<string, string | readonly string[]> = {};
+    for (const [name, value] of Object.entries<string | readonly string[] | undefined>(h)) {
+      if (value !== undefined) headers[name] = value;
+    }
+    return headers;
+  };
+return sessionJSON<LocalTextEnabledResult>(getSetLocalTextEnabledUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...getHeaders(options?.headers) },
+    body: JSON.stringify(localTextEnabledRequest)
   }
 );}
 

@@ -121,9 +121,22 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	restart()
 	defer func() { require.NoError(t, connection.Close()); stop() }()
 	require.True(t, status().Active)
+	require.True(t, found(), "the existing document is embedded with the new model")
 	mu.Lock()
 	newModel := models["text-model-2"]
 	mu.Unlock()
 	require.Positive(t, newModel)
-	require.True(t, found(), "the existing document is embedded with the new model")
+
+	setMeaning(t, connection, false)
+	record("text-model", "other-app")
+	restart()
+	require.Equal(t, "turned_off", status().Reason)
+	setMeaning(t, connection, true)
+	restart()
+	require.Equal(t, got.Server, status().Server)
+	require.True(t, found())
+	mu.Lock()
+	restored := models["text-model-2"]
+	mu.Unlock()
+	require.Greater(t, restored, newModel)
 }

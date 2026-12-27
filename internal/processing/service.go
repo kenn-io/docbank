@@ -106,10 +106,11 @@ func (err *PDFSourceIneligibleError) Error() string {
 func (err *PDFSourceIneligibleError) Unwrap() error { return ErrSourceIneligible }
 
 type ServiceConfig struct {
-	Catalog  *store.Store
-	Blobs    *blob.Store
-	Gate     processingOperationGate
-	Profiles map[string]ProfileConfig
+	MeaningOff bool
+	Catalog    *store.Store
+	Blobs      *blob.Store
+	Gate       processingOperationGate
+	Profiles   map[string]ProfileConfig
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
@@ -158,6 +159,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	meaningOff          bool
 	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
@@ -497,7 +499,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	maps.Copy(mediaOrigins, config.MediaOrigins)
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
-	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
+	service := &Service{meaningOff: config.MeaningOff, navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
 		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
@@ -624,7 +626,11 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 					"another profile's provider for the same descriptor", name, descriptor.ID)
 			}
 		}
-		for _, binding := range profile.Embeddings {
+		// Preserve the stored identity so the same index can be used again.
+		if config.MeaningOff && !configured.hasFaces() {
+			configured.portable.Embeddings = nil
+		}
+		for _, binding := range configured.portable.Embeddings {
 			if binding.MediaFallbackBinding != "" {
 				if configured.mediaFallbackBindings == nil {
 					configured.mediaFallbackBindings = make(map[string]string)
@@ -1620,7 +1626,7 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	}
 	embeddings = selectBindingJobs(jobID, selectedMediaJobs(profile, jobID, embeddings))
 	status := aggregateStatus(jobID, rendition, embeddings)
-	if status.State == "completed" && missingRequiredEmbedding(profile, embeddings) {
+	if status.State == "completed" && !service.meaningOff && missingRequiredEmbedding(profile, embeddings) {
 		status.State, status.Phase = "partial", "embedding"
 	}
 	return status, nil

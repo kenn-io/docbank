@@ -14,7 +14,7 @@ import (
 
 type LocalTextStatus struct {
 	State    string `json:"state,omitempty" enum:"on,off,awaiting_restart,starting,failed,unreadable"`
-	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn"`
+	Reason   string `json:"reason,omitempty" enum:",consent_withdrawn,turned_off"`
 	Active   bool   `json:"active"`
 	Provider string `json:"provider" enum:",local,ollama,configured"`
 	// Server is the host and path of the embedding server a configured provider uses.
@@ -24,6 +24,14 @@ type LocalTextStatus struct {
 	// Rebuilding reports an unfinished built-in index, so searches use keywords.
 	Rebuilding bool   `json:"rebuilding,omitempty"`
 	PhotoSetup string `json:"photo_setup,omitempty" enum:",models_starting,models_downloading,provider_unavailable"`
+}
+
+type LocalTextEnabledRequest struct {
+	Enabled bool `json:"enabled"`
+}
+
+type LocalTextEnabledResult struct {
+	RestartRequired bool `json:"restart_required"`
 }
 
 type LocalTextPlanRequest struct {
@@ -129,6 +137,19 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 				return nil, fromProcessingError(err)
 			}
 			return &statusOutput{Body: status}, nil
+		})
+	type enabledInput struct{ Body LocalTextEnabledRequest }
+	type enabledOutput struct{ Body LocalTextEnabledResult }
+	huma.Register(api, huma.Operation{OperationID: "setLocalTextEnabled", Method: http.MethodPost,
+		Path: "/api/v1/processing/local/enabled", Summary: "Turn search by meaning on or off without changing providers"},
+		func(_ context.Context, input *enabledInput) (*enabledOutput, error) {
+			if d.LocalText == nil || d.LocalText.Switch == nil {
+				return nil, processingUnavailable()
+			}
+			if err := d.LocalText.Switch(input.Body.Enabled); err != nil {
+				return nil, fromProcessingError(err)
+			}
+			return &enabledOutput{Body: LocalTextEnabledResult{RestartRequired: true}}, nil
 		})
 	type planInput struct{ Body LocalTextPlanRequest }
 	type output struct{ Body LocalTextPlan }

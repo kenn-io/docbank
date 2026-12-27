@@ -154,6 +154,7 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
+	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
 	Candidate        func(mode, name string) (*Service, error)

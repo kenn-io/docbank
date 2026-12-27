@@ -86,7 +86,7 @@ func TestLocalTextSaveRestartRequired(t *testing.T) {
 
 func TestLocalTextSelectionFormat(t *testing.T) {
 	t.Parallel()
-	for _, data := range []string{`{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
+	for _, data := range []string{`{"version":1,"off":true,"server":"local"}`, `{"version":1`, `{"version":1,"profile":"local-text","server":"invalid"}`, `{"profile":"local-text","server":"local"}`, `{"version":2,"profile":"local-text","server":"local"}`, `{"version":1,"profile":"local-text","server":"local","typo":true}`,
 		`{"version":1,"targets":{}}`,
 		`{"version":1,"targets":null}`,
 		`{"version":1,"targets":[]}`,
@@ -103,11 +103,47 @@ func TestLocalTextSelectionFormat(t *testing.T) {
 			}
 		})
 	}
-	root := t.TempDir()
-	require.NoError(t, SaveTextChoice(root, config.LocalTextConfig{Profile: "archive", Server: "local"}))
-	choice, err := ReadTextChoice(root)
-	require.NoError(t, err)
-	require.Equal(t, "archive", choice.Profile)
+	for _, choice := range []config.LocalTextConfig{{Profile: "archive", Server: "local"}, {Off: true}, {Off: true, Profile: "archive", Server: "local"}} {
+		root := t.TempDir()
+		choice.Version = 1
+		require.NoError(t, SaveTextChoice(root, choice))
+		got, err := ReadTextChoice(root)
+		require.NoError(t, err)
+		require.Equal(t, choice, got)
+	}
+}
+
+func TestTextSwitch(t *testing.T) {
+	server := config.LocalTextConfig{Version: 1, Targets: map[string]config.LocalTextSelection{"archive": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "text-model", Dimensions: 2}}}}
+	local := config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local"}
+	for _, tc := range []struct {
+		name                  string
+		saved, followed, want config.LocalTextConfig
+	}{
+		{"saved server", server, local, server},
+		{"followed server", config.LocalTextConfig{}, server, server},
+		{"configured", config.LocalTextConfig{}, config.LocalTextConfig{}, config.LocalTextConfig{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.saved.Version != 0 {
+				require.NoError(t, SaveTextChoice(root, tc.saved))
+			}
+			var pending atomic.Bool
+			set := TextSwitch(root, &pending, tc.followed, SaveTextChoice)
+			for _, enabled := range []bool{false, true} {
+				require.NoError(t, set(enabled))
+				require.True(t, pending.Swap(false))
+				got, err := ReadTextChoice(root)
+				require.NoError(t, err)
+				want := tc.want
+				if !enabled {
+					want.Version, want.Off = 1, true
+				}
+				require.Equal(t, want, got)
+			}
+		})
+	}
 }
 
 func TestLocalTextAutoSendsOnlyToOwnerEndpoint(t *testing.T) {
@@ -388,6 +424,8 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 		wantRestart           bool
 	}{
 		{"no choice", false, "", false, "off", "", false},
+		{"configured turned off", true, "off", false, "off", "turned_off", false},
+		{"off without provider", false, "off", false, "off", "", false},
 		{"shared choice", false, "shared", false, "off", "", false},
 		{"configured ignores shared", true, "shared", false, "off", "", false},
 		{"saved overrides shared", false, "saved", false, "off", "", false},
@@ -442,6 +480,9 @@ func TestLocalTextStatusSavedApproval(t *testing.T) {
 				return nil, nil, errors.New("invalid target")
 			}
 			switch tc.choice {
+			case "off":
+				startupChoice = config.LocalTextConfig{Version: 1, Off: true}
+				require.NoError(t, SaveTextChoice(layout.Root, startupChoice))
 			case "shared":
 				require.NoError(t, embedlocal.RecordChoice())
 			case "saved":
