@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -24,6 +26,7 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/embedlocal/embedassets"
 )
 
 func TestLocalTextStartupErrorSummary(t *testing.T) {
@@ -130,6 +133,17 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 		_, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
 		require.Error(t, err, "startup failure must leave consent unsaved")
 	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	setup.Startup = func(ctx context.Context, _ bool, model string) error {
+		err := embedassets.DownloadAsset(ctx, server.Client(), t.TempDir(), embedassets.Asset{Name: "model", URL: server.URL}, nil)
+		return fmt.Errorf("resolve model %s: %w", model, err)
+	}
+	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, "Docbank couldn't download or start the model (HTTP 403 Forbidden).", failure.Summary())
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	setup.Save = func(string, string) error { return saveFailure }
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
