@@ -2824,7 +2824,7 @@
     localText.reading = false;
     localText.readError = "";
     if (localText.status) localText.status.restart_required = true;
-    await restart.restart();
+    if (!transferRunning()) await restart.restart();
   }
 
   // The hint needs the download size, and only Settings reads the status otherwise.

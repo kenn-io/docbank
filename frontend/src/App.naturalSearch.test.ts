@@ -5,6 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import App from "./App.svelte";
 import { snapshotEnvelope } from "./snapshot-test-fixtures.js";
 import { parseQuery } from "./query.js";
+import { VerifiedUploadChannel } from "./upload.js";
 import * as rendition from "./renditionText.js";
 import type { SnapshotRow } from "./snapshots.js";
 import type { Node } from "./generated/docbank.js";
@@ -1404,8 +1405,61 @@ it("offers Restart after the automatic restart fails", async () => {
   await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
   expect(await within(hint).findByText("Failed to launch restart.")).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
-  expect(await within(hint).findByText("Restarting. Reload this page and sign in again.")).toBeTruthy();
+  expect(
+    await within(hint).findByText("Restarting. Reload this page and sign in again."),
+  ).toBeTruthy();
   expect(harness.restarts).toHaveLength(2);
+});
+
+it("leaves the restart to the user when an upload is running as setup finishes", async () => {
+  vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
+  const uploadFile = vi
+    .spyOn(VerifiedUploadChannel.prototype, "uploadFile")
+    .mockImplementation(
+      (_parent, _file, _hash, signal) =>
+        new Promise<never>((_resolve, reject) =>
+          signal.addEventListener("abort", () => reject(signal.reason)),
+        ),
+    );
+  let status: unknown = localOff;
+  let finishSetup = () => {};
+  const harness = searchWithMeaningOff({
+    status: () => status,
+    apply: () =>
+      new Promise((resolve) => {
+        finishSetup = () => {
+          status = localSaved;
+          resolve(Response.json(localPlan));
+        };
+      }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+
+  // Setup is still downloading: go back to the folder and upload into it.
+  await fireEvent.click(screen.getByRole("button", { name: "All files" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Add" }));
+  await fireEvent.click(await screen.findByRole("menuitem", { name: "Upload files" }));
+  const drawer = await screen.findByRole("dialog", { name: "Upload documents" });
+  await fireEvent.change(within(drawer).getByLabelText("Choose local files"), {
+    target: { files: [new File(["a"], "a.txt")] },
+  });
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Upload 1 file" }));
+  await waitFor(() => expect(uploadFile).toHaveBeenCalled());
+  finishSetup();
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(harness.restarts).toEqual([]);
+
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await submitSearch("notes");
+  expect(
+    await within(await meaningHint()).findByRole("button", { name: "Restart Docbank" }),
+  ).toBeTruthy();
 });
 
 it("hides Turn on while a later search's read is pending", async () => {
