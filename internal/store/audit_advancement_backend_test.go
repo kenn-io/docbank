@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 func checkAuditAdvancementPostgres(t *testing.T) {
@@ -18,29 +19,29 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 	ctx := t.Context()
 	before, err := destination.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
-	original, err := loadInitialAuditRecords(ctx, destination.db)
+	original, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
 	require.NoError(t, err)
 	known := make(map[string]bool)
 	for _, group := range original {
 		for _, record := range group {
-			known[record.digest] = true
+			known[record.Digest] = true
 		}
 	}
 	moved := mustMove(t, source, child.ID, *child.ParentID, "advanced", child.Revision)
 	require.NoError(t, source.ValidateMetadata(ctx))
 	want, err := source.AuditStatus(ctx, &child.ID)
 	require.NoError(t, err)
-	records, err := loadInitialAuditRecords(ctx, source.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
 	require.NoError(t, err)
-	var mutation, allocation storedAuditRecord
+	var mutation, allocation audithistory.StoredAuditRecord
 	var pending []audit.Record
 	for _, group := range records {
 		for _, record := range group {
-			if known[record.digest] {
+			if known[record.Digest] {
 				continue
 			}
-			switch record.record.Kind {
-			case auditEventField, "scope_chain_entry": // Mutation insertion and scope advancement supply these.
+			switch record.Record.Kind {
+			case audithistory.AuditEventField, "scope_chain_entry": // Mutation insertion and scope advancement supply these.
 				continue
 			case "allocation_entry":
 				allocation = record
@@ -48,12 +49,12 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 			case "canonical_mutation":
 				mutation = record
 			}
-			pending = append(pending, record.record)
+			pending = append(pending, record.Record)
 		}
 	}
-	require.NotNil(t, mutation.index.operationSequence)
-	require.NotNil(t, mutation.index.operationID)
-	mutationHash, err := audit.DigestHex(mutation.digest)
+	require.NotNil(t, mutation.Index.OperationSequence)
+	require.NotNil(t, mutation.Index.OperationID)
+	mutationHash, err := audit.DigestHex(mutation.Digest)
 	require.NoError(t, err)
 	parent := mustNode(t, source, *child.ParentID)
 
@@ -77,14 +78,14 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 					return err
 				}
 			}
-			values, err := makeAuditedMutationValues(source.vaultID, authority.lineageID, *mutation.index.operationID, moved.ModifiedAt)
+			values, err := makeAuditedMutationValues(source.vaultID, authority.lineageID, *mutation.Index.OperationID, moved.ModifiedAt)
 			if err != nil {
 				return err
 			}
 			if err := advanceAuditedMutationScopes(ctx, tx, values, scopes, mutationHash); err != nil {
 				return err
 			}
-			if err := advanceAuditAuthority(ctx, tx, authority, *mutation.index.operationSequence, allocation.record); err != nil {
+			if err := advanceAuditAuthority(ctx, tx, authority, *mutation.Index.OperationSequence, allocation.Record); err != nil {
 				return err
 			}
 			if !commit {
@@ -102,7 +103,7 @@ func checkAuditAdvancementPostgres(t *testing.T) {
 		got, err := destination.AuditStatus(ctx, &child.ID)
 		require.NoError(t, err)
 		require.Equal(t, expected, got)
-		gotRecords, err := loadInitialAuditRecords(ctx, destination.db)
+		gotRecords, err := audithistory.LoadInitialAuditRecords(ctx, destination.db)
 		require.NoError(t, err)
 		require.Len(t, gotRecords, len(expectedRecords))
 		for kind, group := range expectedRecords {

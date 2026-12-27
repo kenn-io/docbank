@@ -621,7 +621,7 @@ func restoreBackupSnapshotWith(
 
 func restoreTargetHasPayload(entries []os.DirEntry) bool {
 	for _, entry := range entries {
-		if entry.Name() != "vault.lock" {
+		if !backupapp.IsRestoreLockFile(entry.Name()) {
 			return true
 		}
 	}

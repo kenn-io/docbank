@@ -155,6 +155,17 @@ same ID to retry without resending verified chunks. To import the same sealed
 source with different settings or a different destination, pass a distinct
 `--job-id`.
 
+Not in the latest release yet
+
+```text
+docbank email mailbox discard <upload-id>
+```
+
+`discard` deletes an unfinished upload, including its progress, and prints
+nothing. The upload ID is the `--id` you passed, or the `Mailbox source` ID that
+`import` printed to stderr. Once an upload is complete and sealed, `discard`
+refuses it.
+
 See [Mailbox archives](usage/importing.md#mailbox-archives) for retention,
 limits, explicit continuation, and the EML transfer retry contract.
 
@@ -171,6 +182,10 @@ docbank package show <package-id> [--json]
 docbank package members <package-id> [--after-ordinal N] [--limit 100] [--json]
 docbank package record <package-id> <row-id> [--json]
 ```
+
+You cannot permanently delete an imported package's documents. `document remove`
+moves them to the trash, and
+[`trash empty` keeps them there](usage/trash-and-gc.md#what-emptying-trash-keeps).
 
 Import a review production as one auditable package. `preflight` validates a
 directory holding the DAT or CSV load file, an optional OPT or LFP page map,
@@ -211,6 +226,18 @@ finishes as `partial` when it commits at least one record and reports gaps. Pass
 file that is empty, unreadable, or larger than 4 MiB is kept but not indexed.
 The import then finishes as `partial`, even without `--accept-partial`, and
 `status` names the file and reason as a gap.
+
+An original PDF that needs a password to open doesn't block an import. If its
+file name ends in `.pdf`, `preflight` warns with the name. The import keeps the
+file as sent, finishes as `partial`, even without `--accept-partial`, and
+`status` lists a gap such as `VOL001/NATIVES/A.pdf: PDF is password-locked`.
+Under any other file name, the PDF is imported without a warning or gap.
+`export-dat-pdf-v1` needs a page count for every PDF, so it refuses a document
+whose only PDF is locked with `package_incomplete` and names the document. Bates
+numbering a package that includes such a document fails with
+`bates_page_count_mismatch`, which doesn't name the document. To extract the
+PDF's text after the import, see
+[Password-protected PDFs](usage/document-processing.md#password-protected-pdfs).
 
 `cancel` stops a queued or running job. It keeps records already committed with
 receipts and removes staged document entries that have no receipt, while shared
@@ -467,7 +494,8 @@ file nodes.
 
 `photos import` queues a background import of a folder on the daemon host and
 prints the operation ID. It creates one photo per same-folder, same-name group
-discovered in the scan. Run `docbank jobs show <operation-id> --json` to read
+discovered in the scan, or one per date when the group's Google Takeout dates
+differ. Run `docbank jobs show <operation-id> --json` to read
 its progress and receipt, including every group the run left unpaired and the
 number of unsupported files it skipped, or run
 `docbank jobs cancel <operation-id>` to stop it. Current duplicate owners
@@ -627,7 +655,10 @@ docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 Finds approved answers whose question or alternate phrasing matches the query.
 The limit is 1–10. Matching uses Unicode-normalized token overlap, a fixed
 stopword list, and a minimum Dice score of 0.75. Numeric expressions must agree,
-including decimal and date order. Empty searchable token sets never match.
+including decimal and date order. A question and a phrasing also don't match if
+only one has a negation such as "not" or "can't", or if a name in one is missing
+from the other. A name is any capitalized word after the first. Negations are
+recognized in English only. Empty searchable token sets never match.
 Each phrasing is scored separately; the highest score wins. Ties use the number
 of phrasings above the threshold, then the card path.
 
@@ -737,15 +768,19 @@ Commands that need the local vault, including `docbank web`, `docbank document l
 | `--json` | false | Emit only the terminal preflight or ingest report as JSON; suppress progress |
 | `--progress` | `auto` | Human ingest progress: `auto`, `bar`, or durable `plain` lines |
 | `--allow-http` | false | Permit HTTP for a URL download and its redirects |
-| `--max-bytes` | `100000000` | URL download byte cap; positive and at most the ingest limit |
+| `--max-bytes` | `100000000` | Byte cap for both the URL download, as sent, and the saved file; positive and at most the ingest limit |
 
 URL imports accept one HTTP(S) URL and require HTTPS unless you pass
 `--allow-http`. The same rule applies to every redirect, up to a ten-redirect
 ceiling. Downloads have no total timeout and honor cancellation, and responses
-must return HTTP 200 and fit within the cap before import. Filters,
-`--preflight`, and `--replace` apply only to local imports. See
-[URL imports](usage/importing.md#import-from-a-url) for naming, skips, and
-fetch provenance.
+must return HTTP 200 and fit within the cap before import. Docbank decompresses
+gzip responses, but saves files named `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`,
+`.emz`, `.wmz`, or `.vgz` as sent. It accepts a `Content-Encoding` of `br` only
+for `.br` files and `zstd` only for `.zst` files, also saved as sent, and
+rejects any other encoding. Filters, `--preflight`, and `--replace` apply only
+to local imports. See
+[URL imports](usage/importing.md#import-from-a-url) for compressed responses,
+naming, skips, and fetch provenance.
 
 - A directory argument imports recursively: its basename becomes a directory
   under `--dest` and its relative structure is preserved.
@@ -1123,7 +1158,8 @@ Age previews report their evaluated cutoff. Because wall-clock aging does not
 advance a node revision, a later `--older-than ... --run` can also select
 versions that crossed the same age boundary after the preview. To execute the
 exact previewed set, pass its candidate IDs back through repeated `--version`
-flags. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
+flags. The text preview lists the first 100 candidate IDs; `--json` lists all of
+them. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
 exact set, re-read the node revision between batches.
 
 Pruning removes version records without reclaiming disk space. Human and JSON
@@ -1732,6 +1768,13 @@ status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
 
+Not in the latest release yet
+
+When the plan reports `office_external_reference`, add
+`--allow-office-external-references` to `build` to approve linked resources
+for this run only. The converter may contact external sites or read linked
+files. You still need `--consent`.
+
 `consent-watch-embeddings` grants permission to embed text chunks from
 published renditions of files routed to the profile by a watch. Use the watch
 embedding fingerprint from `processing plan`. See
@@ -2295,6 +2338,10 @@ docbank daemon stop
 schedule can't be read and no other reason is known, they print
 `Idle exit unknown`.
 
+When no daemon is running, `daemon status` prints `daemon not running`. If a
+service log exists, it also prints `log: <path>` with the newest one, and
+`status --json` reports that path as `log`.
+
 `status --json` emits `{"running": bool, "pid", "address", "version",
 "started_at"}`. Running daemons also report `explicit_start` as a boolean when
 launch intent is recorded, and `idle_timeout` as the effective duration string
@@ -2405,11 +2452,17 @@ later acquisition owner exists.
 `media operation` prints the saved receipt of a `media submit --reference-file`
 call by its operation ID, which helps recover after a lost reply.
 
+You cannot permanently delete a retained recording. `document remove` moves it to
+the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and
 records the caller occurrence separately. Submitting the same bytes again
 reuses one source version while keeping each occurrence independently
-revocable. An empty processing profile means retention only.
+revocable. If that recording is in the trash, `media submit` refuses and names
+the `document restore` command; it does not restore the recording itself. A
+damaged or unsupported file is refused with the reason. An empty processing
+profile means retention only.
 
 M4A uses `.m4a` and `audio/mp4`; the HTTP and embedded APIs also accept
 `audio/x-m4a` and store the canonical `audio/mp4` type. The MP4 container must
@@ -2438,7 +2491,9 @@ a caption or transcript. Pass
 fixed upload table maps `.mp4` to `video/mp4` and `.srt` to
 `application/x-subrip`. The receipt returns the input ID; when more than one
 transcript exists for the recording, pass that value with
-`media retry --supplied-input-id INPUT_ID`. The selected input stays fixed for
+`media retry --supplied-input-id INPUT_ID`. The import refuses a SubRip file
+that is not UTF-8 or has a broken caption, and names the problem and the
+caption's position in the file. The selected input stays fixed for
 the job, and importing another transcript does not change work already queued.
 Artifact imports retain inputs only; run `media retry` after importing to
 request processing. Retry selects the caller's newest visible occurrence for
@@ -2453,15 +2508,30 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
-`supplied_input_id` describe the newest processing attempt. To wait for a
-retry, match its operation ID and wait until its operation state becomes
-`succeeded` or `failed`. The separate `coverage_state` keeps the last
-successful transcript's coverage while a retry is pending or fails, and
-revoking that transcript's occurrence makes its coverage `stale`. Before any
-successful processing, coverage describes the current attempt. Media processing
-requires a profile with a rendition provider; profiles that only produce
-embeddings are rejected.
+restart. To grant that consent, get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Run
+`docbank processing plan id:<node-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. A build always
+takes the newest transcript or caption file. To process an older one with
+`--supplied-input-id`, grant the plan's fingerprint through
+[`POST /api/v1/processing/consent/grants`](architecture/http-api.md#processing-consent)
+instead of building, and then run `media retry` with that ID. In
+`media status`, `operation_id`, `operation_state`, `job_id`, and
+`supplied_input_id` describe the newest processing attempt. Its
+`operation_state` is `queued` while the recording waits to be sent to the
+provider, `running` from when Docbank starts sending it, and then `succeeded`
+or `failed`. A job that Docbank has given up on reads `failed`. When the result
+has a `job_id`, `docbank processing status JOB_ID` shows what that job
+recorded, which may not explain the failure. To wait for a retry, match its
+operation ID and wait until its operation state becomes `succeeded` or
+`failed`. The separate `coverage_state` keeps the last successful transcript's
+coverage while a retry is pending or fails, and revoking that transcript's
+occurrence makes its coverage `stale`. Before any successful processing,
+coverage describes the current attempt. Media processing requires a profile
+with a rendition provider; profiles that only produce embeddings are rejected.
 
 `media transcript` reads one retained transcript through the daemon. Both
 version flags are required so a newer recording cannot be accepted by accident.
@@ -2520,9 +2590,12 @@ docbank update [--check] [--yes] [--force]
 ```
 
 Check GitHub for a newer release and install it unless `--check` is set. During
-installation, `update` stops a running daemon, replaces the binary, and
-restarts from the new executable. If installation fails, it restarts the old
-daemon.
+installation, `update` stops a running daemon and runs the new binary with
+`--help` to confirm that it starts on this computer. It then replaces the
+installed binary and restarts the daemon from the new one. If the new binary
+does not run, `update` reports the reason and keeps the installed version. If
+installation fails for any reason, `update` tries to restart the daemon it
+stopped.
 
 - `--check` prints the current and latest versions without installing.
 - `--yes` skips confirmation and is required for noninteractive installation.

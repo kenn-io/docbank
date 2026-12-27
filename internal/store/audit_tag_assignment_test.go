@@ -8,6 +8,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditedTagAssignmentRoundTrips(t *testing.T) {
@@ -102,25 +104,25 @@ func TestAuditedTagAssignmentReplayRejectsRetargetedNode(t *testing.T) {
 	s, tag, report := newAuditedTagStore(t)
 	mustAssignTag(t, s, tag.ID, report.ID, report.Revision)
 	replay, records, authority, _ := loadAuditReplayFixture(t, s)
-	mutations, err := auditRecordsBySequence(records["canonical_mutation"], authority.sequence)
+	mutations, err := audithistory.AuditRecordsBySequence(records["canonical_mutation"], authority.Sequence)
 	require.NoError(t, err)
 	mutation := mutations[2]
-	digest, err := auditDigestField(mutation.record, "attached_metadata_change_digest")
+	digest, err := audithistory.AuditDigestField(mutation.Record, "attached_metadata_change_digest")
 	require.NoError(t, err)
-	deltas := auditRecordsByDigest(records["attached_metadata_delta"])
+	deltas := audithistory.AuditRecordsByDigest(records["attached_metadata_delta"])
 	delta := deltas[digest]
 	empty := mustNodeAt(t, s, "/Empty")
 	retargeted, err := auditTagAssignmentRecord(tag.ID, empty.ID)
 	require.NoError(t, err)
 	change, err := makeAttachedMetadataPresenceChange(retargeted, true)
 	require.NoError(t, err)
-	delta.record = mustReplaceAuditRecordField(
-		t, delta.record, "changes", audit.List(audit.Nested(change)),
+	delta.Record = mustReplaceAuditRecordField(
+		t, delta.Record, "changes", audit.List(audit.Nested(change)),
 	)
 	deltas[digest] = delta
 
-	_, err = replay.validateTagAssignmentDelta(
-		mutation.record, mustAuditOperationID(t, mutation.record),
+	_, err = replay.ValidateTagAssignmentDelta(
+		mutation.Record, mustAuditOperationID(t, mutation.Record),
 		deltas, map[string]bool{},
 	)
 	require.ErrorContains(t, err, "unaudited node")
@@ -144,7 +146,7 @@ func TestAuditedTagAssignmentImportRejectsMissingCurrentAssignment(t *testing.T)
 	assert.Zero(t, auditRows)
 }
 
-func newAuditedTagStore(t *testing.T) (*Store, Tag, Node) {
+func newAuditedTagStore(t *testing.T) (*Store, vaultrecord.Tag, Node) {
 	t.Helper()
 	s := newTestStore(t)
 	seedMetadataRoundTrip(t, s)
@@ -157,14 +159,14 @@ func newAuditedTagStore(t *testing.T) (*Store, Tag, Node) {
 
 func auditEventKindForSequence(t *testing.T, s *Store, sequence int64) string {
 	t.Helper()
-	records, err := loadInitialAuditRecords(t.Context(), s.db)
+	records, err := audithistory.LoadInitialAuditRecords(t.Context(), s.db)
 	require.NoError(t, err)
-	mutations, err := auditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
+	mutations, err := audithistory.AuditRecordsByOptionalSequence(records["canonical_mutation"], sequence)
 	require.NoError(t, err)
-	events, err := auditRecordListField(mutations[sequence].record, "events")
+	events, err := audithistory.AuditRecordListField(mutations[sequence].Record, "events")
 	require.NoError(t, err)
 	require.Len(t, events, 1)
-	kind, err := auditTextField(events[0], "event_kind")
+	kind, err := audithistory.AuditTextField(events[0], "event_kind")
 	require.NoError(t, err)
 	return kind
 }

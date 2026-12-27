@@ -180,7 +180,10 @@ test("photo map privacy, clusters, marker return and mobile grid", async ({ page
         (url) => url.includes("synthetic-provider-key") || new URL(url).host === providerHost,
       ),
     ).toBe(false);
-    await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(9);
+    // The map opens fitted to the photos, so every located one is in view.
+    await expect(page.getByText("14 photos", { exact: true })).toBeVisible();
+    // The grid draws only the rows on screen, which leaves one of the 14 out.
+    await expect(page.getByTestId("photo-scroll").locator("img")).toHaveCount(13);
     await waitForMapTiles(page);
     await screenshot(page, {
       path: path.join(output!, "photo-map-enabled-1440-dark.png"),

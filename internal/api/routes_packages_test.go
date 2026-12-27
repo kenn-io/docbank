@@ -304,7 +304,7 @@ func TestPackageImportStatusReportsInventoryLimitDrift(t *testing.T) {
 	file := filepath.Join(root, "oversized")
 	f, err := os.Create(file)
 	require.NoError(t, err)
-	require.NoError(t, f.Truncate(51<<30))
+	require.NoError(t, f.Truncate(51<<30)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(t, f.Close())
 	request := api.PackageImportRequest{PreflightID: preview.PreflightID, Into: "/",
 		Name: "synthetic-package", OperationID: uuid.NewString()}
@@ -528,7 +528,7 @@ func TestPackagePreflightAdmitsObjectAboveFormerBound(t *testing.T) {
 	path := filepath.Join(root, "VOL001", "large.pdf")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
-	require.NoError(t, file.Truncate(1<<32+1))
+	require.NoError(t, file.Truncate(1<<32+1)) //nolint:kennlint // benchtest: sparse file above the former size limit
 	require.NoError(t, file.Close())
 	response := srv.post(t, mustPackageJSON(t, api.PackagePreflightRequest{
 		Profile: "dat-concordance-v1", Encoding: "utf-8", SourceKind: "root", SourceRef: root,

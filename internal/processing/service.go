@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"mime"
@@ -38,6 +40,7 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
+	"go.kenn.io/docbank/internal/maintenance"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/packstore"
@@ -55,6 +58,7 @@ const (
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
+	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; set up local text search first with "docbank processing local --server local"`)
 	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
@@ -108,7 +112,7 @@ type ServiceConfig struct {
 	// RenditionRuntimes lets a daemon supervise the same provider registry the
 	// service populates. Embedded callers may leave it nil for a private registry.
 	RenditionRuntimes *RenditionRuntimeRegistry
-	// EmbeddingHoldsFrom shares credential retry waits with another service for the same vault.
+	// EmbeddingHoldsFrom shares credential retry waits and Docling turns with another service for the same vault.
 	EmbeddingHoldsFrom *Service
 	Principal          string
 	Scope              string
@@ -122,6 +126,8 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
+	// Logger receives conversion failures; nil uses slog.Default().
+	Logger *slog.Logger
 }
 
 type configuredProfile struct {
@@ -151,6 +157,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
@@ -292,6 +299,8 @@ type Plan struct {
 	// plan fingerprints match those computed before this field existed.
 	RenditionIneligibleReason string                     `json:",omitzero"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:",omitzero"`
+	FailureCharacters         int                        `json:",omitzero"`
+	FailureCharacterLimit     int                        `json:",omitzero"`
 }
 
 type WatchEmbeddingConsentPlan struct {
@@ -300,9 +309,10 @@ type WatchEmbeddingConsentPlan struct {
 	Scope       string
 }
 
-type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks bool }
+type processingRunOptions struct{ retryUnavailable, deferIndex, directOnly, missingOnly, watchChunks, noTaskWait bool }
 
 type pdfPasswordKey struct{}
+type officeExternalReferencesKey struct{}
 
 type StartRequest struct {
 	runOptions      processingRunOptions
@@ -310,6 +320,8 @@ type StartRequest struct {
 	PlanFingerprint string
 	Consent         bool
 	PDFPassword     string `json:"-"`
+
+	AllowOfficeExternalReferences bool
 }
 
 type ConsentGrantRequest struct {
@@ -384,6 +396,10 @@ type Status struct {
 	FailureCode       string
 	EmbeddingJobIDs   []string
 	CompletedBindings int
+	// FailureCharacters and FailureCharacterLimit size a document that
+	// exceeded its profile's max_document_chars.
+	FailureCharacters     int
+	FailureCharacterLimit int
 }
 
 type Rendition struct {
@@ -474,14 +490,14 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	}
 	renditionRuntimes := config.RenditionRuntimes
 	if renditionRuntimes == nil {
-		renditionRuntimes = NewRenditionRuntimeRegistry()
+		renditionRuntimes = renditionRegistryBeside(config.EmbeddingHoldsFrom)
 	}
 	mediaOrigins := make(map[string]MediaOriginPolicy, len(config.MediaOrigins))
 	maps.Copy(mediaOrigins, config.MediaOrigins)
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
-		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
+		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
 		photoSetupStatus: config.PhotoSetupStatus,
@@ -838,14 +854,11 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	var ineligibleReason string
+	var capability media.CapabilityRecord
 	if profile.portable.Rendition != nil {
-		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
+		capability, err = service.inspectPlannedRendition(ctx, node, version, profile)
 		if err != nil {
 			return Plan{}, err
-		}
-		if !capability.Eligible {
-			ineligibleReason = string(capability.Reason)
 		}
 	}
 	// A ready photo preview is immutable. Inspect it before estimating its
@@ -854,7 +867,13 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	plan.RenditionIneligibleReason = ineligibleReason
+	if !capability.Eligible {
+		plan.RenditionIneligibleReason = string(capability.Reason)
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			plan.RenditionIneligibleReason = string(failure.Code)
+			plan.FailureCharacters, plan.FailureCharacterLimit = failure.Characters, failure.CharacterLimit
+		}
+	}
 	// Current grants are advisory; execution checks them again. Grant changes
 	// do not change the reviewed source, disclosure, or plan fingerprint.
 	plan.ConsentState = "active"
@@ -1008,6 +1027,10 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 		return Job{}, ErrPlanChanged
 	}
+	// Approval belongs only to this reviewed run. No grant is saved for watches or later builds.
+	if request.AllowOfficeExternalReferences {
+		ctx = context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
+	}
 	var prepared *preparedRendition
 	if request.PDFPassword != "" && profile.portable.Rendition != nil {
 		ctx = context.WithValue(ctx, pdfPasswordKey{}, request.PDFPassword)
@@ -1083,7 +1106,7 @@ func (service *Service) StartWithProgress(ctx context.Context, request StartRequ
 	}
 	if profile.portable.Rendition != nil && !request.runOptions.directOnly {
 		var renditionRun renditionRun
-		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress)
+		renditionRun, err = service.runRendition(ctx, node, version, request.Selector.Profile, profile, principal, scope, prepared, renditionProgress, request.runOptions)
 		if announced.ID != "" {
 			var cancel context.CancelFunc
 			ctx, cancel = service.continueRun(ctx)
@@ -1252,7 +1275,7 @@ func (service *Service) RunDerivativePurge(ctx context.Context,
 		if request.PlanFingerprint == "" || request.PlanFingerprint != plan.Fingerprint {
 			return ErrPurgePlanChanged
 		}
-		report, purgeErr := PurgeDerivatives(ctx, service.catalog, service.blobs, store.PurgeRequest{
+		report, purgeErr := maintenance.PurgeDerivatives(ctx, service.catalog, service.blobs, store.PurgeRequest{
 			ContentVersionIDs: plan.Request.ContentVersionIDs, AttachmentIDs: plan.Request.AttachmentIDs,
 			BuildIDs: plan.Request.BuildIDs, All: plan.Request.All})
 		if !report.CatalogCommitted {
@@ -1398,6 +1421,7 @@ type renditionRun struct{ jobID, waiterID, attachmentID, authorizationGrantID st
 
 func (service *Service) runRendition(ctx context.Context, node store.Node, version store.ContentVersion,
 	profileName string, profile configuredProfile, principal, scope string, prepared *preparedRendition, onEnqueued func(renditionRun),
+	options processingRunOptions,
 ) (renditionRun, error) {
 	if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 		service.pdfPasswordsMu.Lock()
@@ -1441,7 +1465,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload, prepared)
+		// Explicit setup requests retries; a single build sets no run options.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1451,10 +1476,12 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 		ctx, cancel = service.continueRun(ctx)
 		defer cancel()
 	}
-	return service.runRenditionJob(ctx, job.ID, waiter.ID)
+	return service.runRenditionJob(ctx, job.ID, waiter.ID, options)
 }
 
-func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string) (renditionRun, error) {
+func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID string,
+	options processingRunOptions,
+) (renditionRun, error) {
 	if current, statusErr := service.catalog.RenditionJobByID(ctx, jobID); statusErr == nil &&
 		current.State == store.RenditionJobCompleted {
 		return service.renditionResult(ctx, waiterID)
@@ -1464,7 +1491,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		return service.renditionResult(ctx, waiterID)
 	}
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: service.catalog, Blobs: service.blobs,
-		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker",
+		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker", Logger: service.logger,
 		LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 	if err != nil {
 		return renditionRun{}, err
@@ -1483,12 +1510,17 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			if current.FailureCode == store.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, fmt.Errorf("%w: %s", ErrRenditionFailed, current.FailureCode)
+			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode, Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
-		if err != nil {
+		overdue := errors.Is(err, store.ErrRenditionJobTranscriptionOverdue)
+		if err != nil && !overdue {
 			return renditionRun{}, err
+		}
+		if options.noTaskWait && (overdue || current.State == store.RenditionJobRetryWait &&
+			current.FailureCode == store.RenditionFailureAmbiguous) {
+			return renditionRun{}, runtimeUnavailable(errors.New("a file is still converting; run setup again later"))
 		}
 		// Shared work and provider retries must finish before building embeddings.
 		if err := jobs.Wait(ctx, 100*time.Millisecond); err != nil {
@@ -1692,6 +1724,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
 			string(rendition.Phase), string(rendition.FailureCode)
+		status.FailureCharacters, status.FailureCharacterLimit = rendition.FailureCharacters, rendition.FailureCharacterLimit
 	}
 	for index, embedding := range embeddings {
 		status.EmbeddingJobIDs[index] = embedding.ID
@@ -2734,7 +2767,7 @@ func (service *Service) prepareRendition(ctx context.Context, node store.Node, v
 	profile configuredProfile,
 ) (preparedRendition, error) {
 	execution, err := prepareProviderExecution(ctx, service.catalog, service.blobs, service.spoolDirectory,
-		node, version, profile, service.clock, false)
+		node, version, profile, service.clock, nil)
 	if err != nil {
 		return preparedRendition{}, err
 	}
@@ -2810,13 +2843,13 @@ func (runtime *providerRenditionRuntime) Prepare(ctx context.Context, work store
 	profile := configuredProfile{portable: portable, provider: runtime.provider, record: work.Profile,
 		mediaMaxBytes: runtime.mediaMaxBytes}
 	prepared, err := prepareProviderExecution(ctx, runtime.catalog, runtime.blobs, runtime.spoolDirectory, node, version,
-		profile, runtime.clock, true)
+		profile, runtime.clock, &work.ExecutionIdentity.Upload)
 	if err != nil {
 		return RenditionExecution{}, err
 	}
-	if work.ExecutionIdentity.Upload.InputBinding != "" {
+	if identity := work.ExecutionIdentity.Upload; identity.InputBinding != "" || identity.Rereads != "" {
 		metadata := prepared.Upload.Metadata()
-		metadata.InputBinding = work.ExecutionIdentity.Upload.InputBinding
+		metadata.InputBinding, metadata.Rereads = identity.InputBinding, identity.Rereads
 		prepared.Upload = &boundAuthorizedUpload{AuthorizedUpload: prepared.Upload, metadata: metadata}
 	}
 	execution := RenditionExecution{Provider: runtime.provider, Upload: prepared.Upload,
@@ -2846,8 +2879,9 @@ type providerExecution struct {
 
 func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *blob.Store, spool string,
 	node store.Node, version store.ContentVersion, profile configuredProfile, clock func() time.Time,
-	withUpload bool,
+	queued *document.AuthorizedUploadMetadata,
 ) (providerExecution, error) {
+	withUpload := queued != nil
 	if profile.portable.Rendition == nil {
 		return providerExecution{}, errors.New("processing profile has no rendition binding")
 	}
@@ -2858,6 +2892,18 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 	if err != nil {
 		return providerExecution{}, err
 	}
+	// A background worker has no request context. Only the approved policy
+	// for this exact execution can reproduce the checksum sealed at admission.
+	if queued != nil && capability.Reason == media.CapabilityReasonOfficeExternalReference {
+		approved := context.WithValue(ctx, officeExternalReferencesKey{}, version.ID)
+		capability, err = inspectRenditionSource(approved, blobs, node, version, profile, false)
+		if err != nil {
+			return providerExecution{}, err
+		}
+		if capability.Checksum != queued.CapabilityRecordChecksum {
+			return providerExecution{}, fmt.Errorf("%w: %s", ErrSourceIneligible, media.CapabilityReasonOfficeExternalReference)
+		}
+	}
 	if capability.Reason == media.CapabilityReasonPDFPasswordRequired {
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 			return providerExecution{}, ErrPDFPasswordIncorrect
@@ -2867,6 +2913,9 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			return providerExecution{}, fmt.Errorf("%w: %w", ErrSourceIneligible, failure)
+		}
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 			return providerExecution{}, &PDFSourceIneligibleError{Reason: capability.Reason}
 		}
@@ -2964,6 +3013,9 @@ func inspectRenditionSource(ctx context.Context, blobs *blob.Store, node store.N
 	version store.ContentVersion, profile configuredProfile, allowUnreadablePasswords bool,
 ) (media.CapabilityRecord, error) {
 	policy := renditionInspectionPolicy(node, version, profile)
+	if approved, ok := ctx.Value(officeExternalReferencesKey{}).(string); ok && approved == version.ID {
+		policy.AllowOfficeExternalReferences = true
+	}
 	switch {
 	case version.Size == 0:
 		return media.CapabilityRecord{Reason: media.CapabilityReasonEmptySource}, nil
@@ -3031,12 +3083,25 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if capability.Eligible && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference || capability.Reason == media.CapabilityReasonSemanticUnits) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
 	}
 	return capability, nil
+}
+
+// The inspector groups character, line, and other limits under one reason.
+func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *store.RenditionJobFailedError {
+	if capability.Reason != media.CapabilityReasonSemanticUnits || capability.MediaFamily != "word" {
+		return nil
+	}
+	limit := profile.portable.EvidenceLexical.MaxDocumentChars
+	if capability.Measurements.Characters <= int64(limit) {
+		return nil
+	}
+	return &store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
+		Characters: int(capability.Measurements.Characters), CharacterLimit: limit}
 }
 
 func renditionInspectionPolicy(
@@ -3073,6 +3138,10 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		// Runtime inspects the upload's canonical type, which must yield the same policy fingerprint.
 		declaredMediaType = canonicalMediaType(baseType)
 	}
+	maxCharacters := int64(1_000_000_000)
+	if ext := filepath.Ext(filename); strings.EqualFold(ext, ".docx") || strings.EqualFold(ext, ".odt") {
+		maxCharacters = int64(profile.portable.EvidenceLexical.MaxDocumentChars)
+	}
 	contract := profile.portable.Rendition.AdapterContract
 	quickTimeAudioTrack := contract == docling.ASRQuickTimeAdapterContract
 	return media.InspectionPolicy{Filename: filename, DeclaredMediaType: declaredMediaType,
@@ -3085,7 +3154,7 @@ func inspectionPolicy(filename string, version store.ContentVersion, profile con
 		DisclosureFingerprint: profile.portable.Rendition.DisclosureFingerprint,
 		InputKind:             document.RenditionInputOriginalFile, MaxSourceBytes: maximum,
 		MaxExpandedBytes: maximum, MaxEntryBytes: maximum, MaxEntries: 100_000,
-		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: 1_000_000_000,
+		MaxNestingDepth: 1, MaxTextLines: 10_000_000, MaxCharacters: maxCharacters,
 		MaxRecords: 10_000_000, MaxPages: maxUnits, MaxSlides: maxUnits,
 		MaxSheets: maxUnits, MaxCells: 100_000_000, MaxSpineItems: 1_000_000,
 		MaxResources: 1_000_000, MaxPixels: 1_000_000_000, MaxFrames: 1_000_000,
@@ -3371,32 +3440,7 @@ func syntheticFilename(original, mediaType string, disclose bool) string {
 	if disclose && filepath.Base(original) == original && original != "." && original != "" {
 		return original
 	}
-	return "document" + extensionForMediaType(mediaType)
-}
-
-func extensionForMediaType(value string) string {
-	base, _, _ := mime.ParseMediaType(value)
-	// Use the spellings accepted by capability inspection, independent of the
-	// host MIME database's aliases. Sealed identities withhold the source name.
-	if extension := map[string]string{
-		"text/plain": ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
-		"application/x-tex": ".tex", "application/x-ndjson": ".jsonl",
-		"application/xml": ".xml", "application/yaml": ".yaml",
-		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
-		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
-		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/epub+zip": ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
-		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
-		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
-	}[base]; extension != "" {
-		return extension
-	}
-	extensions, _ := mime.ExtensionsByType(base)
-	if len(extensions) == 0 {
-		return ".bin"
-	}
-	sort.Strings(extensions)
-	return extensions[0]
+	return "document" + cmp.Or(media.ExtensionForMediaType(mediaType), ".bin")
 }
 
 func sourceFormat(filename, family, mediaType string) string {

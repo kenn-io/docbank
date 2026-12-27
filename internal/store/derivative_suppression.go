@@ -10,10 +10,11 @@ import (
 	"sort"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
 )
 
 const (
-	auditDerivativePurgeSuppressionKind = "derivative_purge_suppression"
+
 	// A profile-independent scope protects an explicitly purged immutable build,
 	// including one that was never attached to a processing profile.
 	derivativeBuildSuppressionProfile = "82ec12973fbb63f07fc8996d46be5bb922672fa7d3cc26fa2735b3a1fd3389ef"
@@ -32,12 +33,6 @@ type DerivativeRebuildAuthorization struct {
 	PurgedBuildID      string
 	SupersedingBuildID string
 	AuthorizedAt       string
-}
-
-type derivativePurgeSuppression struct {
-	sourceSHA256, profileFingerprint, buildID, purgedAt string
-	active                                              bool
-	supersededAt, supersedingBuildID                    string
 }
 
 func (s *Store) AuthorizeDerivativeRebuild(
@@ -83,10 +78,10 @@ func (s *Store) authorizeDerivativeRebuildTx(
 		return fmt.Errorf("authorizing derivative rebuild: %w", err)
 	}
 	resulting := prior
-	resulting.active = false
-	resulting.supersededAt = authorization.AuthorizedAt
-	resulting.supersedingBuildID = authorization.SupersedingBuildID
-	if !prior.active {
+	resulting.Active = false
+	resulting.SupersededAt = authorization.AuthorizedAt
+	resulting.SupersedingBuildID = authorization.SupersedingBuildID
+	if !prior.Active {
 		if prior == resulting {
 			return nil
 		}
@@ -142,7 +137,7 @@ func installDerivativePurgeSuppressionsTx(
 		scopes[derivativeAttachmentSuppressionScope(
 			attachment.contentVersionID, attachment.profileFingerprint)] = struct{}{}
 	}
-	var scopes []derivativePurgeSuppression
+	var scopes []audithistory.DerivativePurgeSuppression
 	for _, buildID := range derivativeSortedKeys(scopeBuildIDs) {
 		_, addBuildScope := buildScopeIDs[buildID]
 		buildScopes, err := loadDerivativePurgeSuppressionScopesTx(
@@ -156,18 +151,18 @@ func installDerivativePurgeSuppressionsTx(
 }
 
 func installDerivativePurgeSuppressionRecordsTx(
-	ctx context.Context, tx *sql.Tx, scopes []derivativePurgeSuppression,
+	ctx context.Context, tx *sql.Tx, scopes []audithistory.DerivativePurgeSuppression,
 ) ([]audit.Record, error) {
 	var changes []audit.Record
 	for _, resulting := range scopes {
 		prior, err := loadDerivativePurgeSuppressionTx(ctx, tx,
-			resulting.sourceSHA256, resulting.profileFingerprint, resulting.buildID)
+			resulting.SourceSHA256, resulting.ProfileFingerprint, resulting.BuildID)
 		switch {
 		case errors.Is(err, ErrNotFound):
-			prior = derivativePurgeSuppression{}
+			prior = audithistory.DerivativePurgeSuppression{}
 		case err != nil:
 			return nil, err
-		case prior.active:
+		case prior.Active:
 			continue
 		}
 		_, err = tx.ExecContext(ctx, `
@@ -178,8 +173,8 @@ func installDerivativePurgeSuppressionRecordsTx(
 				ON CONFLICT(source_sha256,profile_fingerprint,build_id) DO UPDATE SET
 					purged_at=excluded.purged_at,active=1,
 					superseded_at=NULL,superseding_build_id=NULL`,
-			resulting.sourceSHA256, resulting.profileFingerprint,
-			resulting.buildID, resulting.purgedAt)
+			resulting.SourceSHA256, resulting.ProfileFingerprint,
+			resulting.BuildID, resulting.PurgedAt)
 		if err != nil {
 			return nil, fmt.Errorf("recording derivative purge suppression: %w", err)
 		}
@@ -200,7 +195,7 @@ func installDerivativePurgeSuppressionRecordsTx(
 func loadDerivativePurgeSuppressionScopesTx(
 	ctx context.Context, tx *sql.Tx, buildID string,
 	profileFingerprints map[string]struct{}, addBuildScope bool, purgedAt string,
-) ([]derivativePurgeSuppression, error) {
+) ([]audithistory.DerivativePurgeSuppression, error) {
 	var sourceSHA256 string
 	if err := tx.QueryRowContext(ctx,
 		`SELECT source_sha256 FROM rendition_builds WHERE build_id=$1`, buildID,
@@ -214,11 +209,11 @@ func loadDerivativePurgeSuppressionScopesTx(
 	for profileFingerprint := range profileFingerprints {
 		profiles[profileFingerprint] = struct{}{}
 	}
-	scopes := make([]derivativePurgeSuppression, 0, len(profiles))
+	scopes := make([]audithistory.DerivativePurgeSuppression, 0, len(profiles))
 	for _, profileFingerprint := range derivativeSortedKeys(profiles) {
-		scopes = append(scopes, derivativePurgeSuppression{
-			sourceSHA256: sourceSHA256, profileFingerprint: profileFingerprint,
-			buildID: buildID, purgedAt: purgedAt, active: true,
+		scopes = append(scopes, audithistory.DerivativePurgeSuppression{
+			SourceSHA256: sourceSHA256, ProfileFingerprint: profileFingerprint,
+			BuildID: buildID, PurgedAt: purgedAt, Active: true,
 		})
 	}
 	return scopes, nil
@@ -226,9 +221,9 @@ func loadDerivativePurgeSuppressionScopesTx(
 
 func loadDerivativePurgeSuppressionTx(
 	ctx context.Context, tx metadataQuerier, sourceSHA256, profileFingerprint, buildID string,
-) (derivativePurgeSuppression, error) {
-	record := derivativePurgeSuppression{
-		sourceSHA256: sourceSHA256, profileFingerprint: profileFingerprint, buildID: buildID,
+) (audithistory.DerivativePurgeSuppression, error) {
+	record := audithistory.DerivativePurgeSuppression{
+		SourceSHA256: sourceSHA256, ProfileFingerprint: profileFingerprint, BuildID: buildID,
 	}
 	var supersededAt, supersedingBuildID sql.NullString
 	err := tx.QueryRowContext(ctx, `
@@ -236,18 +231,18 @@ func loadDerivativePurgeSuppressionTx(
 		FROM derivative_purge_suppressions
 		WHERE source_sha256=$1 AND profile_fingerprint=$2 AND build_id=$3`,
 		sourceSHA256, profileFingerprint, buildID).Scan(
-		&record.purgedAt, &record.active, &supersededAt, &supersedingBuildID)
+		&record.PurgedAt, &record.Active, &supersededAt, &supersedingBuildID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return derivativePurgeSuppression{}, ErrNotFound
+		return audithistory.DerivativePurgeSuppression{}, ErrNotFound
 	}
 	if err != nil {
-		return derivativePurgeSuppression{}, err
+		return audithistory.DerivativePurgeSuppression{}, err
 	}
 	if supersededAt.Valid {
-		record.supersededAt = supersededAt.String
+		record.SupersededAt = supersededAt.String
 	}
 	if supersedingBuildID.Valid {
-		record.supersedingBuildID = supersedingBuildID.String
+		record.SupersedingBuildID = supersedingBuildID.String
 	}
 	return record, nil
 }
@@ -295,189 +290,20 @@ func derivativeAttachmentSuppressionScope(contentVersionID, profileFingerprint s
 	return hex.EncodeToString(digest[:])
 }
 
-func derivativeSuppressionAuditRecord(
-	record derivativePurgeSuppression,
-) (audit.Record, error) {
-	digests := make([]audit.Value, 3)
-	for index, value := range []string{record.sourceSHA256, record.profileFingerprint, record.buildID} {
-		digest, err := audit.DigestHex(value)
-		if err != nil {
-			return audit.Record{}, err
-		}
-		digests[index] = digest
-	}
-	purgedAt, err := audit.Timestamp(record.purgedAt)
-	if err != nil {
-		return audit.Record{}, err
-	}
-	supersededAt, supersedingBuildID := audit.Absent(), audit.Absent()
-	if record.supersededAt != "" {
-		supersededAt, err = audit.Timestamp(record.supersededAt)
-		if err != nil {
-			return audit.Record{}, err
-		}
-	}
-	if record.supersedingBuildID != "" {
-		supersedingBuildID, err = audit.DigestHex(record.supersedingBuildID)
-		if err != nil {
-			return audit.Record{}, err
-		}
-	}
-	return audit.Record{Kind: auditDerivativePurgeSuppressionKind, Fields: []audit.Field{
-		{Name: columnSourceSHA256, Value: digests[0]},
-		{Name: "profile_fingerprint", Value: digests[1]},
-		{Name: "build_id", Value: digests[2]},
-		{Name: "purged_at", Value: purgedAt},
-		{Name: "active", Value: audit.Bool(record.active)},
-		{Name: "superseded_at", Value: supersededAt},
-		{Name: "superseding_build_id", Value: supersedingBuildID},
-	}}, nil
-}
-
 func derivativeSuppressionAuditChange(
-	prior, resulting derivativePurgeSuppression,
+	prior, resulting audithistory.DerivativePurgeSuppression,
 ) (audit.Record, error) {
 	var pre audit.Record
-	if prior.sourceSHA256 != "" {
+	if prior.SourceSHA256 != "" {
 		var err error
-		pre, err = derivativeSuppressionAuditRecord(prior)
+		pre, err = audithistory.DerivativeSuppressionAuditRecord(prior)
 		if err != nil {
 			return audit.Record{}, err
 		}
 	}
-	post, err := derivativeSuppressionAuditRecord(resulting)
+	post, err := audithistory.DerivativeSuppressionAuditRecord(resulting)
 	if err != nil {
 		return audit.Record{}, err
 	}
 	return makeAttachedMetadataChange(pre, post)
-}
-
-func appendAuditDerivativePurgeSuppressions(
-	ctx context.Context, tx metadataQuerier, records *[]audit.Record,
-) error {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT source_sha256,profile_fingerprint,build_id,purged_at,active,
-		       COALESCE(superseded_at,''),COALESCE(superseding_build_id,'')
-		FROM derivative_purge_suppressions
-		ORDER BY source_sha256,profile_fingerprint,build_id`)
-	if err != nil {
-		return fmt.Errorf("reading audit derivative purge suppressions: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var suppression derivativePurgeSuppression
-		if err := rows.Scan(&suppression.sourceSHA256, &suppression.profileFingerprint,
-			&suppression.buildID, &suppression.purgedAt, &suppression.active,
-			&suppression.supersededAt, &suppression.supersedingBuildID); err != nil {
-			return fmt.Errorf("scanning audit derivative purge suppression: %w", err)
-		}
-		record, err := derivativeSuppressionAuditRecord(suppression)
-		if err != nil {
-			return err
-		}
-		*records = append(*records, record)
-	}
-	return rowsError("audit derivative purge suppressions", rows)
-}
-
-func (replay *auditedHistoryReplay) applyUnscopedDerivativeSuppressionChanges(
-	operationID, digest string, allocation storedAuditRecord, nextCount int64,
-	deltaRecords map[string]storedAuditRecord, usedDeltas map[string]bool,
-) (bool, error) {
-	delta, ok := deltaRecords[digest]
-	if !ok || usedDeltas[digest] {
-		return false, nil
-	}
-	changes, err := auditRecordListField(delta.record, "changes")
-	if err != nil || len(changes) == 0 {
-		return false, err
-	}
-	kind, err := auditTextField(changes[0], "record_kind")
-	if err != nil || kind != auditDerivativePurgeSuppressionKind {
-		return false, err
-	}
-	if err := requireAuditUUID(delta.record, auditOperationIDField, operationID); err != nil {
-		return true, err
-	}
-	if err := requireAuditUnsigned(allocation.record,
-		auditAttachedMetadataChangeCountField, uint64(len(changes))); err != nil {
-		return true, err
-	}
-	for _, change := range changes {
-		if err := requireAuditText(change, "record_kind", auditDerivativePurgeSuppressionKind); err != nil {
-			return true, err
-		}
-		pre, hasPre, err := optionalNestedAuditRecord(change, auditPreField)
-		if err != nil {
-			return true, err
-		}
-		post, hasPost, err := optionalNestedAuditRecord(change, auditPostField)
-		if err != nil || !hasPost {
-			return true, errors.New("derivative purge suppression change lacks post-state")
-		}
-		if err := validateReplayedDerivativeSuppression(post); err != nil {
-			return true, err
-		}
-		identity, err := attachedAuditIdentity(post)
-		if err != nil {
-			return true, err
-		}
-		storedIdentity, err := auditNestedField(change, "stable_identity")
-		if err != nil || !auditRecordEqual(storedIdentity, identity) {
-			return true, errors.New("derivative purge suppression identity does not match its record")
-		}
-		key, err := attachedAuditKey(post)
-		if err != nil {
-			return true, err
-		}
-		current, exists := replay.attachments[key]
-		if hasPre {
-			if err := validateReplayedDerivativeSuppression(pre); err != nil {
-				return true, err
-			}
-			if !exists || !auditRecordEqual(current, pre) {
-				return true, errors.New("derivative purge suppression pre-state does not match replay")
-			}
-		} else if exists {
-			return true, errors.New("derivative purge suppression addition reuses authority")
-		}
-		if hasPre && auditRecordEqual(pre, post) {
-			return true, errors.New("derivative purge suppression transition changes no authority")
-		}
-		replay.attachments[key] = post
-	}
-	usedDeltas[digest] = true
-	replay.allocationCount, replay.allocationHead = nextCount, allocation.digest
-	return true, nil
-}
-
-func validateReplayedDerivativeSuppression(record audit.Record) error {
-	if record.Kind != auditDerivativePurgeSuppressionKind {
-		return errors.New("invalid derivative purge suppression kind")
-	}
-	for _, name := range []string{columnSourceSHA256, "profile_fingerprint", "build_id"} {
-		if _, err := auditDigestField(record, name); err != nil {
-			return err
-		}
-	}
-	if _, err := auditTimestampField(record, "purged_at"); err != nil {
-		return err
-	}
-	active, err := auditBoolField(record, "active")
-	if err != nil {
-		return err
-	}
-	supersededAt, err := auditOptionalTimestampField(record, "superseded_at")
-	if err != nil {
-		return err
-	}
-	superseding, err := auditOptionalDigestField(record, "superseding_build_id")
-	if err != nil {
-		return err
-	}
-	if active == (supersededAt != nil || superseding != nil) ||
-		(supersededAt == nil) != (superseding == nil) {
-		return errors.New("derivative purge suppression active state is inconsistent")
-	}
-	return nil
 }

@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -88,9 +90,9 @@ func TestDocumentFactsCommands(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, catalog.Close())
 	t.Setenv("DOCBANK_HOME", f.root)
-	stop := startServe(t)
+	stop := daemonservertest.Start(t)
 	t.Cleanup(stop)
-	waitForDaemon(t, f.root)
+	daemonservertest.WaitFor(t, f.root)
 	table, err := runCLI(t, "document", "people", "/notes.txt")
 	require.NoError(t, err)
 	require.Contains(t, table, "Synthetic Author")
@@ -125,6 +127,23 @@ func TestDocumentPeopleTableBccLabels(t *testing.T) {
 	require.Contains(t, table.String(), "From package")
 	require.Contains(t, table.String(), `Last editor  "Editor"`)
 	require.Contains(t, table.String(), "From transfer")
+}
+
+func TestDocumentFactTablesLineUpWideText(t *testing.T) {
+	var people strings.Builder
+	require.NoError(t, writeVersionPeopleTable(&people, &api.VersionPeople{State: "published",
+		Unresolved: []api.VersionUnresolvedName{{Role: "author", RawLabel: "山田太郎"}, {Role: "author", RawLabel: "Ann"}},
+	}))
+	lines := strings.Split(strings.TrimSpace(people.String()), "\n")
+	require.Len(t, lines, 3)
+	assert.Equal(t, displayColumn(t, lines[1], "unresolved"), displayColumn(t, lines[2], "unresolved"))
+
+	var dates strings.Builder
+	require.NoError(t, writeVersionDatesTable(&dates, &api.VersionDates{State: "published", Claims: []api.VersionDateClaim{
+		{DateKind: "created", DateValue: "2024-03-15", ZoneText: "日本標準時", Precision: "date"},
+		{DateKind: "created", DateValue: "2024-03-16", ZoneText: "UTC", Precision: "second"},
+	}}))
+	assert.Equal(t, displayColumn(t, dates.String(), "date  "), displayColumn(t, dates.String(), "second  "))
 }
 
 func TestDocumentPeopleTableAssertionSupport(t *testing.T) {

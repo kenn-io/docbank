@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { Button, FormField, Modal } from "@kenn-io/kit-ui";
+  import { Button, FormField, Modal, isComposingKey } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
   import { HiddenAccess, passcodeValidation } from "./hiddenAccess.svelte.js";
 
@@ -57,7 +57,7 @@
       void save();
     }}
     onkeydown={(event) => {
-      if (event.key !== "Enter" || event.isComposing) return;
+      if (event.key !== "Enter" || isComposingKey(event)) return;
       event.preventDefault();
       void save();
     }}

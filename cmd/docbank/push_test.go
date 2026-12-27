@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/kit/safefileio"
 
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestPushCommandValidatesBeforeContactingDaemon(t *testing.T) {
@@ -58,7 +59,7 @@ func writePushKey(t *testing.T, dir, contents string) string {
 }
 
 func TestReadPushKeyFile(t *testing.T) {
-	home := isolateUserHome(t)
+	home := modelruntimetest.IsolateUserHome(t)
 	writePushKey(t, home, "synthetic-file-key\n")
 	key, err := readPushKey("~/archive.key")
 	require.NoError(t, err)

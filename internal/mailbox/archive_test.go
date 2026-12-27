@@ -34,6 +34,27 @@ func browseZIP(t *testing.T, method uint16, names ...string) []byte {
 	return b.Bytes()
 }
 
+func TestArchiveDOSTime(t *testing.T) {
+	t.Parallel()
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	_, err := w.CreateHeader(&zip.FileHeader{Name: "dos.txt", ModifiedDate: 46<<9 | 7<<5 | 1, ModifiedTime: 9 << 11}) //nolint:staticcheck // DOS-only time needs the deprecated fields; Modified would add an extended timestamp.
+	require.NoError(t, err)
+	// Extended timestamp field (0x5455) with a Unix modification time and no DOS date.
+	extra := binary.LittleEndian.AppendUint32([]byte{0x55, 0x54, 5, 0, 1}, 1800000000)
+	_, err = w.CreateHeader(&zip.FileHeader{Name: "extended.txt", Extra: extra})
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+
+	entries, err := ListArchive(t.Context(), bytes.NewReader(b.Bytes()), int64(b.Len()))
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	require.True(t, entries[0].ModifiedIsLocal)
+	require.Equal(t, "2026-07-01 09:00:00", entries[0].Modified.Format(time.DateTime))
+	require.False(t, entries[1].ModifiedIsLocal)
+	require.Equal(t, int64(1800000000), entries[1].Modified.Unix())
+}
+
 func TestArchiveDirectoryBounds(t *testing.T) {
 	t.Parallel()
 	empty := browseZIP(t, zip.Store)
@@ -70,6 +91,7 @@ func TestArchiveSafePathsAndFlags(t *testing.T) {
 		require.Equal(t, i == 6, entries[i].Directory)
 		require.Equal(t, i == 7, entries[i].Encrypted)
 		require.Equal(t, i >= 6, entries[i].Unsupported)
+		require.False(t, entries[i].ModifiedIsLocal)
 		require.Equal(t, "2026-01-02T03:04:05Z", entries[i].Modified.Format(time.RFC3339))
 	}
 	raw = browseZIP(t, zip.Store, "\x8e\xe2\xe7\xa5\xe2.docx", "\x80\xaa\xe2.docx", "%8E%E2%E7%A5%E2.docx")

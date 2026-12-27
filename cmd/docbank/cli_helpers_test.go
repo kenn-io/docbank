@@ -2,13 +2,11 @@ package main
 
 import (
 	"encoding/json/v2"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"go.kenn.io/docbank/internal/api"
-	"go.kenn.io/docbank/internal/apiclient"
-	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/kit/tui/termtext"
 )
 
 // mustCLI runs a command that must succeed and returns its output.
@@ -32,19 +30,14 @@ func decodeJSON[T any](tb testing.TB, data string) T {
 	return value
 }
 
-// daemonClient returns a client for the test vault's daemon, starting one if needed.
-func daemonClient(t *testing.T) *daemonconn.Connection {
+// displayColumn returns the screen cell where value starts in out.
+func displayColumn(t *testing.T, out, value string) int {
 	t.Helper()
-	connection, err := daemonconn.Ensure(t.Context())
-	require.NoError(t, err)
-	return connection
-}
-
-func resolveNode(t *testing.T, connection *daemonconn.Connection, path string) api.Node {
-	t.Helper()
-	node, err := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{
-		Query: &apiclient.ResolvePathQuery{Path: path},
-	})
-	require.NoError(t, err)
-	return *node
+	for line := range strings.SplitSeq(out, "\n") {
+		if before, _, found := strings.Cut(line, value); found {
+			return termtext.DisplayWidth(before)
+		}
+	}
+	require.Fail(t, "missing column value", value)
+	return 0
 }

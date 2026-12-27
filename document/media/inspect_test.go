@@ -153,6 +153,323 @@ func TestInspectBoundsZIPContainers(t *testing.T) {
 	}
 }
 
+func TestInspectOfficeRelationships(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	const click = `<a:hlinkClick r:id="rId1"/>`
+	const web = "https://example.invalid/"
+	for _, tc := range []struct {
+		name, use, kind, target string
+		review                  bool
+	}{
+		{"web link", click, "hyperlink", web, false},
+		{"email link", click, "hyperlink", "mailto:info@example.invalid", false},
+		{"linked image", `<a:blip r:link="rId1"/>`, "image", web, true},
+		{"file link", click, "hyperlink", "file:///example.xlsx", true},
+		{"hover", `<a:hlinkHover r:id="rId1"/>`, "hyperlink", web, true},
+		{"action", `<a:hlinkClick r:id="rId1" action="custom"/>`, "hyperlink", web, true},
+		{"hover tooltip", `<a:hlinkHover r:id="rId1" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"action tooltip", `<a:hlinkClick r:id="rId1" action="custom" tooltip="https://example.invalid/"/>`, "hyperlink", web, true},
+		{"PowerPoint file action", `<a:hlinkClick r:id="rId1" action="ppaction://hlinkfile"/>`, "hyperlink", "file:///example.xlsx", true},
+		{"external slide", `<a:hlinkClick r:id="rId1" action="ppaction://hlinksldjump"/>`, "slide", web, true},
+		{"shared with resource", click + `<a:blip r:link="rId1"/>`, "hyperlink", web, true},
+		{"unreferenced", "", "hyperlink", web, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := validPPTXEntries(
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `">` + tc.use + `</slide>`},
+				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="` + ns + "/" + tc.kind + `" Target="` + tc.target + `"/></Relationships>`},
+			)
+			data := zipBytes(t, entries)
+			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			if !tc.review {
+				require.True(t, record.Eligible, record.Reason)
+				return
+			}
+			require.False(t, record.Eligible)
+			require.Equal(t, media.CapabilityReasonOfficeExternalReference, record.Reason)
+			policy.AllowOfficeExternalReferences = true
+			approved := mustInspect(t, bytes.NewReader(data), policy)
+			require.True(t, approved.Eligible, approved.Reason)
+			require.Equal(t, int64(1), approved.Measurements.Slides)
+			require.NotEqual(t, record.PolicyFingerprint, approved.PolicyFingerprint)
+		})
+	}
+}
+
+func TestInspectPowerPointNavigation(t *testing.T) {
+	t.Parallel()
+	const ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+	for _, action := range []string{"ppaction://hlinksldjump", "ppaction://hlinkshowjump?jump=nextslide", "ppaction://media", "ppaction://customshow?id=1", "ppaction://noaction"} {
+		t.Run(action, func(t *testing.T) {
+			entries := validPPTXEntries(
+				zipEntry{"ppt/slides/slide1.xml", `<slide xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="` + ns + `"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"/><a:hlinkClick r:id="r1" action="` + action + `"/></slide>`},
+				zipEntry{"ppt/slides/slide2.xml", `<slide/>`},
+				zipEntry{"ppt/slides/_rels/slide1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="` + ns + `/slide" Target="slide2.xml"/></Relationships>`},
+			)
+			data := zipBytes(t, entries)
+			policy := inspectionPolicy(data, "deck.pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+			require.Equal(t, media.CapabilityReasonEligible, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectExcelHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	entries := validXLSXEntries(
+		zipEntry{"xl/worksheets/_rels/sheet1.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		zipEntry{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://purl.oclc.org/ooxml/spreadsheetml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><c/><c/><hyperlinks><hyperlink ref="A1" display="https://example.invalid/" r:id="rId1"/></hyperlinks></worksheet>`},
+		zipEntry{"xl/styles.xml", `<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmt numFmtId="164" formatCode="\$#,##0_);\(\$#,##0\)"/></styleSheet>`},
+		zipEntry{"xl/charts/chart1.xml", `<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:numFmt formatCode="\$#,##0_);\(\$#,##0\)"/></c:chartSpace>`},
+	)
+	entries[1].body = `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><ac:absPath xmlns:ac="http://schemas.microsoft.com/office/spreadsheetml/2010/11/ac" url="C:\Budgets\"/></workbook>`
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "table.xlsx", mime)
+	require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+	entries[2].body = strings.Replace(entries[2].body, "/hyperlink", "/image", 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.MaxCells = 1
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	data = zipBytes(t, append(entries, zipEntry{"xl/other.xml", `<img src="https://example.invalid/"/>`}))
+	policy = inspectionPolicy(data, "table.xlsx", mime)
+	policy.AllowOfficeExternalReferences = true
+	require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
+func TestInspectWordDrawingMetadata(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	for _, tc := range []struct {
+		name, drawing string
+	}{
+		{"extension", `<a:ext xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" uri="http://schemas.microsoft.com/office/drawing/2008/diagram"/>`},
+		{"diagram version", `<dsp:dataModelExt xmlns:dsp="http://schemas.microsoft.com/office/drawing/2008/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
+		{"diagram layout", `<dgm:layoutDef xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" minVer="http://schemas.openxmlformats.org/drawingml/2006/diagram"/>`},
+		{"description", `<wp:docPr xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" descr="Chart from https://example.invalid/"/>`},
+		{"title", `<pic:cNvPr xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" title="https://example.invalid/"/>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+				{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:drawing>` + tc.drawing + `</w:drawing></w:r></w:p></w:body></w:document>`},
+			})
+			record := mustInspect(t, bytes.NewReader(data), inspectionPolicy(data, "report.docx", mime))
+			require.True(t, record.Eligible, record.Reason)
+		})
+	}
+}
+
+func TestInspectWordHyperlinkAndLimits(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	entries := []zipEntry{
+		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + mime + `.main+xml"/></Types>`},
+		{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink" Target="https://example.invalid/"/></Relationships>`},
+		{"word/document.xml", `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><w:body><w:p><w:hyperlink r:id="r1" w:tooltip="https://example.invalid/"><w:r><w:t>Café</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
+		{"word/settings.xml", `<w:compatSetting xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:uri="http://schemas.microsoft.com/office/word"/>`},
+		{"customXml/itemProps1.xml", `<ds:schemaRef xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:uri="https://example.invalid/schema"/>`},
+		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields"/></xs:schema>`},
+	}
+	data := zipBytes(t, entries)
+	policy := inspectionPolicy(data, "report.docx", mime)
+	record := mustInspect(t, bytes.NewReader(data), policy)
+	require.True(t, record.Eligible, record.Reason)
+	require.EqualValues(t, 4, record.Measurements.Characters)
+	require.EqualValues(t, 1, record.Measurements.TextLines)
+	entries[2].body = strings.Replace(entries[2].body, "</w:p>", `<w:other r:link="r1"/></w:p>`, 1)
+	data = zipBytes(t, entries)
+	policy = inspectionPolicy(data, "report.docx", mime)
+	require.Equal(t, media.CapabilityReasonOfficeExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+	policy.AllowOfficeExternalReferences = true
+	policy.MaxCharacters = 3
+	require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+}
+
+func TestInspectWordTextOutsideBody(t *testing.T) {
+	t.Parallel()
+	const docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+	const odt = "application/vnd.oasis.opendocument.text"
+	for _, tc := range []struct {
+		filename, mime string
+		entries        []zipEntry
+	}{
+		{"report.docx", docx, []zipEntry{
+			{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/><Override PartName="/parts/top.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>`},
+			{"word/_rels/document.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="../parts/top.xml"/></Relationships>`},
+			{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="r1"/></w:sectPr></w:body></w:document>`},
+			{"parts/top.xml", `<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>Header</w:t></w:r></w:p></w:hdr>`},
+		}},
+		{"report.odt", odt, []zipEntry{
+			{"mimetype", odt},
+			{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+			{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>Body</text:p></office:text></office:body></office:document-content>`},
+			{"styles.xml", `<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:master-styles><style:master-page style:name="Default"><style:footer><text:p>Page<text:s text:c="2"/></text:p></style:footer></style:master-page></office:master-styles></office:document-styles>`},
+		}},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			data := zipBytes(t, tc.entries)
+			policy := inspectionPolicy(data, tc.filename, tc.mime)
+			policy.MaxCharacters = 10
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.True(t, record.Eligible, record.Reason)
+			require.EqualValues(t, 10, record.Measurements.Characters)
+			require.EqualValues(t, 2, record.Measurements.TextLines)
+			policy.MaxCharacters--
+			require.Equal(t, media.CapabilityReasonSemanticUnits, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectOpenDocumentPresentation(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.presentation"
+	const slide = `<d:page><d:frame><d:text-box/></d:frame></d:page>`
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"two slides", `<office:presentation>` + slide + `<d:page><d:page-thumbnail/></d:page></office:presentation>`, media.CapabilityReasonEligible},
+		{"over limit", `<office:presentation>` + strings.Repeat(slide, 3) + `</office:presentation>`, media.CapabilityReasonSemanticUnits},
+		{"wrong body", `<office:text>` + slide + `</office:text>`, media.CapabilityReasonMalformed},
+		{"wrong namespace", `<office:presentation><page/></office:presentation>`, media.CapabilityReasonMalformed},
+		{"missing slides", `<office:presentation/>`, media.CapabilityReasonMalformed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"><office:body>` + tc.body + `</office:body></office:document-content>`},
+			})
+			policy := inspectionPolicy(data, "deck.odp", mime)
+			policy.MaxSlides = 2
+			policy.AllowOfficeExternalReferences = true
+			record := mustInspect(t, bytes.NewReader(data), policy)
+			require.Equal(t, tc.reason, record.Reason)
+			if record.Eligible {
+				require.Equal(t, "odp", record.Format)
+				require.Equal(t, "presentation", record.MediaFamily)
+				require.EqualValues(t, 2, record.Measurements.Slides)
+			}
+		})
+	}
+}
+
+func TestInspectLinkedSheet(t *testing.T) {
+	t.Parallel()
+	const sheet = `<table:table table:name="'file:///rates.ods'#Sheet1"><table:table-source xlink:href="../rates.ods"/><table:table-row><table:table-cell/></table:table-row></table:table>`
+	const cell = `<table:table table:name="Costs"><table:table-row><table:table-cell table:formula="of:=['file:///rates.ods'#$Sheet1.A1]"/></table:table-row></table:table>`
+	const expression = `<table:named-expressions><table:named-expression table:name="rate" table:base-cell-address="$Budget.$A$1" table:expression="[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2"/></table:named-expressions>`
+	for _, tc := range []struct {
+		name, source string
+		reason       media.CapabilityReason
+	}{
+		{"linked sheet", sheet, media.CapabilityReasonOfficeExternalReference},
+		{"cell formula", cell, media.CapabilityReasonOfficeExternalReference},
+		{"literal", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "&quot;Ticket '#5&quot;", 1), media.CapabilityReasonEligible},
+		{"named literal", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]*2", "&quot;Ticket &quot;&quot;'#5&quot;&quot;&quot;", 1), media.CapabilityReasonEligible},
+		{"quoted sheet", strings.Replace(cell, "['file:///rates.ods'#$Sheet1.A1]", "['Sales''#5'.A1]", 1), media.CapabilityReasonEligible},
+		{"quoted workbook", strings.Replace(cell, "file:///rates.ods", "rates&quot;Q1.ods", 1), media.CapabilityReasonOfficeExternalReference},
+		{"named expression", expression, media.CapabilityReasonOfficeExternalReference},
+		{"prefixed named expression", strings.Replace(expression, `table:expression="`, `table:expression="of:=`, 1), media.CapabilityReasonOfficeExternalReference},
+		{"cached named expression", sheet + expression, media.CapabilityReasonOfficeExternalReference},
+		{"local expression", strings.Replace(expression, "[&apos;file:///rates.ods&apos;#$Sheet1.A1]", "[.B1]", 1), media.CapabilityReasonEligible},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, policy := linkedSheetFixture(t, tc.source)
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			require.True(t, mustInspect(t, bytes.NewReader(data), policy).Eligible)
+		})
+	}
+}
+
+func linkedSheetFixture(t *testing.T, source string) ([]byte, media.InspectionPolicy) {
+	t.Helper()
+	const mime = "application/vnd.oasis.opendocument.spreadsheet"
+	data := zipBytes(t, []zipEntry{
+		{"mimetype", mime},
+		{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+		{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:spreadsheet><table:table table:name="Budget"><table:table-row><table:table-cell table:formula="of:=rate"/></table:table-row></table:table>` + source + `</office:spreadsheet></office:body></office:document-content>`},
+	})
+	return data, inspectionPolicy(data, "budget.ods", mime)
+}
+
+func TestInspectOpenDocumentTemplates(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	for target, reason := range map[string]media.CapabilityReason{
+		"../letter.ott":                                  media.CapabilityReasonEligible,
+		"https://example.invalid/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		`\\server\templates\letter.ott`:                  media.CapabilityReasonEligible,
+		"file:////server/templates/letter.ott":           media.CapabilityReasonEligible,
+		"file://server/templates/letter.ott":             media.CapabilityReasonOfficeExternalReference,
+		"smb://server/templates/letter.ott":              media.CapabilityReasonOfficeExternalReference,
+		"bad%path":                                       media.CapabilityReasonOfficeExternalReference,
+		"file:///templates/letter.ott":                   media.CapabilityReasonEligible,
+		"http:example.invalid/letter.ott":                media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/%zz/letter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"http://example.invalid/let&#9;ter.ott":          media.CapabilityReasonOfficeExternalReference,
+		"vnd.sun.star.webdav:example.invalid/letter.ott": media.CapabilityReasonOfficeExternalReference,
+	} {
+		t.Run(target, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"><office:body><office:text/></office:body></office:document-content>`},
+				{"meta.xml", `<meta:template xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="` + target + `" xlink:actuate="onRequest"/>`},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			require.Equal(t, reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
+func TestInspectOpenDocumentLinks(t *testing.T) {
+	t.Parallel()
+	const mime = "application/vnd.oasis.opendocument.text"
+	for _, tc := range []struct {
+		name, body string
+		reason     media.CapabilityReason
+	}{
+		{"web", `<text:a xlink:href="https://example.invalid/">Link</text:a>`, media.CapabilityReasonEligible},
+		{"shape", `<draw:a xlink:href="mailto:test@example.invalid" xlink:actuate="onRequest"/>`, media.CapabilityReasonEligible},
+		{"embedded", `<draw:image xlink:href="Pictures/local.png"/>`, media.CapabilityReasonEligible},
+		{"embedded with base", `<draw:image xlink:href="local.png" xml:base="Pictures/"/>`, media.CapabilityReasonEligible},
+		{"inherited base", `<draw:frame xml:base="Pictures/"><draw:image xlink:href="local.png"/></draw:frame>`, media.CapabilityReasonEligible},
+		{"missing under base", `<draw:image xml:base="Other/" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"escaping base", `<draw:image xml:base="../" xlink:href="Pictures/local.png"/>`, media.CapabilityReasonExternalReference},
+		{"linked section", `<text:section-source xlink:href="../chapter.odt"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"linked", `<draw:image xlink:href="logo.png"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"file", `<text:a xlink:href="file:///example.odt"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"automatic", `<text:a xlink:href="https://example.invalid" xlink:actuate="onLoad"/>`, media.CapabilityReasonOfficeExternalReference},
+		{"base", `<text:a xml:base="https://example.invalid/" xlink:href="file:///example.odt"/>`, media.CapabilityReasonExternalReference},
+		{"other markup", `<other xlink:href="https://example.invalid/"/>`, media.CapabilityReasonExternalReference},
+		{"repeated spaces", `<text:s text:c="500"/><draw:image xlink:href="logo.png"/>`, media.CapabilityReasonSemanticUnits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := zipBytes(t, []zipEntry{
+				{"mimetype", mime},
+				{"META-INF/manifest.xml", `<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"/>`},
+				{"content.xml", `<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink"><office:body><office:text><text:p>` + tc.body + `</text:p></office:text></office:body></office:document-content>`},
+				{"Pictures/local.png", "synthetic image"},
+			})
+			policy := inspectionPolicy(data, "report.odt", mime)
+			policy.MaxCharacters = 100
+			require.Equal(t, tc.reason, mustInspect(t, bytes.NewReader(data), policy).Reason)
+			policy.AllowOfficeExternalReferences = true
+			want := tc.reason
+			if want == media.CapabilityReasonOfficeExternalReference {
+				want = media.CapabilityReasonEligible
+			}
+			require.Equal(t, want, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
+}
+
 func TestInspectRejectsEncryptedZIPEntry(t *testing.T) {
 	t.Parallel()
 	data := zipBytes(t, validPPTXEntries(zipEntry{name: "slides/one.xml", body: "safe"}))
@@ -179,6 +496,7 @@ func TestInspectRejectsMalformedAndExternallyReferentialContainerXML(t *testing.
 		{name: "multiple roots", body: `<worksheet/><worksheet/>`, reason: media.CapabilityReasonMalformed},
 		{name: "external DTD", body: `<!DOCTYPE worksheet SYSTEM "https://example.invalid/sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
 		{name: "public DTD", body: `<!DOCTYPE worksheet PUBLIC "-//EXAMPLE//DTD Sheet//EN" "sheet.dtd"><worksheet/>`, reason: media.CapabilityReasonExternalReference},
+		{name: "foreign number format", body: `<worksheet xmlns:x="urn:example"><x:numFmt formatCode="https://example.invalid/format"/></worksheet>`, reason: media.CapabilityReasonExternalReference},
 		{name: "no-namespace schema", body: `<worksheet xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="https://example.invalid/sheet.xsd"/>`, reason: media.CapabilityReasonExternalReference},
 	}
 	for _, tt := range tests {
@@ -392,7 +710,7 @@ func TestInspectRejectsArchiveEscapingReference(t *testing.T) {
 }
 
 // A format is inspectable only if detection can confirm it. Macro-enabled
-// Office formats and ODP have no detector candidate, so routing them into
+// Office formats have no detector candidate, so routing them into
 // container inspection reported malformed input for a well-formed file. Say
 // the family is unsupported instead of blaming the document.
 func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
@@ -401,7 +719,6 @@ func TestInspectReportsUndetectableFormatsAsUnsupported(t *testing.T) {
 	for _, spec := range [][2]string{
 		{"deck.pptm", "application/vnd.ms-powerpoint.presentation.macroEnabled.12"},
 		{"book.xlsm", "application/vnd.ms-excel.sheet.macroEnabled.12"},
-		{"deck.odp", "application/vnd.oasis.opendocument.presentation"},
 	} {
 		t.Run(spec[0], func(t *testing.T) {
 			t.Parallel()

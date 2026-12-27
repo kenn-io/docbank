@@ -111,7 +111,7 @@ func TestResolverRejectsIndividualObjectAboveIngestLimitBeforeOpeningIt(t *testi
 	path := filepath.Join(root, "VOL001", "oversized.pdf")
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o600)
 	require.NoError(t, err)
-	require.NoError(t, file.Truncate(1<<32+1))
+	require.NoError(t, file.Truncate(1<<32+1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	require.NoError(t, file.Close())
 	resolver := mustResolver(t, root)
 	t.Cleanup(func() { require.NoError(t, resolver.Close()) })

@@ -28,6 +28,7 @@ const (
 type SourceMetadataTimestampPrecision string
 
 const (
+	SourceMetadataPrecisionYear     SourceMetadataTimestampPrecision = "year"
 	SourceMetadataPrecisionDate     SourceMetadataTimestampPrecision = "date"
 	SourceMetadataPrecisionHour     SourceMetadataTimestampPrecision = "hour"
 	SourceMetadataPrecisionMinute   SourceMetadataTimestampPrecision = "minute"

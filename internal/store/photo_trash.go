@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"slices"
 )
 
@@ -36,7 +37,7 @@ func (s *Store) TrashPhotoAsset(ctx context.Context, assetID string, revision in
 		var trashed int
 		asset, trashed, err = s.trashPhotoAssetTx(ctx, tx, current, nodes, audited)
 		if err == nil && trashed == 0 {
-			return fmt.Errorf("%w: photo has no live files to trash", ErrInvalidPhotoAsset)
+			return fmt.Errorf("%w: photo has no live files to trash", vaultrecord.ErrInvalidPhotoAsset)
 		}
 		return err
 	})
@@ -56,9 +57,9 @@ func (s *Store) trashPhotoAssetTx(
 			continue
 		}
 		if audited {
-			_, _, err = s.trashAuditedTx(ctx, tx, n, n.Revision)
+			_, _, err = s.trashAuditedTx(ctx, tx, n, n.Revision, true)
 		} else {
-			err = s.trashNodeTx(ctx, tx, n, now)
+			err = s.trashSubtreeTx(ctx, tx, n, now, true)
 		}
 		if err != nil {
 			err = fmt.Errorf("photo %s, file %q: %w", asset.ID, n.Name, err)

@@ -10,17 +10,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/text/cases"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/geo"
 	"go.kenn.io/docbank/internal/query"
 )
 
 // PhotoTechnicalProjectionRecipe identifies the mapping and embedded
 // gazetteer data used to derive projection rows. Changing it re-projects every
-// retained source generation the next time a store opens.
-const PhotoTechnicalProjectionRecipe = "photo-technical/v3"
+// retained source generation the next time a store opens, and repairs stored
+// photo display pointers, so also change it when display selection changes.
+const PhotoTechnicalProjectionRecipe = "photo-technical/v6"
 
 // PhotoTechnicalFields are typed facts projected from one source-metadata
 // generation. Nil values mean that the source did not provide a valid fact.
@@ -101,6 +104,89 @@ func (f *PhotoTechnicalFields) columnPointers() []any {
 // empty reports whether the source supplied no photo fact at all.
 func (f *PhotoTechnicalFields) empty() bool { return reflect.ValueOf(f).Elem().IsZero() }
 
+// PhotoCaptureIdentity identifies one camera exposure by its capture time and
+// camera metadata. A changed file at the same source path is treated as an edit
+// of an existing photo only when both carry a complete, matching identity.
+type PhotoCaptureIdentity struct {
+	CaptureSortKey string
+	CaptureHasZone bool
+	CameraMake     string
+	CameraModel    string
+	BodySerial     string
+	// Unreadable marks a file whose bytes could not be read, so nothing is known.
+	Unreadable bool
+}
+
+// Complete reports whether the capture time and the camera are known. A maker
+// alone does not tell two cameras apart.
+func (id PhotoCaptureIdentity) Complete() bool {
+	return id.CaptureSortKey != "" && (id.CameraModel != "" || id.BodySerial != "")
+}
+
+func photoCaptureIdentityFromFields(fields PhotoTechnicalFields) PhotoCaptureIdentity {
+	var id PhotoCaptureIdentity
+	if fields.CaptureTime != nil && fields.CaptureTimePrecision != nil && fields.CaptureTimeTimezone != nil {
+		precision := *fields.CaptureTimePrecision
+		if precision == string(document.SourceMetadataPrecisionSecond) ||
+			precision == string(document.SourceMetadataPrecisionFraction) {
+			offset := ""
+			if fields.CaptureTimeOffset != nil {
+				offset = *fields.CaptureTimeOffset
+			}
+			id.CaptureSortKey = query.CaptureTimeKey(*fields.CaptureTime, precision, *fields.CaptureTimeTimezone, offset)
+			id.CaptureHasZone = *fields.CaptureTimeTimezone == string(document.SourceMetadataTimezoneUTC) ||
+				*fields.CaptureTimeTimezone == string(document.SourceMetadataTimezoneOffset)
+		}
+	}
+	fold := cases.Fold()
+	if fields.CameraMake != nil {
+		id.CameraMake = fold.String(strings.TrimSpace(*fields.CameraMake))
+	}
+	if fields.CameraModel != nil {
+		id.CameraModel = fold.String(strings.TrimSpace(*fields.CameraModel))
+	}
+	if fields.BodySerialNumber != nil {
+		id.BodySerial = strings.TrimSpace(*fields.BodySerialNumber)
+	}
+	return id
+}
+
+// PhotoCaptureIdentityFromMetadata extracts capture time and camera identity
+// from source metadata without loading the GPS gazetteer.
+func PhotoCaptureIdentityFromMetadata(metadata document.SourceMetadataV1) PhotoCaptureIdentity {
+	return photoCaptureIdentityFromFields(projectPhotoTechnicalMetadata(metadata, nil))
+}
+
+func photoCaptureIdentityForBlobTx(ctx context.Context, q metadataQuerier, blobHash string) (PhotoCaptureIdentity, error) {
+	var sortKey, precision, timezone, makeFolded, modelFolded, serial string
+	err := q.QueryRowContext(ctx, `
+		SELECT COALESCE(p.capture_sort_key,''), COALESCE(p.capture_time_precision,''),
+		       COALESCE(p.capture_time_timezone,''), COALESCE(p.camera_make_folded,''),
+		       COALESCE(p.camera_model_folded,''), COALESCE(p.body_serial_number,'')
+		FROM source_metadata_heads h
+		JOIN photo_technical_metadata p ON p.generation_id=h.generation_id
+		WHERE h.source_sha256=$1`, blobHash).Scan(
+		&sortKey, &precision, &timezone, &makeFolded, &modelFolded, &serial)
+	if errors.Is(err, sql.ErrNoRows) {
+		return PhotoCaptureIdentity{}, nil
+	}
+	if err != nil {
+		return PhotoCaptureIdentity{}, fmt.Errorf("reading photo capture identity for %s: %w", blobHash, err)
+	}
+	if precision != string(document.SourceMetadataPrecisionSecond) &&
+		precision != string(document.SourceMetadataPrecisionFraction) {
+		sortKey = ""
+	}
+	return PhotoCaptureIdentity{
+		CaptureSortKey: sortKey,
+		CaptureHasZone: timezone == string(document.SourceMetadataTimezoneUTC) ||
+			timezone == string(document.SourceMetadataTimezoneOffset),
+		CameraMake:  strings.TrimSpace(makeFolded),
+		CameraModel: strings.TrimSpace(modelFolded),
+		BodySerial:  strings.TrimSpace(serial),
+	}, nil
+}
+
 // PhotoTechnicalMetadata combines exact-version identity with the projected
 // fields selected from that version's active source generation.
 type PhotoTechnicalMetadata struct {
@@ -111,12 +197,12 @@ type PhotoTechnicalMetadata struct {
 	SourceChecksum       string
 }
 
-var photoNaturalEarth = sync.OnceValues(NewNaturalEarth)
+var photoNaturalEarth = sync.OnceValues(geo.NewNaturalEarth)
 
 // projectPhotoTechnicalMetadata maps accepted canonical claims into nullable
 // typed columns. It does not choose between repeated claims because the
 // canonical source codec rejects duplicate keys before this function runs.
-func projectPhotoTechnicalMetadata(metadata document.SourceMetadataV1, places *NaturalEarth) PhotoTechnicalFields {
+func projectPhotoTechnicalMetadata(metadata document.SourceMetadataV1, places *geo.NaturalEarth) PhotoTechnicalFields {
 	var result PhotoTechnicalFields
 	var containerWidth, containerHeight, exifWidth, exifHeight *int64
 	for _, field := range metadata.Fields {
@@ -253,7 +339,33 @@ func sourceMetadataTimestamp(field document.SourceMetadataFieldV1) (*string, *st
 	stamp := field.Value.Timestamp
 	normalized, raw := stamp.Normalized, stamp.Raw
 	precision, timezone, offset := string(stamp.Precision), string(stamp.Timezone), stamp.Offset
+	// Movie headers record an instant in UTC without the camera's local date.
+	if field.Namespace == "media.container" && stamp.Timezone == document.SourceMetadataTimezoneUTC {
+		if instant, err := time.Parse(time.RFC3339, normalized); err == nil {
+			if local := localCaptureTime(instant); !strings.HasSuffix(local, "Z") {
+				normalized = local
+				timezone = string(document.SourceMetadataTimezoneOffset)
+				offset = local[len(local)-6:]
+			}
+		}
+	}
 	return &normalized, &raw, &precision, &timezone, &offset
+}
+
+// localCaptureTime writes a UTC instant with this machine's offset at that
+// moment, so it lands on the local calendar day.
+func localCaptureTime(instant time.Time) string {
+	_, east := instant.In(time.Local).Zone() // RFC 3339 drops an offset's seconds, so format at whole minutes.
+	return instant.In(time.FixedZone("", east/60*60)).Format(time.RFC3339)
+}
+
+// sidecarCaptureZone returns the zone of a stored sidecar date, which is
+// either UTC or an offset.
+func sidecarCaptureZone(stamp string) (timezone, offset string) {
+	if strings.HasSuffix(stamp, "Z") {
+		return string(document.SourceMetadataTimezoneUTC), ""
+	}
+	return string(document.SourceMetadataTimezoneOffset), stamp[len(stamp)-6:]
 }
 
 func sourceMetadataGPS(metadata document.SourceMetadataV1) (float64, float64, bool) {

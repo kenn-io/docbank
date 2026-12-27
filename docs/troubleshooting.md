@@ -19,7 +19,12 @@ return a non-zero status, while HTTP errors include a machine-readable `code`.
 
 ## The daemon does not start
 
-Run the daemon in the foreground to see the startup error directly:
+Run `docbank daemon status`. When no daemon is running, its `log:` line gives the
+path of the newest service log. Open that file to see why the last background
+start failed, including a restart from the web page, unless another process holds
+the vault; the failed command says so itself.
+
+To see the startup error in your terminal, run the daemon in the foreground:
 
 ```bash
 DOCBANK_LOG_LEVEL=debug docbank daemon run
@@ -81,8 +86,8 @@ See [Importing documents](usage/importing.md).
 ## Search cannot find document text
 
 An empty CLI search prints hints on stderr explaining why: files still being
-indexed, files with no searchable text, or PDF pages that need OCR
-(`needs_ocr`). Read those hints first, then check the background jobs:
+indexed, files with no searchable text, text files over the size limit or not
+readable as text, or PDF pages that need OCR (`needs_ocr`). Read those hints first, then check the background jobs:
 
 ```bash
 docbank search "lease renewal"

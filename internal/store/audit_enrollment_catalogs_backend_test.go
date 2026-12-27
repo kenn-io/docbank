@@ -6,6 +6,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func retainedMetadataCatalogSeeds() map[string]func(*testing.T) *Store {
@@ -144,9 +146,9 @@ func checkAuditEnrollmentCatalogsPostgres(t *testing.T) {
 			got, err := destination.EnableInitialAudit(t.Context(), plan)
 			require.NoError(t, err)
 			require.Equal(t, want, got)
-			wantRecords, err := loadInitialAuditRecords(t.Context(), source.db)
+			wantRecords, err := audithistory.LoadInitialAuditRecords(t.Context(), source.db)
 			require.NoError(t, err)
-			records, err := loadInitialAuditRecords(t.Context(), destination.db)
+			records, err := audithistory.LoadInitialAuditRecords(t.Context(), destination.db)
 			require.NoError(t, err)
 			require.Len(t, records, len(wantRecords))
 			for kind, group := range wantRecords {
@@ -215,7 +217,7 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 	_, err := source.writeDB.ExecContext(t.Context(), `UPDATE vault_metadata SET vault_uid=$1`, source.vaultID)
 	require.NoError(t, err)
 	asset := albumAsset(t, source, "photo.jpg")
-	receipt, err := editPhotoAuthored(t.Context(), source, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: PhotoAuthoredPatch{Rating: new(3)}}})
+	receipt, err := editPhotoAuthored(t.Context(), source, []PhotoAuthoredTarget{{FileID: asset.Files[0].ID, Revision: 1, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(3)}}})
 	require.NoError(t, err)
 	target := mustDir(t, source, source.RootID(), "Audited")
 	copyStoreCatalogFixture(t, source, setup, postgresEnrollmentCatalogs)
@@ -236,7 +238,7 @@ func checkAuditEnrollmentPhotoReceiptPostgres(t *testing.T) {
 
 	_, err = destination.EnableInitialAudit(t.Context(), plan)
 	require.ErrorContains(t, err, "authored receipts reference missing or different file nodes")
-	counts, err := auditAuthorityCounts(t.Context(), destination.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), destination.db)
 	require.NoError(t, err)
 	require.Equal(t, [5]int64{}, counts)
 }

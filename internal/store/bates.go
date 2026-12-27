@@ -334,6 +334,24 @@ func validateBatesPages(ctx context.Context, tx *sql.Tx, r BatesPlanRequest, pos
 	return nil
 }
 
+// BatesSourceName resolves only the selected PDF of the sealed occurrence.
+func (s *Store) BatesSourceName(ctx context.Context, snapshotID string, page BatesPageInput) (string, error) {
+	var version, display string
+	err := s.db.QueryRowContext(ctx, `SELECT content_version_id,display_name FROM collection_snapshot_members
+ WHERE snapshot_id=$1 AND occurrence_id=$2 AND selected_pdf_sha256=$3`, snapshotID, storedString(s.postgresSchema != "", page.OccurrenceID), page.UnstampedSHA256).Scan(&version, &display)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrBatesPageCountMismatch
+	}
+	if err != nil {
+		return "", err
+	}
+	original, err := s.PackageSourcePath(ctx, version)
+	if original != "" {
+		return original, nil
+	}
+	return display, err
+}
+
 // checkBatesSourceSize rejects a source that publication could never stamp,
 // before its numbers are reserved.
 func checkBatesSourceSize(ctx context.Context, q metadataQuerier, sha256 string) error {

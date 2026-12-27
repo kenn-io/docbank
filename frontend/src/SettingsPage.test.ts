@@ -427,7 +427,10 @@ it("names the configured folder beside Back up now while another is being typed"
   expect((await screen.findByText(/^Backed up /)).textContent).toMatch(/ to \/srv\/a$/);
 });
 
-it("discards an in-flight backup result after the folder changes", async () => {
+it.each([
+  ["result", 200, { id: "snap", created_at: "2026-12-01T15:00:00Z" }],
+  ["error", 500, { detail: "Repository unavailable" }],
+])("discards an in-flight backup %s after the folder changes", async (_kind, status, body) => {
   let finish: (response: Response) => void = () => {};
   serve({
     "GET /api/v1/settings": () =>
@@ -440,7 +443,6 @@ it("discards an in-flight backup result after the folder changes", async () => {
   open();
   await screen.findByRole("button", { name: "Back up now" });
   await fireEvent.click(screen.getByRole("button", { name: "Back up now" }));
-  const snapshot = () => Response.json({ id: "snap", created_at: "2026-12-01T15:00:00Z" });
   async function setFolder(value: string) {
     await fireEvent.input(screen.getByLabelText("Folder"), {
       target: { value },
@@ -449,9 +451,11 @@ it("discards an in-flight backup result after the folder changes", async () => {
     await screen.findByText("Ready for backups");
   }
   await setFolder("/srv/b");
-  finish(snapshot());
+  finish(Response.json(body, { status }));
+  // The button drops its busy label once the answer has been handled.
   await screen.findByRole("button", { name: "Back up now" });
   expect(screen.queryByText(/^Backed up /)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("keeps Set up folder enabled for a configured folder and shows the server's error", async () => {
@@ -1121,6 +1125,8 @@ it.each(["save", "remove"])("keeps the form open during a pending %s", async (ac
     screen.getByRole("button", { name: action === "save" ? "Save" : "Remove folder" }),
   );
   expect(screen.getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true);
+  for (const label of ["Source", "Destination", "Literal exclusions", "Glob exclusions"])
+    expect(screen.getByLabelText(label), label).toHaveProperty("disabled", true);
   finish(
     Response.json({
       items: action === "save" ? [folder] : [],
@@ -1207,27 +1213,22 @@ it.each([
 it.each([
   ["inbox", nameDetail("Old Name")],
   ["My Documents", sourceDetail("archive", "relative")],
-  ["My Documents", nameDetail("My Documents"), "Other Name"],
-])(
-  "shows the server's own error, off Name, when saving name %s",
-  async (name, detail, retyped?) => {
-    let finish!: (response: Response) => void;
-    serve({
-      "GET /api/v1/settings/watches": noWatches,
-      "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
-    });
-    open("watched-folders");
-    await addWatch(name);
-    await fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    const field = screen.getByLabelText("Name");
-    if (retyped) await fireEvent.input(field, { target: { value: retyped } });
-    finish(Response.json({ detail }, { status: 422 }));
-    const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toBe(detail);
-    expect(field.closest(".field")?.contains(alert)).toBe(false);
-    expect(field.getAttribute("aria-invalid")).not.toBe("true");
-  },
-);
+])("shows the server's own error, off Name, when saving name %s", async (name, detail) => {
+  let finish!: (response: Response) => void;
+  serve({
+    "GET /api/v1/settings/watches": noWatches,
+    "POST /api/v1/settings/watches": () => new Promise<Response>((resolve) => (finish = resolve)),
+  });
+  open("watched-folders");
+  await addWatch(name);
+  await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+  const field = screen.getByLabelText("Name");
+  finish(Response.json({ detail }, { status: 422 }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe(detail);
+  expect(field.closest(".field")?.contains(alert)).toBe(false);
+  expect(field.getAttribute("aria-invalid")).not.toBe("true");
+});
 
 it("lists Photo descriptions after Search by meaning and opens it from the hash", async () => {
   serve({

@@ -7,15 +7,17 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
-func auditRecordFixture(t *testing.T) map[string][]storedAuditRecord {
+func auditRecordFixture(t *testing.T) map[string][]audithistory.StoredAuditRecord {
 	t.Helper()
 	ctx := t.Context()
 	source := newTestStore(t)
 	seedInitialAuditAuthority(t, source, source.RootID())
 	require.NoError(t, source.ValidateMetadata(ctx))
-	records, err := loadInitialAuditRecords(ctx, source.db)
+	records, err := audithistory.LoadInitialAuditRecords(ctx, source.db)
 	require.NoError(t, err)
 	return records
 }
@@ -32,21 +34,21 @@ func checkAuditRecordsPostgres(t *testing.T) {
 		require.NoError(t, err)
 		defer func() { _ = tx.Rollback() }()
 		for kind, group := range records {
-			if kind == auditEventField {
+			if kind == audithistory.AuditEventField {
 				continue
 			}
 			for _, record := range group {
-				require.NoError(t, insertAuditRecord(ctx, tx, record.record))
+				require.NoError(t, insertAuditRecord(ctx, tx, record.Record))
 			}
 		}
 		// The loader checks every stored index against its
 		// canonical record, including absent fields and exact integer values.
-		stored, err := loadInitialAuditRecords(ctx, tx)
+		stored, err := audithistory.LoadInitialAuditRecords(ctx, tx)
 		require.NoError(t, err)
 		require.Equal(t, records, stored)
-		require.Equal(t, int64(0), *stored["event"][0].index.eventOrdinal)
-		require.Equal(t, int64(1), *stored["canonical_mutation"][0].index.operationSequence)
-		require.Equal(t, int64(1), *stored["scope_chain_entry"][0].index.entryCount)
+		require.Equal(t, int64(0), *stored["event"][0].Index.EventOrdinal)
+		require.Equal(t, int64(1), *stored["canonical_mutation"][0].Index.OperationSequence)
+		require.Equal(t, int64(1), *stored["scope_chain_entry"][0].Index.EntryCount)
 		// A complete audit operation must also publish authority and membership
 		// projections. Roll back this record-only transaction instead of
 		// committing an incomplete vault as a fixture.
@@ -59,23 +61,23 @@ func TestAuditRecordValidationSQLite(t *testing.T) {
 	ctx := t.Context()
 	destination := newTestStore(t)
 	records := auditRecordFixture(t)
-	event := records["event"][0].record
-	nested, err := auditNestedField(event, auditEventField)
+	event := records["event"][0].Record
+	nested, err := audithistory.AuditNestedField(event, audithistory.AuditEventField)
 	require.NoError(t, err)
-	invalidNode := mustReplaceAuditRecordField(t, nested, metadataNodeIDField, audit.Unsigned(0))
+	invalidNode := mustReplaceAuditRecordField(t, nested, vaultrecord.MetadataNodeIDField, audit.Unsigned(0))
 	for _, tc := range []struct {
 		name   string
 		record audit.Record
 		want   string
 	}{
-		{"zero mutation sequence", mustReplaceAuditRecordField(t, records["canonical_mutation"][0].record, "operation_sequence", audit.Unsigned(0)), "must be positive"},
-		{"zero allocation sequence", mustReplaceAuditRecordField(t, records["allocation_entry"][0].record, "operation_sequence", audit.Unsigned(0)), "must be positive"},
-		{"zero scope count", mustReplaceAuditRecordField(t, records["scope_chain_entry"][0].record, "entry_count", audit.Unsigned(0)), "must be positive"},
-		{"zero event node", mustReplaceAuditRecordField(t, event, auditEventField, audit.Nested(invalidNode)), "must be positive"},
-		{"overflow sequence", mustReplaceAuditRecordField(t, records["canonical_mutation"][0].record, "operation_sequence", audit.Unsigned(math.MaxInt64+1)), "exceeds storage integer range"},
+		{"zero mutation sequence", mustReplaceAuditRecordField(t, records["canonical_mutation"][0].Record, "operation_sequence", audit.Unsigned(0)), "must be positive"},
+		{"zero allocation sequence", mustReplaceAuditRecordField(t, records["allocation_entry"][0].Record, "operation_sequence", audit.Unsigned(0)), "must be positive"},
+		{"zero scope count", mustReplaceAuditRecordField(t, records["scope_chain_entry"][0].Record, "entry_count", audit.Unsigned(0)), "must be positive"},
+		{"zero event node", mustReplaceAuditRecordField(t, event, audithistory.AuditEventField, audit.Nested(invalidNode)), "must be positive"},
+		{"overflow sequence", mustReplaceAuditRecordField(t, records["canonical_mutation"][0].Record, "operation_sequence", audit.Unsigned(math.MaxInt64+1)), "exceeds storage integer range"},
 		{"nested kind", audit.Record{Kind: auditEventIdentityKind, Fields: []audit.Field{
-			{Name: auditOperationIDField, Value: mustAuditUUID(t, testAuditOperationID)},
-			{Name: auditEventOrdinalField, Value: audit.Unsigned(0)},
+			{Name: audithistory.AuditOperationIDField, Value: mustAuditUUID(t, testAuditOperationID)},
+			{Name: audithistory.AuditEventOrdinalField, Value: audit.Unsigned(0)},
 		}}, "record kind"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -83,7 +85,7 @@ func TestAuditRecordValidationSQLite(t *testing.T) {
 			// rule can reject the record before SQL, in both entry paths.
 			raw, err := audit.MarshalJSONRecord(tc.record)
 			require.NoError(t, err)
-			value := metadataAuditRecord{Type: metadataAuditRecordType,
+			value := audithistory.MetadataAuditRecord{Type: vaultrecord.MetadataAuditRecordType,
 				Digest: mustAuditRecordDigest(t, tc.record), Record: raw}
 			tx, err := destination.writeDB.BeginTx(ctx, nil)
 			require.NoError(t, err)

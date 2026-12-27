@@ -11,13 +11,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
-	raw := browsePhotoNode(t, s, "pair.raw", browseHash("calendar-raw"), "application/octet-stream")
+	raw := browsePhotoNode(t, s, "pair.raw", browseHash("calendar-raw"), "image/x-canon-cr2")
+	detachEnrolledImage(t, s, raw)
 	jpeg := browsePhotoNode(t, s, "pair.jpg", browseHash("calendar-jpeg"), "image/jpeg")
 	asset := mustAssetOf(t, s, jpeg.ID)
 	_, err := s.DetachPhotoFile(ctx, asset.ID, asset.Revision, asset.Files[0].ID, PhotoDetachOptions{})
@@ -139,7 +141,7 @@ type snapshotFacetFixture struct {
 	store       *Store
 	selection   CoverageSelection
 	collections []IngestRun
-	tags        []Tag
+	tags        []vaultrecord.Tag
 	nodes       map[string]Node
 }
 
@@ -202,7 +204,7 @@ func newSnapshotFacetFixture(t *testing.T) snapshotFacetFixture {
 	}
 	return snapshotFacetFixture{
 		store: s, selection: CoverageSelection{Configuration: "configured", ProfileFingerprint: testSHA256([]byte("facet-profile"))},
-		collections: []IngestRun{first, second}, tags: []Tag{red, blue},
+		collections: []IngestRun{first, second}, tags: []vaultrecord.Tag{red, blue},
 		nodes: map[string]Node{"a": a, "b": b, "c": c, "zip": zip, "mp3": mp3, "bin": bin},
 	}
 }

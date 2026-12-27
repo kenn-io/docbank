@@ -30,10 +30,7 @@ func (s *Store) backfillPhotoSourcesTx(ctx context.Context, tx *sql.Tx) error {
 }
 
 func (s *Store) photoSourcesTx(ctx context.Context, tx metadataQuerier, assets string, checkout bool) (map[string]photoSource, error) {
-	assetsQuery := "SELECT value FROM json_each(NULLIF($2,''))"
-	if s.postgresSchema != "" {
-		assetsQuery = "SELECT value FROM json_array_elements_text(NULLIF($2,'')::json)"
-	}
+	filter, bound := s.photoSourceAssetsFilter(assets)
 	name := "n.name"
 	if s.postgresSchema != "" {
 		name = "convert_to(n.name,'UTF8')"
@@ -44,8 +41,8 @@ func (s *Store) photoSourcesTx(ctx context.Context, tx metadataQuerier, assets s
  AND (($1 AND p.identity=f.source_provenance_identity) OR (NOT $1
  AND EXISTS(SELECT 1 FROM ingests origin WHERE origin.id=p.ingest_id AND NOT (`+(provenanceSQLDialect{postgres: s.postgresSchema != ""}).embedded("origin.source_kind")+`))
  AND NOT EXISTS(SELECT 1 FROM provenance successor WHERE successor.supersedes=p.identity)))
- LEFT JOIN ingests i ON i.id=p.ingest_id WHERE ($2='' OR f.asset_id IN (`+assetsQuery+`)) AND ($1 OR EXISTS(SELECT 1 FROM photo_files missing WHERE missing.source_provenance_identity IS NULL AND (missing.asset_id=f.asset_id OR missing.node_id=f.node_id)))
- ORDER BY `+photoSourceObservedSQL+`,i.started_at,p.ingest_id,p.original_path,p.identity`, checkout, assets)
+ LEFT JOIN ingests i ON i.id=p.ingest_id WHERE `+filter+`($1 OR EXISTS(SELECT 1 FROM photo_files missing WHERE missing.source_provenance_identity IS NULL AND (missing.asset_id=f.asset_id OR missing.node_id=f.node_id)))
+ ORDER BY `+photoSourceObservedSQL+`,i.started_at,p.ingest_id,p.original_path,p.identity`, append([]any{checkout}, bound...)...)
 	if err != nil {
 		return nil, fmt.Errorf("loading photo sources: %w", err)
 	}
@@ -71,6 +68,19 @@ func (s *Store) photoSourcesTx(ctx context.Context, tx metadataQuerier, assets s
 		return nil, err
 	}
 	return sources, nil
+}
+
+// photoSourceAssetsFilter limits photo sources to a JSON list of asset IDs. An
+// empty list adds no condition: an OR around it would keep the asset index unused.
+func (s *Store) photoSourceAssetsFilter(assets string) (string, []any) {
+	if assets == "" {
+		return "", nil
+	}
+	list := "json_each($2)"
+	if s.postgresSchema != "" {
+		list = "json_array_elements_text($2::json)"
+	}
+	return "f.asset_id IN (SELECT value FROM " + list + ") AND ", []any{assets}
 }
 
 func normalizePhotoSourcePath(path string) string {

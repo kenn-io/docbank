@@ -4,9 +4,10 @@ import "encoding/binary"
 
 // TIFFJPEGPreview describes an embedded JPEG and its optional TIFF metadata.
 type TIFFJPEGPreview struct {
-	Data        []byte
-	Orientation uint16
-	SingleStrip bool
+	Data             []byte
+	Root             bool // Store the first preview in the root directory.
+	Orientation      uint16
+	StripCompression uint32 // Use 0 for JPEG tags or 6 or 7 for a single strip.
 }
 
 // TIFFWithEmbeddedJPEG returns a TIFF with root orientation and linked JPEG previews.
@@ -17,10 +18,16 @@ func TIFFWithEmbeddedJPEG(rootOrientation uint16, previews ...TIFFJPEGPreview) [
 	const rootIFDSize = 2 + 12 + 4
 	ifdOffsets := make([]int, len(previews))
 	previewOffset := headerSize + rootIFDSize
+	rootPreview := len(previews) > 0 && previews[0].Root
+	if rootPreview {
+		previewOffset = headerSize
+		previews = append([]TIFFJPEGPreview(nil), previews...)
+		previews[0].Orientation = rootOrientation
+	}
 	for index, preview := range previews {
 		ifdOffsets[index] = previewOffset
 		entries := 2
-		if preview.SingleStrip {
+		if preview.StripCompression != 0 {
 			entries++
 		}
 		if preview.Orientation != 0 {
@@ -42,18 +49,20 @@ func TIFFWithEmbeddedJPEG(rootOrientation uint16, previews ...TIFFJPEGPreview) [
 		binary.LittleEndian.PutUint32(source[offset+4:offset+8], 1)
 		binary.LittleEndian.PutUint32(source[offset+8:offset+12], value)
 	}
-	binary.LittleEndian.PutUint16(source[8:10], 1)
-	writeEntry(10, 0x0112, 3, uint32(rootOrientation))
-	if len(ifdOffsets) > 0 {
-		binary.LittleEndian.PutUint32(source[22:26], uint32(ifdOffsets[0]))
+	if !rootPreview {
+		binary.LittleEndian.PutUint16(source[8:10], 1)
+		writeEntry(10, 0x0112, 3, uint32(rootOrientation))
+		if len(ifdOffsets) > 0 {
+			binary.LittleEndian.PutUint32(source[22:26], uint32(ifdOffsets[0]))
+		}
 	}
 	for index, preview := range previews {
 		ifdOffset := ifdOffsets[index]
 		entryOffset := ifdOffset + 2
 		offsetTag, lengthTag := uint16(0x0201), uint16(0x0202)
-		if preview.SingleStrip {
+		if preview.StripCompression != 0 {
 			offsetTag, lengthTag = 0x0111, 0x0117
-			writeEntry(entryOffset, 0x0103, 3, 7)
+			writeEntry(entryOffset, 0x0103, 3, preview.StripCompression)
 			entryOffset += 12
 		}
 		writeEntry(entryOffset, offsetTag, 4, uint32(previewOffset))

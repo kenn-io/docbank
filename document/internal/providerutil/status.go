@@ -1,6 +1,7 @@
 package providerutil
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -95,11 +96,19 @@ func (provider Provider) StatusError(stage Stage, status int, retryAfter time.Du
 	if !retryableCode(code) {
 		retryAfter = 0
 	}
-	err := ClassifiedError(string(provider), code, message, retryAfter, cause)
+	err := ClassifiedError(string(provider), code, message, retryAfter, Refusal(code, cause))
 	if stage != StageJob && ambiguousStatus(status) {
 		return provider.AmbiguousSubmission(err)
 	}
 	return err
+}
+
+// Refusal marks the cause of a policy_rejected answer the provider gave.
+func Refusal(code document.RenditionErrorCode, cause error) error {
+	if code == document.RenditionErrorPolicyRejected {
+		return errors.Join(document.ErrRenditionRequestRefused, cause)
+	}
+	return cause
 }
 
 func ambiguousStatus(status int) bool {

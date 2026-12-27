@@ -30,6 +30,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
 )
 
@@ -289,6 +290,56 @@ func TestDataCommandLeavesNewerDaemonRunning(t *testing.T) {
 	assert.Contains(t, out, "is newer than this docbank v0.18.0")
 }
 
+func TestDamagedDatabaseStartShowsCauseAndNamesItsLog(t *testing.T) {
+	bin := buildDocbank(t)
+	root := t.TempDir()
+	run := func(args ...string) (string, error) { return docbankIn(t, root, bin, args...) }
+	t.Cleanup(func() { _, _ = daemonconn.Stop(context.WithoutCancel(t.Context()), root) })
+	out, err := run("daemon", "start")
+	require.NoError(t, err, out)
+	out, err = run("daemon", "stop")
+	require.NoError(t, err, out)
+	database := (home.Layout{Root: root}).DBPath()
+	require.NoError(t, os.WriteFile(database, bytes.Repeat([]byte("damaged "), 1024), 0o600))
+	for _, sidecar := range []string{database + "-wal", database + "-shm"} {
+		if err := os.Remove(sidecar); !errors.Is(err, fs.ErrNotExist) {
+			require.NoError(t, err)
+		}
+	}
+
+	out, err = run("document", "list")
+	require.Error(t, err, out)
+	assert.Contains(t, out, "file is not a database")
+
+	logs, err := filepath.Glob(filepath.Join(root, "logs", "docbank-*.log"))
+	require.NoError(t, err)
+	for _, path := range logs {
+		require.NoError(t, os.Remove(path))
+	}
+	// The web page's restart runs this command with nobody reading its output.
+	restart := exec.CommandContext(t.Context(), bin, "daemon", "restart", "--keep-lifetime")
+	restart.Env = append(os.Environ(), "DOCBANK_HOME="+root)
+	require.Error(t, restart.Run())
+
+	out, err = run("daemon", "status")
+	require.Error(t, err, out)
+	named := regexp.MustCompile(`(?m)^log: (.+?)\r?$`).FindStringSubmatch(out)
+	require.Len(t, named, 2, out)
+	logged, err := os.ReadFile(named[1])
+	require.NoError(t, err)
+	assert.Contains(t, string(logged), "file is not a database")
+
+	out, err = run("daemon", "status", "--json")
+	require.NoError(t, err, out)
+	var status struct {
+		Running bool   `json:"running"`
+		Log     string `json:"log"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &status), out)
+	assert.False(t, status.Running)
+	assert.Equal(t, named[1], status.Log)
+}
+
 func daemonLifetimeCLI(t *testing.T) (string, func(...string) string) {
 	t.Helper()
 	bin := buildDocbank(t)
@@ -344,10 +395,10 @@ func TestDaemonStatusIdleReasons(t *testing.T) {
 func TestDaemonLifetimeTransitions(t *testing.T) {
 	root, run := daemonLifetimeCLI(t)
 	run("search", "missing")
-	automaticPID := waitForDaemon(t, root).PID
+	automaticPID := daemonservertest.WaitFor(t, root).PID
 	var status map[string]any
 	assert.Contains(t, run("daemon", "start"), "Run docbank daemon restart to keep it running.")
-	assert.Equal(t, automaticPID, waitForDaemon(t, root).PID)
+	assert.Equal(t, automaticPID, daemonservertest.WaitFor(t, root).PID)
 	require.NoError(t, json.Unmarshal([]byte(run("daemon", "status", "--json")), &status))
 	assert.Equal(t, false, status["explicit_start"])
 	assert.Equal(t, "30m0s", status["idle_timeout"])
@@ -363,7 +414,7 @@ func TestDaemonLifetimeTransitions(t *testing.T) {
 	assert.Equal(t, true, status["explicit_start"])
 	assert.Equal(t, "0s", status["idle_timeout"])
 
-	legacy := waitForDaemon(t, root)
+	legacy := daemonservertest.WaitFor(t, root)
 	delete(legacy.Metadata, daemonconn.MetaExplicitStart)
 	delete(legacy.Metadata, daemonconn.MetaIdleTimeout)
 	_, err := daemonconn.RuntimeStore(root).Write(legacy)
@@ -485,6 +536,6 @@ func TestDaemonStatusFolderWatch(t *testing.T) {
 	cfg := fmt.Sprintf("[[watch]]\nname = 'inbox'\nsource = %q\ndestination = '/inbox'\n", t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte(cfg), 0600))
 	run("search", "missing")
-	assert.Equal(t, "folder watches", waitForDaemon(t, root).Metadata[daemonconn.MetaIdleReason])
+	assert.Equal(t, "folder watches", daemonservertest.WaitFor(t, root).Metadata[daemonconn.MetaIdleReason])
 	assert.Contains(t, run("daemon", "status"), "Stays running for folder watches")
 }

@@ -129,7 +129,7 @@ func TestLoadFileExportNativeUsesImportedExtension(t *testing.T) {
 
 func TestLoadFileExportNativeUsesPageImageWhenNativeIsMissing(t *testing.T) {
 	t.Parallel()
-	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil)
+	source := buildPackageImportPages(t, sqlitePackageImportCatalog, 1, true, 1, false, "", nil, nil)
 	require.NoError(t, os.Remove(filepath.Join(source.Root, "VOL001", "A.txt")))
 	page, err := os.ReadFile(filepath.Join(source.Root, "VOL001", "A-1.tif"))
 	require.NoError(t, err)
@@ -455,8 +455,17 @@ func TestLoadFileExportBatesProductionRoundTripsThroughFreshVault(t *testing.T) 
 	pages, err := freshCatalog.SnapshotBatesPages(ctx, freshPackage.SnapshotID)
 	require.NoError(t, err)
 	require.Len(t, pages, 3)
-	require.ErrorIs(t, CheckBatesSources(ctx, freshBlobs, pages), store.ErrBatesSourceUnstampable,
+	err = CheckBatesSources(ctx, freshBlobs, freshCatalog, store.BatesPlanRequest{SnapshotID: freshPackage.SnapshotID, Pages: pages})
+	require.ErrorIs(t, err, store.ErrBatesSourceUnstampable,
 		"imported stamped PDFs keep the parent's refusal to overwrite existing stamps")
+	manifestRecord := verified.Manifest.Records[0]
+	pdfIndex := slices.IndexFunc(manifestRecord.Files, func(file loadfile.FileRef) bool { return file.Role == "produced_pdf" })
+	require.NotEqual(t, -1, pdfIndex)
+	pdf := manifestRecord.Files[pdfIndex]
+	path := pdf.Volume + "/" + pdf.RelPath
+	require.NotEmpty(t, pdf.RelPath)
+	require.NotEqual(t, manifestRecord.DocID, path)
+	require.ErrorContains(t, err, fmt.Sprintf("Cannot Bates-stamp %q: it already has a watermark or stamp", path))
 	var reexportedArchive bytes.Buffer
 	_, err = WriteLoadFileExport(ctx, freshCatalog, freshBlobs, LoadFileExportRequest{
 		SnapshotID: freshPackage.SnapshotID, SourcePackageID: freshPackage.PackageID,

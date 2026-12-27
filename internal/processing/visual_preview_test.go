@@ -326,11 +326,36 @@ func TestProduceVisualPreviewAcceptsTIFFCameraRAW(t *testing.T) {
 	}
 }
 
+func TestProduceVisualPreviewCR2PrefersJPEGStripOverThumbnail(t *testing.T) {
+	t.Parallel()
+	preview := mediatest.JPEG(320, 240, color.White)
+	source := mediatest.TIFFWithEmbeddedJPEG(1,
+		mediatest.TIFFJPEGPreview{Data: preview, Root: true, StripCompression: 6},
+		mediatest.TIFFJPEGPreview{Data: mediatest.JPEG(160, 120, color.Black)},
+	)
+	product := previewOf(t, source, "image/x-canon-cr2")
+	require.NotNil(t, product.Preview.Output)
+	assert.Equal(t, 320, product.Preview.Output.Width)
+	assert.Equal(t, 240, product.Preview.Output.Height)
+	dng := previewOf(t, source, "image/x-adobe-dng")
+	require.NotNil(t, dng.Preview.Output)
+	assert.Equal(t, 160, dng.Preview.Output.Width)
+	assert.Equal(t, 120, dng.Preview.Output.Height)
+
+	sensorOnly := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
+		Data: []byte{0xff, 0xd8, 0xff, 0xc3}, StripCompression: 6,
+	})
+	product = previewOf(t, sensorOnly, "image/x-canon-cr2")
+	assert.Equal(t, document.VisualPreviewUnsupported, product.Preview.State)
+	require.NotNil(t, product.Preview.Failure)
+	assert.Equal(t, "embedded_preview_unavailable", product.Preview.Failure.Code)
+}
+
 func TestProduceVisualPreviewAcceptsSingleStripDNGPreview(t *testing.T) {
 	t.Parallel()
 	preview := mediatest.JPEG(3, 2, color.White)
 	source := mediatest.TIFFWithEmbeddedJPEG(1, mediatest.TIFFJPEGPreview{
-		Data: preview, SingleStrip: true,
+		Data: preview, StripCompression: 7,
 	})
 	product := previewOf(t, source, "image/x-adobe-dng")
 	assert.Equal(t, document.VisualPreviewReady, product.Preview.State)
@@ -1160,6 +1185,54 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
+	t.Parallel()
+	bounds := image.Rect(0, 0, 37, 23)
+	scale := func(src image.Image) []byte {
+		t.Helper()
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		require.NoError(t, scalePhotoPixels(t.Context(), dst, src))
+		return dst.Pix
+	}
+	noise := rand.NewChaCha8([32]byte{1})
+	for _, ratio := range []image.YCbCrSubsampleRatio{
+		image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420,
+		image.YCbCrSubsampleRatio440, image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410,
+	} {
+		src := image.NewYCbCr(bounds, ratio)
+		for _, plane := range [][]byte{src.Y, src.Cb, src.Cr} {
+			_, err := noise.Read(plane)
+			require.NoError(t, err)
+		}
+		want := scale(struct{ image.Image }{src})
+		require.Equal(t, want, scale(src), ratio)
+	}
+}
+
+func TestScalePhotoPixelsCancellation(t *testing.T) {
+	t.Parallel()
+	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
+	t.Run("reading rows", func(t *testing.T) {
+		ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
+		cache := newPhotoRowCache(ctx, src)
+		require.Equal(t, src.RGBA64At(0, 0), cache.RGBA64At(0, 0))
+		require.PanicsWithValue(t, photoPixelsCanceled{context.Canceled}, func() { cache.RGBA64At(0, 1) })
+	})
+	t.Run("writing output", func(t *testing.T) {
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		counter := &cancelAfterContext{Context: t.Context(), limit: -1}
+		require.NoError(t, scalePhotoPixels(counter, dst, src))
+
+		// Each output pixel polls once, followed by a final poll on return.
+		firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
+		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite}
+		got := image.NewNRGBA(dst.Bounds())
+		require.ErrorIs(t, scalePhotoPixels(ctx, got, src), context.Canceled)
+		clear(dst.Pix[4:])
+		require.Equal(t, dst.Pix, got.Pix)
+	})
 }
 
 // cancelAfterContext reports cancellation once Err has been polled limit times.

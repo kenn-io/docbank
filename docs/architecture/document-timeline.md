@@ -155,7 +155,7 @@ To check current-file coverage, call `GET /api/v1/timeline/coverage`, or call
 - `failed`: current deterministic derivations that failed
 - `unavailable`: current derivations blocked by bounded or missing evidence
 - `missing_metadata`: versions without active `source-metadata/v1` evidence
-- `invalid_dates`: safe stored date diagnostics for the current result
+- `invalid_dates`: non-sensitive stored dates that Docbank could not convert, plus one for each calendar with more dates than Docbank can store
 - `unbound_provenance`: versions without an exact provenance binding
 - `operational_fallbacks`: indexed versions whose safe vault primary uses `imported` or `vault_recorded`
 - `contract_version`, `deriver_fingerprint`, `input_epoch`, and `publication_epoch`: the recipe and freshness fence behind the counts

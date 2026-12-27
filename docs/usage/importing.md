@@ -31,7 +31,27 @@ The import creates missing `--dest` folders; `--preview` does not.
 To retry an interrupted upload, pass the same `--id`, source bytes, and
 settings. Docbank checks verified chunks locally and skips them. By default,
 the import job uses `--id`. If you want to import the same source into another
-destination without uploading it again, pass a different `--job-id`.
+destination without uploading it again, keep the `--id` and pass a new
+`--job-id`.
+
+In the web app, retry by choosing the same file again, then **Upload and
+preview**.
+
+Importing a mailbox again adds another copy of its messages and attachments, so
+Docbank first looks for an earlier import of the same file, with the same
+dialect, into the same folder. An import counts if it is queued or running, or
+if it added any messages.
+
+- On the command line, `mailbox import` names the earlier job and adds nothing.
+  To import another copy, pass a new `--job-id`. If you pass the earlier job's
+  IDs and settings instead, Docbank returns that job and adds nothing.
+- In the web app, Docbank asks after you select **Import messages**. Select
+  **Import again** to add another copy, or **Cancel** to add nothing.
+
+You can have two unfinished uploads at a time. Docbank refuses a third and names
+the two in the error. To make room, finish one by importing its file with that
+`--id`, or [discard it](../cli-reference.md#docbank-email-mailbox). An
+unfinished upload expires 24 hours after it starts.
 
 Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 `--dialect mboxo`. Preview mode samples up to three messages, reads at most
@@ -40,20 +60,27 @@ Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 Before publishing any message from a Google Takeout ZIP, the background job
 verifies the entire archive. It refuses unsafe paths, symlinks, bad CRCs, and
 excessive expanded data, never extracts files to a caller-selected directory,
-and skips empty mailbox entries. When you resume a job, Docbank reuses the
-verified entry hashes and continues after the last committed message, though
-compressed entries still require decompression through that position.
+and skips empty mailbox entries and the `__MACOSX` and `._` files that macOS
+adds to a ZIP. An earlier version stopped at those files; run
+`docbank email mailbox continue <id>` to finish such an import. When you resume
+a job, Docbank reuses the verified entry hashes and continues after the last
+committed message, though compressed entries still require decompression through
+that position.
 
-Mailbox jobs survive a daemon restart. Use `mailbox cancel <id>` to stop a job
-and `mailbox resume <id>` to resume a canceled or failed one. After each
+Mailbox jobs survive a daemon restart and an upgrade of Docbank. Use
+`mailbox cancel <id>` to stop a job and `mailbox resume <id>` to resume a
+canceled or failed one. After each
 100,000 messages, run `mailbox continue <id>` to scan the next segment of the
 same source into the same collection. Job reports separate imported, rejected,
 pending, and canceled occurrences, and a partial report with an unscanned tail
 is not a completed import. To fetch another receipts page, pass the last
 returned ordinal as `--after`.
 
-Source labels stay in occurrence provenance. To assign existing Docbank tags
-during import, opt in with `--label-tag 'Project=existing-tag-id'`. Label
+Source labels stay in occurrence provenance. Docbank decodes encoded headers
+and keeps commas inside quoted labels. A message keeps at most 100 labels of up
+to 256 bytes each; it is still imported, and the `reason` in its receipt says
+how many labels were not kept. Messages that are already in the vault keep the
+labels they were imported with. To assign existing Docbank tags during import, opt in with `--label-tag 'Project=existing-tag-id'`. Label
 mappings are job settings and cannot be changed, and all mapped tags must exist
 when a job starts or resumes. A queued or running job prevents deletion of its
 mapped tags. If you delete a mapped tag while a job is paused, that job cannot
@@ -67,12 +94,13 @@ and grant consent. Mailbox import does not provide PDF email export.
 Docbank stores each container as ordered, verified 64 MiB chunks up to 256 GiB,
 with each MBOX or ZIP entry limited to 50 GiB. A ZIP is limited to 1,000
 entries and 200 GiB of expanded data. Each emitted EML message is limited to
-128 MiB, and Docbank records malformed or oversized messages as rejected. There
-are at most two active uploads per owner and eight globally; incomplete uploads
-expire 24 hours after creation, while sealed sources have no expiry. Globally,
-at most two jobs run at once and at most eight are queued or running, with at
-most two queued or running per owner. These limits bound work and are not
-throughput claims.
+128 MiB, and Docbank records malformed or oversized messages as rejected. A
+message cut off before its closing boundary is imported with the parts that
+arrived. There are at most two active uploads per owner and eight globally;
+incomplete uploads expire 24 hours after creation, while sealed sources have no
+expiry. Globally, at most two jobs run at once and at most eight are queued or
+running, with at most two queued or running per owner. These limits bound work
+and are not throughput claims.
 
 ### Explicit EML transfers
 
@@ -100,6 +128,9 @@ while deleting unrelated eligible trash. Ordinary
 identity.
 
 ## Receive a numbered redaction package
+
+Imported documents stay for good: you can move them to the trash, but
+[emptying the trash keeps them](trash-and-gc.md#what-emptying-trash-keeps).
 
 To import a recipient's numbered redaction package without allocating numbers
 locally:
@@ -143,6 +174,25 @@ Downloads default to a 100,000,000-byte limit, which you can adjust by setting
 `--max-bytes` to a positive byte count up to the vault's ingest limit. If a
 response exceeds the cap, finishes incomplete, or returns any status other than
 HTTP 200, the command fails before import.
+
+Some servers compress a file for transfer and mark the response with a
+`Content-Encoding` header. Docbank decompresses gzip responses, so a
+`data.csv` sent this way is saved as readable CSV. `--max-bytes` caps
+both the compressed download and the saved file.
+
+If the filename shows that the file itself is compressed, Docbank saves it as
+sent:
+
+| `Content-Encoding` | Saved as sent when the filename ends in |
+|--------------------|-----------------------------------------|
+| `gzip` | `.gz`, `.gzip`, `.tgz`, `.taz`, `.svgz`, `.emz`, `.wmz`, or `.vgz` |
+| `br` (Brotli) | `.br` |
+| `zstd` | `.zst` |
+
+Any other encoding fails before import, as does more than one layer of
+compression. For example, `data.csv` sent with `br` fails, while `data.csv.br`
+is saved unchanged. If a download fails this way, or because its gzip data is
+empty or damaged, download the file with another tool, then add the local copy.
 
 Docbank chooses the filename from a valid `Content-Disposition` filename first,
 then the final URL's decoded last path component, then the requested URL's, or
@@ -282,6 +332,9 @@ continue with the rest of the tree, and never alter the source.
 
 ### Choose files with include and exclude rules
 
+An import never includes the vault itself. If the vault is inside the folder
+you import, Docbank leaves it out and counts it as excluded.
+
 Use include rules to select files and exclude rules to skip files or whole
 subtrees. Exclusions win, and include rules leave directories open for
 traversal.
@@ -290,7 +343,8 @@ traversal.
 |------|---------|
 | `*.pdf` | A basename at any depth |
 | `reports/*.pdf` | A path relative to each source root |
-| `cache` in `--exclude` | Entries named `cache`, including entire matching directory subtrees |
+| `cache` in `--exclude` | Entries named `cache` at any depth, including entire matching directory subtrees |
+| `cache/` in `--exclude` | Only the `cache` folder at the top of each source |
 | `report[[]1].txt` | The literal filename `report[1].txt` |
 
 Rules use Go's `path.Match` grammar, where `*` and `?` do not cross `/` and
@@ -620,9 +674,8 @@ successful ingestion at the bound source path; merely observing a replacement
 does not establish that ownership. If an editor atomically replaces a file and
 renames the replacement before Docbank accepts it at the old path, the new path
 is a new source, even if a complete scan saw it waiting to settle or meet
-minimum age. Once eligible, it creates a separate document if its archive
-destination is vacant, or reports a destination conflict otherwise, leaving the
-earlier document and history intact. Successful acceptance at the old path can
+minimum age. Once eligible, it follows the [name rules](#when-a-name-is-taken)
+below, leaving the earlier document and history intact. Successful acceptance at the old path can
 establish the new object's identity even when unchanged bytes need no new
 content version.
 
@@ -633,8 +686,7 @@ writes no new copy for bytes already held in a stored file version. Deleting a
 source leaves the archived node and history intact. A rename made while the daemon is stopped,
 a copy, a hard-link alias, an ambiguous replacement, or a filesystem without
 usable native birth evidence does not carry rename continuity. A newly seen
-path then follows the ordinary exact-destination rule, reporting a collision
-instead of silently joining documents.
+path then follows the same [name rules](#when-a-name-is-taken).
 
 For an agent-session archive, use the source tree itself for the organization
 you want to retain. With the configuration above, for example,
@@ -654,9 +706,6 @@ files, pruning versions, running GC, or rewriting existing packs. Portable
 [backup and restore](backup.md) preserve the mirrored hierarchy, source
 provenance, every retained version, and its verified bytes.
 
-The watcher uses the exact destination name and does not add a collision
-suffix.
-
 If you save a watched file while its document is in trash, the watcher skips
 that file and logs a warning with the document's `id:N`. After a daemon
 restart, it also warns about unchanged files whose documents are in trash.
@@ -671,9 +720,39 @@ folder is named `name (2)`, and its old files keep syncing there.
 If you empty the trash instead, the watcher can import a file that's still in
 the watched folder again as a new document.
 
-If unrelated content already occupies the destination, the watcher stops with
-an error. Check `docbank jobs` for the named `watch:<name>` job and any
-terminal error, correct the problem, and restart the daemon. Successful
-additions, updates, and unchanged observations appear in the daemon log. See
+### When a name is taken
+
+A taken file name does not stop the watch. What happens to the file depends on
+what holds the name in Docbank:
+
+- **A document this watch imported from another file:** the new file gets a
+  numbered name. For example, you rename `Scan.pdf` to `electricity.pdf`, the
+  watcher scans the folder, and your scanner then saves a new `Scan.pdf`. The
+  first document keeps the name `Scan.pdf` in Docbank, and the new scan becomes
+  `Scan (2).pdf`. Later edits to the new file add versions to `Scan (2).pdf`.
+- **Anything else,** such as a folder or a document you added yourself: the
+  watcher skips the file, logs a warning, and leaves the existing item
+  unchanged.
+
+To import a skipped file, move or rename the item holding its name in Docbank,
+then save the file again or restart the daemon.
+
+A taken folder name does stop the watch. For example, importing a new file to
+`/archive/scans/2026/bill.pdf` fails if `/archive`, `/archive/scans`, or
+`/archive/scans/2026` is a document. Move or rename that document, then restart
+the daemon.
+
+If you rename a file to a name this watch has already imported, that name's
+document gets the file's content as a new version. For example, after you delete
+`b.md` and the watcher scans the folder, renaming `a.md` to `b.md` updates the
+`b.md` document and leaves the `a.md` document unchanged. No version is added if
+the content matches the document's current version or what the watch last
+imported under that name.
+
+### Check a watch
+
+If a watch stops, check `docbank jobs` for the named `watch:<name>` job and its
+error, correct the problem, and restart the daemon. Successful additions,
+updates, and unchanged observations appear in the daemon log. See
 [Configuration](../configuration.md#watched-inboxes) for the complete field
 contract.

@@ -31,6 +31,7 @@ func TestArchiveWorkerPostgres(t *testing.T) {
 		name  string
 		check func(*testing.T, archiveWorkerFixtureFactory)
 	}{
+		{"ReleaseBrowserExportsOnStartup", checkReleaseBrowserExportsOnStartup},
 		{"ReleaseRacesArchiveLease", checkReleaseRacesArchiveLease},
 		{"ReleasePreservesJobWhenArchiveRemovalFails", checkReleasePreservesJobWhenArchiveRemovalFails},
 	} {

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/kit/search/textmatch"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -715,7 +716,7 @@ func (c queryCompiler) compilePath(path string, start, end int) (compiledQueryFr
 	if c.checkPath != nil {
 		if err := c.checkPath(path); err != nil {
 			if errors.Is(err, query.ErrUnknownReference) {
-				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference", Cause: err}
+				return compiledQueryFragment{}, &query.ExpressionError{Offset: start, End: end, Message: "unknown path reference: " + path, Cause: err}
 			}
 			return compiledQueryFragment{}, err
 		}
@@ -883,7 +884,7 @@ func photoAssetTextPredicate(fts string) compiledQueryFragment {
 }
 
 func quoteFTSOperand(value string, prefix bool) string {
-	quoted := `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+	quoted := `"` + strings.ReplaceAll(textmatch.Fold(value), `"`, `""`) + `"`
 	if prefix {
 		quoted += `*`
 	}

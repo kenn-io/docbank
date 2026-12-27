@@ -76,7 +76,7 @@ func (service *Service) RequestEmailDocumentProcessing(
 	if err != nil {
 		return receipt, err
 	}
-	_, err = service.runRenditionJob(ctx, receipt.JobID, receipt.WaiterID)
+	_, err = service.runRenditionJob(ctx, receipt.JobID, receipt.WaiterID, processingRunOptions{})
 	if current, statusErr := service.catalog.RenditionJobByID(ctx, receipt.JobID); statusErr == nil {
 		receipt.State = string(current.State)
 	}

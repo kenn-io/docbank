@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json/v2"
@@ -20,6 +21,7 @@ type FaceSuggestionFace struct {
 	PhotoRecordedAt string             `json:"photo_recorded_at"`
 	Preview         *PersonFacePreview `json:"preview"`
 	Hidden          bool               `json:"hidden"`
+	MatchingAssetID string             `json:"-"`
 }
 type FaceSuggestionSet struct {
 	Set   EmbeddingSetRecord
@@ -67,14 +69,14 @@ func (s *Store) faceSuggestionInputsTx(ctx context.Context, tx *sql.Tx, faceID, 
 		return nil, err
 	}
 	metadata := map[string]FaceSuggestionFace{}
-	rows, err = tx.QueryContext(ctx, `SELECT f.face_id,v.recorded_at,COALESCE(p.person_id,''),COALESCE(p.display_name,''),a.hidden_at IS NOT NULL FROM photo_faces f JOIN content_versions v ON v.version_id=f.content_version_id JOIN photo_files member ON member.node_id=v.node_id JOIN photo_assets a ON a.asset_id=member.asset_id LEFT JOIN person_document_assertions assertion ON assertion.assertion_id=f.assertion_id AND assertion.action='assert' LEFT JOIN persons p ON p.person_id=assertion.person_id AND p.state<>'retired' WHERE f.content_version_id IN (`+versions+`) ORDER BY f.face_id`, args...)
+	rows, err = tx.QueryContext(ctx, `SELECT f.face_id,v.recorded_at,COALESCE(p.person_id,''),COALESCE(p.display_name,''),a.hidden_at IS NOT NULL,member.asset_id FROM photo_faces f JOIN content_versions v ON v.version_id=f.content_version_id JOIN photo_files member ON member.node_id=v.node_id JOIN photo_assets a ON a.asset_id=member.asset_id LEFT JOIN person_document_assertions assertion ON assertion.assertion_id=f.assertion_id AND assertion.action='assert' LEFT JOIN persons p ON p.person_id=assertion.person_id AND p.state<>'retired' WHERE f.content_version_id IN (`+versions+`) ORDER BY f.face_id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer func(rows *sql.Rows) { _ = rows.Close() }(rows)
 	for rows.Next() {
 		var face FaceSuggestionFace
-		if err := rows.Scan(&face.FaceID, &face.PhotoRecordedAt, &face.PersonID, &face.PersonName, &face.Hidden); err != nil {
+		if err := rows.Scan(&face.FaceID, &face.PhotoRecordedAt, &face.PersonID, &face.PersonName, &face.Hidden, &face.MatchingAssetID); err != nil {
 			return nil, err
 		}
 		metadata[face.FaceID] = face
@@ -330,6 +332,11 @@ func (s *Store) FaceCandidates(ctx context.Context, reader RenditionBlobReader, 
 				item.Faces = append(item.Faces, face)
 			}
 			slices.SortFunc(item.Faces, func(a, b FaceSuggestionFace) int {
+				if item.SuggestedPersonID == "" {
+					if order := cmp.Compare(b.Box.Area(), a.Box.Area()); order != 0 {
+						return order
+					}
+				}
 				if a.PhotoRecordedAt < b.PhotoRecordedAt {
 					return -1
 				}

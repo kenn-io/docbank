@@ -87,6 +87,8 @@ func executeReadTool(
 		output, links, err = getDocument(ctx, lease, raw)
 	case "find_documents_by_hash":
 		output, err = findDocumentsByHash(ctx, lease, raw)
+	case "list_collections", "list_collection_members", "list_document_provenance":
+		output, err = listImportProvenance(ctx, lease, name, raw)
 	case "list_document_versions":
 		output, err = listDocumentVersions(ctx, lease, raw)
 	case "resolve_rendition":
@@ -1268,4 +1270,71 @@ func resolveRendition(ctx context.Context, lease *daemonLease, raw []byte) (any,
 		api.RenditionResolutionPage
 		privateCache
 	}{page, newPrivateCache()}, nil
+}
+
+func listImportProvenance(ctx context.Context, lease *daemonLease, name string, raw []byte) (any, error) {
+	var input struct {
+		NodeID       int64  `json:"node_id"`
+		CollectionID string `json:"collection_id"`
+		Limit        int    `json:"limit"`
+		Offset       int    `json:"offset"`
+	}
+	if err := decodeReadArguments(raw, &input); err != nil {
+		return nil, err
+	}
+	if input.Limit == 0 {
+		input.Limit = 100
+	}
+	limit, offset := int64(input.Limit), int64(input.Offset)
+	page, err := daemonRead(ctx, lease, func(ctx context.Context, c *daemonconn.Connection) (any, error) {
+		switch name {
+		case "list_collections":
+			return c.API().ListCollections(ctx, &apiclient.ListCollectionsRequestOptions{Query: &apiclient.ListCollectionsQuery{Limit: &limit, Offset: &offset}})
+		case "list_collection_members":
+			return c.API().ListCollectionMembers(ctx, &apiclient.ListCollectionMembersRequestOptions{PathParams: &apiclient.ListCollectionMembersPath{ID: input.CollectionID}, Query: &apiclient.ListCollectionMembersQuery{Limit: &limit, Offset: &offset}})
+		default:
+			return c.API().ListNodeProvenance(ctx, &apiclient.ListNodeProvenanceRequestOptions{PathParams: &apiclient.ListNodeProvenancePath{ID: input.NodeID}, Query: &apiclient.ListNodeProvenanceQuery{Limit: &limit, Offset: &offset}})
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	switch p := page.(type) {
+	case *api.CollectionPage:
+		return struct {
+			*api.CollectionPage
+			privateCache
+
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
+	case *api.CollectionMemberPage:
+		type member struct {
+			api.Node
+
+			NodeID int64 `json:"node_id"`
+		}
+		items := make([]member, 0, len(p.Items))
+		for _, n := range p.Items {
+			items = append(items, member{n, n.ID})
+		}
+		return struct {
+			privateCache
+
+			Collection   api.Collection `json:"collection"`
+			Items        []member       `json:"items"`
+			Total        int            `json:"total"`
+			Limit        int            `json:"limit"`
+			Offset       int            `json:"offset"`
+			ContentTrust string         `json:"content_trust"`
+		}{newPrivateCache(), p.Collection, items, p.Total, p.Limit, p.Offset, "untrusted"}, nil
+	case *api.ProvenancePage:
+		return struct {
+			*api.ProvenancePage
+			privateCache
+
+			ContentTrust string `json:"content_trust"`
+		}{p, newPrivateCache(), "untrusted"}, nil
+	default:
+		return nil, errors.New("invalid import page")
+	}
 }

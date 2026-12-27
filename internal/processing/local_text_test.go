@@ -24,6 +24,12 @@ import (
 	"go.kenn.io/docbank/internal/store"
 )
 
+type localTextReranker struct{}
+
+func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]retrieval.RerankScore, error) {
+	return nil, errors.New("unexpected reranking during text setup")
+}
+
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
@@ -42,7 +48,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 		Profiles: map[string]ProfileConfig{"local-text": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
 			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
-			RerankingProvider:   consumerReranker{source: &consumerSource{}},
+			RerankingProvider:   localTextReranker{},
 			RerankingProfile:    retrieval.RerankingProfile{ID: "synthetic-reranker", MaxCandidates: 2, MaxExcerptBytes: 4096},
 			RerankingDeadline:   time.Second,
 			RerankingDisclosure: RuntimeDisclosure{ImmediateProcessor: "synthetic", UltimateProcessor: "synthetic", Endpoint: "https://rerank.example.invalid", Deployment: workerHash("reranker")},
@@ -601,7 +607,8 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		done = nil
 		ready.Store(true)
-		require.ErrorContains(t, setup.rebuildTarget(t.Context(), setup.Service, "pdf"), "invalid_response")
+		_, rebuildErr := setup.rebuildTarget(t.Context(), setup.Service, "pdf")
+		require.ErrorContains(t, rebuildErr, "invalid_response")
 		require.Greater(t, calls.Load(), before, "an explicit move retries immediately")
 	})
 }
@@ -748,7 +755,7 @@ func TestLocalTextPermanentFailureLeavesSweep(t *testing.T) {
 				profile := setup.Service.profiles[setup.Selected]
 				version, err := fixture.catalog.ContentVersionByID(t.Context(), node.CurrentVersionID)
 				require.NoError(t, err)
-				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil)
+				_, err = setup.Service.runRendition(t.Context(), node, version, setup.Selected, profile, setup.Service.principal, setup.Service.scope, nil, nil, processingRunOptions{})
 				require.NoError(t, err)
 				binding := profile.portable.Embeddings[0]
 				generation, err := setup.Service.chunkEmbeddingGeneration(t.Context(), version, profile, binding)
@@ -1065,6 +1072,30 @@ func TestLocalTextReportLanes(t *testing.T) {
 		require.Len(t, report.Lanes, 1)
 		require.False(t, report.Lanes[0].Moves)
 		require.Equal(t, "text stays with its provider", report.Lanes[0].Reason)
+
+		// With nothing to move and nothing to keep, name the first step.
+		setup.CandidateTarget = func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			return nil, nil, ErrProfileNotConfigured
+		}
+		_, err = setup.PlanTarget(t.Context(), target)
+		require.ErrorIs(t, err, ErrNothingToMove)
+	})
+	t.Run("new vault", func(t *testing.T) {
+		// Every vault has the built-in face profile, so it must not hide the first step.
+		profile, descriptor, err := config.LocalFaces()
+		require.NoError(t, err)
+		faces, err := document.NewLocalFaceProvider(descriptor, func(context.Context) (string, error) { return "", errors.New("not started") })
+		require.NoError(t, err)
+		fixture := newPublicationFixture(t)
+		service := mustService(t, ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+			Profiles: map[string]ProfileConfig{config.LocalFacesProfile: {Profile: profile, EmbeddingProviders: map[string]document.EmbeddingProvider{config.LocalFacesProfile: faces}}}})
+		t.Cleanup(service.Stop)
+		_, target := newSetup(t, provider())
+		setup := &LocalTextSetup{Service: service, CandidateTarget: func(LocalTextTarget, string) (*Service, []LocalTextRetained, error) {
+			return nil, nil, ErrProfileNotConfigured
+		}}
+		_, err = setup.PlanTarget(t.Context(), target)
+		require.ErrorIs(t, err, ErrNothingToMove)
 	})
 	t.Run("new profile", func(t *testing.T) {
 		_, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
@@ -1136,6 +1167,12 @@ func TestLocalTextReportLanes(t *testing.T) {
 				t.Fatalf("unexpected profile %q", lane.Profile)
 			}
 		}
+
+		// A profile that makes embeddings exists, so a first setup is not the next step.
+		delete(setup.Service.profiles, "other")
+		delete(setup.Service.profiles, "pdf")
+		_, err = setup.PlanTarget(t.Context(), LocalTextTarget{Server: "auto", EmbeddingServer: "http://example.com/v1", EmbeddingModel: "model", EmbeddingDimensions: 2})
+		require.EqualError(t, err, "inactive: profile consent is not active")
 	})
 }
 
@@ -1476,4 +1513,163 @@ func TestPhotoConsentInheritsTextExpiryAndResumes(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, active)
 	})
+}
+
+// RunNextRendition runs the next ready conversion, as the daemon's worker does.
+func RunNextRendition(t *testing.T, setup *LocalTextSetup) {
+	t.Helper()
+	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: setup.Service.catalog, Blobs: setup.Service.blobs,
+		Runtime: setup.Service.renditions, Gate: newWorkerTestGate(), Owner: "daemon-rendition-worker",
+		LeaseDuration: 5 * time.Minute, IdleDelay: time.Second})
+	require.NoError(t, err)
+	_, err = worker.RunOne(t.Context())
+	require.NoError(t, err)
+}
+
+// TwoFileLocalText returns a consented indexer over two new PDFs rendered by
+// provider. indexed counts the files it has queued for embedding, and
+// transcribeLast processes, outside setup, the file setup reaches last. As in
+// the daemon, setup's own services have only that profile; other gives the
+// running service a second one, which transcribeLast then uses.
+func TwoFileLocalText(t *testing.T, provider document.RenditionProvider, other ...document.RenditionProvider) (
+	_ *LocalTextSetup, indexed func() int, transcribeLast func(context.Context) error,
+) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
+	var portable, embeddings document.ProcessingProfileV1
+	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, provider.Descriptor()).CanonicalProfile, &portable))
+	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.Descriptor()).CanonicalProfile, &embeddings))
+	portable.Embeddings = embeddings.Embeddings[:1]
+	portable.Rendition.TrustBoundary = string(provider.Descriptor().TrustBoundary)
+	portable.Rendition.RequestedArtifacts = provider.Descriptor().ArtifactRoles
+	profileConfig := func(portable document.ProcessingProfileV1) map[string]ProfileConfig {
+		return map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: provider,
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"},
+			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
+			Tokenizers:          map[string]document.Tokenizer{"chunk": embeddingIntegrationTokenizer{}},
+		}}
+	}
+	running := profileConfig(portable)
+	transcribing := "pdf"
+	if len(other) != 0 {
+		transcribing = "second"
+		running[transcribing] = twoProfiles(t, [2]document.RenditionProvider{other[0], other[0]})[transcribing]
+	}
+	newService := func(profiles map[string]ProfileConfig, live *Service) (*Service, error) {
+		service, err := NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+			Profiles: profiles, EmbeddingHoldsFrom: live})
+		if err == nil {
+			t.Cleanup(service.Stop)
+		}
+		return service, err
+	}
+	service, err := newService(running, nil)
+	require.NoError(t, err)
+	// Setup saves its own embedding settings, so its profile differs.
+	moved := portable
+	moved.Embeddings = append(moved.Embeddings[:0:0], moved.Embeddings...)
+	moved.Embeddings[0].AuthorizationFingerprint = workerHash("moved-text-transport")
+	candidateProfiles := profileConfig(moved)
+	candidate, err := newService(candidateProfiles, service)
+	require.NoError(t, err)
+	for name := range running {
+		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
+	}
+	extension, mediaType := ".pdf", "application/pdf"
+	first, second := mediatest.PDF(), append(mediatest.PDF(), "\n%second file\n"...)
+	if provider.Descriptor().SupportedFormats[0].MediaFamily == "audio" {
+		extension, mediaType = ".wav", "audio/wav"
+		first, second = mediatest.WAV(), mediatest.WAV()
+		second[len(second)-1] ^= 1
+	}
+	nodes := []store.Node{
+		importWatched(t, fixture, "inbox", "/", "first"+extension, first, mediaType),
+		importWatched(t, fixture, "inbox", "/", "second"+extension, second, mediaType),
+	}
+	setup := &LocalTextSetup{Service: service, Selected: "pdf",
+		Candidate: func(string, string) (*Service, error) { return newService(candidateProfiles, service) },
+		Startup:   func(context.Context, bool, string) error { return nil },
+		Save:      func(string, string) error { return nil },
+	}
+	indexed = func() (count int) {
+		for _, node := range nodes {
+			for _, profile := range []configuredProfile{service.profiles["pdf"], candidate.profiles["pdf"]} {
+				queued, err := fixture.catalog.EmbeddingJobsForVersionProfile(t.Context(), node.CurrentVersionID,
+					profile.record.Fingerprint)
+				if errors.Is(err, store.ErrNotFound) {
+					continue // no work stored under this profile yet
+				}
+				require.NoError(t, err)
+				count += len(queued)
+			}
+		}
+		return count
+	}
+	last := slices.MaxFunc(nodes, func(a, b store.Node) int { return strings.Compare(a.CurrentVersionID, b.CurrentVersionID) })
+	transcribeLast = func(ctx context.Context) error {
+		selector := Selector{Profile: transcribing, NodeID: last.ID, ContentVersionID: last.CurrentVersionID}
+		plan, err := service.Plan(ctx, selector)
+		if err != nil {
+			return err
+		}
+		_, err = service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+		return err
+	}
+	return setup, indexed, transcribeLast
+}
+
+// TwoProfileRecordings returns, for two profiles with their own providers, a
+// call each that transcribes that profile's own recording.
+// removeFirst restarts the service without the first profile.
+func TwoProfileRecordings(t *testing.T, providers [2]document.RenditionProvider) (
+	transcribe [2]func(context.Context) error, removeFirst func(),
+) {
+	t.Helper()
+	fixture := newPublicationFixture(t)
+	names := [2]string{"first", "second"}
+	profiles := twoProfiles(t, providers)
+	var service *Service
+	start := func() {
+		var err error
+		service, err = NewService(t.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs,
+			Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+	}
+	start()
+	for i, name := range names {
+		require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], nil))
+		recording := mediatest.WAV()
+		recording[len(recording)-1] ^= byte(i)
+		node := importWatched(t, fixture, "inbox", "/", name+".wav", recording, "audio/wav")
+		transcribe[i] = func(ctx context.Context) error {
+			selector := Selector{Profile: name, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+			plan, err := service.Plan(ctx, selector)
+			if err != nil {
+				return err
+			}
+			_, err = service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint})
+			return err
+		}
+	}
+	return transcribe, func() {
+		service.Stop()
+		delete(profiles, names[0])
+		start()
+	}
+}
+
+func twoProfiles(t *testing.T, providers [2]document.RenditionProvider) map[string]ProfileConfig {
+	t.Helper()
+	profiles := make(map[string]ProfileConfig, len(providers))
+	for i, name := range [2]string{"first", "second"} {
+		var portable document.ProcessingProfileV1
+		require.NoError(t, json.Unmarshal(workerProcessingProfile(t, providers[i].Descriptor()).CanonicalProfile, &portable))
+		portable.Rendition.TrustBoundary = string(providers[i].Descriptor().TrustBoundary)
+		portable.Rendition.RequestedArtifacts = providers[i].Descriptor().ArtifactRoles
+		profiles[name] = ProfileConfig{Profile: portable, RenditionProvider: providers[i],
+			RenditionDisclosure: RuntimeDisclosure{Endpoint: "http://127.0.0.1:5001"}}
+	}
+	return profiles
 }

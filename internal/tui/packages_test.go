@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,4 +257,34 @@ func TestTUIPackageViewsEscapeDisplayText(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTUIPackageTablesLineUpWideNames(t *testing.T) {
+	model := newTestModel(t, newFakeBackend())
+	model.width, model.height, model.packagesOpen = 120, 20, true
+	column := func(view, value string) int {
+		for line := range strings.SplitSeq(ansi.Strip(view), "\n") {
+			if before, _, found := strings.Cut(line, value); found {
+				return lipgloss.Width(before)
+			}
+		}
+		require.Fail(t, "missing column value", value)
+		return 0
+	}
+
+	model.packageMembersOpen = true
+	model.packageMembers = []api.PackageMember{
+		{Ordinal: 1, DisplayName: "請求書", DocumentKind: "email"},
+		{Ordinal: 2, DisplayName: "invoice", DocumentKind: "image"},
+	}
+	view := model.renderPackages(10)
+	assert.Equal(t, column(view, "image"), column(view, "email"))
+
+	model.packageMembersOpen, model.packageLabel = false, "EXT"
+	model.packageLabelMatches = []store.PackageLabelRow{
+		{Label: "請求書", LabelSet: "証拠", Provenance: "alpha"},
+		{Label: "EXT", LabelSet: "set", Provenance: "bravo"},
+	}
+	view = model.renderPackages(10)
+	assert.Equal(t, column(view, "bravo"), column(view, "alpha"))
 }

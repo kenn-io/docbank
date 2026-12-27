@@ -22,6 +22,7 @@
     Modal,
     Spinner,
     TextInput,
+    isComposingKey,
     overlayScrollbars,
   } from "@kenn-io/kit-ui";
   import { APIError } from "./api-transport.js";
@@ -252,6 +253,7 @@
                         ariaLabel={`Rename ${tag.name}`}
                         disabled={disabled || pending}
                         onkeydown={(event) => {
+                          if (isComposingKey(event)) return;
                           if (event.key === "Enter") {
                             event.preventDefault();
                             void saveRename();

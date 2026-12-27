@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func checkTagLifecycleAndNodeRevisions(t *testing.T, open func(*testing.T) *Store) {
@@ -125,15 +126,15 @@ func checkTagPagesKeepAssignmentCounts(t *testing.T, open func(*testing.T) *Stor
 	tags, total, err = s.Tags(ctx, 1, 0)
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
-	require.Equal(t, []Tag{{ID: alpha.ID, Name: "alpha", Revision: 2, AssignmentCount: 1}}, tags)
+	require.Equal(t, []vaultrecord.Tag{{ID: alpha.ID, Name: "alpha", Revision: 2, AssignmentCount: 1}}, tags)
 	tags, total, err = s.Tags(ctx, 1, 1)
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
-	require.Equal(t, []Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
+	require.Equal(t, []vaultrecord.Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
 	tags, total, err = s.Tags(ctx, 1, 2)
 	require.NoError(t, err)
 	require.Equal(t, 3, total)
-	require.Equal(t, []Tag{empty}, tags)
+	require.Equal(t, []vaultrecord.Tag{empty}, tags)
 	tags, total, err = s.Tags(ctx, 1, 3)
 	require.NoError(t, err)
 	require.Empty(t, tags)
@@ -142,17 +143,17 @@ func checkTagPagesKeepAssignmentCounts(t *testing.T, open func(*testing.T) *Stor
 	tags, total, err = s.NodeTags(ctx, node.ID, 1, 1)
 	require.NoError(t, err)
 	require.Equal(t, 2, total)
-	require.Equal(t, []Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
+	require.Equal(t, []vaultrecord.Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
 	tags, total, err = s.NodeTags(ctx, s.RootID(), 1, 0)
 	require.NoError(t, err)
 	require.Equal(t, 1, total)
-	require.Equal(t, []Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
+	require.Equal(t, []vaultrecord.Tag{{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}}, tags)
 	tags, total, err = s.NodeTags(ctx, node.ID, 1, 2)
 	require.NoError(t, err)
 	require.Empty(t, tags)
 	require.Equal(t, 2, total)
 
-	for _, want := range []Tag{
+	for _, want := range []vaultrecord.Tag{
 		{ID: alpha.ID, Name: "alpha", Revision: 2, AssignmentCount: 1},
 		{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2},
 		{ID: empty.ID, Name: "empty", Revision: 1, AssignmentCount: 0},
@@ -166,7 +167,7 @@ func checkTagPagesKeepAssignmentCounts(t *testing.T, open func(*testing.T) *Stor
 	}
 	unchanged := mustAssignTag(t, s, beta.ID, node.ID, UnconditionalRev)
 	require.False(t, unchanged.Changed)
-	require.Equal(t, Tag{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}, unchanged.Tag)
+	require.Equal(t, vaultrecord.Tag{ID: beta.ID, Name: "beta", Revision: 3, AssignmentCount: 2}, unchanged.Tag)
 }
 
 func TestTagQueriesAreBoundedAndIncludeTrashedNodes(t *testing.T) {
@@ -328,21 +329,6 @@ func checkTagAssignmentPathUsesCurrentTopology(t *testing.T, open func(*testing.
 	assert.Equal(t, leaf.ID, change.Node.ID)
 	assert.Equal(t, "/right/moved/leaf", change.Path)
 	assert.True(t, change.Changed)
-}
-
-func TestTagNameValidation(t *testing.T) {
-	t.Parallel()
-	for name, input := range map[string]string{
-		"empty":        "",
-		"invalid utf8": string([]byte{0xff}),
-		"nul":          "bad\x00tag",
-		"newline":      "bad\ntag",
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := NormalizeTagName(input)
-			require.ErrorIs(t, err, ErrInvalidTag)
-		})
-	}
 }
 
 func TestTagByIDDoesNotScanAssignments(t *testing.T) {
@@ -761,9 +747,9 @@ func TestNewTagNames(t *testing.T) {
 
 	for _, name := range []string{"   ", "records\n"} {
 		_, err = s.CreateTag(ctx, name)
-		require.ErrorIs(t, err, ErrInvalidTag)
+		require.ErrorIs(t, err, vaultrecord.ErrInvalidTag)
 		_, err = s.RenameTag(ctx, tag.ID, tag.Revision, name)
-		require.ErrorIs(t, err, ErrInvalidTag)
+		require.ErrorIs(t, err, vaultrecord.ErrInvalidTag)
 	}
 	renamed, err := s.RenameTag(ctx, tag.ID, tag.Revision, "\u00a0tax filing ")
 	require.NoError(t, err)

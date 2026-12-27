@@ -16,7 +16,7 @@
   import { APIError } from "./api-transport.js";
   import { isMarkdown } from "./documentReader.js";
   import { previewEligibility, readVerifiedPreview } from "./download.js";
-  import { meaningSkipsPDFsNote, pdfTextProfile } from "./naturalSearch.js";
+  import { meaningSkipsPDFsNote } from "./naturalSearch.js";
   import { parseMediaType, type HighlightTerm } from "./query.js";
   import {
     resolveRenditionText,
@@ -75,6 +75,7 @@
   let loading = $state(false);
   let error = $state("");
   let originalFallback = $state(false);
+  let scanFailed = $state(false);
   let find = $state("");
   let findOpen = $state(false);
   let highlightSetID = $state("");
@@ -83,11 +84,8 @@
   let textFrame = $state<HTMLDivElement>();
   let searchToolbar = $state<HTMLDivElement>();
   const isPDF = $derived(parseMediaType(source.mimeType) === "application/pdf");
-  // A live PDF under a reader that can't read it gets the PDF reader's text.
-  // A saved result keeps what it recorded, including no text.
-  const requestProfile = $derived(
-    isPDF && textSkipsPDFs && !observed ? pdfTextProfile : profileName,
-  );
+  // A PDF under a reader that can't read it names none, so the daemon picks its PDF text.
+  const requestProfile = $derived(isPDF && textSkipsPDFs ? "" : profileName);
   const loadKey = $derived(
     [
       session,
@@ -152,6 +150,7 @@
         loading = true;
         text = "";
         originalFallback = false;
+        scanFailed = false;
         activeMatch = 0;
         resolution = next;
         if (next.state === "ready") {
@@ -161,6 +160,7 @@
             inputs.authorizationRevision,
             next,
             controller.signal,
+            () => (scanFailed = current),
           );
           if (current) text = received;
         } else if (next.state !== "verified_empty") {
@@ -185,7 +185,7 @@
             }
           }
         }
-        if (current) {
+        if (current && !scanFailed) {
           completedKey = key;
           completedResolution = fingerprint;
         }
@@ -454,6 +454,9 @@
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
       </p>
     {/if}
+    {#if scanFailed}<p class="notice" class:search-note={searchContext} role="status">
+        Text from scanned pages couldn't be loaded, so some pages are missing.
+      </p>{/if}
     <div class="verified-text-frame" bind:this={textFrame}>
       <pre
         bind:this={textBox}

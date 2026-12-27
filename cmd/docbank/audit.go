@@ -189,10 +189,13 @@ func writeAuditPreview(w io.Writer, preview api.AuditEnrollmentPreview) error {
 			preview.UnresolvedTrashOrigins))
 	}
 	lines = append(lines,
+		"",
+		"Enabling audit can't be undone.",
 		"This commitment permanently retains protected history plus names, topology, tags, assignments, ingests, provenance, photo decisions, captions, creators, and copyrights across the entire vault, including outside the selected scope.",
-		"Ordinary commands cannot disable audit or purge that retained authority.",
-		"After this step, documents outside an audited folder can't be added, changed, moved or removed.",
-		"Photos also stops taking new pictures anywhere in the vault, including inside audited folders.",
+		"Documents outside audited folders can't be added, changed, moved, or removed.",
+		"Everywhere, including audited folders, you can't import, hide, or unhide photos, add or change albums, people, photo files, or saved searches, or change or reset the Hidden passcode.",
+		"Full list: https://docbank.ai/docs/usage/audited-history/",
+		"",
 		"Preview expires: "+preview.ExpiresAt,
 		"To enable exactly this reviewed scope:",
 		fmt.Sprintf("  docbank audit enable --run --token %s --acknowledge-permanent-retention",

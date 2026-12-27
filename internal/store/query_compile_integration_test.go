@@ -147,7 +147,7 @@ func TestCompiledQuerySQLitePhrasesNearAndSimpleSourceSemantics(t *testing.T) {
 
 func seedCompiledLegacyText(t *testing.T, s *Store, node Node, text string) {
 	t.Helper()
-	mustExec(t, s.db, `INSERT INTO content_fts(blob_hash,extractor,text) VALUES(?,?,?)`, node.BlobHash, "synthetic-test", text)
+	mustExec(t, s.db, `INSERT INTO content_index(blob_hash,extractor,text) VALUES(?,?,?)`, node.BlobHash, "synthetic-test", text)
 	mustExec(t, s.db, `INSERT OR IGNORE INTO text_searchable_versions(version_id) VALUES(?)`, node.CurrentVersionID)
 }
 

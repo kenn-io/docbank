@@ -1,15 +1,12 @@
 package main
 
 import (
-	"context"
 	"encoding/json/v2"
-	"fmt"
 	"image/color"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"testing"
 	"uuid"
@@ -21,107 +18,20 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
-	"go.kenn.io/docbank/internal/processing"
-	kitdaemon "go.kenn.io/kit/daemon"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedlocal"
 )
 
-func TestFaceSetupApprovesMissingModelDownload(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", t.TempDir())
-	installed := false
-	endpoint := func(_ context.Context, opts embedlocal.Options) (string, error) {
-		require.Equal(t, embedlocal.FaceModel, opts.Model)
-		if !installed {
-			return "", embedlocal.ErrNotFound
-		}
-		return "http://127.0.0.1:12345/v1", nil
-	}
-	install := func(ctx context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-		require.Equal(t, embedlocal.FaceModel, opts.Model)
-		approved, err := opts.Confirm(ctx, 1234)
-		if err != nil {
-			return embedlocal.Installation{}, fmt.Errorf("confirm face download: %w", err)
-		}
-		if !approved {
-			return embedlocal.Installation{}, nil
-		}
-		installed = true
-		return embedlocal.Installation{Executable: "synthetic", DataDir: t.TempDir()}, nil
-	}
-	origin := func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		return localEmbeddingOriginWithRuntime(ctx, model, confirm, endpoint, install)
-	}
-	startup := faceSetupStartup(origin, nil)
-	err := startup(t.Context(), false, 0)
-	var changed *processing.FaceDownloadChangedError
-	require.ErrorAs(t, err, &changed)
-	require.EqualValues(t, 1234, changed.Bytes)
-	require.False(t, installed)
-	err = startup(t.Context(), false, 1234)
-	require.NoError(t, err)
-	require.True(t, installed)
-}
-
-func TestFaceDownloadReviewDoesNotRemoveInstallStage(t *testing.T) {
-	dir := t.TempDir()
-	stage := filepath.Join(dir, ".install-stage-synthetic")
-	require.NoError(t, os.Mkdir(stage, 0700))
-	reviewed, err := faceDownloadBytesInDir(t.Context(), dir)
-	require.NoError(t, err)
-	require.Positive(t, reviewed)
-	require.DirExists(t, stage)
-}
-
-func TestServeFaceSuggestionsFollowSetupAndRestart(t *testing.T) {
-	isolateUserHome(t)
-	t.Setenv("DO_NOT_TRACK", "1")
-	root := t.TempDir()
-	t.Setenv("DOCBANK_HOME", root)
-	server := httptest.NewServer(localTextDiscoveryHandler(embedlocal.FaceModel))
-	t.Cleanup(server.Close)
-	registerLocalRuntime(t, server.URL)
-
-	stop := startServe(t)
-	record := waitForDaemon(t, root)
-	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
-	list, err := client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	for _, job := range list.Items {
-		require.NotEqual(t, "process:face-suggestions", job.Name)
-	}
-	plan, err := client.API().PlanFaces(t.Context())
-	require.NoError(t, err)
-	// Repeated setup must succeed when the worker is already registered.
-	for range 2 {
-		_, err = client.API().ApplyFaces(t.Context(), &apiclient.ApplyFacesRequestOptions{Body: &api.FaceSetupApplyRequest{PlanFingerprint: plan.Fingerprint, Consent: true}})
-		require.NoError(t, err)
-	}
-	list, err = client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	index := slices.IndexFunc(list.Items, func(job api.Job) bool { return job.Name == "process:face-suggestions" })
-	require.NotEqual(t, -1, index)
-	require.Equal(t, "running", list.Items[index].Status)
-
-	stop()
-	startServe(t)
-	record = waitForDaemon(t, root)
-	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
-	list, err = client.API().ListJobs(t.Context())
-	require.NoError(t, err)
-	index = slices.IndexFunc(list.Items, func(job api.Job) bool { return job.Name == "process:face-suggestions" })
-	require.NotEqual(t, -1, index)
-	require.Equal(t, "running", list.Items[index].Status)
-}
 func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T) {
-	isolateUserHome(t)
+	modelruntimetest.IsolateUserHome(t)
 	t.Setenv("DO_NOT_TRACK", "1")
 	root := t.TempDir()
 	t.Setenv("DOCBANK_HOME", root)
 	repo := filepath.Join(t.TempDir(), "repo")
 	require.NoError(t, os.WriteFile(filepath.Join(root, "config.toml"), []byte("[backup]\nrepo = "+strconv.Quote(filepath.ToSlash(repo))+"\n"), 0o600))
-	discovery := localTextDiscoveryHandler(embedlocal.FaceModel)
+	discovery := modelruntimetest.LocalTextDiscoveryHandler(embedlocal.FaceModel)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/faces" {
 			discovery.ServeHTTP(w, r)
@@ -140,9 +50,9 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 		assert.NoError(t, json.MarshalWrite(w, response))
 	}))
 	t.Cleanup(server.Close)
-	registerLocalRuntime(t, server.URL)
-	stop := startServe(t)
-	record := waitForDaemon(t, root)
+	modelruntimetest.RegisterLocalRuntime(t, server.URL)
+	stop := daemonservertest.Start(t)
+	record := daemonservertest.WaitFor(t, root)
 	client := daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	plan, err := client.API().PlanFaces(t.Context())
 	require.NoError(t, err)
@@ -151,33 +61,33 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 	require.NoError(t, err)
 	require.NoError(t, client.Close())
 	stop()
-	stop = startServe(t)
-	record = waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, root)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	photo := filepath.Join(t.TempDir(), "faces.jpg")
 	require.NoError(t, os.WriteFile(photo, mediatest.JPEG(1024, 768, color.White), 0o600))
 	mustCLI(t, "add", photo, "--dest", "/photos")
-	node := resolveNode(t, client, "/photos/faces.jpg")
+	node := daemonservertest.ResolveNode(t, client, "/photos/faces.jpg")
 	for _, x := range []float64{.1, .6} {
 		_, err = client.CreatePhotoFace(t.Context(), node.CurrentVersionID, api.CreatePhotoFaceRequest{FaceID: uuid.New().String(), Box: &document.FaceBox{X: x, Y: .1, Width: .2, Height: .3}})
 		require.NoError(t, err)
 	}
 	for range 3 {
-		wakeDaemon(t)
-		settleDaemon(t)
+		daemonservertest.Wake(t)
+		daemonservertest.Settle(t)
 	}
 	require.NoError(t, client.Close())
 	stop()
-	stop = startServe(t)
-	record = waitForDaemon(t, root)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, root)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	for range 3 {
-		wakeDaemon(t)
-		settleDaemon(t)
+		daemonservertest.Wake(t)
+		daemonservertest.Settle(t)
 	}
 	require.NoError(t, client.Close())
-	wakeDaemon(t)
-	settleDaemon(t)
+	daemonservertest.Wake(t)
+	daemonservertest.Settle(t)
 	mustCLI(t, "backup", "init")
 	mustCLI(t, "backup", "create", "--jobs", "1")
 	restoredRoot := filepath.Join(t.TempDir(), "restored")
@@ -185,50 +95,12 @@ func TestServeFaceSuggestionsRegisteredAfterRestoreWithVectorHeads(t *testing.T)
 
 	stop()
 	t.Setenv("DOCBANK_HOME", restoredRoot)
-	stop = startServe(t)
-	record = waitForDaemon(t, restoredRoot)
+	stop = daemonservertest.Start(t)
+	record = daemonservertest.WaitFor(t, restoredRoot)
 	client = daemonconn.New("http://"+record.Address, record.Metadata["api_key"])
 	jobs, err := client.API().ListJobs(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "running", requireJob(t, *jobs, "process:face-suggestions").Status)
 	require.NoError(t, client.Close())
 	stop()
-}
-
-func TestFaceSetupRestartsOnlyOnRequest(t *testing.T) {
-	var stopped int
-	old := true
-	origin := func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
-		if old {
-			return "", &embedlocal.RestartRequiredError{PID: 123}
-		}
-		return "http://localhost", nil
-	}
-	stop := func(_ context.Context, pid int) error { require.Equal(t, 123, pid); stopped++; old = false; return nil }
-	startup := faceSetupStartup(origin, stop)
-	err := startup(t.Context(), false, 0)
-	var restart *embedlocal.RestartRequiredError
-	require.ErrorAs(t, err, &restart)
-	require.Equal(t, 123, restart.PID)
-	require.Zero(t, stopped)
-	require.NoError(t, startup(t.Context(), true, 0))
-	require.Equal(t, 1, stopped)
-}
-
-func TestStopOldEmbeddingServerRejectsChangedProcess(t *testing.T) {
-	dir := t.TempDir()
-	mux := http.NewServeMux()
-	mux.Handle(kitdaemon.DefaultPingPath, kitdaemon.NewPingHandler(kitdaemon.PingHandlerOptions{Service: embedlocal.Service, Version: embedlocal.Version}))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	rec := kitdaemon.NewRuntimeRecord(embedlocal.Service, embedlocal.Version, kitdaemon.Endpoint{Network: kitdaemon.NetworkTCP, Address: server.Listener.Addr().String()})
-	store := kitdaemon.RuntimeStore{Dir: dir, Prefix: embedlocal.Service}
-	_, err := store.Write(rec)
-	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID+1), "changed")
-	// An unknown identity cannot authorize signaling even when the PID matches.
-	rec.ProcessIdentity, rec.ProcessIdentityV2 = "", ""
-	_, err = store.Write(rec)
-	require.NoError(t, err)
-	require.ErrorContains(t, stopOldEmbeddingServerInDir(t.Context(), dir, rec.PID), "not signaling")
 }

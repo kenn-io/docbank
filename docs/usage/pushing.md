@@ -1,7 +1,7 @@
 ---
 title: Push a folder to another daemon
 description: Archive a local folder through a keyed daemon, resume by content hash, and continue an existing watch.
-last_edited: 2026-10-25
+last_edited: 2026-12-24
 ---
 
 # Push a folder to another daemon
@@ -201,14 +201,17 @@ docbank push ~/documents \
   --api-key-file ~/.config/docbank/archive.key \
   --name laptop-documents --dest /documents \
   --watch --settle-time 30s --scan-interval 5s \
-  --minimum-age 0s --exclude cache/ --exclude .DS_Store
+  --minimum-age 0s --exclude cache --exclude .DS_Store
 ```
 
 Watch mode follows the same stability rules as a
 [daemon-owned watched inbox](importing.md#continuously-ingest-a-local-inbox),
 except that push does not apply the watch default exclusions. Use repeated
 `--exclude` flags to skip specific literal basenames or source-relative paths;
-push does not accept the glob patterns that watch defaults use. By default,
+push does not accept the glob patterns that watch defaults use. `cache` skips
+every entry with that name, while `cache/` skips only the folder at the top of
+the source. Push always leaves out a vault that this computer keeps inside the
+folder. By default,
 watch mode uses a 30-second settle window, a 5-second scan interval, and no
 minimum age. For files that may pause for a long time between writes, set
 `--minimum-age 168h`. In settled mode, every restart requires a fresh full
@@ -254,7 +257,8 @@ digest checks described above, with the same change-time limits.
 
 Repeat `--exclude` to add literal rules, which are not glob patterns. A basename
 matches anywhere, while a relative path excludes that entry and its descendants
-from the source root. The scanner skips symlink entries, nonregular files, and
+from the source root. A rule matches an accented name in either Unicode form.
+The scanner skips symlink entries, nonregular files, and
 other filesystem mounts. It pins the root and stops if that root is replaced. If
 the initial folder itself is a symlink, push resolves it once before pinning.
 
@@ -265,9 +269,36 @@ mode starts, push keeps running and reads those hashes on the first scan that
 has files to push. When the daemon does answer at startup, a wrong key or a push
 name still used by a configured daemon watch still fails immediately.
 
-To stop a watch, press Ctrl+C. Push prints the final count and exits
-successfully unless some files failed. When the daemon rejects a file, push
-reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. Once the document is restored, push uploads the pending file and clears that failure.
+Watch mode reads those hashes at startup and on each scan that has files to
+push. If that read fails because push cannot reach the daemon, gets a server
+error, or loses the response, push prints one line to standard error and keeps
+trying:
+
+```text
+cannot push to the daemon, will keep trying: <error>
+```
+
+It does not repeat the line while the read keeps failing. Push prints
+`daemon is responding again, resuming push` when the read next succeeds. A
+failed upload prints neither line. An outage while your folder is unchanged
+prints nothing.
+
+To stop a watch, press Ctrl+C. The final count then includes the files push
+tried but could not finish, including any it was checking or uploading when you
+stopped it:
+
+```text
+added 3, updated 1, unchanged 12, failed 0, waiting 2
+```
+
+Push exits nonzero if any files failed or are waiting. Run the same command
+again to push the waiting files. The waiting count leaves out files push has not
+tried under their current name, such as new ones still in their settle window,
+and files you have since deleted or renamed, unless a file with the old name is
+there again. If you restart `--watch` while the daemon is down, the count can
+include files already in the vault.
+
+When the daemon rejects a file, push reports the failure and retries the file when it changes or when push restarts. If the document is in trash, watch mode retries after the longer of the settle time and one second. After you restore the document, a successful upload clears the failure. If you stop watch mode before the daemon answers a retry, push counts the file as waiting instead of failed.
 If the daemon is unreachable, returns a server error, or loses the connection
 partway through an upload receipt, push tries the file again on a later scan,
 after a fresh settle window in settled mode, so a restarted tunnel or daemon

@@ -96,7 +96,7 @@ func registerBatesRoutes(mux *http.ServeMux, api huma.API, d Deps, g *gate, down
 		if err != nil {
 			return nil, FromStoreError(err)
 		}
-		if err := processing.CheckBatesSources(ctx, d.Blobs, request.Pages); err != nil {
+		if err := processing.CheckBatesSources(ctx, d.Blobs, d.Store, request); err != nil {
 			return nil, FromStoreError(err)
 		}
 		var allocation store.BatesAllocation

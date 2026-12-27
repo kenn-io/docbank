@@ -22,11 +22,17 @@ lists the checks contributors must preserve.
 
 The root also holds project entry points, legal notices, module metadata, and
 configuration discovered there by development tools. Go code lives in
-packages under directories, never at the root. Keep the Go package tree flat:
-add new code to an existing owning package by default (packages with many files
-are normal and preferred), and create a new package only when an import cycle,
-binary/visibility boundary, heavy dependency boundary, or explicit public API
-requires one. Keep tests beside the package they exercise.
+packages under directories, never at the root. Put new code in the package that
+owns its area. Give an area its own package when it can be built and tested
+without the rest of the package it is in: Go compiles, tests, and lints a
+package as a whole, so an edit then repeats that work only for its own area.
+Keep the tree flat, with packages directly under `internal/`. Keep tests beside
+the package they exercise, and shared fixtures in a `<package>test` package.
+
+Lint reports a package with more than 30,000 lines of Go, tests included.
+Packages that were larger when the check arrived have a ceiling in
+`.golangci.yml`. Lower the ceiling when the package shrinks, delete it below
+30,000 lines, and never raise it.
 
 `make build` writes the local executable to ignored `bin/` (`bin/docbank.exe`
 on Windows). `make clean` removes those binaries and built frontend assets.
@@ -107,6 +113,8 @@ Debuggers need a source mapping for trimmed binaries:
 | Area | Owns | Must not own |
 |------|------|--------------|
 | `internal/store` | schema, transactions, tree identity, reachability queries, typed domain errors | HTTP, CLI formatting, physical pack lifecycle |
+| `internal/audithistory` | canonical audit records built from catalog rows, and the replay that checks permanent history against current state | writes, transactions |
+| `internal/vaultrecord` | record types, name rules, and schema versions shared by the catalog and its audit history | queries |
 | `internal/blob` | docbank adapter around Kit physical storage | virtual paths or node policy |
 | `internal/backupapp` | frozen logical enumeration, fidelity stats, restore paths, mixed backup reads, packed restore policy | repository orchestration or CLI policy |
 | `internal/ingest` | source traversal and bytes-before-reference pipeline | daemon discovery or UI behavior |
@@ -115,6 +123,9 @@ Debuggers need a source mapping for trimmed binaries:
 | `internal/home` | vault layout, privacy, and portable vault/tree locking | data operations |
 | `internal/config` | strict config parsing and security validation | runtime discovery |
 | `document/mistral` | Mistral OCR, capability evidence, unit limits, and the optional office render-to-PDF route | generic format detection, office conversion, or storage authority |
+| `internal/modelruntime` | rendition, embedding, and reranking providers built from the vault configuration, with their credentials and egress rules | CLI output, consent, or publication state |
+| `internal/localmodels` | setup of the text, photo, and face models on this machine, and the saved text model choice | provider construction |
+| `internal/daemonserver` | the running daemon: vault startup, background jobs, HTTP and MCP listeners, idle shutdown | Cobra commands, wire contract |
 | `cmd/docbank` | Cobra ergonomics and human output | store business logic |
 | `docbank` | lifecycle and bounded public operations for one exclusively owned embedded vault | standalone CLI paths or a second storage implementation |
 
@@ -142,7 +153,7 @@ and virtual usage. It consumes the shared utility and the bounded
 Markdown writer with explicit XML token handling. Existing Markdown input
 keeps its own token semantics. Provider libraries own no vault, consent, or
 publication state. See [local EPUB extraction][epub-local] for limits and the
-embedded and daemon routes. `cmd/docbank/rendition_runtime.go` selects the EPUB
+embedded and daemon routes. `internal/modelruntime/rendition.go` selects the EPUB
 provider using the existing generic profile limits and descriptor guard.
 Keep virtual-unit counting in `document/epub`. Daemon coverage uses the public
 planning, consent, retained-read, and lexical-search path with exact source
@@ -247,7 +258,21 @@ JSONL cutover from an exact schema fixture, not an in-place migration
 ladder. Preserve the source database until the rebuilt current database has
 imported and validated logical authority and restored its physical pack catalog.
 
-Every `currentStorageSchemaVersion` needs a record. Its layout hash
+For an additive SQLite version bump, set `inPlace` on the previous entry in
+`releasedStorageSchemas`. Use an empty slice if `schema.sql` suffices. Otherwise,
+list `ADD COLUMN` statements and drop changed triggers or indexes with
+`IF EXISTS` so the schema can recreate them. Append embedding columns last:
+the layout check compares their order.
+
+Keep entries in ascending version order. Docbank runs all applicable statements
+on a copy before applying `schema.sql` once. Each statement must work on every
+older layout taking that path. If a statement needs a table that an earlier
+step only adds through `schema.sql`, reset that earlier entry to `nil`.
+Leave `inPlace` nil for changes that convert or
+remove data. A nil entry forces a JSONL rebuild from that version and all
+earlier versions.
+
+Every `vaultrecord.CurrentStorageSchemaVersion` needs a record. Its layout hash
 includes tables, views, triggers, and unique indexes. It excludes non-unique
 indexes and ignores SQL whitespace and comments while preserving token
 spellings. Run `go test -tags fts5 ./internal/store -run
@@ -260,11 +285,11 @@ or digits, with words separated by single hyphens. The test also prints sorted
 need another record with their lines. If you change or remove an index in your
 own unmerged record, remove the record, rerun the test, and add its replacement.
 If `main` already records the index, preserve its record and bump
-`currentStorageSchemaVersion`.
+`vaultrecord.CurrentStorageSchemaVersion`.
 If you change your own unmerged layout, replace its record with the newly named
 file. If `main` already records that version, preserve its record, remove your
-old record, bump `currentStorageSchemaVersion`, rerun the test against the
-combined layout, and add the new record.
+old record, bump `vaultrecord.CurrentStorageSchemaVersion`, rerun the test
+against the combined layout, and add the new record.
 
 Keep the record after release. Registering a version does not lift its freeze.
 Before bumping past a version recorded on main from 51 onward, register it and
@@ -293,8 +318,10 @@ enforce the rules:
   before a bump.
 - `TestReleasedSchemaFixturesMatchContracts` requires each fixture's layout to
   match every record for its version, so a second record cannot approve a
-  changed layout. Non-unique indexes may differ: an upgrade rebuilds the
-  database and does not need the old ones.
+  changed layout. After the bump, a `schema-nightly-v<version>.sql` file must
+  also have exactly the non-unique indexes recorded for its version, so it
+  cannot be a copy from before `main` added one. A file named for a release is
+  exempt, because its tag can predate an index recorded later for that version.
 - `bash scripts/check-released-schemas.sh` requires each fixture named for a
   release to match that tag's `schema.sql` byte for byte. It reads only the tags
   that fixtures name and needs them in the local clone.
@@ -1090,11 +1117,13 @@ services.
 PostgreSQL uses Kit's `search/postgres.BuildLexical` with its native `simple`
 text-search configuration. The shared analyzer retains stop-word decisions,
 English word forms, phrases and typed prefixes. The schema's `lexical_text`
-function decomposes accents, removes combining diacritics and splits punctuation
-before indexing and query construction. Filenames such as `invoice.pdf` remain
-searchable by `invoice`. Native tokenization and relevance scores differ from
-SQLite FTS5; ranks are not portable between engines. Equal native scores use
-byte-ordered names and node IDs.
+function prepares both indexed text and queries. It calls `match_text`, which
+holds Kit's pasted `search/postgres.FoldBody` output, to remove case and accent
+differences, then replaces punctuation with spaces.
+Filenames such as `invoice.pdf` remain searchable by `invoice`. Native
+tokenization and relevance scores differ from SQLite FTS5; ranks are not
+portable between engines. Equal native scores use byte-ordered names and node
+IDs.
 
 GIN indexes cover names, extracted text and immutable rendition
 segments. Generated `search_vector` columns cache the parsed tokens so reads
@@ -1102,8 +1131,19 @@ rank stored vectors rather than rebuilding them. Byte-stored text keeps every
 original byte, including NUL. Native
 writes and metadata imports also fill a derived `search_text` column, replacing
 NUL with a space only there. They add no database round trip. Fixture copying
-rebuilds that same projection; exports keep their existing bytes. SQLite keeps
-its released FTS5 tables, triggers and SQL.
+rebuilds that same projection; exports keep their existing bytes.
+
+On SQLite, triggers fold text with `docbank_match_text_v1`, which calls `Fold`,
+before indexing it. The query builders fold search terms the same way. Excerpts
+come from the original text, so they keep its case and accents. PostgreSQL keeps
+a preview that already marks a word as typed or folded, so a multi-word or phrase
+query may preview a passage without the words that differ by accents.
+
+Both databases store folded text in their indexes. If a dependency update
+changes what `Fold` returns, `TestMatchRuleIsUnchangedSinceIndexesWereBuilt`
+fails. Add a schema version for SQLite and a PostgreSQL migration that pastes
+the new `FoldBody` output and rebuilds the indexes, then record the new hash in
+the test.
 
 PostgreSQL limits a token vector to 1 MiB. The schema's `lexical_vector` function
 omits vectors that exceed the server's limit instead of aborting a text write,
@@ -1289,9 +1329,16 @@ values inside tuple comparisons.
 Source classification inspects the nine-byte `embedded:` prefix
 case-insensitively. Indexed source lookups and cursors compare raw bytes.
 Person-name ordering compares folded-name bytes. NUL-free names use the
-PostgreSQL Unicode word-prefix regexp. NUL-bearing names or prefixes use exact
+PostgreSQL Unicode word-prefix regexp, with `match_text` applied to the name and
+the prefix. A prefix that starts with a Chinese, Japanese, or Korean letter
+matches anywhere in the name. NUL-bearing names or prefixes use exact
 byte occurrences and the preceding Unicode rune, without filtering a bounded
-page after reading it. Recent-name exclusions use a native `bytea[]` parameter.
+page after reading it. SQLite also matches names holding NUL by their exact
+letters. Recent-name exclusions use a native `bytea[]` parameter.
+
+A `person:` filter looks for the exact case-folded name first. If nobody has it,
+the filter compares whole names after `match_text` on PostgreSQL or
+`docbank_match_text_v1` on SQLite. A name containing NUL matches only exactly.
 
 #### Querying opaque JSON
 

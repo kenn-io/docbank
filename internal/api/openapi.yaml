@@ -12,6 +12,8 @@ components:
         modified:
           format: date-time
           type: string
+        modified_is_local:
+          type: boolean
         path:
           type: string
         size:
@@ -833,6 +835,8 @@ components:
         media_type:
           type: string
         provider_metadata_checksum:
+          type: string
+        rereads:
           type: string
         sha256:
           type: string
@@ -7068,6 +7072,14 @@ components:
             type: string
           maxItems: 20
           type: array
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         hidden_face_conflict:
           type: boolean
         inaccessible_face_conflict:
@@ -8062,6 +8074,10 @@ components:
           type: integer
         run:
           type: boolean
+        unattached_texts:
+          description: Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes
+          format: int64
+          type: integer
         untracked_files:
           format: int64
           type: integer
@@ -8074,6 +8090,7 @@ components:
         - reclaimed_files
         - removed_blobs
         - removed
+        - unattached_texts
         - run
       type: object
       x-go-type: api.GCReport
@@ -9155,6 +9172,103 @@ components:
         - fingerprint
       type: object
       x-go-type: processing.LocalTextProfilePlan
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/processing
+        name: processing
+    LocalTextResult:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/LocalTextResult.json
+          format: uri
+          readOnly: true
+          type: string
+        download_bytes:
+          format: int64
+          type: integer
+        enabled:
+          type: boolean
+        fingerprint:
+          type: string
+        flow:
+          items:
+            $ref: "#/components/schemas/ProcessingFlowHop"
+          type: array
+        managed:
+          type: boolean
+        models:
+          items:
+            type: string
+          type: array
+        profile:
+          type: string
+        profile_fingerprint:
+          type: string
+        profiles:
+          items:
+            $ref: "#/components/schemas/LocalTextProfilePlan"
+          type: array
+        retained:
+          items:
+            type: string
+          type: array
+        retained_classes:
+          items:
+            type: string
+          type: array
+        scope:
+          type: string
+        server:
+          type: string
+        skipped:
+          items:
+            $ref: "#/components/schemas/LocalTextSkipped"
+          type: array
+        target:
+          $ref: "#/components/schemas/LocalTextTarget"
+        vault_uid:
+          type: string
+        vector_effect:
+          type: string
+      required:
+        - fingerprint
+        - vault_uid
+        - profile
+        - server
+        - profile_fingerprint
+        - models
+        - vector_effect
+        - managed
+        - flow
+        - retained_classes
+        - scope
+      type: object
+      x-go-type: api.LocalTextResult
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    LocalTextSkipped:
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
+        path:
+          type: string
+      required:
+        - path
+        - code
+      type: object
+      x-go-type: processing.LocalTextSkipped
       x-go-type-import:
         path: go.kenn.io/docbank/internal/processing
         name: processing
@@ -14581,10 +14695,10 @@ components:
         - copyright
         - rotation
       type: object
-      x-go-type: store.PhotoAuthored
+      x-go-type: vaultrecord.PhotoAuthored
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredEditRequest:
       additionalProperties: false
       properties:
@@ -14713,10 +14827,10 @@ components:
             - integer
             - "null"
       type: object
-      x-go-type: store.PhotoAuthoredPatch
+      x-go-type: vaultrecord.PhotoAuthoredPatch
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoAuthoredPreparation:
       additionalProperties: false
       properties:
@@ -14848,10 +14962,10 @@ components:
         - revision
         - values
       type: object
-      x-go-type: store.PhotoAuthoredSnapshot
+      x-go-type: vaultrecord.PhotoAuthoredSnapshot
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoBestShotProposal:
       additionalProperties: false
       properties:
@@ -15831,6 +15945,11 @@ components:
             $ref: "#/components/schemas/PhotoPersonAssertion"
           maxItems: 1000
           type: array
+        earlier_people:
+          items:
+            $ref: "#/components/schemas/PhotoFacePerson"
+          maxItems: 1000
+          type: array
         faces:
           items:
             $ref: "#/components/schemas/PhotoFace"
@@ -15853,6 +15972,8 @@ components:
     PhotoFacePerson:
       additionalProperties: false
       properties:
+        created_at:
+          type: string
         display_name:
           type: string
         person_id:
@@ -16813,10 +16934,10 @@ components:
         - version_id
         - file_id
       type: object
-      x-go-type: store.PhotoSidecarProvenance
+      x-go-type: vaultrecord.PhotoSidecarProvenance
       x-go-type-import:
-        path: go.kenn.io/docbank/internal/store
-        name: store
+        path: go.kenn.io/docbank/internal/vaultrecord
+        name: vaultrecord
     PhotoStack:
       additionalProperties: false
       properties:
@@ -17957,6 +18078,14 @@ components:
           type: array
         estimate:
           $ref: "#/components/schemas/ProcessingEstimate"
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         fingerprint:
           pattern: ^[0-9a-f]{64}$
           type: string
@@ -18182,6 +18311,14 @@ components:
           items:
             type: string
           type: array
+        failure_character_limit:
+          format: int64
+          minimum: 0
+          type: integer
+        failure_characters:
+          format: int64
+          minimum: 0
+          type: integer
         failure_code:
           type: string
         job_id:
@@ -19780,6 +19917,11 @@ components:
           type: string
         media_type:
           type: string
+        pages:
+          items:
+            format: int64
+            type: integer
+          type: array
         sha256:
           type: string
         size:
@@ -19871,6 +20013,8 @@ components:
           type: array
         profile:
           $ref: "#/components/schemas/RenditionTextProfile"
+        scanned:
+          $ref: "#/components/schemas/RenditionTextScanned"
         source:
           $ref: "#/components/schemas/RenditionTextSource"
         state:
@@ -19933,6 +20077,23 @@ components:
         - version_id
         - blob_hash
         - size
+      type: object
+    RenditionTextScanned:
+      additionalProperties: false
+      properties:
+        artifact:
+          $ref: "#/components/schemas/RenditionTextArtifact"
+        attachment_id:
+          type: string
+        build_id:
+          type: string
+        profile_fingerprint:
+          type: string
+      required:
+        - profile_fingerprint
+        - attachment_id
+        - build_id
+        - artifact
       type: object
     RenditionTextSource:
       additionalProperties: false
@@ -21331,6 +21492,16 @@ components:
           format: int64
           minimum: 0
           type: integer
+        text_too_large:
+          description: Text files whose text is over the 16 MiB index limit
+          format: int64
+          minimum: 0
+          type: integer
+        text_unreadable:
+          description: Text files whose content could not be read as text
+          format: int64
+          minimum: 0
+          type: integer
       required:
         - no_text
         - families
@@ -21339,6 +21510,8 @@ components:
         - pages_without_text
         - pdf_page_coverage_unavailable
         - pdf_page_coverage_partial
+        - text_too_large
+        - text_unreadable
       type: object
       x-go-type: api.SearchTextCoverage
       x-go-type-import:
@@ -21924,6 +22097,9 @@ components:
           format: uri
           readOnly: true
           type: string
+        allow_office_external_references:
+          description: Process this version with external Office relationships that the converter may follow. Requires separate provider consent.
+          type: boolean
         consent:
           type: boolean
         pdf_password:
@@ -27150,6 +27326,14 @@ paths:
                       type: string
                     maxItems: 20
                     type: array
+                  failure_character_limit:
+                    format: int64
+                    minimum: 0
+                    type: integer
+                  failure_characters:
+                    format: int64
+                    minimum: 0
+                    type: integer
                   hidden_face_conflict:
                     type: boolean
                   inaccessible_face_conflict:
@@ -27885,6 +28069,24 @@ paths:
           description: Mailbox request failed
       summary: Register an application-independent EML archive
   /api/v1/mailbox/containers:
+    get:
+      operationId: listUnfinishedMailboxContainers
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: "#/components/schemas/MailboxContainer"
+                type: array
+          description: List owned uploads that can still be finished
+        default:
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Mailbox request failed
+      summary: List owned uploads that can still be finished
     post:
       operationId: beginMailboxContainer
       requestBody:
@@ -33424,7 +33626,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/LocalTextPlan"
+                $ref: "#/components/schemas/LocalTextResult"
           description: OK
         default:
           content:

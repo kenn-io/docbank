@@ -30,13 +30,13 @@ func TestResolverCountsLargeSparseFileExtents(t *testing.T) {
 	file, err := os.Create(filepath.Join(root, "VOL001", "source.bin"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, file.Close()) }()
-	require.NoError(t, file.Truncate((4<<30)+1))
+	require.NoError(t, file.Truncate((4<<30)+1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	resolver := mustResolver(t, root)
 	resolver.MaxBytes = 4 << 30
 	_, err = resolver.Open(Volume{Name: "VOL001", DeclaredRoot: "VOL001"}, "source.bin")
 	require.ErrorIs(t, err, ErrLoadfileLimit)
 	require.NoError(t, resolver.Close())
-	require.NoError(t, file.Truncate(defaultMaxPackageBytes+1))
+	require.NoError(t, file.Truncate(defaultMaxPackageBytes+1)) //nolint:kennlint // benchtest: sparse file above the size limit
 	_, err = NewResolver(t.Context(), root, nil)
 	require.ErrorIs(t, err, ErrLoadfileLimit)
 }

@@ -5,6 +5,9 @@ export function timestampComparable(value: string): string {
   );
 }
 
+export const plural = (count: number, noun: string): string =>
+  `${count} ${noun}${count === 1 ? "" : "s"}`;
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${bytes} B`;
@@ -19,12 +22,13 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
-export function formatDate(value: string): string {
+export function formatDate(value: string, timeZone?: string): string {
   const parsed = new Date(value);
   if (Number.isNaN(parsed.valueOf())) return value || "—";
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone,
   }).format(parsed);
 }
 

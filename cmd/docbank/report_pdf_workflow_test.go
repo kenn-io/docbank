@@ -18,6 +18,8 @@ import (
 
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/report"
 )
@@ -166,7 +168,7 @@ func (f *pdfReportFixture) assertReport(t *testing.T, summary report.Summary, pa
 
 func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bundle.Receipt) {
 	t.Helper()
-	request := exportPreviewRequest{
+	request := daemonconn.ExportPreviewRequest{
 		SourceOperationID: uuid.New().String(), PlanOperationID: uuid.New().String(),
 	}
 	for _, original := range originals {
@@ -182,7 +184,7 @@ func exportReportOriginals(t *testing.T, originals []reportOriginal) (string, bu
 	jobID := uuid.New().String()
 	mustCLI(t, "export", "start", plan.ID, "--fingerprint", plan.Fingerprint,
 		"--operation-id", jobID, "--json")
-	settleDaemon(t)
+	daemonservertest.Settle(t)
 	job := cliJSON[bundle.Job](t, "export", "status", jobID, "--json")
 	require.Equal(t, "completed", job.State, job.Failure)
 	path := filepath.Join(t.TempDir(), "originals.zip")
@@ -230,7 +232,7 @@ func assertOriginalArchive(
 		require.NoError(t, err)
 		require.NoError(t, stream.Close())
 		require.Equal(t, original.bytes, actual)
-		require.Equal(t, original.member.SHA256, sha256HexBytes(actual))
+		require.Equal(t, original.member.SHA256, modelruntimetest.SHA256HexBytes(actual))
 		require.Equal(t, original.member.Size, int64(len(actual)))
 	}
 	var names []string

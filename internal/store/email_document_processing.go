@@ -35,7 +35,7 @@ func (s *Store) RequestEmailDocumentProcessing(
 		TrustBoundary:                  r.Profile.RetentionDisclosure.TrustBoundary,
 	}
 	job, waiter, err := s.EnqueueRenditionJob(ctx, RenditionJobRequest{
-		ContentVersionID: child.VersionID, Profile: profile,
+		ContentVersionID: child.VersionID, Profile: profile, ExplicitStart: true,
 		ExecutionIdentity: r.ExecutionIdentity, CapturedArtifactPolicy: r.CapturedArtifactPolicy,
 		Authorization: ProviderOperationAuthorizationRequest{
 			Principal: r.Principal, Scope: r.Scope,

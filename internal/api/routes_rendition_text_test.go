@@ -6,20 +6,26 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/document/media/mediatest"
 	"go.kenn.io/docbank/document/plaintext"
+	"go.kenn.io/docbank/document/vision"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
 	"go.kenn.io/docbank/internal/store"
@@ -166,20 +172,9 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 		"size": fixture.node.Size, "profile": "archive",
 		"observed": observed,
 	}
-	resp, encoded := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body)
-	require.Equal(t, http.StatusOK, resp.StatusCode, encoded)
-	var receipt struct {
-		State    string `json:"state"`
-		Artifact struct {
-			ID     string `json:"id"`
-			SHA256 string `json:"sha256"`
-			Size   int64  `json:"size"`
-		} `json:"artifact"`
-		AttachmentID string `json:"attachment_id"`
-		BuildID      string `json:"build_id"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(encoded), &receipt))
-	require.Equal(t, "ready", receipt.State)
+	receipt := doJSON[apiclient.RenditionTextReceipt](t, ts, http.MethodPost, "/api/v1/renditions/text", nil, body, http.StatusOK)
+	require.Equal(t, apiclient.Ready, receipt.State)
+	require.NotNil(t, receipt.Artifact)
 	require.Equal(t, fixture.artifact, receipt.Artifact.ID)
 	require.Equal(t, fixture.attachment, receipt.AttachmentID)
 	require.Equal(t, fixture.build, receipt.BuildID)
@@ -195,8 +190,8 @@ func TestRenditionTextHTTPResolvesAndStreamsOneVerifiedExactArtifact(t *testing.
 	require.Equal(t, http.StatusOK, contentResp.StatusCode, content)
 	require.Equal(t, fixture.markdown, []byte(content))
 	assert.Equal(t, document.PDFTextProviderID, contentResp.Header.Get("X-Docbank-Rendition-Provider-Id"))
-	require.Equal(t, receipt.Artifact.SHA256, contentResp.Header.Get("X-Docbank-Rendition-Sha256"))
-	require.Equal(t, base64.StdEncoding.EncodeToString(mustDecodeTestHash(t, receipt.Artifact.SHA256)),
+	require.Equal(t, receipt.Artifact.Sha256, contentResp.Header.Get("X-Docbank-Rendition-Sha256"))
+	require.Equal(t, base64.StdEncoding.EncodeToString(mustDecodeTestHash(t, receipt.Artifact.Sha256)),
 		strings.TrimSuffix(strings.TrimPrefix(contentResp.Header.Get("Content-Digest"), "sha-256=:"), ":"))
 	require.NotContains(t, contentResp.Header.Get("Content-Type"), "html")
 
@@ -317,21 +312,25 @@ func TestRenditionTextHTTPKeepsUnavailableStatesDistinct(t *testing.T) {
 	request := map[string]any{"node_id": pdf.ID, "revision": pdf.Revision,
 		"version_id": pdf.CurrentVersionID, "blob_hash": pdf.BlobHash, "size": pdf.Size,
 		"profile": "archive"}
-	for state, observed := range map[string]map[string]any{
-		"failed":      {"configuration": "configured", "coverage_state": "failed"},
-		"unprocessed": {"configuration": "configured", "coverage_state": "unprocessed"},
-		"historical_unavailable": {"configuration": "configured", "coverage_state": "complete",
-			"attachment_id": testHash("gone-attachment"), "build_id": testHash("gone-build")},
+	for _, tc := range []struct {
+		want     string
+		observed map[string]any
+	}{
+		{"failed", map[string]any{"configuration": "configured", "coverage_state": "failed"}},
+		{"unprocessed", map[string]any{"configuration": "configured", "coverage_state": "unprocessed"}},
+		{"unprocessed", map[string]any{"configuration": "configured", "coverage_state": "complete"}},
+		{"historical_unavailable", map[string]any{"configuration": "configured", "coverage_state": "complete",
+			"attachment_id": testHash("gone-attachment"), "build_id": testHash("gone-build")}},
 	} {
 		resolved, err := configured.ProcessingProfile("archive")
 		require.NoError(t, err)
 		_, fingerprints, err := document.CanonicalProfile(resolved.Document)
 		require.NoError(t, err)
-		observed["profile_fingerprint"] = fingerprints.Profile
-		request["observed"] = observed
+		tc.observed["profile_fingerprint"] = fingerprints.Profile
+		request["observed"] = tc.observed
 		resp, body = do(t, tsConfigured, http.MethodPost, "/api/v1/renditions/text", nil, request)
 		require.Equal(t, http.StatusOK, resp.StatusCode, body)
-		require.Contains(t, body, `"state":"`+state+`"`)
+		require.Contains(t, body, `"state":"`+tc.want+`"`)
 	}
 }
 
@@ -550,6 +549,224 @@ func TestRenditionTextHTTPPreservesActiveSnapshotGenerationAcrossNewPublications
 	contentResp, content := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
 	require.Equal(t, http.StatusOK, contentResp.StatusCode, content)
 	require.Equal(t, first.markdown, []byte(content))
+}
+
+//nolint:paralleltest // PDFium uses process-wide resources.
+func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		reply := `{"text":"LEASE AGREEMENT scanned words"}`
+		if mediatest.IsVisionProbe(body) {
+			reply = "red,blue"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(mediatest.VisionCompletion(reply))
+	}))
+	t.Cleanup(endpoint.Close)
+	pagesName := config.ImageReaderProfile + "-pdf-pages"
+	var (
+		cfg     config.Config
+		service *processing.Service
+	)
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		var err error
+		cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		cfg, err = cfg.WithPDFReader(config.ImageReaderProfile)
+		require.NoError(t, err)
+		d.Cfg = cfg
+		textName, textProfile, err := processing.NewPDFTextProfile()
+		require.NoError(t, err)
+		profiles := map[string]processing.ProfileConfig{textName: textProfile}
+		for name, task := range map[string]string{config.ImageReaderProfile: vision.ProviderID, pagesName: document.PDFPagesProviderID} {
+			provider, err := vision.New(vision.Profile{DescriptorID: task, Origin: endpoint.URL, Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, endpoint.Client())
+			require.NoError(t, err)
+			profile := processingTestProfile(provider.Descriptor())
+			profile.Rendition.Name = name
+			profile.Rendition.AdapterContract = vision.AdapterContract
+			profile.Rendition.DiscloseFilename = false
+			if task == document.PDFPagesProviderID {
+				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
+			} else {
+				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
+			}
+			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
+		}
+		d.Gate = api.NewOperationGate()
+		service, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: profiles})
+		require.NoError(t, err)
+		t.Cleanup(service.Stop)
+		d.Processing = service
+		d.PDFReader = &processing.ImageReaderSetup{Service: service, Profile: pagesName}
+	})
+	process := func(node store.Node, profile string) {
+		selector := processing.Selector{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Profile: profile}
+		plan, err := service.Plan(t.Context(), selector)
+		require.NoError(t, err)
+		_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+		require.NoError(t, err)
+	}
+	add := func(name string, data []byte) store.Node {
+		node := createStoredFile(t, s, s.RootID(), name, string(data), "application/pdf")
+		process(node, processing.PDFTextProfileName)
+		return node
+	}
+	type reading struct {
+		Fingerprint string `json:"profile_fingerprint"`
+		Attachment  string `json:"attachment_id"`
+		Build       string `json:"build_id"`
+		Artifact    struct {
+			ID    string `json:"id"`
+			Pages []int  `json:"pages"`
+		} `json:"artifact"`
+	}
+	type receipt struct {
+		reading
+
+		State   string `json:"state"`
+		Profile struct {
+			Name string `json:"name"`
+		} `json:"profile"`
+		Scanned *reading `json:"scanned"`
+		Missing []int    `json:"pages_without_text"`
+	}
+	resolve := func(node store.Node, observed map[string]any) receipt {
+		req := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+		if observed != nil {
+			req["observed"] = observed
+		}
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, req)
+		return decodeReply[receipt](t, http.StatusOK, resp, body)
+	}
+	text := func(node store.Node, observed map[string]any) (string, string) {
+		r := resolve(node, observed)
+		return r.Profile.Name, r.State
+	}
+	download := func(node store.Node, r reading) string {
+		t.Helper()
+		params := url.Values{
+			"node_id": {strconv.FormatInt(node.ID, 10)}, "revision": {strconv.FormatInt(node.Revision, 10)},
+			"version_id": {node.CurrentVersionID}, "blob_hash": {node.BlobHash}, "size": {strconv.FormatInt(node.Size, 10)},
+			"profile_fingerprint": {r.Fingerprint}, "attachment_id": {r.Attachment}, "build_id": {r.Build}, "artifact_id": {r.Artifact.ID},
+		}
+		resp, body := get(t, ts, "/api/v1/renditions/text/content?"+params.Encode(), nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		return body
+	}
+	fixture := func(name string) store.Node {
+		data, err := os.ReadFile("../../document/testdata/scanassessment/" + name)
+		require.NoError(t, err)
+		return add(name, data)
+	}
+	digital, scanned := fixture("born-digital.pdf"), fixture("image-only.pdf")
+	// Remove the image from page one without changing PDF offsets.
+	withFooter := func(pages int) []byte {
+		data := mediatest.PDFScanPages(pages, "Typed agreement page one", "Signed footer")
+		return bytes.Replace(data, []byte("/Photo Do"), []byte("         "), 1)
+	}
+	footer := add("footer.pdf", withFooter(2))
+	contract := add("contract.pdf", withFooter(3))
+	// Every page is a scan with a typed stamp, so the reader reads all of them.
+	stamped := add("stamped.pdf", mediatest.PDFScanPages(2, "Exhibit stamp on the first scanned page", "Exhibit stamp on the second scanned page"))
+
+	name, state := text(scanned, nil)
+	assert.Equal(t, []string{processing.PDFTextProfileName, "verified_empty"}, []string{name, state})
+
+	for _, node := range []store.Node{digital, scanned, contract, stamped, footer} {
+		process(node, pagesName)
+	}
+	for _, want := range []struct {
+		node    store.Node
+		profile string
+	}{{digital, processing.PDFTextProfileName}, {scanned, pagesName}, {contract, processing.PDFTextProfileName}, {stamped, pagesName}} {
+		name, state = text(want.node, nil)
+		assert.Equal(t, []string{want.profile, "ready"}, []string{name, state}, want.node.Name)
+	}
+
+	assert.Nil(t, resolve(stamped, nil).Scanned)
+	assert.Nil(t, resolve(footer, nil).Scanned)
+	r := resolve(contract, nil)
+	require.NotNil(t, r.Scanned)
+	assert.Equal(t, []int{1, 2}, r.Artifact.Pages)
+	assert.Equal(t, []int{2, 3}, r.Scanned.Artifact.Pages)
+	assert.Equal(t, []int{3}, r.Missing)
+	assert.NotEmpty(t, resolve(scanned, nil).Missing)
+	assert.Contains(t, download(contract, *r.Scanned), "LEASE AGREEMENT scanned words")
+
+	// Until the text layer is read, the scanned reading may miss pages, so it isn't shown.
+	data, err := os.ReadFile("../../document/testdata/scanassessment/image-only.pdf")
+	require.NoError(t, err)
+	unread := createStoredFile(t, s, s.RootID(), "unread.pdf", string(data)+"\n", "application/pdf")
+	process(unread, pagesName)
+	name, state = text(unread, nil)
+	assert.Equal(t, []string{processing.PDFTextProfileName, "unprocessed"}, []string{name, state})
+
+	// A search result's saved coverage names the photo reader, which recorded no rendition.
+	resolved, err := cfg.ProcessingProfile(config.ImageReaderProfile)
+	require.NoError(t, err)
+	_, fingerprints, err := document.CanonicalProfile(resolved.Document)
+	require.NoError(t, err)
+	name, state = text(scanned, map[string]any{"configuration": "configured", "profile_fingerprint": fingerprints.Profile, "coverage_state": "unprocessed"})
+	assert.Equal(t, []string{pagesName, "ready"}, []string{name, state})
+}
+
+func TestRenditionTextHTTPReadsPDFTextWithASecondReader(t *testing.T) {
+	t.Parallel()
+	var (
+		cfg     config.Config
+		service *processing.Service
+	)
+	ts, s := newTestServer(t, func(d *api.Deps) {
+		renditionTextConfig(d)
+		var err error
+		d.Cfg, err = d.Cfg.WithImageReader(config.ImageReaderConfig{Manager: "Example", Provider: "Provider", Model: "synthetic", Endpoint: "http://127.0.0.1:4100", CredentialEnv: "READER_KEY"})
+		require.NoError(t, err)
+		_, textProfile, err := processing.NewPDFTextProfile()
+		require.NoError(t, err)
+		photo, err := vision.New(vision.Profile{DescriptorID: vision.ProviderID, Origin: "http://127.0.0.1:4100", Model: "synthetic", TrustBoundary: document.RenditionTrustOperatorNetwork, RequestTimeout: time.Minute, MaxResponseBytes: 1 << 20}, nil, http.DefaultClient)
+		require.NoError(t, err)
+		photoProfile := processingTestProfile(photo.Descriptor())
+		photoProfile.Rendition.Name = config.ImageReaderProfile
+		photoProfile.Rendition.AdapterContract = vision.AdapterContract
+		photoProfile.Rendition.DiscloseFilename = false
+		photoProfile.RetentionDisclosure.RetainSanitizedMarkdown = false
+		cfg = d.Cfg
+		d.Gate = api.NewOperationGate()
+		d.Processing, err = processing.NewService(t.Context(), processing.ServiceConfig{Catalog: d.Store, Blobs: d.Blobs, Gate: d.Gate, SpoolDirectory: filepath.Join(d.VaultRoot, "blobs", "tmp"), Profiles: map[string]processing.ProfileConfig{
+			processing.PDFTextProfileName: textProfile,
+			config.ImageReaderProfile:     {Profile: photoProfile, RenditionProvider: photo, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: "http://127.0.0.1:4100"}},
+		}})
+		require.NoError(t, err)
+		t.Cleanup(d.Processing.Stop)
+		service = d.Processing
+	})
+	node := createStoredFile(t, s, s.RootID(), "synthetic.pdf", "%PDF-1.4 synthetic source", "application/pdf")
+	request := map[string]any{"node_id": node.ID, "revision": node.Revision, "version_id": node.CurrentVersionID, "blob_hash": node.BlobHash, "size": node.Size}
+	// A search that picked the photo reader saved its fingerprint.
+	var photoPrint string
+	for _, summary := range service.Profiles() {
+		if summary.Name == config.ImageReaderProfile {
+			photoPrint = summary.Fingerprint
+		}
+	}
+	picked := map[string]any{"configuration": "configured", "profile_fingerprint": photoPrint, "coverage_state": "unprocessed"}
+	for _, observed := range []any{nil, map[string]any{"configuration": "profile_required"}, picked} {
+		if observed != nil {
+			request["observed"] = observed
+		}
+		resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+		require.Equal(t, http.StatusOK, resp.StatusCode, body)
+		assert.Contains(t, body, `"name":"docbank-pdf-text"`)
+	}
+	publishRenditionTextFixture(t, s, cfg, node)
+	delete(request, "observed")
+	resp, body := do(t, ts, http.MethodPost, "/api/v1/renditions/text", nil, request)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+	assert.Contains(t, body, `"name":"archive"`)
 }
 
 func configureAutomaticPDFText(t *testing.T, d *api.Deps) *processing.PDFTextRunner {

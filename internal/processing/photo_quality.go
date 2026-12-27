@@ -39,7 +39,7 @@ func EvaluatePhotoQuality(
 	}
 	reports := make([]document.PhotoFaceReport, len(faces))
 	for i, f := range faces {
-		reports[i] = document.PhotoFaceReport{FaceID: f.FaceID, Prominence: f.Box.Width * f.Box.Height, Facing: f.Facing, EyesOpen: f.EyesOpen, Smile: f.Smile}
+		reports[i] = document.PhotoFaceReport{FaceID: f.FaceID, Prominence: f.Box.Area(), Facing: f.Facing, EyesOpen: f.EyesOpen, Smile: f.Smile}
 	}
 	decoded, ok := decodePhotoQualityPreview(body, output)
 	if !ok {

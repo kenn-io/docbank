@@ -7,6 +7,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestAuditEnrollmentPreviewEnablesExactReviewedAuthority(t *testing.T) {
@@ -34,7 +36,7 @@ func TestAuditEnrollmentPreviewEnablesExactReviewedAuthority(t *testing.T) {
 	require.NoError(t, validateUUIDv4(preview.ScopeID))
 	require.NoError(t, validateUUIDv4(preview.OperationID))
 	assert.Len(t, preview.BaselineDigest, 64)
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts, "preview must not install authority")
 
@@ -60,10 +62,10 @@ func TestAuditEnrollmentPreviewEnablesExactReviewedAuthority(t *testing.T) {
 
 func TestAdditionalAuditScopeCapacityMatchesEvidenceBound(t *testing.T) {
 	t.Parallel()
-	require.NoError(t, requireAdditionalAuditScopeCapacity(MaxAuditEvidenceScopes-1))
-	for _, count := range []int64{MaxAuditEvidenceScopes, MaxAuditEvidenceScopes + 1} {
+	require.NoError(t, requireAdditionalAuditScopeCapacity(audithistory.MaxAuditEvidenceScopes-1))
+	for _, count := range []int64{audithistory.MaxAuditEvidenceScopes, audithistory.MaxAuditEvidenceScopes + 1} {
 		err := requireAdditionalAuditScopeCapacity(count)
-		require.ErrorIs(t, err, ErrAuditScopeLimit)
+		require.ErrorIs(t, err, vaultrecord.ErrAuditScopeLimit)
 	}
 }
 
@@ -78,7 +80,7 @@ func TestAuditEnrollmentPreviewRejectsChangedVaultState(t *testing.T) {
 	mustDir(t, s, s.RootID(), "Changed after preview")
 	_, err = s.EnableInitialAudit(t.Context(), plan)
 	require.ErrorIs(t, err, ErrAuditPreviewStale)
-	counts, err := auditAuthorityCounts(t.Context(), s.db)
+	counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 	require.NoError(t, err)
 	assert.Equal(t, [5]int64{}, counts)
 }
@@ -104,7 +106,7 @@ func TestAuditEnrollmentPreviewRejectsTrashedOrDeletedTargetAsStale(t *testing.T
 			}
 			_, err = s.EnableInitialAudit(t.Context(), plan)
 			require.ErrorIs(t, err, ErrAuditPreviewStale)
-			counts, err := auditAuthorityCounts(t.Context(), s.db)
+			counts, err := audithistory.AuditAuthorityCounts(t.Context(), s.db)
 			require.NoError(t, err)
 			assert.Equal(t, [5]int64{}, counts)
 		})

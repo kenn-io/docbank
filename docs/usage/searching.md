@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-11-11
+last_edited: 2026-12-24
 title: Searching
 description: Ranked, prefix-matching search over document names and verified text content.
 ---
@@ -107,14 +107,31 @@ photos, while `unevaluated:true` selects photos with missing measurements.
 
 ## How do words match in lexical search?
 
+You can ignore case and accents when you type. For example, `muller` finds
+`Müller`, and `MÜLLER` finds `muller`. These letters also match each other:
+
+- `ß` and `ss`, as in `Straße` and `strasse`.
+- `ø` and `o`, `đ` and `d`, and `ł` and `l`.
+- Russian `ё` and `е`. Other Cyrillic letters, such as `й` and `и`, stay
+  different.
+- Full-width letters and digits, such as `Ａ` and `１`, and the usual `A` and `1`.
+
+Accents are optional only on Latin and Greek letters. The same rules apply when
+you search people or photo text, pick a tag, or use Find in document. Saved
+highlight sets ignore case, but their accents must match.
+
+People search matches the start of any word in a name. If you type Chinese,
+Japanese, or Korean, it matches anywhere in the name.
+
 Each prepared word matches the start of a word along with its regular forms.
 For example, `insur` finds `insurance-renewal.pdf`, and `invoices` finds
-`invoice`. Docbank drops common words when content words remain, and every
-remaining word and quoted phrase must match in the same name or text segment.
-Quoted phrases require adjacent words in order.
+`invoice`. Docbank drops common words, and question words such as `when` or
+`what`, when other words remain. Every remaining word and quoted phrase must
+match in the same name or text segment. Quoted phrases require adjacent words in order.
 
 Docbank does not interpret unquoted `AND`, `OR`, `NOT`, or parentheses as
-Boolean operators. Use balanced quotes to delimit phrases.
+Boolean operators. To search for a phrase, put it between opening and closing
+quotes: `"tax 2026"`, `“tax 2026”`, or `«tax 2026»`.
 
 Name matches appear before content-only matches. Within each group, Docbank
 ranks results with BM25, a text-relevance score, and then breaks ties
@@ -268,8 +285,11 @@ time or the age of an older version.
 
 In QueryV1 advanced expressions, you can filter by person with
 `person:"Ada Lovelace"` or `person:<person-id>`, while structured queries use
-`filters.person_ids`. Names match exactly after Unicode folding. Duplicate
-names require an ID, and merged IDs resolve to the surviving person.
+`filters.person_ids`. Type the full name; case doesn't matter.
+Docbank looks for that spelling first. If nobody has it, Docbank
+[ignores accents](#how-do-words-match-in-lexical-search) too, so
+`person:"Anna Muller"` finds Anna Müller. If several people match, use an ID.
+The ID of a merged person finds the person you kept.
 
 Document queries include current published person links and direct assertions,
 while stale published links stay out until rebuilt. Photo queries match
@@ -501,9 +521,10 @@ highlights, or return result counts. To execute a saved query, use the
 saved-query run endpoint.
 
 After permanent audit history is enabled anywhere in the vault, create, update,
-and delete return `409 audit_mutation_unsupported`, while listing and reading
-still work. Review [Permanent audited history](audited-history.md) before
-enabling it in a vault that needs editable saved definitions.
+and delete return `409 audit_mutation_unsupported`, and running a saved query
+through the API or exporting it is refused too. Listing and reading still work.
+Review [Permanent audited history](audited-history.md) before enabling it in a
+vault that needs to edit, run, or export saved definitions.
 
 ## Run an exact query over HTTP
 
@@ -693,15 +714,27 @@ reindexes HTML that already has search text.
 
 A separate `extract:email` job handles files imported as `message/rfc822`. It
 preserves the raw message and canonical MIME inventory, then indexes the outer
-`From` and `Subject` fields next to the selected outer body. Fields with no
+`From` and `Subject` fields next to the outer body text. Fields with no
 stored text, such as invalid UTF-8 or over-limit headers, aren't indexed. A
 short email can match a query combining header and body words. Longer emails
 match words within the same 4096-character segment, which can split a word.
-Other headers, including `Sender`, alternate bodies, nested messages, and
-attachments stay out of ordinary search. Docbank converts HTML to bounded
-visible text before publication. A message whose body can't be indexed can
-still be found by its sender and subject. If HTML elements nest more than 512 deep, Docbank indexes only those headers and can't export the message to PDF. Meaning-only search doesn't cover
-email. Previously imported email is reindexed in the background.
+
+The body text is each inline text part in order, so text after a picture or in
+a mailing list footer is found. Of two versions of the same text, Docbank
+indexes the selected body, or the plain text when the HTML version has no text.
+The web reader and PDF export show only the selected body. Other headers,
+including `Sender`, nested messages, and attachments stay out of ordinary
+search. Docbank converts HTML to bounded visible text before publication. A
+message whose body can't be indexed can still be found by its sender and
+subject. If HTML elements nest more than 512 deep, Docbank indexes only the
+sender and subject and can't export the message to PDF. Meaning-only search
+doesn't cover email. Previously imported email is reindexed in the background.
+
+Docbank reads text and attachment names despite common MIME mistakes, such as a
+malformed `Content-Type`, an unquoted file name, stray characters in base64, or
+a missing closing boundary. It keeps the original bytes and a diagnostic. An
+HTML body with no charset in its header is read with the charset in its `meta`
+tag.
 
 For email bodies labeled UTF-8 or US-ASCII, or with a missing or unknown
 charset, Docbank keeps valid UTF-8 and reads each remaining byte as

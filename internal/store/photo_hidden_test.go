@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func TestPhotoHiddenLifecycle(t *testing.T) {
@@ -70,7 +71,7 @@ func TestPhotoHiddenLifecycle(t *testing.T) {
 	require.NoError(t, s.DisablePhotoHidden(ctx, "replacement"))
 	asset = mustAsset(t, s, asset.ID)
 	assert.Nil(t, asset.HiddenAt)
-	require.NoError(t, validatePhotoMetadataState(ctx, s.db, currentStorageSchemaVersion, false))
+	require.NoError(t, validatePhotoMetadataState(ctx, s.db, vaultrecord.CurrentStorageSchemaVersion, false))
 }
 
 func checkPhotoHiddenPasscodeNormalization(t *testing.T, newStore func(*testing.T) *Store) {

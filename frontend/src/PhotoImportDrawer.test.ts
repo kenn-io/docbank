@@ -1,10 +1,12 @@
 import * as actions from "./action-events.js";
 import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
+import { locks } from "node:worker_threads";
 import { beforeEach, afterEach, expect, it, vi } from "vite-plus/test";
 import { tick } from "svelte";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/svelte";
 import { photoSelectionFiles as files } from "./photo-test-fixtures.js";
 import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
+import { getToasts } from "./toast.svelte.js";
 import { APIError } from "./api-transport.js";
 import {
   UploadChannelError,
@@ -637,11 +639,6 @@ it.each([false, true])(
     vi.mocked(channel.uploadPhotoGroup).mockResolvedValue({ status: "added", asset_id: "photo-1" });
     await fireEvent.input(screen.getByLabelText("Destination"), { target: { value: "/trips" } });
     await fireEvent.change(screen.getByLabelText("Destination"));
-    await fireEvent.blur(screen.getByLabelText("Destination"));
-    expect(screen.getByRole("button", { name: "Add 1 group" }).hasAttribute("disabled")).toBe(
-      false,
-    );
-    await fireEvent.click(screen.getByRole("button", { name: "Add 1 group" }));
     await screen.findByText("Planning");
     expect(screen.queryByRole("button", { name: /^Add \d+ groups?$/ })).toBeNull();
     await waitFor(() =>
@@ -662,6 +659,7 @@ it.each([false, true])(
       expect(channel.uploadPhotoGroup).not.toHaveBeenCalled();
       return;
     }
+    await fireEvent.click(await screen.findByRole("button", { name: "Add 1 group" }));
     await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
     expect(channel.uploadPhotoGroup).toHaveBeenCalledWith(
       "second",
@@ -671,6 +669,58 @@ it.each([false, true])(
       expect.any(Function),
       [""],
     );
+  },
+);
+
+it("offers the groups again when a rejected destination is changed back", async () => {
+  const channel: PhotoImportTransport = transport({ import_id: "import-1" });
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test"));
+  const destination = screen.getByLabelText("Destination");
+  await fireEvent.input(destination, { target: { value: "/photos" } });
+  await enabled();
+  await chooseFiles([files()[0]]);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  vi.mocked(channel.planPhotoImport).mockRejectedValueOnce(
+    new APIError("Invalid destination", 422, "invalid_name"),
+  );
+  await fireEvent.input(destination, { target: { value: "/bad/." } });
+  await fireEvent.change(destination);
+  await screen.findByText("Invalid destination");
+  await fireEvent.input(destination, { target: { value: "/photos" } });
+  await fireEvent.change(destination);
+  await screen.findByRole("button", { name: "Add 1 group" });
+  expect(screen.queryByText("Invalid destination")).toBeNull();
+});
+
+it.each(["Escape", "Cancel"])(
+  "keeps Stop after this group when %s answers a close",
+  async (answer) => {
+    let finish!: (receipt: PhotoGroupReceipt) => void;
+    const upload = vi
+      .fn()
+      .mockResolvedValue({ status: "added", asset_id: "photo-2" })
+      .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+    const channel: PhotoImportTransport = transport(
+      { import_id: "import-1", groups: [[0], [2]] },
+      upload,
+    );
+    const complete = vi.fn();
+    render(PhotoImportDrawer, drawerProps(channel, "vault-test", { oncomplete: complete }));
+    await enabled();
+    await chooseFiles(files());
+    await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    await fireEvent.click(screen.getByRole("button", { name: "Stop after this group" }));
+    await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+    await screen.findByRole("dialog", { name: "Stop importing 2 remaining groups?" });
+    if (answer === "Escape") await fireEvent.keyDown(document.body, { key: "Escape" });
+    else await fireEvent.click(screen.getByRole("button", { name: answer }));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog", { name: /^Stop importing/ })).toBeNull(),
+    );
+    finish({ status: "added", asset_id: "photo-1" });
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    expect(upload).toHaveBeenCalledOnce();
   },
 );
 
@@ -700,6 +750,87 @@ it("cancels a group when the drawer closes before sending bytes", async () => {
     expect(vi.mocked(channel.uploadPhotoGroup).mock.calls[0][3].aborted).toBe(true),
   );
   expect(complete).not.toHaveBeenCalled();
+});
+
+it("asks before closing stops a running import", async () => {
+  let signal!: AbortSignal;
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1", groups: [[0], [2]] },
+    vi.fn().mockImplementation(
+      (_id, _index, _group, active: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal = active;
+          active.addEventListener("abort", () =>
+            reject(new DOMException("Canceled", "AbortError")),
+          );
+        }),
+    ),
+  );
+  const close = vi.fn();
+  render(PhotoImportDrawer, drawerProps(channel, "vault-test", { onclose: close }));
+  await enabled();
+  await chooseFiles(files());
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
+
+  await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Keep importing" }));
+  expect(signal.aborted).toBe(false);
+  expect(close).not.toHaveBeenCalled();
+
+  await fireEvent.keyDown(document.body, { key: "Escape" });
+  await screen.findByRole("dialog", { name: "Stop importing 2 remaining groups?" });
+  await fireEvent.click(screen.getByRole("button", { name: "Stop import" }));
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(signal.aborted).toBe(true);
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Import stopped. 2 groups were not added.",
+  );
+});
+
+it("keeps the question current, and the selection fixed while a stopped import refreshes", async () => {
+  vi.spyOn(actions, "reportFailure").mockImplementation(() => {});
+  let finish!: (receipt: PhotoGroupReceipt) => void;
+  const channel: PhotoImportTransport = transport(
+    { import_id: "import-1", groups: [[0], [2]] },
+    vi.fn().mockImplementation(
+      (_id, _index, _group, active: AbortSignal, progress) =>
+        new Promise((resolve, reject) => {
+          finish = resolve;
+          progress("uploading", { processed: 1, total: 3 });
+          active.addEventListener("abort", () =>
+            reject(new DOMException("Canceled", "AbortError")),
+          );
+        }),
+    ),
+  );
+  let refreshed!: () => void;
+  const complete = vi.fn(() => new Promise<void>((resolve) => (refreshed = resolve)));
+  const close = vi.fn();
+  render(
+    PhotoImportDrawer,
+    drawerProps(channel, "vault-test", { onclose: close, oncomplete: complete }),
+  );
+  await enabled();
+  await chooseFiles(files());
+  await fireEvent.click(await screen.findByRole("button", { name: "Add 2 groups" }));
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledOnce());
+  await fireEvent.click(screen.getByRole("button", { name: "Close add photos" }));
+  await screen.findByRole("dialog", { name: "Stop importing 2 remaining groups?" });
+
+  finish({ status: "added", asset_id: "photo-1" });
+  await screen.findByRole("dialog", { name: "Stop importing 1 remaining group?" });
+  await waitFor(() => expect(channel.uploadPhotoGroup).toHaveBeenCalledTimes(2));
+  await fireEvent.click(screen.getByRole("button", { name: "Stop import" }));
+  await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+
+  for (const name of [/^Add \d+ groups?$/, "Choose files", "Stop after this group"])
+    expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+  refreshed();
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  expect(getToasts().map((toast) => toast.message)).toContain(
+    "Import stopped. 1 group could not be confirmed.",
+  );
 });
 
 it("shows a library refresh failure", async () => {
@@ -1648,4 +1779,342 @@ it("resumes a saved checkpoint under its own ID when its summary lookup fails", 
     "/photos",
     "saved-source",
   ]);
+});
+
+// Node's Web Locks, shared by drawers standing in for two tabs.
+function useLocks(query = () => locks.query()) {
+  // Node rejects jsdom's AbortSignal, so requests are passed on without one. A lock another tab
+  // waited for stays held until that tab's release arrives, one turn later here.
+  const request = (
+    name: string,
+    { ifAvailable }: { ifAvailable?: boolean },
+    callback: (lock: unknown) => unknown,
+  ) =>
+    locks.request(name, { ifAvailable }, async (lock) => {
+      await callback(lock);
+      if (!ifAvailable) await new Promise((resolve) => setTimeout(resolve));
+    });
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request, query } });
+}
+
+it.each(["opened during it", "dismisses", "replaces"] as const)(
+  "leaves a running import alone in a second tab that %s",
+  async (second) => {
+    useLocks();
+    try {
+      let finish!: (receipt: PhotoGroupReceipt) => void;
+      const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (finish = resolve)));
+      const first = render(
+        PhotoImportDrawer,
+        drawerProps(transport({ import_id: "running" }, upload), "two-tabs"),
+      );
+      const a = within(first.baseElement.appendChild(first.container));
+      await enabled();
+      await chooseFiles([files()[0]]);
+      const add = await a.findByRole("button", { name: "Add 1 group" });
+      const channel = silentTransport();
+      const openSecond = () => {
+        const view = render(PhotoImportDrawer, drawerProps(channel, "two-tabs"));
+        return within(view.container);
+      };
+      // The other two tabs opened before Add was clicked, so they still offer the saved import.
+      let b = second === "opened during it" ? undefined : openSecond();
+      await b?.findByRole("button", { name: "Dismiss" });
+      await fireEvent.click(add);
+      await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+      const saved = savedImports.get("two-tabs");
+      b ??= openSecond();
+      if (second === "dismisses") await fireEvent.click(b.getByRole("button", { name: "Dismiss" }));
+      if (second === "replaces") {
+        await fireEvent.change(b.getByLabelText("Choose photo files"), {
+          target: { files: [files()[2]] },
+        });
+      }
+      await b.findByText("An import is running in another tab.");
+      expect(screen.queryByRole("button", { name: "Replace import" })).toBeNull();
+      expect(b.queryByRole("button", { name: /Dismiss|Choose|^Add / })).toBeNull();
+      expect(savedImports.get("two-tabs")).toBe(saved);
+      expect(channel.planPhotoImport).not.toHaveBeenCalled();
+
+      finish({ status: "added", asset_id: "photo-1" });
+      await a.findByText("Added: 1");
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  },
+);
+
+it.each(["dismisses a resume still hashing", "replaces before Add is clicked"] as const)(
+  "holds off a second tab while one tab is planning: it %s",
+  async (race) => {
+    useLocks();
+    try {
+      let planned!: (plan: Plan) => void;
+      const slow = {
+        planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+        uploadPhotoGroup: vi.fn(),
+      };
+      const resume = race === "dismisses a resume still hashing";
+      if (resume) {
+        const { photoImportManifest } = await import("./photoImportStorage.js");
+        savedImports.set("planning-tabs", {
+          sourceID: "saved-source",
+          revision: "saved",
+          destination: "/",
+          manifestVersion: 2,
+          manifestHash: photoImportManifest([files()[0]]).digest,
+          pickerKind: "files",
+        });
+      }
+      const fast = transport({ import_id: "planned" });
+      const open = (channel: PhotoImportTransport) => {
+        const view = render(PhotoImportDrawer, drawerProps(channel, "planning-tabs"));
+        return within(view.baseElement.appendChild(view.container));
+      };
+      const choose = (tab: ReturnType<typeof open>, file: File) =>
+        fireEvent.change(tab.getByLabelText("Choose photo files"), { target: { files: [file] } });
+      const ready = (tab: ReturnType<typeof open>) =>
+        waitFor(() =>
+          expect(tab.getByRole("button", { name: "Choose files" })).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+      // Tab a plans slowly when it resumes; otherwise it has planned before tab b starts to.
+      const a = open(resume ? slow : fast);
+      await ready(a);
+      if (!resume) {
+        await choose(a, files()[0]);
+        await a.findByRole("button", { name: "Add 1 group" });
+      }
+      const b = open(resume ? fast : slow);
+      await ready(b);
+      if (resume) {
+        await fireEvent.click(a.getByRole("button", { name: "Choose the same files…" }));
+        await choose(a, files()[0]);
+        await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+        const saved = savedImports.get("planning-tabs");
+        await fireEvent.click(b.getByRole("button", { name: "Dismiss" }));
+        await b.findByText("An import is running in another tab.");
+        expect(savedImports.get("planning-tabs")).toBe(saved);
+        planned({ import_id: "resumed", groups: [[0]], unsupported: [] });
+        await a.findByRole("button", { name: "Add 1 remaining group" });
+      } else {
+        await choose(b, files()[2]);
+        await fireEvent.click(await screen.findByRole("button", { name: "Replace import" }));
+        await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+        await fireEvent.click(a.getByRole("button", { name: "Add 1 group" }));
+        await a.findByText("An import is running in another tab.");
+        expect(fast.uploadPhotoGroup).not.toHaveBeenCalled();
+        planned({ import_id: "replacement", groups: [[0]], unsupported: [] });
+        await b.findByRole("button", { name: "Add 1 group" });
+      }
+    } finally {
+      Reflect.deleteProperty(navigator, "locks");
+    }
+  },
+);
+
+// A drawer that has planned one group, and whose upload lasts until `finish`.
+async function plannedTab(vaultID: string, callbacks = {}) {
+  let receive!: (receipt: PhotoGroupReceipt) => void;
+  const upload = vi.fn(() => new Promise<PhotoGroupReceipt>((resolve) => (receive = resolve)));
+  const channel = transport({ import_id: "running" }, upload);
+  const view = render(PhotoImportDrawer, drawerProps(channel, vaultID, callbacks));
+  const tab = within(view.container);
+  await enabled();
+  await chooseFiles([files()[0]]);
+  const add = await tab.findByRole("button", { name: "Add 1 group" });
+  const finish = () => receive({ status: "added", asset_id: "photo-1" });
+  return { view, tab, add, upload, finish };
+}
+
+const openTab = (vaultID: string) =>
+  within(render(PhotoImportDrawer, drawerProps(silentTransport(), vaultID)).container);
+
+it("does not offer a saved import whose lookup answers after another tab starts it", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("late-lookup");
+    let answer: ((found: null) => void) | undefined;
+    browserImports.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const b = openTab("late-lookup");
+    await waitFor(() => expect(answer).toBeDefined());
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    answer!(null);
+    await b.findByText("An import is running in another tab.");
+    expect(b.queryByRole("button", { name: /Dismiss|Choose|^Add / })).toBeNull();
+    a.finish();
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("hides Dismiss when the other import ends just after Dismiss is refused", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("ends-after-refusal");
+    const b = openTab("ends-after-refusal");
+    const dismiss = await b.findByRole("button", { name: "Dismiss" });
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    // The import ends before anything can ask who holds the lock.
+    useLocks(async () => {
+      a.finish();
+      await locks.request("docbank-photo-import:ends-after-refusal", () => {});
+      return locks.query();
+    });
+    await fireEvent.click(dismiss);
+    await b.findByText("An import is running in another tab.");
+    expect(b.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    a.finish();
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("tells a watching tab to reopen Add photos once the other import ends", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("watching");
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    const b = openTab("watching");
+    await b.findByText("An import is running in another tab.");
+    a.finish();
+    await a.tab.findByText("Added: 1");
+    b.getByText("After the import finishes or stops, reopen Add photos.");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("lets the importing tab add after replanning while a second tab is open", async () => {
+  useLocks();
+  try {
+    const a = await plannedTab("replanning");
+    let planned!: (plan: Plan) => void;
+    const upload = vi.fn().mockResolvedValue({ status: "added", asset_id: "photo-1" });
+    const reconnected: PhotoImportTransport = {
+      planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+      uploadPhotoGroup: upload,
+    };
+    await a.view.rerender(drawerProps(reconnected, "replanning"));
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(reconnected.planPhotoImport).toHaveBeenCalledOnce());
+    const b = openTab("replanning");
+    await b.findByText("An import is running in another tab.");
+    planned({ import_id: "replanned", groups: [[0]], unsupported: [] });
+    await waitFor(() => expect(upload).toHaveBeenCalledOnce());
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("does not offer a new selection while this tab is still dismissing", async () => {
+  useLocks();
+  try {
+    savedImports.set("slow-dismiss", {
+      sourceID: "saved-source",
+      revision: "saved",
+      destination: "/",
+      manifestVersion: 2,
+      manifestHash: "saved-hash",
+      pickerKind: "files",
+    });
+    const module = await import("./photoImportStorage.js");
+    const createStorage = module.photoImportStorage;
+    let remove: (() => void) | undefined;
+    vi.spyOn(module, "photoImportStorage").mockImplementation((id, session) => {
+      const storage = createStorage(id, session);
+      return {
+        ...storage,
+        async replace(next, expected) {
+          await new Promise<void>((resolve) => (remove = resolve));
+          return storage.replace(next, expected);
+        },
+      };
+    });
+    render(PhotoImportDrawer, drawerProps(silentTransport(), "slow-dismiss"));
+    await enabled();
+    await fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(remove).toBeDefined());
+    for (const name of ["Choose files", "Choose folder", "Choose the same files…"])
+      expect(screen.getByRole("button", { name })).toHaveProperty("disabled", true);
+    await chooseFiles([files()[0]]);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(screen.queryByText("An import is running in another tab.")).toBeNull();
+    remove!();
+    await enabled();
+    expect(savedImports.has("slow-dismiss")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("imports for the session when the browser refuses Web Locks", async () => {
+  const refuse = () => Promise.reject(new DOMException("Access is denied", "SecurityError"));
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: { request: refuse, query: refuse },
+  });
+  try {
+    const a = await plannedTab("refused-locks");
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    a.finish();
+    await a.tab.findByText("Added: 1");
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("lets another tab import while the library refreshes after the last upload", async () => {
+  useLocks();
+  try {
+    let refreshed!: () => void;
+    const complete = vi.fn(() => new Promise<void>((resolve) => (refreshed = resolve)));
+    const a = await plannedTab("refreshing", { oncomplete: complete });
+    await fireEvent.click(a.add);
+    await waitFor(() => expect(a.upload).toHaveBeenCalledOnce());
+    a.finish();
+    await waitFor(() => expect(complete).toHaveBeenCalledOnce());
+    const b = openTab("refreshing");
+    await waitFor(() =>
+      expect(b.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", false),
+    );
+    expect(a.tab.getByRole("button", { name: "Choose files" })).toHaveProperty("disabled", true);
+    refreshed();
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
+});
+
+it("frees the lock and saves nothing when closed while planning", async () => {
+  useLocks();
+  try {
+    let planned!: (plan: Plan) => void;
+    const slow = {
+      planPhotoImport: vi.fn(() => new Promise<Plan>((resolve) => (planned = resolve))),
+      uploadPhotoGroup: vi.fn(),
+    };
+    const view = render(PhotoImportDrawer, drawerProps(slow, "closed-planning"));
+    await enabled();
+    await chooseFiles([files()[0]]);
+    await waitFor(() => expect(slow.planPhotoImport).toHaveBeenCalledOnce());
+    view.unmount();
+    // A release takes effect a turn later.
+    await new Promise((resolve) => setTimeout(resolve));
+    openTab("closed-planning");
+    await enabled();
+    planned({ import_id: "late", groups: [[0]], unsupported: [] });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(savedImports.has("closed-planning")).toBe(false);
+  } finally {
+    Reflect.deleteProperty(navigator, "locks");
+  }
 });
