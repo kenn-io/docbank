@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 
 func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	home := t.TempDir()
+	require.NoError(t, os.Chmod(home, 0o700))
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	var startupFailure, saveFailure atomic.Bool
@@ -128,7 +130,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		})
 	}
 	t.Run("invalid embedding key file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "api.key")
+		path := filepath.Join(home, "invalid.key")
 		check := func(file, reason string) {
 			t.Helper()
 			request := server
