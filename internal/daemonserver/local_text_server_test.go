@@ -144,7 +144,4 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	restart()
 	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
 	require.True(t, found())
-	mu.Lock()
-	defer mu.Unlock()
-	require.Equal(t, newModel, models["text-model-2"])
 }

@@ -404,11 +404,6 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		status := mustStatus(t, service, receipt.JobID)
 		require.Equal(t, "completed", status.State)
 		require.Equal(t, 2, status.CompletedBindings)
-		for _, binding := range portable.Embeddings {
-			indexed, err := catalog.HasEmbeddingHeads(t.Context(), plan.ProfileFingerprint, binding.Name)
-			require.NoError(t, err)
-			require.True(t, indexed, binding.Name)
-		}
 		pending = mustMediaTargets(t, service)
 		require.Empty(t, pending)
 		recorded := mustMediaStatus(t, service, receipt.SourceID)

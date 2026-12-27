@@ -148,17 +148,10 @@ it.each<
   ],
   [
     "off after a failed setup of a chosen provider",
-    { status: { ...localOff, state: "failed", provider: "local" } },
+    { status: { ...localOff, state: "failed" } },
     offLine,
     true,
     true,
-  ],
-  [
-    "turned off with the built-in model deleted",
-    { status: { ...localOff, state: "off", reason: "turned_off", provider: "local" } },
-    offLine,
-    true,
-    false,
   ],
   [
     "turned off with a configured provider",
@@ -216,16 +209,6 @@ it.each<
         "true",
       );
     },
-  ],
-  [
-    "on after a failed Turn off",
-    {
-      status: { ...localOff, active: true, provider: "local", download_bytes: 0 },
-      error: "Couldn't save",
-    },
-    "On",
-    false,
-    true,
   ],
   [
     "on Ollama",

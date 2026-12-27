@@ -54,6 +54,17 @@ func (localTextReranker) Rerank(context.Context, retrieval.RerankingRequest) ([]
 	return nil, errors.New("unexpected reranking during text setup")
 }
 
+func TestTurnOffDuringLocalTextApply(t *testing.T) {
+	var setup LocalTextSetup
+	switched := errors.New("switched")
+	setup.Switch = func(enabled bool) error {
+		require.False(t, enabled)
+		require.False(t, setup.mu.TryLock())
+		return switched
+	}
+	require.ErrorIs(t, setup.SetEnabled(false), switched)
+}
+
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)

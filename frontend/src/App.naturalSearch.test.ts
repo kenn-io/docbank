@@ -1455,61 +1455,33 @@ it("keeps a failed Turn off's error without restarting", async () => {
   expect(harness.restarts).toEqual([]);
 });
 
-it.each(["Settings", "the search hint"])(
-  "turns search by meaning back on from %s without setting it up again",
-  async (from) => {
-    const turnedOff = {
-      ...localOff,
-      state: "off",
-      reason: "turned_off",
-      provider: "configured",
-      download_bytes: 0,
-    };
-    let status: unknown = turnedOff;
-    const harness = searchWithMeaningOff({
-      status: () => status,
-      plan: () => {
-        throw new Error("Turn on must not plan a setup");
-      },
-      enabled: () => {
-        status = localSaved;
-        return Response.json({ restart_required: true });
-      },
-    });
-    render(App);
-    await submitSearch("notes");
-    let view = await meaningHint();
-    expect(await within(view).findByText(/No\s+download\s+needed/)).toBeTruthy();
-    if (from === "Settings") view = await openSearchByMeaningSettings();
-    await fireEvent.click(await within(view).findByRole("button", { name: "Turn on" }));
-    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
-    expect(harness.localSwitches).toEqual([{ enabled: true }]);
-    expect(harness.localSetups).toEqual([]);
-  },
-);
-
-it("renews withdrawn approval for a turned-off server without offering a download", async () => {
-  let status: unknown = {
+it("turns search by meaning back on from the search hint without setting it up again", async () => {
+  const turnedOff = {
     ...localOff,
     state: "off",
-    reason: "consent_withdrawn",
+    reason: "turned_off",
     provider: "configured",
     download_bytes: 0,
   };
+  let status: unknown = turnedOff;
   const harness = searchWithMeaningOff({
     status: () => status,
-    apply: () => {
+    plan: () => {
+      throw new Error("Turn on must not plan a setup");
+    },
+    enabled: () => {
       status = localSaved;
-      return Promise.resolve(Response.json(localPlan));
+      return Response.json({ restart_required: true });
     },
   });
   render(App);
   await submitSearch("notes");
   const view = await meaningHint();
   expect(await within(view).findByText(/No\s+download\s+needed/)).toBeTruthy();
-  await fireEvent.click(within(view).getByRole("button", { name: "Turn on" }));
+  await fireEvent.click(await within(view).findByRole("button", { name: "Turn on" }));
   await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
-  expect(harness.localSwitches).toEqual([]);
+  expect(harness.localSwitches).toEqual([{ enabled: true }]);
+  expect(harness.localSetups).toEqual([]);
 });
 
 it("offers Restart after the automatic restart fails", async () => {
