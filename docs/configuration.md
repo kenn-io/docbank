@@ -1749,6 +1749,12 @@ no confirmation. It starts the shared server, grants consent, saves the
 approved profile and server in version 1 of `local-text.json` beside the
 vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 
+[Turning off search by meaning](usage/document-processing.md#turn-off-search-by-meaning)
+sets `"off": true` in `local-text.json` and keeps the saved provider there. It
+also turns off providers set in `config.toml` without editing that file. Turning
+search back on removes `off`, and deletes `local-text.json` if it names no
+provider.
+
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise
 it builds a separate `local-text` index with Granite 30M and the plaintext

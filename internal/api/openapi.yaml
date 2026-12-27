@@ -33646,7 +33646,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
           description: Error
-      summary: Turn search by meaning on or off without changing providers
+      summary: Turn search by meaning on or off at the next restart, keeping its provider and index
   /api/v1/processing/local/lanes:
     post:
       operationId: reportLocalTextLanes

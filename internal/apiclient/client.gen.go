@@ -13132,7 +13132,7 @@ func (c *Client) GetDocumentProcessingJob(ctx context.Context, options *GetDocum
 	return responseParser(ctx, resp)
 }
 
-// SetLocalTextEnabled Turn search by meaning on or off without changing providers
+// SetLocalTextEnabled Turn search by meaning on or off at the next restart, keeping its provider and index
 func (c *Client) SetLocalTextEnabled(ctx context.Context, options *SetLocalTextEnabledRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SetLocalTextEnabledResponse, error) {
 	var err error
 	reqParams := runtime.RequestOptionsParameters{

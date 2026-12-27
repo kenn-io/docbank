@@ -21200,7 +21200,7 @@ export const getSetLocalTextEnabledUrl = () => {
 }
 
 /**
- * @summary Turn search by meaning on or off without changing providers
+ * @summary Turn search by meaning on or off at the next restart, keeping its provider and index
  */
 export const setLocalTextEnabled = async (localTextEnabledRequest: LocalTextEnabledRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextEnabledResult> => {
 

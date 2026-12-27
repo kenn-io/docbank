@@ -141,13 +141,13 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 	type enabledInput struct{ Body LocalTextEnabledRequest }
 	type enabledOutput struct{ Body LocalTextEnabledResult }
 	huma.Register(api, huma.Operation{OperationID: "setLocalTextEnabled", Method: http.MethodPost,
-		Path: "/api/v1/processing/local/enabled", Summary: "Turn search by meaning on or off without changing providers"},
+		Path: "/api/v1/processing/local/enabled", Summary: "Turn search by meaning on or off at the next restart, keeping its provider and index"},
 		func(_ context.Context, input *enabledInput) (*enabledOutput, error) {
 			if d.LocalText == nil || d.LocalText.Switch == nil {
 				return nil, processingUnavailable()
 			}
 			if err := d.LocalText.Switch(input.Body.Enabled); err != nil {
-				return nil, fromProcessingError(err)
+				return nil, NewError(http.StatusInternalServerError, "processing_failed", "Docbank couldn't read or save local-text.json, which it keeps beside config.toml.")
 			}
 			return &enabledOutput{Body: LocalTextEnabledResult{RestartRequired: true}}, nil
 		})

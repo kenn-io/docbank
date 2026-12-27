@@ -147,7 +147,7 @@
       </div>
     {:else if profiles.length === 0}
       <div class="tool-heading">
-        <p>No profile stores search vectors.</p>
+        <p>Finding similar documents needs search by meaning.</p>
         <Button size="sm" tone="info" onclick={onsetup}>Set up search by meaning</Button>
       </div>
     {:else}

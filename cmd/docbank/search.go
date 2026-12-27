@@ -619,7 +619,7 @@ func selectDocumentSearchBinding(mode, requested string, bindings []string) (str
 		return "", errors.New("--binding is required because this profile has multiple embedding bindings")
 	}
 	if mode == "semantic" || mode == "hybrid" {
-		return "", errors.New("selected profile has no embedding binding for semantic search")
+		return "", errors.New("search by meaning is off or not set up for this profile")
 	}
 	return "", nil
 }

@@ -1077,6 +1077,11 @@ setup fails, the page summarizes the error. Choose **Turn on** to try
 again. Configured providers keep their settings and take precedence over shared
 choices.
 
+To stop searching by meaning, choose **Turn off** in the same section. Docbank
+restarts as it does for **Turn on**. Searches then match names and text, and
+indexing by meaning stops. **Turn on** brings back the same provider and index.
+See [Turn off search by meaning](document-processing.md#turn-off-search-by-meaning).
+
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search
 by meaning fails to load matching documents, the app shows the error (or lists
