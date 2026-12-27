@@ -232,8 +232,8 @@ it.each([
       await vi.advanceTimersByTimeAsync(15_000);
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
-      expect(screen.getByRole("alert").textContent?.trim()).toBe(
-        "Docbank is taking longer than usual to restart. Reload this page shortly.",
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
+        "If Docbank isn't back yet, wait a moment, then reload this page.",
       );
       expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },

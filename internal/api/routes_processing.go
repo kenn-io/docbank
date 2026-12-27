@@ -824,7 +824,7 @@ func fromProcessingPlan(plan processing.Plan) ProcessingPlan {
 }
 
 func fromProcessingError(err error) error {
-	if failure, ok := errors.AsType[*processing.ModelNotReadyError](err); ok {
+	if failure, ok := errors.AsType[*retrieval.ModelNotReadyError](err); ok {
 		return NewError(http.StatusServiceUnavailable, "embedding_runtime_unavailable", failure.Summary())
 	}
 	if restart, ok := errors.AsType[*embedlocal.RestartRequiredError](err); ok {

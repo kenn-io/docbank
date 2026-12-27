@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -154,6 +156,43 @@ func TestSearcherHybridUsesRRFWithoutComparingRawScores(t *testing.T) {
 	assert.Equal(t, 1, report.Results[0].LexicalRank)
 	assert.Equal(t, 1, report.Results[0].SemanticRank)
 	assert.InDelta(t, 2.0/61.0, report.Results[0].Score, 1e-12)
+}
+
+func TestModelNotReadySummaryNamesTheFailedDownloadHost(t *testing.T) {
+	t.Parallel()
+	failed := &ModelNotReadyError{Cause: fmt.Errorf("download helper: %w", &url.Error{
+		Op: "Get", URL: "https://example.test/releases/helper.tar.gz",
+		Err: fmt.Errorf("proxyconnect: %w", errors.New("connection refused")),
+	})}
+	require.Equal(t, "The model download from example.test failed (connection refused)", failed.Summary())
+	ping := &ModelNotReadyError{Cause: &url.Error{Op: "Get", URL: "http://127.0.0.1:4567/api/ping", Err: errors.New("connection refused")}}
+	require.Equal(t, "connection refused", ping.Summary())
+	other := &ModelNotReadyError{Cause: errors.New("disk full")}
+	require.Equal(t, other.Error(), other.Summary())
+}
+
+func TestModelFailureFitsSearchReport(t *testing.T) {
+	failure := &ModelNotReadyError{Cause: errors.New(strings.Repeat("界", 500))}
+	note := string(failure.KeywordNote())
+	require.LessOrEqual(t, len(note), 1024)
+	require.True(t, utf8.ValidString(note))
+}
+
+func TestHybridModelFailureRechecksKeywordHits(t *testing.T) {
+	searcher, backend, provider, descriptor := retrievalSearcherFixture(t, true, 1)
+	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5, CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf", Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
+	query := Query{Text: "query", Mode: ModeHybrid, Limit: 3, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required", Authorization: retrievalAuthorization(descriptor)}
+	provider.err = &ModelNotReadyError{Cause: errors.New("offline")}
+	provider.onEmbed = func() { backend.lexical = nil }
+	report := mustSearch(t, searcher, query)
+	require.Equal(t, 1, backend.lexicalCalls)
+	require.Len(t, backend.revalidated, 1)
+	require.Empty(t, report.Results)
+	require.Equal(t, ModeLexical, report.ActualMode)
+	require.Contains(t, string(report.Degradations[0]), "offline")
+	provider.err = errors.New("other failure")
+	_, err := searcher.Search(t.Context(), query)
+	require.ErrorIs(t, err, provider.err)
 }
 
 func TestSearcherRevalidatesTheNameItMatched(t *testing.T) {
@@ -476,6 +515,7 @@ func (resolver *retrievalResolver) ResolveQueryEncoder(_ context.Context,
 }
 
 type retrievalProvider struct {
+	onEmbed    func()
 	descriptor document.EmbeddingDescriptor
 	vector     []float32
 	err        error
@@ -491,6 +531,9 @@ func (provider *retrievalProvider) Embed(_ context.Context, inputs []document.Em
 	_ document.EmbeddingAuthorization,
 ) (document.EmbeddingResult, error) {
 	provider.calls++
+	if provider.onEmbed != nil {
+		provider.onEmbed()
+	}
 	provider.rendered = provider.descriptor.ModelInput.EncodeQuery(inputs[0].Text)
 	if provider.err != nil {
 		return document.EmbeddingResult{}, provider.err

@@ -1532,6 +1532,8 @@ The running daemon leaves `POST /api/daemon/shutdown` out of the OpenAPI
 document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
+With `?restart=true`, a daemon that advertises in-place restart in its runtime
+record reopens the vault after a clean shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.

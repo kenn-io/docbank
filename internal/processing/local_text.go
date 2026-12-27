@@ -20,10 +20,8 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
-	"net/url"
 )
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
@@ -33,32 +31,6 @@ const localTextSkipLimit = 262_144
 
 type localTextSkipKey struct{ version, name string }
 type localTextSkip struct{ seen bool }
-
-// ModelNotReadyError retains the cause of a failed local model download or startup.
-type ModelNotReadyError struct{ Cause error }
-
-func (e *ModelNotReadyError) Error() string {
-	message := "The search by meaning model isn't ready"
-	if e.Cause != nil {
-		return message + ": " + e.Cause.Error()
-	}
-	return message + "."
-}
-func (e *ModelNotReadyError) Unwrap() error { return e.Cause }
-
-// Summary is Error with a failed download cut to its host and last cause, without the URL chain.
-func (e *ModelNotReadyError) Summary() string {
-	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
-		if target, err := url.Parse(failure.URL); err == nil && target.Hostname() != "" {
-			root := failure.Err
-			for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
-				root = next
-			}
-			return fmt.Sprintf("the model download from %s failed (%s)", target.Hostname(), root)
-		}
-	}
-	return e.Error()
-}
 
 type LocalTextRetainedError struct{ Reasons []string }
 
@@ -617,7 +589,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
 		slog.WarnContext(ctx, "local text model did not start", "error", err)
-		return LocalTextPlan{}, &ModelNotReadyError{Cause: err}
+		return LocalTextPlan{}, &retrieval.ModelNotReadyError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
@@ -754,24 +726,18 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// Recheck consent after each wait before retrying a skipped startup.
+// Backfill retries a failed list, including a start skipped for consent.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-	for setup.skippedStartup != nil {
+	if setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
 		}
-		if !active {
-			break
-		}
-		err = setup.inheritedStartup(ctx, *setup.skippedStartup)
-		jobs.ReportError(ctx, err)
-		if err == nil {
+		if active {
+			if err := setup.inheritedStartup(ctx, *setup.skippedStartup); err != nil {
+				return nil, err
+			}
 			setup.skippedStartup = nil
-			break
-		}
-		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
-			return nil, err
 		}
 	}
 	return setup.targets(ctx, after, limit)

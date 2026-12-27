@@ -1103,6 +1103,52 @@ func TestWaitDeadWaitsOutItsBudgetForALiveProcess(t *testing.T) {
 	})
 }
 
+func TestShutdownRestartParameter(t *testing.T) {
+	cfg := config.Default()
+	cfg.Server.APIKey = "synthetic-key"
+	called := make(chan bool, 1)
+	srv := api.NewStartupServer(api.StartupDeps{Cfg: cfg, ShutdownToken: "token", Shutdown: func(restart bool) { called <- restart }})
+	defer srv.Close()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.NotEqual(t, "false", r.URL.Query().Get("restart"))
+		srv.Handler().ServeHTTP(w, r)
+	}))
+	defer ts.Close()
+	client := New(ts.URL, cfg.Server.APIKey)
+	defer client.Close()
+	for _, again := range []bool{false, true} {
+		require.NoError(t, client.Shutdown(t.Context(), "token", again))
+		require.Equal(t, again, <-called)
+	}
+}
+
+func TestRestartChangesVersion(t *testing.T) {
+	root, rec := startUnresponsiveRuntime(t)
+	rec.Version = "different"
+	rec.Metadata[MetaRestartInPlace] = "true"
+	server := daemonTestServer(t, rec, rec.Version, nil)
+	rec.Address = strings.TrimPrefix(server.URL, "http://")
+	_, err := RuntimeStore(root).Write(rec)
+	require.NoError(t, err)
+	started := false
+	_, running, err := restart(t.Context(), root, false, func(ctx context.Context, root string) (*kitdaemon.RuntimeRecord, error) { return stop(ctx, root, true) }, func(context.Context, string, bool) (kitdaemon.RuntimeRecord, error) {
+		started = true
+		require.False(t, kitdaemon.ProcessAlive(rec.PID))
+		return kitdaemon.RuntimeRecord{}, nil
+	})
+	require.NoError(t, err)
+	require.True(t, running && started)
+}
+
+func TestRestartDetectsExit(t *testing.T) {
+	root, rec := startUnresponsiveRuntime(t)
+	require.NoError(t, signalStopRecord(t.Context(), rec))
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	_, err := waitForRestart(ctx, root, rec)
+	require.ErrorContains(t, err, "daemon exited during restart")
+}
+
 func TestRestartPreservesLifetime(t *testing.T) {
 	for _, explicit := range []bool{false, true} {
 		t.Run(strconv.FormatBool(explicit), func(t *testing.T) {

@@ -601,7 +601,7 @@ func restart(ctx context.Context, root string, persistent bool,
 		}
 		wasRunning = stopped != nil
 		if wasRunning && stopped.Metadata[MetaRestartInPlace] == "true" {
-			rec, err = restartInPlace(ctx, root, *stopped)
+			rec, err = waitForRestart(ctx, root, *stopped)
 			return err
 		}
 		rec, err = startFn(ctx, root, persistent || (stopped != nil && Explicit(*stopped)))
@@ -897,13 +897,20 @@ func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.Runtime
 		rec, ok, err = liveRuntimeRecord(root)
 		stopFn = signalStopRecord
 		delete(rec.Metadata, MetaExplicitStart)
+		delete(rec.Metadata, MetaRestartInPlace)
 	}
 	if err != nil || !ok {
 		return nil, err
 	}
-	if restarting && rec.Metadata[MetaRestartInPlace] == "true" {
-		return &rec, nil
+	if restarting && rec.Version == version.Version && rec.Metadata[MetaRestartInPlace] == "true" {
+		if c, proofErr := NewProvenClientFor(ctx, rec); proofErr == nil {
+			defer c.Close()
+			if c.Shutdown(ctx, rec.Metadata[metaShutdownToken], true) == nil {
+				return &rec, nil
+			}
+		}
 	}
+	delete(rec.Metadata, MetaRestartInPlace)
 	return &rec, stopFn(ctx, rec)
 }
 
@@ -918,7 +925,7 @@ func stopRecord(ctx context.Context, rec kitdaemon.RuntimeRecord) error {
 		// A transport failure can mean another caller already closed the listener,
 		// so preserve the drain budget. A completed HTTP rejection proves this
 		// request did not initiate shutdown and uses the process-signal fallback.
-		shutdownErr := c.Shutdown(ctx, token)
+		shutdownErr := c.Shutdown(ctx, token, false)
 		if _, rejected := ResponseStatus(shutdownErr); rejected {
 			return signalStopRecord(ctx, rec)
 		}
@@ -1035,4 +1042,25 @@ func waitDead(
 		}
 	}
 	return !kitdaemon.ProcessAlive(rec.PID), nil
+}
+
+func waitForRestart(ctx context.Context, root string, old kitdaemon.RuntimeRecord) (kitdaemon.RuntimeRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, GracefulExitTimeout+time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return kitdaemon.RuntimeRecord{}, fmt.Errorf("wait for daemon restart: %w", ctx.Err())
+		case <-ticker.C:
+			if err := verifyRecordProcess(old); err != nil {
+				return kitdaemon.RuntimeRecord{}, fmt.Errorf("daemon exited during restart: %w", err)
+			}
+			rec, _, ok, err := Find(ctx, root)
+			if err == nil && ok && rec.PID == old.PID && rec.Metadata[metaShutdownToken] != old.Metadata[metaShutdownToken] {
+				return rec, nil
+			}
+		}
+	}
 }

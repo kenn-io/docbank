@@ -159,3 +159,14 @@ func TestServeOwnsTheVaultUntilGracefulShutdown(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, embedded.Close())
 }
+
+func TestContainerProcess(t *testing.T) {
+	for _, tc := range []struct {
+		pid, parent int
+		want        bool
+	}{{1, 0, true}, {10, 1, true}, {11, 10, false}} {
+		if got := containerProcess(tc.pid, tc.parent); got != tc.want {
+			t.Errorf("containerProcess(%d,%d) = %t, want %t", tc.pid, tc.parent, got, tc.want)
+		}
+	}
+}

@@ -517,7 +517,7 @@ export function validateDocumentSearchReport(
     invalid();
   if (
     !Array.isArray(report.degradations) ||
-    report.degradations.some((item: unknown) => !boundedSearchIdentity(item, 128)) ||
+    report.degradations.some((item: unknown) => !boundedSearchIdentity(item, 1024)) ||
     typeof report.truncated !== "boolean" ||
     !Array.isArray(report.trace) ||
     (!request.explain && report.trace.length !== 0)

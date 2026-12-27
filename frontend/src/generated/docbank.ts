@@ -10244,6 +10244,10 @@ export type GetPhotoImportCheckpointHeader200 = {
   ready: boolean;
 };
 
+export type ShutdownDaemonParams = {
+restart?: boolean;
+};
+
 export type ShutdownDaemonHeaders = {
 'X-Docbank-Daemon-Token': string;
 };
@@ -11757,15 +11761,23 @@ export const getPhotoImportCheckpointHeader = async ( options?: Parameters<typeo
 
 
 
-export const getShutdownDaemonUrl = () => {
+export const getShutdownDaemonUrl = (params?: ShutdownDaemonParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/daemon/shutdown`
+  return stringifiedParams.length > 0 ? `/api/daemon/shutdown?${stringifiedParams}` : `/api/daemon/shutdown`
 }
 
-export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
+export const shutdownDaemon = async (headers: ShutdownDaemonHeaders,
+    params?: ShutdownDaemonParams, options?: Parameters<typeof sessionEmpty>[1]): Promise<void> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -11781,7 +11793,7 @@ export const shutdownDaemon = async (headers: ShutdownDaemonHeaders, options?: P
     }
     return headers;
   };
-return sessionEmpty<void>(getShutdownDaemonUrl(),
+return sessionEmpty<void>(getShutdownDaemonUrl(params),
   {
     ...options,
     method: 'POST',

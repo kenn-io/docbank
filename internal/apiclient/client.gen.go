@@ -18492,6 +18492,7 @@ func (o *ReplacePhotoImportCheckpointRequestOptions) GetHeader() (map[string]str
 
 // ShutdownDaemonRequestOptions is the options needed to make a request to ShutdownDaemon.
 type ShutdownDaemonRequestOptions struct {
+	Query  *ShutdownDaemonQuery
 	Header *ShutdownDaemonHeaders
 }
 
@@ -18502,7 +18503,13 @@ func (o *ShutdownDaemonRequestOptions) GetPathParams() (map[string]any, error) {
 
 // GetQuery returns the query params as a map.
 func (o *ShutdownDaemonRequestOptions) GetQuery() (map[string]any, error) {
-	return nil, nil
+	encoded, err := json.Marshal(o.Query, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
 }
 
 // GetBody returns the payload in any type that can be marshalled to JSON by the client.
@@ -31481,6 +31488,10 @@ type ChallengeDaemonQuery struct {
 
 type ChallengeAPIKeyQuery struct {
 	Nonce string `json:"nonce"`
+}
+
+type ShutdownDaemonQuery struct {
+	Restart *bool `json:"restart,omitempty"`
 }
 
 type CancelWebDownloadQuery struct {

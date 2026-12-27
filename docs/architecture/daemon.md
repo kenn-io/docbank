@@ -64,10 +64,11 @@ The other lifecycle commands control that process:
   caller cancels.
 - `docbank daemon stop` asks the running daemon to shut down.
 - `docbank daemon restart` stops the daemon, tolerating it not already running,
-  and starts it again. On Linux, a foreground `daemon run` that is process 1 or
-  its direct child instead shuts down normally and re-executes itself with the
-  same process ID, because exiting would stop its container. The CLI sends it
-  `SIGUSR1` and waits for the new runtime record.
+  and starts it again. When a foreground `daemon run` is process 1 or its
+  direct child and matches the CLI version, the CLI requests a restart through
+  the shutdown endpoint. The daemon closes and reopens the vault in the same
+  process so the container stays up. The CLI waits for a new shutdown token.
+  A stop request or termination signal ends the process even between runs.
 - `docbank daemon status` reports whether the daemon is running; its JSON output also reports search by meaning as `on`, `off`, `awaiting_restart`, `starting`, `failed`, or `unreadable`.
 
 During graceful shutdown, the daemon:

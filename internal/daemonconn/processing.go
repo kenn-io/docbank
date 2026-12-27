@@ -583,7 +583,7 @@ func validateDocumentSearchReport(request api.DocumentSearchRequest, report api.
 		return errors.New("coverage authority is inconsistent")
 	}
 	for _, degradation := range report.Degradations {
-		if !validBoundedSearchIdentity(degradation, 128) {
+		if !validBoundedSearchIdentity(degradation, 1024) {
 			return errors.New("degradation identity is invalid")
 		}
 	}

@@ -25,9 +25,7 @@
 {#if restart.timedOut && restart.embedded}
   <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
 {:else if restart.timedOut}
-  <p class="error" role="alert">
-    Docbank is taking longer than usual to restart. Reload this page shortly.
-  </p>
+  <p role="status">If Docbank isn't back yet, wait a moment, then reload this page.</p>
 {:else if restart.started}
   <p role="status">
     {#if restart.embedded}

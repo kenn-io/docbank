@@ -54,8 +54,8 @@ profile, including existing watches.
 If the shared server's model is deleted while the daemon runs, the next search
 that needs it starts a new download. While local indexing is on, the daemon
 retries a failed download or server start every minute. Until the model is ready,
-hybrid and automatic searches with the built-in profile return keyword results
-and say the model isn't ready. Semantic searches fail with the cause.
+hybrid searches using that model return keyword results and explain why.
+Semantic searches fail with the cause. Automatic searches already use keywords.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`.

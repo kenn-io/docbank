@@ -74,8 +74,8 @@ type Deps struct {
 	Cfg                   config.Config
 	Logger                *slog.Logger // nil → slog.Default()
 	StartedAt             time.Time
-	ShutdownToken         string           // "" disables the shutdown route
-	Shutdown              func()           // called (async) by the shutdown route
+	ShutdownToken         string // "" disables the shutdown route
+	Shutdown              func(restart bool)
 	Tracker               *ActivityTracker // nil → no idle tracking
 	BackupScheduleWake    chan struct{}    // shared one-slot signal for committed schedule changes
 	Jobs                  *jobs.Supervisor // nil → no registered background jobs
@@ -621,7 +621,6 @@ func (s *Server) registerKeyChallenge(mux *http.ServeMux) {
 }
 
 // registerShutdown adds the hidden token-gated endpoint daemon stop uses.
-// Not in the OpenAPI document: it is lifecycle plumbing, not agent surface.
 func (s *Server) registerShutdown(mux *http.ServeMux) {
 	if s.deps.ShutdownToken == "" {
 		return
@@ -634,7 +633,7 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
-			go s.deps.Shutdown()
+			s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
 		}
 	})
 }

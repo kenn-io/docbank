@@ -200,7 +200,7 @@ docker exec docbank docbank daemon restart
 ```
 
 This works when `docbank daemon run` is the container's main process or a direct
-child of it. If a shell script starts Docbank, use `exec docbank daemon run` in
+child of it and the CLI and daemon versions match. If a shell script starts Docbank, use `exec docbank daemon run` in
 the script.
 
 ## Check from a second container

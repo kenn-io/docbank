@@ -63,7 +63,7 @@ func TestDaemonFailedInitDoesNotCloseStoreUnderRunningJobs(t *testing.T) {
 		tracker:           api.NewActivityTracker(),
 		startedAt:         time.Now(),
 		shutdownToken:     "test-token",
-		stop:              func() {},
+		stop:              func(bool) {},
 		apiAddr:           "127.0.0.1:0",
 		registerVault:     func(*daemonVault) { registered = true },
 	})

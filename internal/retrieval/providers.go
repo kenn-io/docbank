@@ -357,7 +357,7 @@ func rerankingCandidates(results []Result, limit, maxExcerptBytes int) []Reranki
 			excerpt = result.rerankExcerpt
 		}
 		candidates[index] = RerankingCandidate{Document: result.Document,
-			Excerpt: boundedRerankingExcerpt(excerpt, maxExcerptBytes), Evidence: evidence}
+			Excerpt: boundedExcerpt(excerpt, maxExcerptBytes), Evidence: evidence}
 	}
 	return candidates
 }
@@ -422,7 +422,7 @@ func boundedProviderTotal(perCandidate, candidateCount int) int {
 	return perCandidate * candidateCount
 }
 
-func boundedRerankingExcerpt(excerpt string, maxBytes int) string {
+func boundedExcerpt(excerpt string, maxBytes int) string {
 	excerpt = strings.ToValidUTF8(excerpt, "")
 	if maxBytes <= 0 || len(excerpt) <= maxBytes {
 		return excerpt

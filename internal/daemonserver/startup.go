@@ -108,7 +108,7 @@ type daemonVaultParams struct {
 	tracker           *api.ActivityTracker
 	startedAt         time.Time
 	shutdownToken     string
-	stop              func()
+	stop              func(bool)
 	webURL            string
 	webLoginEnabled   bool
 	apiAddr           string
@@ -303,7 +303,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 
 	runtimeRegistry := processing.NewRenditionRuntimeRegistry()
 	localRuntime := localmodels.NewTextRuntime()
-	embeddingRuntimes, err := modelruntime.ConfigureEmbeddingRuntime(cfg, localRuntime.Resolve)
+	embeddingRuntimes, err := modelruntime.ConfigureEmbeddingRuntime(cfg, localRuntime)
 	if err != nil {
 		return nil, fmt.Errorf("configuring embedding runtimes: %w", err)
 	}
@@ -369,7 +369,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	saved := !inherited && err == nil && choice.Profile == config.LocalTextProfile && choice.Targets == nil
 	inherited = inherited || saved
 	baseConfig := cfg
-	candidateProfiles := func(mode, name, model string, resolve func(context.Context, string) (string, error)) (map[string]processing.ProfileConfig, config.Config, error) {
+	candidateProfiles := func(mode, name, model string, resolve modelruntime.ManagedRuntime) (map[string]processing.ProfileConfig, config.Config, error) {
 		candidate, err := localmodels.TextCandidate(baseConfig, mode, name, model)
 		if err != nil {
 			return nil, candidate, err
@@ -404,7 +404,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 			}
 		}
 	} else if choice.Profile != "" {
-		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.Granite30MModel, localRuntime.Resolve)
+		selected, candidate, err := candidateProfiles(choice.Server, choice.Profile, embedlocal.Granite30MModel, localRuntime)
 		if err == nil && selected[choice.Profile].RenditionProvider == nil {
 			err = processing.ErrProfileNotConfigured
 		}

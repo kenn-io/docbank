@@ -25,6 +25,7 @@ import (
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -105,9 +106,54 @@ func ConfigureEmbeddingRuntimeBundle(cfg config.Config) (EmbeddingRuntimeBundle,
 	return ConfigureEmbeddingRuntime(cfg, nil)
 }
 
-func ConfigureEmbeddingRuntime(cfg config.Config, resolve func(context.Context, string) (string, error)) (EmbeddingRuntimeBundle, error) {
-	if resolve == nil {
-		resolve = func(ctx context.Context, model string) (string, error) { return LocalEmbeddingOrigin(ctx, model, nil) }
+type ManagedRuntime interface {
+	Resolve(context.Context, string) (string, error)
+	Repair(string, error, func(context.Context, string) error)
+}
+
+type managedProvider struct {
+	*openaicompat.Client
+	runtime ManagedRuntime
+	profile openaicompat.Profile
+}
+
+func (p *managedProvider) Embed(ctx context.Context, inputs []document.EmbeddingInput, auth document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
+	result, err := p.Client.Embed(ctx, inputs, auth)
+	if err == nil || ctx.Err() != nil {
+		return result, err
+	}
+	if _, ok := errors.AsType[*retrieval.ModelNotReadyError](err); ok {
+		return result, err
+	}
+	response, ok := errors.AsType[*openaicompat.ProviderError](err)
+	if ok && response.StatusCode == http.StatusFailedDependency {
+		if p.runtime != nil {
+			p.runtime.Repair(p.profile.Descriptor.Model, err, p.probe)
+		}
+	} else if !errors.Is(err, openaicompat.ErrTransientResponse) {
+		return result, err
+	}
+	return result, &retrieval.ModelNotReadyError{Cause: err}
+}
+
+// Probe the repaired helper directly: ordinary requests still see the download in progress.
+func (p *managedProvider) probe(ctx context.Context, origin string) error {
+	profile := p.profile
+	profile.ResolveOrigin = func(context.Context) (string, error) { return origin, nil }
+	client, err := openaicompat.New(profile, nil, &http.Client{})
+	if err != nil {
+		return err
+	}
+	d := profile.Descriptor
+	auth := document.EmbeddingAuthorization{ProviderID: d.ID, DescriptorFingerprint: d.Fingerprint, PolicyFingerprint: d.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: profile.MaxInputBytes, MaxResponseBytes: profile.MaxResponseBytes}
+	_, err = client.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
+	return err
+}
+
+func ConfigureEmbeddingRuntime(cfg config.Config, runtime ManagedRuntime) (EmbeddingRuntimeBundle, error) {
+	resolve := func(ctx context.Context, model string) (string, error) { return LocalEmbeddingOrigin(ctx, model, nil) }
+	if runtime != nil {
+		resolve = runtime.Resolve
 	}
 	bundle := EmbeddingRuntimeBundle{
 		Providers:   make(map[string]document.EmbeddingProvider),
@@ -158,7 +204,9 @@ func ConfigureEmbeddingRuntime(cfg config.Config, resolve func(context.Context, 
 					return bundle, profileErr
 				}
 				descriptor = profile.Descriptor
-				provider, err = openaicompat.New(profile, nil, &http.Client{})
+				var client *openaicompat.Client
+				client, err = openaicompat.New(profile, nil, &http.Client{})
+				provider = &managedProvider{client, runtime, profile}
 				classify = classifyOpenAIEmbeddingError
 				break
 			}

@@ -146,10 +146,40 @@ type Ready struct {
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
 func Serve(ctx context.Context, ready func(Ready)) error {
-	return serveDaemonWithRestart(ctx, ready, false)
+	return runDaemon(ctx, ready, false)
 }
 
-func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool) (retErr error) {
+func RunForeground(ctx context.Context, inPlace bool) error {
+	return runDaemon(ctx, nil, inPlace)
+}
+
+// Keep handling termination while the vault and listeners are between runs.
+func runDaemon(ctx context.Context, ready func(Ready), inPlace bool) error {
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	var recPath string
+	defer func() {
+		if recPath != "" {
+			_ = os.Remove(recPath)
+		}
+	}()
+	for ctx.Err() == nil {
+		var restart atomic.Bool
+		shutdown := func(again bool) {
+			if again && inPlace {
+				restart.Store(true)
+			} else {
+				cancel()
+			}
+		}
+		if err := serveOnce(ctx, ready, inPlace, &recPath, shutdown); err != nil || !restart.Load() {
+			return err
+		}
+	}
+	return nil
+}
+
+func serveOnce(ctx context.Context, ready func(Ready), inPlace bool, recPath *string, shutdown func(bool)) (retErr error) {
 	fixedEpoch, err := recordtime.StartFixedEpochFromEnv()
 	if err != nil {
 		return err
@@ -162,15 +192,6 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 	if err != nil {
 		return err
 	}
-	// This is deliberately the first cleanup registered after acquiring the
-	// vault. LIFO execution removes the runtime record only after supervised
-	// jobs, storage, the lock, and the held root have all finished cleanup.
-	var recPath string
-	defer func() {
-		if recPath != "" {
-			_ = os.Remove(recPath)
-		}
-	}()
 	defer func() { _ = root.Close() }()
 	defer func() { _ = lock.Release() }()
 	if err := docweb.RemoveBootstrap(layout.Root); err != nil {
@@ -222,7 +243,7 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 		defer cancel()
 		retErr = errors.Join(retErr, closeLogger(drainCtx))
 	}()
-	sigCtx, sigCancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	sigCtx, sigCancel := context.WithCancel(ctx)
 	defer sigCancel()
 
 	// Embedded vaults can select this upload directory without owning our root.
@@ -376,6 +397,7 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 	var stopOnce sync.Once
 	stopCh := make(chan struct{})
 	stop := func() { stopOnce.Do(func() { close(stopCh) }) }
+	requestStop := func(again bool) { shutdown(again); stop() }
 	startedAt := time.Now()
 
 	registerVault := func(v *daemonVault) {
@@ -395,7 +417,7 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 		tracker:           tracker,
 		startedAt:         startedAt,
 		shutdownToken:     shutdownToken,
-		stop:              stop,
+		stop:              requestStop,
 		webURL:            webURL,
 		webLoginEnabled:   webLoginEnabled,
 		apiAddr:           addr,
@@ -433,7 +455,7 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 			Logger:          logger,
 			StartedAt:       startedAt,
 			ShutdownToken:   shutdownToken,
-			Shutdown:        stop,
+			Shutdown:        requestStop,
 			Tracker:         tracker,
 			Jobs:            jobSupervisor,
 			WebURL:          webURL,
@@ -516,10 +538,11 @@ func serveDaemonWithRestart(ctx context.Context, ready func(Ready), inPlace bool
 	if localListener != nil {
 		record.Metadata["network_address"] = listener.Addr().String()
 	}
-	recPath, err = rtStore.Write(record)
+	path, err := rtStore.Write(record)
 	if err != nil {
 		return fmt.Errorf("writing daemon runtime record: %w", err)
 	}
+	*recPath = path
 	if startDeferredMaintenance != nil {
 		if err := startDeferredMaintenance(); err != nil {
 			return err

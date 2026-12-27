@@ -163,6 +163,21 @@ describe("search result authority", () => {
       },
     ],
   });
+  it("accepts a keyword fallback note with a download failure", () => {
+    const note =
+      "The search by meaning model isn't ready. This search used keywords only. The model download from huggingface.co failed (network is unreachable).";
+    const report = {
+      ...valid(),
+      requested_mode: "hybrid",
+      actual_mode: "lexical",
+      results: [],
+      degradations: [note],
+    };
+    expect(
+      validateDocumentSearchReport(report, { ...request, mode: "hybrid" }).degradations,
+    ).toEqual([note]);
+  });
+
   it("accepts scoped hits and coverage beyond the version-list bound", () => {
     const scoped = { ...request, fence: undefined, scope: { kind: "all_live" as const } };
     const report = valid();
