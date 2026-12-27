@@ -1059,7 +1059,11 @@ view back. **Restart Docbank** appears if the automatic restart fails or takes
 longer than 15 seconds. If this page is uploading or importing when setup
 finishes, Docbank restarts once the upload or import finishes or you stop it.
 **Restart Docbank** appears during the wait too, but choosing it cuts off the
-upload or import. Indexing starts after the restart and covers existing
+upload or import. Keep the drawer open during a
+[load-file import](#import-load-files): Docbank waits for that import only while
+its drawer is open. If you close the drawer, the restart cancels the unfinished
+import. Records already imported stay in the vault, but you must import the ZIP
+again to get the rest. Indexing starts after the restart and covers existing
 documents and new imports. Matches by meaning appear as documents are
 indexed, so early searches may match only names and text. The built-in setup
 doesn't cover PDFs: search results, a PDF's Text tab, and **Similar documents**
