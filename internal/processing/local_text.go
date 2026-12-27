@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"go.kenn.io/docbank/document"
@@ -44,7 +45,11 @@ func (e *LocalTextStartupError) Summary() string {
 			return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
 		}
 	}
-	return "Docbank couldn't download or start the model."
+	const message = "Docbank couldn't download or start the model"
+	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok {
+		return fmt.Sprintf("%s (%s).", message, errno)
+	}
+	return message + "."
 }
 
 const localTextSkipLimit = 262_144

@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 
@@ -50,7 +52,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 					return &embedlocal.RestartRequiredError{PID: 42}
 				}
 				if startupFailure.Load() {
-					return errors.New("synthetic startup failure")
+					return &os.PathError{Op: "write", Path: "private-model-path", Err: syscall.ENOSPC}
 				}
 				return nil
 			},
@@ -167,8 +169,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	request.Consent = true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	require.Contains(t, body, "Docbank couldn't download or start the model.")
-	require.NotContains(t, body, "synthetic startup failure")
+	require.Contains(t, body, "Docbank couldn't download or start the model ("+syscall.ENOSPC.Error()+").")
+	require.NotContains(t, body, "private-model-path")
 	startupFailure.Store(false)
 	restartRequired.Store(true)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)

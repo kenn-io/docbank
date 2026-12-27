@@ -555,7 +555,7 @@ const (
 
 func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, saved, managed bool, phase *atomic.Int32, logger *slog.Logger) error {
 	if inherited {
-		active, err := initializeLocalText(ctx, setup, managed)
+		active, err := initializeLocalText(ctx, setup, managed, phase)
 		if err != nil {
 			phase.Store(int32(PhaseFailed))
 			return err
@@ -569,7 +569,7 @@ func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, s
 	return setup.Backfill(ctx, logger)
 }
 
-func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool) (bool, error) {
+func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool, phase *atomic.Int32) (bool, error) {
 	for {
 		active, err := setup.InitializeInherited(ctx, managed)
 		if err == nil {
@@ -579,6 +579,7 @@ func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, 
 		if !managed {
 			return active, err
 		}
+		phase.Store(int32(PhaseFailed))
 		jobs.ReportErrorSummary(ctx, err, (&processing.LocalTextStartupError{Cause: err}).Summary())
 		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
 			return false, err

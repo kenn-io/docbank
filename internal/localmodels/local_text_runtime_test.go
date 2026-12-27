@@ -548,7 +548,7 @@ func TestTrialLocalTextConsentTargets(t *testing.T) {
 }
 
 func TestRunLocalTextPhase(t *testing.T) {
-	for _, outcome := range []string{"ready", "failed", "declined", "revoked"} {
+	for _, outcome := range []string{"ready", "failed", "saved failure", "declined", "revoked"} {
 		t.Run(outcome, func(t *testing.T) {
 			layout := home.Layout{Root: t.TempDir()}
 			require.NoError(t, layout.Ensure())
@@ -581,16 +581,21 @@ func TestRunLocalTextPhase(t *testing.T) {
 						close(entered)
 						<-release
 					}
-					if (outcome == "failed" || outcome == "revoked") && starts <= 2 {
+					if (outcome == "failed" || outcome == "saved failure" || outcome == "revoked") && starts <= 2 {
 						return errors.New("startup failed")
 					}
 					return nil
 				}
 				var phase atomic.Int32
-				phase.Store(int32(PhaseStarting))
+				initial := PhaseStarting
+				saved := outcome == "saved failure"
+				if saved {
+					initial = PhaseReady
+				}
+				phase.Store(int32(initial))
 				done := make(chan error, 1)
 				go func() {
-					done <- RunText(ctx, setup, true, false, true, &phase, slog.New(slog.DiscardHandler))
+					done <- RunText(ctx, setup, true, saved, true, &phase, slog.New(slog.DiscardHandler))
 				}()
 				synctest.Wait()
 				if outcome == "declined" {
@@ -599,7 +604,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 					return
 				}
 				<-entered
-				require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
+				require.Equal(t, initial, InheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
 				if outcome == "revoked" {
@@ -610,11 +615,12 @@ func TestRunLocalTextPhase(t *testing.T) {
 					require.Equal(t, 1, starts)
 					return
 				}
-				if outcome == "failed" {
-					require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
+				if outcome == "failed" || saved {
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
 					time.Sleep(time.Minute)
 					synctest.Wait()
 					require.Equal(t, 2, starts)
+					require.Equal(t, PhaseFailed, InheritedPhase(phase.Load()))
 					time.Sleep(time.Minute)
 					synctest.Wait()
 					require.Equal(t, 3, starts)
