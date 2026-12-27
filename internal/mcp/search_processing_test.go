@@ -17,6 +17,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -91,6 +92,8 @@ func TestSearchDocumentsRealProviderSelection(t *testing.T) {
 		"a-outage":  newSearchTestEmbeddingProfile(t, f, document.EmbeddingInputOriginalFile, true),
 		"z-healthy": newSearchTestEmbeddingProfile(t, f, document.EmbeddingInputOriginalFile, false),
 	}
+	missing := &searchQueryCounter{EmbeddingProvider: profiles["a-outage"].EmbeddingProviders["query"], queryErr: &retrieval.ModelNotReadyError{}}
+	profiles["a-outage"].EmbeddingProviders["query"] = missing
 	service, err := processing.NewService(t.Context(), processing.ServiceConfig{Catalog: f.catalog, Blobs: f.blobs, Gate: api.NewOperationGate(), SpoolDirectory: t.TempDir(), Profiles: profiles})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, service.Shutdown(context.WithoutCancel(t.Context()))) })
@@ -127,17 +130,33 @@ func TestSearchDocumentsRealProviderSelection(t *testing.T) {
 			require.Contains(t, fmt.Sprint(output["skipped_reasons"]), "docbank processing build <path-or-id> --profile <profile> --plan-fingerprint <reviewed-sha256> --consent")
 		}
 	}
+	// Both indexes now exist, but only the second model can encode the query.
+	selector := processing.Selector{NodeID: page.Items[0].NodeID, ContentVersionID: page.Items[0].ContentVersionID, Profile: "a-outage"}
+	plan, err := service.Plan(t.Context(), selector)
+	require.NoError(t, err)
+	_, err = service.Start(t.Context(), processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
+	require.NoError(t, err)
+	output = exportCall(t, daemon, "search_documents", map[string]any{"query": "refund", "profile": "a-outage", "mode": "hybrid", "filters": map[string]any{}})
+	require.Equal(t, "lexical", output["actual_mode"])
+	require.Contains(t, output["skipped_reasons"], "The search by meaning model isn't ready. This search used keywords only.")
+	output = exportCall(t, daemon, "search_documents", map[string]any{"query": "refund", "filters": map[string]any{}})
+	require.Equal(t, "z-healthy", output["profile"])
+	require.Equal(t, "hybrid", output["actual_mode"])
 }
 
 type searchQueryCounter struct {
 	document.EmbeddingProvider
 
-	queries atomic.Int64
+	queries  atomic.Int64
+	queryErr error
 }
 
 func (p *searchQueryCounter) Embed(ctx context.Context, inputs []document.EmbeddingInput, auth document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
 	if inputs[0].Role == document.EmbeddingRoleQuery {
 		p.queries.Add(1)
+		if p.queryErr != nil {
+			return document.EmbeddingResult{}, p.queryErr
+		}
 	}
 	return p.EmbeddingProvider.Embed(ctx, inputs, auth)
 }
