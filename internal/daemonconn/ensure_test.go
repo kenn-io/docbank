@@ -1106,15 +1106,25 @@ func TestWaitDeadWaitsOutItsBudgetForALiveProcess(t *testing.T) {
 }
 
 func TestRestartChangesVersion(t *testing.T) {
+	testRestartReplacesDaemon(t, "different", daemonProtocolVersion)
+}
+
+func TestRestartChangesProtocol(t *testing.T) {
+	testRestartReplacesDaemon(t, version.Version, "148")
+}
+
+func testRestartReplacesDaemon(t *testing.T, daemonVersion, protocol string) {
+	t.Helper()
 	root, rec := startUnresponsiveRuntime(t)
-	rec.Version = "different"
+	rec.Version = daemonVersion
+	rec.Metadata[metaProtocolVersion] = protocol
 	rec.Metadata[MetaRestartInPlace] = "true"
 	server := daemonTestServer(t, rec, rec.Version, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/daemon/shutdown" {
 			http.NotFound(w, r)
 			return
 		}
-		assert.False(t, r.URL.Query().Has("restart"), "a different version must shut down without restarting in place")
+		assert.False(t, r.URL.Query().Has("restart"), "an incompatible daemon must shut down without restarting in place")
 		w.WriteHeader(http.StatusAccepted)
 		process, err := os.FindProcess(rec.PID)
 		if assert.NoError(t, err) {

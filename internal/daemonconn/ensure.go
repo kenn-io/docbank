@@ -901,7 +901,7 @@ func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.Runtime
 	if err != nil || !ok {
 		return nil, err
 	}
-	if restarting && rec.Version == version.Version && rec.Metadata[MetaRestartInPlace] == "true" {
+	if restarting && rec.Version == version.Version && rec.Metadata[metaProtocolVersion] == daemonProtocolVersion && rec.Metadata[MetaRestartInPlace] == "true" {
 		if c, proofErr := NewProvenClientFor(ctx, rec); proofErr == nil {
 			defer func() { _ = c.Close() }()
 			if c.Shutdown(ctx, rec.Metadata[metaShutdownToken], true) == nil {
