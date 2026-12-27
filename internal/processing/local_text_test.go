@@ -26,6 +26,7 @@ import (
 )
 
 func TestLocalTextStartupErrorSummary(t *testing.T) {
+	t.Parallel()
 	cause := errors.New("connection refused")
 	failure := &LocalTextStartupError{Cause: &url.Error{Op: "Get", URL: "https://models.example/download", Err: fmt.Errorf("dial: %w", cause)}}
 	require.Equal(t, "The model download from models.example failed (connection refused)", failure.Summary())
@@ -33,20 +34,24 @@ func TestLocalTextStartupErrorSummary(t *testing.T) {
 	require.Equal(t, "Docbank couldn't download or start the model.", failure.Summary())
 }
 
+func localTextTestProfile(tb testing.TB, renderer document.RenditionProvider, embedder document.EmbeddingProvider) document.ProcessingProfileV1 {
+	tb.Helper()
+	var profile, embeddings document.ProcessingProfileV1
+	require.NoError(tb, json.Unmarshal(workerProcessingProfile(tb, renderer.Descriptor()).CanonicalProfile, &profile))
+	require.NoError(tb, json.Unmarshal(embeddingWorkerProfile(tb, embedder.Descriptor()).CanonicalProfile, &embeddings))
+	profile.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
+	profile.Embeddings = embeddings.Embeddings
+	return profile
+}
+
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
-	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
+	renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	renderer := plain
-	stored := workerProcessingProfile(t, renderer.Descriptor())
-	var portable document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(stored.CanonicalProfile, &portable))
-	portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
 	embedder := localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
-	var embeddings document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings[:1]
+	portable := localTextTestProfile(t, renderer, embedder)
+	portable.Embeddings = portable.Embeddings[:1]
 	config := ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
 		Profiles: map[string]ProfileConfig{"local-text": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders:  map[string]document.EmbeddingProvider{"chunk": embedder},
@@ -81,8 +86,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	setup.Candidate = func(string, string) (*Service, error) {
 		next := config
 		next.Gate = &localTextGrantGate{workerTestGate: newWorkerTestGate(), err: gateFailure}
-		s, err := NewService(t.Context(), next)
-		return s, err
+		return NewService(t.Context(), next)
 	}
 	setup.Startup = func(context.Context, bool, string) error { return nil }
 	saved := "previous-profile"
@@ -97,8 +101,7 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.Equal(t, "previous-profile", saved)
 	nextConfig := config
 	setup.Candidate = func(string, string) (*Service, error) {
-		s, err := NewService(t.Context(), nextConfig)
-		return s, err
+		return NewService(t.Context(), nextConfig)
 	}
 	changed := config.Profiles["local-text"]
 	changed.Profile.Rendition = new(*changed.Profile.Rendition)
@@ -138,12 +141,8 @@ func TestProfilesReportWhatSkipsPDFs(t *testing.T) {
 	fixture := newPublicationFixture(t)
 	plain, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
 	require.NoError(t, err)
-	var portable, embeddings document.ProcessingProfileV1
-	require.NoError(t, json.Unmarshal(workerProcessingProfile(t, plain.Descriptor()).CanonicalProfile, &portable))
-	portable.Rendition.TrustBoundary = string(plain.Descriptor().TrustBoundary)
 	embedder := &localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(t)}
-	require.NoError(t, json.Unmarshal(embeddingWorkerProfile(t, embedder.descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings // "chunk" reads the reader's text; "direct" is sent the file
+	portable := localTextTestProfile(t, plain, embedder)
 	pdfName, pdfProfile, err := NewPDFTextProfile()
 	require.NoError(t, err)
 	unread := portable // no text reader at all
@@ -313,18 +312,13 @@ func newLocalTextMoveSetup(t *testing.T, source *Service, saved *string) *LocalT
 func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvider, providers ...document.EmbeddingProvider) (publicationFixture, *LocalTextSetup) {
 	tb.Helper()
 	fixture := newPublicationFixture(tb)
-	stored := workerProcessingProfile(tb, renderer.Descriptor())
-	var portable, embeddings document.ProcessingProfileV1
-	require.NoError(tb, json.Unmarshal(stored.CanonicalProfile, &portable))
 	embedder := document.EmbeddingProvider(localTextEmbeddingProvider{descriptor: embeddingWorkerDescriptor(tb)})
 	if len(providers) != 0 {
 		embedder = providers[0]
 	}
-	descriptor := embedder.Descriptor()
-	require.NoError(tb, json.Unmarshal(embeddingWorkerProfile(tb, descriptor).CanonicalProfile, &embeddings))
-	portable.Embeddings = embeddings.Embeddings[:1]
+	portable := localTextTestProfile(tb, renderer, embedder)
+	portable.Embeddings = portable.Embeddings[:1]
 	portable.Rendition.DiscloseFilename = true
-	portable.Rendition.TrustBoundary = string(renderer.Descriptor().TrustBoundary)
 	service, err := NewService(tb.Context(), ServiceConfig{Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: tb.TempDir(),
 		Profiles: map[string]ProfileConfig{"pdf": {Profile: portable, RenditionProvider: renderer,
 			EmbeddingProviders: map[string]document.EmbeddingProvider{"chunk": embedder},
@@ -338,11 +332,7 @@ func newLocalTextBackfillFixture(tb testing.TB, renderer document.RenditionProvi
 
 func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 	t.Parallel()
-	for _, fail := range []bool{false, true} {
-		name := "helper starts"
-		if fail {
-			name = "helper fails to start"
-		}
+	for fail, name := range map[bool]string{false: "helper starts", true: "helper fails to start"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
