@@ -1226,7 +1226,7 @@ func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
 	t.Parallel()
 	// Source selection needs only the header, not the pixel buffers.
-	src := &image.YCbCr{Rect: image.Rect(0, 0, 5000, 5000), SubsampleRatio: image.YCbCrSubsampleRatio420}
+	src := &image.YCbCr{Rect: image.Rect(0, 0, 4000, 3250), SubsampleRatio: image.YCbCrSubsampleRatio420}
 	require.Same(t, src, photoScaleSource(t.Context(), src))
 	src.Rect.Max.X++
 	require.IsType(t, photoContextImage{}, photoScaleSource(t.Context(), src))

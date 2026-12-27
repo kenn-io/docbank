@@ -31,9 +31,9 @@ const (
 	visualPreviewMaxEdgePixels       = document.VisualPreviewMaxEdgePixels
 	visualPreviewMaxSourcePixels     = document.VisualPreviewMaxSourcePixels
 	visualPreviewMaxDCSourcePixels   = 1_000_000_000
-	// The fast scaler can't cancel its first pass (about 0.8 s at 24 MP).
-	// Include 24 MP sensors up to 6048×4024 while bounding that delay.
-	visualPreviewMaxFastScalePixels = 25_000_000
+	// The fast scaler can't cancel its first pass (up to 1.44 s at 24 MP
+	// under load). Keep 4032×3024 photos fast with room for a one-second cancel.
+	visualPreviewMaxFastScalePixels = 13_000_000
 	// Baseline JPEGs Huffman-decode every AC symbol even at one-eighth scale.
 	// On one fast workstation, noisy 4:2:0 quality-90 images take about 2.2 s
 	// at 110 MP and 5.1 s at 199 MP (about 26 s per gigapixel). 200 MP leaves
