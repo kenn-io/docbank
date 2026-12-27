@@ -1372,7 +1372,16 @@ it.each([
       status: () => status,
       apply: () => {
         status = localSaved;
-        return Promise.resolve(Response.json(localPlan));
+        const skipped = [
+          {
+            path: "/Reports/scan.pdf",
+            code: "document_chars_exceeded",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { path: "/Reports/lost.pdf", code: "operator_required" },
+        ];
+        return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
     render(App);
@@ -1382,6 +1391,18 @@ it.each([
 
     await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restarting");
+    expect(
+      within(hint).getByText(
+        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000.",
+        { exact: false },
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/lost.pdf: Docbank couldn't finish converting this file and won't send it again. " +
+          "Check the daemon log, then add a re-exported copy to convert it.",
+      ),
+    ).toBeTruthy();
     await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
     expect(harness.localSetups).toHaveLength(1);
     expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();

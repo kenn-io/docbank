@@ -29,6 +29,8 @@ type Error struct {
 	Detail                    string              `json:"detail,omitzero"`
 	Code                      string              `json:"code,omitzero"`
 	RenditionIneligibleReason string              `json:"rendition_ineligible_reason,omitzero"`
+	FailureCharacters         int                 `json:"failure_characters,omitzero" minimum:"0"`
+	FailureCharacterLimit     int                 `json:"failure_character_limit,omitzero" minimum:"0"`
 	Errors                    []string            `json:"errors,omitempty"`
 	ObservedScopeCount        int                 `json:"observed_scope_count,omitzero"`
 	FaceIDs                   []string            `json:"face_ids,omitzero" maxItems:"20"`

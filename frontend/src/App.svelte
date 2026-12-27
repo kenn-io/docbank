@@ -2,6 +2,7 @@
   import { webURL, webPath } from "./web-path.js";
   import VaultDrawer from "./VaultDrawer.svelte";
   import ToolPage from "./ToolPage.svelte";
+  import SkippedFiles from "./SkippedFiles.svelte";
   import SettingsPage from "./SettingsPage.svelte";
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
@@ -2795,13 +2796,15 @@
     const session = webSession;
     localText.pending = true;
     localText.error = "";
+    localText.skipped = [];
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
-      await generated.applyLocalText(
+      const applied = await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
       );
+      if (session === webSession) localText.skipped = applied.skipped ?? [];
     } catch (cause) {
       if (session !== webSession) return;
       if (cause instanceof APIError && cause.status === 401) return handleFailure(cause);
@@ -6125,6 +6128,7 @@
                           ><span>Couldn't turn on search by meaning:</span>
                           <span>{localText.error}</span></span
                         >{/if}
+                      {#if localText.skipped?.length}<SkippedFiles files={localText.skipped} />{/if}
                     </div>
                   {/if}
                 {:else if naturalSearchNote || pdfCoverageShown}

@@ -1020,8 +1020,26 @@ again once they finish. It doesn't send a file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
-Docling credential, or another permanent error, ends the job, and building again
-does not reopen it.
+Docling credential, or another permanent error, ends the job. Correct the cause,
+then build again: `processing build`, a text search setup that converts files,
+a request to process an email attachment, `media submit`, and `media retry`
+send a failed file once more. Background indexing doesn't start a retry,
+but it finishes an interrupted media submit or retry. Text search setup lists
+each copy it couldn't convert. Docbank uploads the file again, even if Docling
+had already accepted it.
+
+A file with more text than `max_document_chars` (audio and video must also
+fit `max_transcript_chars`) is sent again only after you raise the limit and
+restart Docbank. Raising `max_transcript_chars` also
+[changes two fingerprints](../configuration.md#supplied-audio-transcription).
+
+The failure names a rejected API key, a file type the provider doesn't accept,
+or text longer than the profile's `max_document_chars` (audio and video must
+also fit `max_transcript_chars`). Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
+conversion, because the result never arrived or couldn't be saved, it won't
+send that file again. Check the daemon log, then add a re-exported copy.
+A rejected API key stops setup instead: correct the key, restart
+Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 
 A finished result must download within `request_timeout`. If it takes longer,
 Docbank keeps trying the download again.

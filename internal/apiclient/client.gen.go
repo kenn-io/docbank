@@ -32273,6 +32273,8 @@ type GetExportJobEventsErrorResponse struct {
 
 	// FaceVersionIds The content version of each face in face_ids, in the same order.
 	FaceVersionIds            []string             `json:"face_version_ids,omitempty"`
+	FailureCharacterLimit     *int64               `json:"failure_character_limit,omitempty"`
+	FailureCharacters         *int64               `json:"failure_characters,omitempty"`
 	HiddenFaceConflict        *bool                `json:"hidden_face_conflict,omitempty"`
 	InaccessibleFaceConflict  *bool                `json:"inaccessible_face_conflict,omitempty"`
 	More                      *bool                `json:"more,omitempty"`
@@ -33184,7 +33186,7 @@ type PlanLocalTextResponse = api.LocalTextPlan
 
 type PlanLocalTextErrorResponse = Error
 
-type ApplyLocalTextResponse = api.LocalTextPlan
+type ApplyLocalTextResponse = api.LocalTextResult
 
 type ApplyLocalTextErrorResponse = Error
 
@@ -34422,6 +34424,10 @@ type LocalTextPlan = api.LocalTextPlan
 type LocalTextPlanRequest = api.LocalTextPlanRequest
 
 type LocalTextProfilePlan = processing.LocalTextProfilePlan
+
+type LocalTextResult = api.LocalTextResult
+
+type LocalTextSkipped = processing.LocalTextSkipped
 
 type LocalTextStatus = api.LocalTextStatus
 
