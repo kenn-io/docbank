@@ -199,9 +199,8 @@ don't need a Docker restart policy:
 docker exec docbank docbank daemon restart
 ```
 
-This works when `docbank daemon run` is the container's main process or a direct
-child of it and the CLI and daemon versions match. If a shell script starts Docbank, use `exec docbank daemon run` in
-the script.
+Run Docbank in the foreground with `docbank daemon run` and use the matching CLI version.
+If a shell script starts Docbank, use `exec docbank daemon run` in the script.
 
 ## Check from a second container
 

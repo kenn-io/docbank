@@ -803,8 +803,9 @@
     nodeVersionHash = location.hash;
     if (!isPhotoPath(webPath())) docsPage = pageAt(webPath());
   }
+  const photoDraftDirty = $derived(photoMode && retainedPhotoEditor()?.dirty);
   function guardUnload(event: BeforeUnloadEvent) {
-    if (!transferRunning() && (!photoMode || !retainedPhotoEditor()?.dirty)) return;
+    if (!transferRunning() && !photoDraftDirty) return;
     event.preventDefault();
     event.returnValue = "";
   }
@@ -2831,7 +2832,7 @@
 
   // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
   $effect(() => {
-    if (!restartOwed || importDrawerOpen || hostedRoute !== null) return;
+    if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
     restartOwed = false;
     untrack(() => {
       if (!restart.underway) void restart.restart();

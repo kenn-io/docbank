@@ -2818,6 +2818,46 @@ it("passes a registered Photos shortcut into the help dialog", async () => {
   expect(within(help).getByText("Add selected photos to album")).toBeTruthy();
 });
 
+it("waits for a photo caption draft before restarting after search setup", async () => {
+  visit("/");
+  let finishSetup!: (response: Response) => void;
+  const apply = vi.fn(() => new Promise<Response>((resolve) => (finishSetup = resolve)));
+  const restart = vi.fn(() => Response.json({ open_window: true }, { status: 202 }));
+  const plan = { fingerprint: "f".repeat(64), server: "local", flow: [], download_bytes: 100 };
+  serveLibrary({
+    route: (url) => {
+      if (url.startsWith("/api/v1/path?")) return Response.json(root);
+      if (url.endsWith("/processing/local/status"))
+        return Response.json({
+          active: false,
+          provider: "",
+          download_bytes: 100,
+          restart_required: false,
+        });
+      if (url.endsWith("/processing/local/plans")) return Response.json(plan);
+      if (url.endsWith("/processing/local/setup")) return apply();
+      if (url.endsWith("/settings/restart")) return restart();
+    },
+  });
+  render(App);
+  await fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
+  const settings = await screen.findByRole("main", { name: "Settings" });
+  await fireEvent.click(within(settings).getByRole("button", { name: "Search by meaning" }));
+  await fireEvent.click(await within(settings).findByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(apply).toHaveBeenCalled());
+  await fireEvent.click(screen.getByRole("button", { name: "Documents" }));
+  await fireEvent.click(screen.getByRole("button", { name: "Photos" }));
+  await fireEvent.click(await screen.findByRole("button", { name: "Open Photo 1.jpg" }));
+  const caption = await screen.findByRole("textbox", { name: "Caption" });
+  await waitFor(() => expect(caption.hasAttribute("disabled")).toBe(false));
+  await fireEvent.input(caption, { target: { value: "Draft caption" } });
+  finishSetup(Response.json(plan));
+  await act(() => new Promise((resolve) => setTimeout(resolve)));
+  expect(restart).not.toHaveBeenCalled();
+  await fireEvent.click(screen.getByRole("button", { name: "Clear edits" }));
+  await waitFor(() => expect(restart).toHaveBeenCalledTimes(1));
+});
+
 it("refuses draft navigation until Clear edits releases it", async () => {
   visit("/", { height: 400 });
   vi.stubGlobal("navigation", undefined);
