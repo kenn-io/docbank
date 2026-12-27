@@ -509,7 +509,7 @@ func classifyOpenAIEmbeddingError(err error) (processing.EmbeddingProviderFailur
 	if errors.Is(err, openaicompat.ErrCapacityResponse) {
 		return processing.EmbeddingProviderCapacity, 0
 	}
-	if errors.Is(err, openaicompat.ErrTransientResponse) {
+	if _, pending := errors.AsType[*retrieval.ModelNotReadyError](err); pending || errors.Is(err, openaicompat.ErrTransientResponse) {
 		delay, _ := openaicompat.RetryAfter(err)
 		return processing.EmbeddingProviderTransient, delay
 	}

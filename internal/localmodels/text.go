@@ -521,10 +521,10 @@ func (r *TextRuntime) status(model string) *retrieval.ModelNotReadyError {
 	return r.pending[model]
 }
 
-func (r *TextRuntime) mark(model string, failure *retrieval.ModelNotReadyError) bool {
+func (r *TextRuntime) mark(model string, failure *retrieval.ModelNotReadyError, replace bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.pending[model] != nil {
+	if !replace && r.pending[model] != nil {
 		return false
 	}
 	if r.pending == nil {
@@ -544,18 +544,16 @@ func (r *TextRuntime) Startup(ctx context.Context, managed bool, model string) e
 	if !managed || model == "" {
 		return nil
 	}
-	marked := false
-	defer func() {
-		if marked {
-			r.clear(model)
-		}
-	}()
-	return StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
-		if !marked {
-			marked = r.mark(model, &retrieval.ModelNotReadyError{})
-		}
+	err := StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
+		r.mark(model, &retrieval.ModelNotReadyError{}, false)
 		return true, nil
 	})
+	if err != nil {
+		r.mark(model, &retrieval.ModelNotReadyError{Cause: err}, true)
+	} else {
+		r.clear(model)
+	}
+	return err
 }
 
 func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error) {
@@ -578,7 +576,7 @@ func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error)
 }
 
 func (r *TextRuntime) Repair(model string, cause error, probe func(context.Context, string) error) {
-	if r.jobs == nil || !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}) {
+	if r.jobs == nil || !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) {
 		return
 	}
 	err := r.jobs.StartTransient("embed:download:"+strings.ToLower(model), func(ctx context.Context) error {
@@ -605,7 +603,7 @@ func (r *TextRuntime) download(ctx context.Context, model string, probe func(con
 			}
 		}
 		if err == nil {
-			err = r.Startup(ctx, true, model)
+			err = StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) { return true, nil })
 		}
 		if err == nil && probe != nil {
 			var origin string
@@ -617,9 +615,7 @@ func (r *TextRuntime) download(ctx context.Context, model string, probe func(con
 		if err == nil {
 			return nil
 		}
-		r.mu.Lock()
-		r.pending[model] = &retrieval.ModelNotReadyError{Cause: err}
-		r.mu.Unlock()
+		r.mark(model, &retrieval.ModelNotReadyError{Cause: err}, true)
 		jobs.ReportError(ctx, err)
 		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
 			return err

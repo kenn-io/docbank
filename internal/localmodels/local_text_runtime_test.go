@@ -336,6 +336,24 @@ func TestInheritedLocalText(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLocalTextStartupRetainsFailureUntilRetry(t *testing.T) {
+	offline := errors.New("download offline")
+	failure := offline
+	runtime := &TextRuntime{origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
+		ok, err := confirm(ctx, 63)
+		require.NoError(t, err)
+		require.True(t, ok)
+		return "", failure
+	}}
+	model := embedlocal.Granite30MModel
+	require.ErrorIs(t, runtime.Startup(t.Context(), true, model), offline)
+	require.NotNil(t, runtime.status(model))
+	require.ErrorIs(t, runtime.status(model), offline)
+	failure = nil
+	require.NoError(t, runtime.Startup(t.Context(), true, model))
+	require.Nil(t, runtime.status(model))
+}
+
 func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 	stopped := 0
 	origin := func(_ context.Context, model string, _ func(context.Context, int64) (bool, error)) (string, error) {
@@ -812,6 +830,15 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
 	require.Equal(t, int32(1), installs.Load())
 	require.Equal(t, before+2, calls.Load(), "the helper must embed a probe before recovery")
+	status.Store(http.StatusFailedDependency)
+	semantic := request
+	semantic.Mode = "semantic"
+	_, err = service.Search(ctx, semantic)
+	require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
+	profile := runtime.profiles["archive"]
+	classification, _ := profile.EmbeddingClassifiers[profile.Profile.Embeddings[0].Name](err)
+	require.Equal(t, processing.EmbeddingProviderTransient, classification)
+	require.Eventually(t, func() bool { return len(runtime.jobs.Snapshot()) == 0 }, time.Second, 10*time.Millisecond)
 	optional.Store(true)
 	usable, err := service.Search(ctx, request)
 	require.NoError(t, err)

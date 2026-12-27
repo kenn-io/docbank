@@ -84,6 +84,13 @@ func TestAnswerQuestionQueryProviderOutageKeepsLexicalEvidence(t *testing.T) {
 	require.NotContains(t, receipt, "profile")
 	require.NotContains(t, receipt, "coverage")
 	require.Contains(t, receipt["degradations"], "keyword_only_across_profiles")
+
+	failure := &retrieval.ModelNotReadyError{Cause: errors.New("model download failed")}
+	service.LocalTextStatus = func() *retrieval.ModelNotReadyError { return failure }
+	service.SetBuilding(true)
+	output = exportCall(t, server, "answer_question", map[string]any{"question": "observatory", "profile": name})
+	require.Equal(t, "ANSWERED", output["status"])
+	require.Contains(t, schemaMap(t, output["receipt"])["degradations"], string(failure.KeywordNote()))
 }
 
 type consentDeniedReranker struct{ t *testing.T }
