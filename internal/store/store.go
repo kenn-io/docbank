@@ -83,7 +83,7 @@ type Store struct {
 	writeDB                  *sql.DB
 	writeRevision            atomic.Uint64
 	photoSearchRevision      atomic.Uint64
-	commitsInFlight          atomic.Int32
+	photoSearchCommits       atomic.Int32 // Commits in flight that can change a photo search.
 	photoSearchMemo          photoSearchMemo
 	photoSearchTest          *photoSearchTestHooks
 	postgresConfig           *pgx.ConnConfig // Pinned runtime configuration for independently owned read pools.
@@ -740,24 +740,24 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	if capture {
 		viewChanged, searchChanged = photoChanged(ctx, tx)
 	}
-	if wrote {
+	searchChanged = searchChanged && wrote
+	if searchChanged {
 		// Readers bracket their SQLite snapshot with this stamp, so a commit
-		// cannot appear in the snapshot under the previous revision.
-		s.commitsInFlight.Add(1)
-		if searchChanged {
-			s.photoSearchRevision.Add(1)
-		}
-		if s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
-			s.photoSearchTest.beforeCommitHook()
-		}
+		// cannot appear in the snapshot under the previous revision. Other
+		// commits stay out of it: a busy background job would always be in flight.
+		s.photoSearchCommits.Add(1)
+		s.photoSearchRevision.Add(1)
+	}
+	if wrote && s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
+		s.photoSearchTest.beforeCommitHook()
 	}
 	commitErr := tx.Commit()
 	if wrote {
 		s.writeRevision.Add(1)
-		if searchChanged {
-			s.photoSearchRevision.Add(1)
-		}
-		s.commitsInFlight.Add(-1)
+	}
+	if searchChanged {
+		s.photoSearchRevision.Add(1)
+		s.photoSearchCommits.Add(-1)
 	}
 	if commitErr != nil {
 		return fmt.Errorf("%w: %w", errCommitTx, commitErr)

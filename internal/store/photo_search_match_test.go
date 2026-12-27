@@ -115,6 +115,24 @@ func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
 	require.Equal(t, want, mustBrowse(t, s, request, nil))
 	require.Zero(t, searches, "people updates must not repeat the search")
 
+	saving, release := make(chan struct{}), make(chan struct{})
+	s.photoSearchTest = &photoSearchTestHooks{beforeCommitHook: func() { close(saving); <-release }}
+	saved := make(chan error, 1)
+	go func() {
+		saved <- s.withStorageTx(t.Context(), func(tx *sql.Tx) error {
+			_, err := tx.ExecContext(t.Context(), `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+			return err
+		})
+	}()
+	<-saving
+	page, err := s.ListPhotoAssets(t.Context(), request, nil)
+	close(release)
+	require.NoError(t, <-saved)
+	s.photoSearchTest = nil
+	require.NoError(t, err)
+	require.Equal(t, want, page)
+	require.Zero(t, searches, "a people update being saved must not repeat the search")
+
 	mustMarkPerson(t, s, want.Items[0].ContentVersionID, mustPerson(t, s, "Grace", "operator").PersonID, "")
 	mustBrowse(t, s, request, nil)
 	require.NotZero(t, searches, "a person tag can change which photos match")
