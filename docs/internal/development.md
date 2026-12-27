@@ -2888,7 +2888,7 @@ push to `main` runs it again. A merge group therefore runs only the Linux checks
 that catch integration breakage between separately green PRs:
 
 - `test` (`Linux tests`): the full Linux CGO Go test suite, Huma API contract
-  check, `go vet`, Unix installer syntax check, S3-compatible service tests,
+  check, Unix installer syntax check, S3-compatible service tests,
   SQLite schema-contract (`TestStorageSchemaVersionContract`) and
   released-schema upgrade tests, the embedded PostgreSQL migration-chain check
   (`TestEmbeddedMigrationChainValid`), and the embedded `modernc` restore check
@@ -2906,6 +2906,11 @@ that catch integration breakage between separately green PRs:
   schema fixtures with their tags.
 - `CI gate` (in `ci-pr.yml`): verifies CI success and preserves base schema
   records from the pull-request or merge-group base.
+
+Test jobs run `go vet`, and Windows also `go build`, only on pushes to `main`,
+where they fill the Go caches for every job. On pull requests and in merge
+groups, `lint` runs the same `govet` checks for Linux, Windows, and macOS, and
+`go test` reports code that does not compile.
 
 `release-commands` (`Released commands`) runs only on pull requests that change
 the README, public docs, the website, an install script, or the CI workflow.
