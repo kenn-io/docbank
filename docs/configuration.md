@@ -1753,9 +1753,8 @@ vault's `config.toml`, and restarts the daemon, leaving your TOML intact.
 sets `"off": true` in `local-text.json` and keeps the saved provider there. It
 also turns off providers set in `config.toml` without editing that file. Turning
 search back on removes `off`, and deletes `local-text.json` if it names no
-provider. Docbank never copies a shared choice into this file when you turn
-search off. If Docbank follows a shared embedding server while search is
-off, `docbank processing local` refuses to replace it.
+provider. If Docbank follows a shared embedding server while search is off,
+`docbank processing local` refuses to replace it.
 
 If you already have an indexed compatible Nomic profile, setup moves it to
 Kit's shared per-user server with its extractor, chunks, and vectors; otherwise

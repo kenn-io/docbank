@@ -27,8 +27,6 @@ export type SearchByMeaningSetup = {
   readError: string;
   pending: boolean;
   turningOff?: boolean;
-  /** `error` is from Turn off, so the search hint doesn't report it as a failed Turn on. */
-  turnOffFailed?: boolean;
   error: string;
   /** Files the last Turn on finished without converting. */
   skipped?: LocalTextSkipped[];

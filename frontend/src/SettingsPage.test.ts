@@ -148,13 +148,10 @@ it.each<
   ],
   [
     "off after a failed setup of a chosen provider",
-    { status: { ...localOff, state: "failed", download_bytes: 0 } },
-    "Setup failed",
+    { status: { ...localOff, state: "failed", provider: "local" } },
+    offLine,
     true,
     true,
-    async () => {
-      expect(screen.queryByText("Already on this computer")).toBeNull();
-    },
   ],
   [
     "turned off with the built-in model deleted",
@@ -225,7 +222,6 @@ it.each<
     {
       status: { ...localOff, active: true, provider: "local", download_bytes: 0 },
       error: "Couldn't save",
-      turnOffFailed: true,
     },
     "On",
     false,

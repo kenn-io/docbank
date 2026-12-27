@@ -237,11 +237,6 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 			return LocalTextPlan{}, nil, err
 		}
 	}
-	return reviewTextProfile(ctx, service, LocalTextPlan{Profile: name, Server: mode, Managed: true, VectorEffect: effect})
-}
-
-func reviewTextProfile(ctx context.Context, service *Service, plan LocalTextPlan) (LocalTextPlan, *Service, error) {
-	name := plan.Profile
 	keep := false
 	defer func() {
 		if !keep {
@@ -256,8 +251,9 @@ func reviewTextProfile(ctx context.Context, service *Service, plan LocalTextPlan
 	if err != nil {
 		return LocalTextPlan{}, nil, err
 	}
-	plan.VaultUID, plan.ProfileFingerprint = service.catalog.VaultID(), profile.record.Fingerprint
-	plan.Flow, plan.RetainedClasses, plan.Scope = operation.Flow, operation.RetainedClasses, "this vault and new imports"
+	plan := LocalTextPlan{VaultUID: service.catalog.VaultID(), Profile: name, Server: mode, ProfileFingerprint: profile.record.Fingerprint,
+		Managed: true, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses, Scope: "this vault and new imports",
+		VectorEffect: effect}
 	for _, binding := range profile.portable.Embeddings {
 		plan.Models = append(plan.Models, binding.Model)
 	}

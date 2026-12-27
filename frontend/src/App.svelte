@@ -2801,11 +2801,10 @@
   // Turn on and Turn off each save a choice that the next start applies.
   async function saveLocalText(
     save: (session: string) => Promise<void>,
-    onfailure: () => void,
+    onfailure?: () => void,
   ): Promise<void> {
     const session = webSession;
     localText.error = "";
-    localText.turnOffFailed = false;
     localText.skipped = [];
     let error = "";
     try {
@@ -2819,7 +2818,7 @@
     localText.pending = false;
     localText.turningOff = false;
     localText.error = error;
-    if (error) return onfailure();
+    if (error) return onfailure?.();
     // Saving always leaves a restart pending. A read still in flight predates the save, and
     // another would reach Docbank as it shuts down.
     localTextRead?.abort();
@@ -2849,13 +2848,10 @@
 
   async function turnOffLocalText(): Promise<void> {
     localText.turningOff = true;
-    await saveLocalText(
-      async (session) => {
-        await generated.setLocalTextEnabled({ enabled: false }, { session });
-      },
-      // Search is still on, so reading the status again would clear the error.
-      () => (localText.turnOffFailed = true),
-    );
+    // Search is still on after a failure, so reading the status again would clear the error.
+    await saveLocalText(async (session) => {
+      await generated.setLocalTextEnabled({ enabled: false }, { session });
+    });
   }
 
   // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
@@ -6163,9 +6159,7 @@
                           onturnon={turnOnLocalText}
                         />
                       {/if}
-                      {#if localText.error && !localText.turnOffFailed}<span
-                          class="error"
-                          role="alert"
+                      {#if localText.error}<span class="error" role="alert"
                           ><span>Couldn't turn on search by meaning:</span>
                           <span>{localText.error}</span></span
                         >{/if}
@@ -7105,11 +7099,6 @@
   /* Buttons overhang the row's padding, so swapping Turn on for the taller Restart button leaves the results below in place. */
   .search-meaning-hint :global(button) {
     margin-block: -6px;
-  }
-
-  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
-  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
-    text-wrap: balance;
   }
 
   .search-controls {
