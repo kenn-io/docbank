@@ -359,7 +359,7 @@ describe("processing dialog", () => {
       "provider_authentication",
       {},
       "Failed: The provider rejected the API key.",
-      "Correct the key, restart Docbank, then select Extract text or Transcribe on the file.",
+      "Correct the key, then run docbank daemon restart. Then reopen the web app (run docbank web, or sign in again if you use an API key) and select Extract text or Transcribe on the file.",
     ],
     [
       "unsupported_input",
