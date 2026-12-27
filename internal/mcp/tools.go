@@ -750,7 +750,7 @@ func domainErrorMessage(code string) string {
 	}
 	switch code {
 	case "embedding_runtime_unavailable":
-		return "Search by meaning isn't ready: its model or embedding server is unavailable. Retry later, or use lexical mode."
+		return "Search by meaning isn't ready: its model or embedding server is unavailable. Retry later, or use hybrid mode, which returns keyword results and, for the built-in model, says why."
 	case "invalid_resolution":
 		return "Supply a node and version or a SHA-256 and byte size."
 	case "redaction_busy":

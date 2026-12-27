@@ -778,7 +778,8 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	runtime.profiles, err = modelruntime.ExecutableProcessingProfiles(cfg, bundle)
 	require.NoError(t, err)
 	runtime.profiles = map[string]processing.ProfileConfig{"archive": runtime.profiles[config.LocalTextProfile]}
-	service, err := processing.NewService(ctx, processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: runtime.profiles, SpoolDirectory: layout.BlobTmpDir()})
+	serviceConfig := processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: runtime.profiles, SpoolDirectory: layout.BlobTmpDir()}
+	service, err := processing.NewService(ctx, serviceConfig)
 	require.NoError(t, err)
 	runtime.Bind(service, runtime.jobs, runtime.profiles)
 	defer service.Stop()
@@ -799,8 +800,25 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
 		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
 		runtime.jobs = supervisor
+		defer func() { runtime.jobs = originalJobs }()
+		setup.Candidate = func(string, string) (*processing.Service, error) {
+			return processing.NewService(t.Context(), serviceConfig)
+		}
+		target := processing.LocalTextTarget{Server: "managed"}
+		reapply, err := setup.PlanTarget(t.Context(), target)
+		require.NoError(t, err)
 		blocked.Store(true)
-		_, err := runtime.Resolve(t.Context(), embedlocal.Granite30MModel)
+		_, err = setup.ApplyTarget(t.Context(), target, reapply.Fingerprint)
+		require.ErrorIs(t, err, lockErr)
+		synctest.Wait()
+		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
+		blocked.Store(false)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Nil(t, runtime.status(embedlocal.Granite30MModel), "failed setup must retry without a search")
+
+		blocked.Store(true)
+		_, err = runtime.Resolve(t.Context(), embedlocal.Granite30MModel)
 		require.ErrorIs(t, err, lockErr)
 		synctest.Wait()
 		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
@@ -809,7 +827,6 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		synctest.Wait()
 		require.Nil(t, runtime.status(embedlocal.Granite30MModel))
 	})
-	runtime.jobs = originalJobs
 	status.Store(http.StatusServiceUnavailable)
 	fallback, err := service.Search(ctx, request)
 	require.NoError(t, err)

@@ -548,10 +548,9 @@ func (r *TextRuntime) Startup(ctx context.Context, managed bool, model string) e
 		r.mark(model, &retrieval.ModelNotReadyError{}, false)
 		return true, nil
 	})
+	r.clear(model)
 	if err != nil {
-		r.mark(model, &retrieval.ModelNotReadyError{Cause: err}, true)
-	} else {
-		r.clear(model)
+		r.Repair(model, err, nil)
 	}
 	return err
 }
@@ -576,7 +575,7 @@ func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error)
 }
 
 func (r *TextRuntime) Repair(model string, cause error, probe func(context.Context, string) error) {
-	if r.jobs == nil || !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) {
+	if !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) || r.jobs == nil {
 		return
 	}
 	err := r.jobs.StartTransient("embed:download:"+strings.ToLower(model), func(ctx context.Context) error {
