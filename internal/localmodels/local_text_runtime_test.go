@@ -119,14 +119,13 @@ func TestLocalTextSelectionFormat(t *testing.T) {
 
 func TestTextSwitch(t *testing.T) {
 	server := config.LocalTextConfig{Version: 1, Targets: map[string]config.LocalTextSelection{"archive": {Target: config.LocalTextServer{Server: "http://server.example/v1", Model: "text-model", Dimensions: 2}}}}
-	local := config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local"}
 	for _, tc := range []struct {
-		name                  string
-		saved, followed, want config.LocalTextConfig
+		name  string
+		saved config.LocalTextConfig
 	}{
-		{"saved server", server, local, server},
-		{"followed server", config.LocalTextConfig{}, server, server},
-		{"configured", config.LocalTextConfig{}, config.LocalTextConfig{}, config.LocalTextConfig{}},
+		{"saved server", server},
+		{"saved local", config.LocalTextConfig{Version: 1, Profile: config.LocalTextProfile, Server: "local"}},
+		{"no saved provider", config.LocalTextConfig{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -134,13 +133,13 @@ func TestTextSwitch(t *testing.T) {
 				require.NoError(t, SaveTextChoice(root, tc.saved))
 			}
 			var pending atomic.Bool
-			set := TextSwitch(root, &pending, tc.followed, SaveTextChoice)
+			set := TextSwitch(root, &pending, SaveTextChoice)
 			for _, enabled := range []bool{false, true} {
 				require.NoError(t, set(enabled))
 				require.True(t, pending.Swap(false))
 				got, err := ReadTextChoice(root)
 				require.NoError(t, err)
-				want := tc.want
+				want := tc.saved
 				if !enabled {
 					want.Version, want.Off = 1, true
 				}

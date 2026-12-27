@@ -18,6 +18,7 @@ import (
 	"github.com/kenn-io/kennembed/embedserver"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/api"
+	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
 	"go.kenn.io/docbank/internal/daemonservertest"
@@ -128,15 +129,17 @@ func TestSharedEmbeddingServer(t *testing.T) {
 	require.Positive(t, newModel)
 
 	setMeaning(t, connection, false)
-	record("text-model", "other-app")
 	restart()
 	require.Equal(t, "turned_off", status().Reason)
+	_, err = connection.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
+	code, _ := daemonconn.ProblemCode(err)
+	require.Equal(t, "embedding_server_selected", code)
+	record("text-model", localmodels.SharedChoiceApp)
 	setMeaning(t, connection, true)
 	restart()
-	require.Equal(t, got.Server, status().Server)
+	require.NoFileExists(t, filepath.Join(root, "local-text.json"))
 	require.True(t, found())
 	mu.Lock()
-	restored := models["text-model-2"]
-	mu.Unlock()
-	require.Greater(t, restored, newModel)
+	defer mu.Unlock()
+	require.Equal(t, newModel, models["text-model-2"])
 }

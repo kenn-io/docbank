@@ -131,7 +131,6 @@ type LocalTextProfilePlan struct {
 }
 
 type LocalTextPlan struct {
-	resume             bool
 	Fingerprint        string    `json:"fingerprint"`
 	VaultUID           string    `json:"vault_uid"`
 	Profile            string    `json:"profile"`
@@ -155,8 +154,6 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
-	WithdrawnProfile func(context.Context) (string, bool, error)
-	ResumeCandidate  func(string) (*Service, error)
 	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
@@ -194,19 +191,6 @@ type LocalTextSetup struct {
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
-	if mode == "auto" && setup.WithdrawnProfile != nil {
-		name, managed, err := setup.WithdrawnProfile(ctx)
-		if err != nil {
-			return LocalTextPlan{}, nil, err
-		}
-		if name != "" {
-			service, err := setup.ResumeCandidate(name)
-			if err != nil {
-				return LocalTextPlan{}, nil, err
-			}
-			return reviewTextProfile(ctx, service, LocalTextPlan{Profile: name, Server: mode, Managed: managed, VectorEffect: "Resume existing index", resume: true})
-		}
-	}
 	if setup.CheckLocal != nil {
 		if err := setup.CheckLocal(); err != nil {
 			return LocalTextPlan{}, nil, err
@@ -643,7 +627,7 @@ func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPl
 		return plan, err
 	}
 	defer service.Stop()
-	if !plan.resume && plan.Profile != config.LocalTextProfile {
+	if plan.Profile != config.LocalTextProfile {
 		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
 		if err != nil {
 			return plan, err
@@ -685,9 +669,6 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
-	}
-	if plan.resume {
-		return plan, setup.Switch(true)
 	}
 	failures, err := setup.activate(ctx, service, plan)
 	if err != nil {
@@ -1087,10 +1068,6 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		if isEmbeddingConsentFailure(err) {
 			return nil
 		}
-		if err == nil && len(jobIDs) == 0 {
-			setup.skip(item, "")
-			return nil
-		}
 	} else {
 		plan, planErr := setup.Service.Plan(ctx, selector)
 		if planErr != nil {
@@ -1121,6 +1098,10 @@ func (setup *LocalTextSetup) process(ctx context.Context, item store.DocumentSum
 		job, err = setup.Service.Start(ctx, StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint,
 			runOptions: options})
 		jobIDs = job.EmbeddingJobIDs
+	}
+	if errors.Is(err, store.ErrRenditionJobStaleAuthority) || (setup.rendered && err == nil && len(jobIDs) == 0) {
+		setup.skip(item, "")
+		return nil
 	}
 	if errors.Is(err, document.ErrTokenizerLimit) {
 		setup.skip(item, "tokenizer_limit")

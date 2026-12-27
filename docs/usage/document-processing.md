@@ -200,9 +200,13 @@ another tool has it on. While it's off:
   descriptions, and face suggestions continue.
 - The existing index, your processing consent, and `config.toml` stay unchanged.
 
-Choose **Turn on** to use the same provider and index again. Docbank then
-indexes files added in the meantime, except those that use a profile from
-`config.toml` outside a watched folder. Process those with
+Choose **Turn on** to restart with your saved provider. If you followed another
+tool's choice, Docbank uses the current shared choice. Turning search back on
+doesn't restore consent you withdrew. Grant consent again after the restart.
+
+Docbank reuses the index for the same provider and resumes pending media
+indexing. It indexes files added in the meantime, except those that use a
+profile from `config.toml` outside a watched folder. Process those with
 `docbank processing build`.
 
 ### Process documents with another profile

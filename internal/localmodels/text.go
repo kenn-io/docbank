@@ -83,14 +83,11 @@ func SaveTextChoice(root string, choice config.LocalTextConfig) error {
 	return atomicfile.WriteFile(filepath.Join(root, "local-text.json"), data)
 }
 
-func TextSwitch(root string, restartPending *atomic.Bool, followed config.LocalTextConfig, save func(string, config.LocalTextConfig) error) func(bool) error {
+func TextSwitch(root string, restartPending *atomic.Bool, save func(string, config.LocalTextConfig) error) func(bool) error {
 	return func(enabled bool) error {
 		choice, err := ReadTextChoice(root)
 		if err != nil {
 			return err
-		}
-		if !enabled && choice.Profile == "" && choice.Targets == nil {
-			choice = followed
 		}
 		choice.Off = !enabled
 		if enabled && choice.Profile == "" && choice.Targets == nil {
@@ -228,24 +225,22 @@ func InheritedTextChoice(profiles map[string]processing.ProfileConfig) (config.L
 }
 
 func HasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
-	_, kind := textProvider(profiles)
-	return kind != ""
+	return textProvider(profiles) != ""
 }
 
-func textProvider(profiles map[string]processing.ProfileConfig) (name, kind string) {
-	for _, key := range slices.Sorted(maps.Keys(profiles)) {
-		profile := profiles[key]
+func textProvider(profiles map[string]processing.ProfileConfig) string {
+	kind := ""
+	for _, profile := range profiles {
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
 				kind, _ = textEndpoint(profile.EmbeddingDisclosures[binding.Name].Endpoint)
-				name = key
 				if kind == "local" {
-					return name, kind
+					return kind
 				}
 			}
 		}
 	}
-	return name, kind
+	return kind
 }
 
 func textEndpoint(raw string) (string, *url.URL) {
@@ -254,20 +249,6 @@ func textEndpoint(raw string) (string, *url.URL) {
 		return "local", endpoint
 	}
 	return "configured", endpoint
-}
-
-// WithdrawnTextProfile checks current grants because the revocation fence survives a later grant.
-func WithdrawnTextProfile(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (string, bool, error) {
-	fence, err := catalog.HasConsentRevocation(ctx, "daemon:operator", "document-processing")
-	if err != nil || !fence {
-		return "", false, err
-	}
-	active, _, err := HasConsentedTextQuery(ctx, catalog, profiles)
-	if err != nil || active {
-		return "", false, err
-	}
-	name, kind := textProvider(profiles)
-	return name, kind == "local", nil
 }
 
 func sharedLocalText() (config.LocalTextConfig, error) {
@@ -723,18 +704,9 @@ func firstConsentedQueryBinding(ctx context.Context, service *processing.Service
 func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase InheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	if startupChoice.Off && !restartPending {
-		_, status.Provider = textProvider(profiles)
+		status.Provider = textProvider(profiles)
 		if status.Provider != "" {
 			status.State, status.Reason = "off", "turned_off"
-			if setup.WithdrawnProfile != nil {
-				name, _, err := setup.WithdrawnProfile(ctx)
-				if err != nil {
-					return status, err
-				}
-				if name != "" {
-					status.Reason = "consent_withdrawn"
-				}
-			}
 			if status.Provider == "configured" {
 				return status, nil
 			}

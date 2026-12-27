@@ -356,14 +356,12 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		choice = config.LocalTextConfig{}
 	}
 	startupChoice := choice
-	var followed config.LocalTextConfig
 	inherited, inheritedServer := false, false
 	if err == nil && choice.Profile == "" && choice.Targets == nil {
 		choice, err = localmodels.InheritedTextChoice(processingProfiles)
 		if err != nil {
 			logger.Warn("read shared search by meaning choice; indexing remains inactive", "error", err)
 		}
-		followed = choice
 		inherited, inheritedServer = choice.Profile != "" || choice.Targets != nil, choice.Targets != nil
 	}
 	// A saved setup already works, so it reads as ready before the helper starts.
@@ -533,14 +531,14 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
 		Startup: localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
-		Switch:  localmodels.TextSwitch(layout.Root, &restartPending, followed, localmodels.SaveTextChoice),
+		Switch:  localmodels.TextSwitch(layout.Root, &restartPending, localmodels.SaveTextChoice),
 		Save:    localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
 		CheckLocal: func() error {
 			current, err := localmodels.ReadTextChoice(layout.Root)
 			if err != nil {
 				return err
 			}
-			if current.Targets != nil {
+			if current.Targets != nil || (current.Off && inheritedServer) {
 				return processing.ErrRemoteEmbeddingSelected
 			}
 			return nil
@@ -560,26 +558,15 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		localText.Previous = previous
 		addCleanup(func(context.Context) { previous.Stop() })
 	}
-	newCandidate := func(profiles map[string]processing.ProfileConfig) (*processing.Service, error) {
-		return processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
-			EmbeddingHoldsFrom: processingService,
-			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
-			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
-	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
 		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
 		if err != nil {
 			return nil, err
 		}
-		return newCandidate(profiles)
-	}
-	if startupChoice.Off {
-		localText.WithdrawnProfile = func(ctx context.Context) (string, bool, error) {
-			return localmodels.WithdrawnTextProfile(ctx, s, processingProfiles)
-		}
-		localText.ResumeCandidate = func(name string) (*processing.Service, error) {
-			return newCandidate(map[string]processing.ProfileConfig{name: processingProfiles[name]})
-		}
+		return processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
+			EmbeddingHoldsFrom: processingService,
+			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
+			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
 	}
 	localText.SaveTarget = localmodels.TextTargetSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 		return localmodels.TextServerCandidate(baseConfig, choice, target, name)

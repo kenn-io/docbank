@@ -264,7 +264,7 @@ func (service *Service) mediaOperationState(
 			return derived, nil
 		}
 		// Embedding profiles finish when the backfill records it, after it rebuilds the index.
-		if len(profile.portable.Embeddings) == 0 {
+		if len(profile.canonicalBindings) == 0 {
 			derived.OperationState, derived.CoverageState = "succeeded", "transcribed"
 			return derived, nil
 		}
@@ -341,27 +341,24 @@ func (service *Service) ContinueMediaProcessing(ctx context.Context, continuatio
 	if err != nil {
 		return service.failMediaProcessing(ctx, continuation, err)
 	}
+	waiting := status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable)
 	switch {
-	case status.State == "retry_wait" && status.FailureCode == string(store.EmbeddingFailureProviderUnavailable):
-		if _, err := service.runEmbeddings(ctx, version, profile, continuation.ProcessingPrincipal,
-			continuation.ProcessingScope, continuation.ProcessingAuthorization.PriorAuthorization.GrantID,
-			nil, processingRunOptions{missingOnly: true}); err != nil {
-			if ctx.Err() != nil && !isEmbeddingConsentFailure(err) {
-				return err
+	case waiting || status.State == statusCompleted || status.Phase == "embedding":
+		if len(profile.canonicalBindings) != 0 {
+			if len(profile.portable.Embeddings) == 0 {
+				return ErrSemanticUnavailable
 			}
-			return service.failMediaProcessing(ctx, continuation, err)
-		}
-		return errEmbeddingProviderWaiting
-	case status.State == statusCompleted || status.Phase == "embedding":
-		if len(profile.portable.Embeddings) != 0 {
 			if _, runErr := service.runEmbeddings(ctx, version, profile,
 				continuation.ProcessingPrincipal, continuation.ProcessingScope,
-				continuation.ProcessingAuthorization.PriorAuthorization.GrantID, nil, processingRunOptions{}); runErr != nil {
+				continuation.ProcessingAuthorization.PriorAuthorization.GrantID, nil, processingRunOptions{missingOnly: waiting}); runErr != nil {
 				// Consent denial is a job outcome; other errors during shutdown are not.
 				if ctx.Err() != nil && !isEmbeddingConsentFailure(runErr) {
 					return runErr
 				}
 				return service.failMediaProcessing(ctx, continuation, runErr)
+			}
+			if waiting {
+				return errEmbeddingProviderWaiting
 			}
 			status, err = service.Status(ctx, continuation.JobID)
 			if err != nil {

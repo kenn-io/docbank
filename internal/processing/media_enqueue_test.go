@@ -270,9 +270,10 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 			binding: direct.Name, descriptor: embeddingFixture.descriptor}
 		spool := filepath.Join(root, "spool")
 		require.NoError(t, os.MkdirAll(spool, 0o700))
-		newService := func() *Service {
+		newService := func(off bool) *Service {
 			service, serviceErr := NewService(t.Context(), ServiceConfig{
-				Catalog: catalog, Blobs: blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
+				MeaningOff: off,
+				Catalog:    catalog, Blobs: blobs, Gate: newWorkerTestGate(), SpoolDirectory: spool,
 				Principal: "operator:cancel-restart", Scope: "document-processing",
 				Profiles: map[string]ProfileConfig{"speech": {
 					Profile: portable, RenditionProvider: renderer,
@@ -287,7 +288,7 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 			require.NoError(t, serviceErr)
 			return service
 		}
-		service := newService()
+		service := newService(false)
 		raw := mediatest.WAV()
 		node := storeFile(t, catalog, blobs, "cancel.wav", raw, "audio/wav")
 		version := mustVersion(t, catalog, node.CurrentVersionID)
@@ -328,7 +329,17 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		catalog = nil
 		catalog = mustOpenStore(t, filepath.Join(root, "docbank.db"))
 		blobs = mustBlobs(t, store.NewPackCatalog(catalog), filepath.Join(root, "blobs"))
-		service = newService()
+		service = newService(true)
+		derived, err = service.mediaOperationState(t.Context(), target)
+		require.NoError(t, err)
+		require.Equal(t, "running", derived.OperationState)
+		require.ErrorIs(t, service.ContinueMediaProcessing(t.Context(), target), ErrSemanticUnavailable)
+		require.Zero(t, embeddingFixture.runtime.calls())
+		service.Stop()
+		service = newService(false)
+		pending = mustMediaTargets(t, service)
+		require.Len(t, pending, 1, "turning search off must preserve pending embeddings")
+		target = pending[0]
 		embeddingFixture.runtime.failures[direct.Name] = []error{
 			embeddingTransientError{}, embeddingTransientError{}, embeddingTransientError{},
 		}
@@ -393,6 +404,11 @@ func TestMediaContinuationCancellationBeforeEmbeddingResumesAfterReopen(t *testi
 		status := mustStatus(t, service, receipt.JobID)
 		require.Equal(t, "completed", status.State)
 		require.Equal(t, 2, status.CompletedBindings)
+		for _, binding := range portable.Embeddings {
+			indexed, err := catalog.HasEmbeddingHeads(t.Context(), plan.ProfileFingerprint, binding.Name)
+			require.NoError(t, err)
+			require.True(t, indexed, binding.Name)
+		}
 		pending = mustMediaTargets(t, service)
 		require.Empty(t, pending)
 		recorded := mustMediaStatus(t, service, receipt.SourceID)

@@ -722,6 +722,17 @@ func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	targets, err := setup.targets(t.Context(), "", 50)
 	require.NoError(t, err)
 	require.NotContains(t, targets, item)
+	off := &LocalTextSetup{Selected: setup.Selected, Service: mustService(t, ServiceConfig{
+		MeaningOff: true, Catalog: fixture.catalog, Blobs: fixture.blobs, Gate: newWorkerTestGate(), SpoolDirectory: t.TempDir(),
+		Profiles: map[string]ProfileConfig{"pdf": {Profile: profile.portable, RenditionProvider: profile.provider}},
+	})}
+	targets, err = off.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.Contains(t, targets, item)
+	require.NoError(t, off.process(t.Context(), item))
+	targets, err = off.targets(t.Context(), "", 50)
+	require.NoError(t, err)
+	require.NotContains(t, targets, item)
 	binding := profile.portable.Embeddings[0]
 	require.NoError(t, fixture.catalog.AuthorizeEmbeddingRebuild(t.Context(), store.EmbeddingRebuildAuthorization{
 		Key: store.EmbeddingHeadKey{ContentVersionID: node.CurrentVersionID, BindingID: binding.Name, InputKind: binding.InputKind}, ProcessingProfileFingerprint: profile.record.Fingerprint, SetID: workerHash("authorized-local-text-replacement"), AuthorizedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z07:00")}))

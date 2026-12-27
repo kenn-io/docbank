@@ -1079,7 +1079,7 @@ choices.
 
 To stop searching by meaning, choose **Turn off** in the same section. Docbank
 restarts as it does for **Turn on**. Searches then match names and text, and
-indexing by meaning stops. **Turn on** brings back the same provider and index.
+indexing by meaning stops. **Turn on** uses your saved provider or the current shared choice.
 See [Turn off search by meaning](document-processing.md#turn-off-search-by-meaning).
 
 To search, enter a word or phrase in the search box and press **Enter**.
