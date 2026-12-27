@@ -86,7 +86,7 @@
   import ProvenanceDrawer from "./ProvenanceDrawer.svelte";
   import SelectionDock from "./SelectionDock.svelte";
   import { photoNavigationGuard } from "./photoNavigation.js";
-  import { askToStopTransfer, transferRunning } from "./runningTransfer.js";
+  import { askToStopTransfer, transferRunning, whenTransferEnds } from "./runningTransfer.js";
   import { PhotoUndoState } from "./photoAuthored.svelte.js";
   import { mapTiles } from "./photoMap.js";
   import PhotosWorkspace, { searchablePhotoView } from "./PhotosWorkspace.svelte";
@@ -2817,7 +2817,15 @@
     localText.reading = false;
     localText.readError = "";
     if (localText.status) localText.status.restart_required = true;
-    if (!transferRunning()) await restart.restart();
+    restartWhenIdle(session);
+  }
+
+  // A restart would cut off an upload or import, so it waits for that to end. It is dropped if the
+  // session changed meanwhile, or the user already restarted.
+  function restartWhenIdle(session: string): void {
+    whenTransferEnds(() => {
+      if (session === webSession && !restart.underway) void restart.restart();
+    });
   }
 
   // The hint needs the download size, and only Settings reads the status otherwise.
