@@ -247,6 +247,7 @@
     flex-wrap: wrap;
     align-items: center;
     justify-self: stretch;
+    min-width: 0;
     gap: var(--space-3) var(--space-4);
     min-height: 32px;
   }
@@ -264,6 +265,12 @@
   /* The section title names the setting, so the row leads with its state. */
   .row :global(.kit-search-by-meaning__name) {
     display: none;
+  }
+
+  /* A server name longer than the card ends in an ellipsis. */
+  .row :global(.kit-chip) {
+    min-width: 0;
+    max-width: 100%;
   }
 
   .row :global(.kit-search-by-meaning__line) {
