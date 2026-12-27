@@ -31,6 +31,9 @@ const (
 	visualPreviewMaxEdgePixels       = document.VisualPreviewMaxEdgePixels
 	visualPreviewMaxSourcePixels     = document.VisualPreviewMaxSourcePixels
 	visualPreviewMaxDCSourcePixels   = 1_000_000_000
+	// The fast scaler can't cancel its first pass (about 0.8 s at 24 MP).
+	// Include 24 MP sensors up to 6048×4024 while bounding that delay.
+	visualPreviewMaxFastScalePixels = 25_000_000
 	// Baseline JPEGs Huffman-decode every AC symbol even at one-eighth scale.
 	// On one fast workstation, noisy 4:2:0 quality-90 images take about 2.2 s
 	// at 110 MP and 5.1 s at 199 MP (about 26 s per gigapixel). 200 MP leaves
@@ -743,7 +746,21 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 		}
 		return xdraw.CatmullRom.At(t)
 	}
-	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), photoContextImage{src, ctx}, src.Bounds(), draw.Src, nil)
+	bounds := src.Bounds()
+	var input image.Image = photoContextImage{src, ctx}
+	if visualPreviewDimensionsAllowed(bounds.Dx(), bounds.Dy(), visualPreviewMaxFastScalePixels) {
+		// Expose only the layouts with specialized x/image/draw loops.
+		switch img := src.(type) {
+		case *image.Gray:
+			input = img
+		case *image.YCbCr:
+			switch img.SubsampleRatio {
+			case image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440:
+				input = img
+			}
+		}
+	}
+	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), input, bounds, draw.Src, nil)
 	return ctx.Err()
 }
 

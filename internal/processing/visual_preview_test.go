@@ -1187,6 +1187,58 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 	}
 }
 
+func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
+	t.Parallel()
+	bounds := image.Rect(0, 0, 37, 23)
+	for _, src := range []image.Image{
+		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio444),
+		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio422),
+		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420),
+		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio440),
+		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio411),
+		image.NewGray(bounds),
+	} {
+		noise := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // G404: deterministic test noise.
+		fill := func(plane []byte) {
+			for i := range plane {
+				plane[i] = byte(noise.Uint32())
+			}
+		}
+		name := "gray"
+		switch img := src.(type) {
+		case *image.Gray:
+			fill(img.Pix)
+		case *image.YCbCr:
+			name = img.SubsampleRatio.String()
+			fill(img.Y)
+			fill(img.Cb)
+			fill(img.Cr)
+		}
+		t.Run(name, func(t *testing.T) {
+			got := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+			want := image.NewNRGBA(got.Bounds())
+			require.NoError(t, scalePhotoPixels(t.Context(), got, src))
+			require.NoError(t, scalePhotoPixels(t.Context(), want, struct{ image.Image }{src}))
+			require.Equal(t, want.Pix, got.Pix)
+		})
+	}
+}
+
+func TestScalePhotoPixelsCancelBeforeFirstWrite(t *testing.T) {
+	t.Parallel()
+	src := image.NewYCbCr(image.Rect(0, 0, 37, 23), image.YCbCrSubsampleRatio420)
+	dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+	counter := &cancelAfterContext{Context: t.Context(), limit: -1}
+	require.NoError(t, scalePhotoPixels(counter, dst, src))
+
+	// Each output pixel polls once, followed by a final poll on return.
+	firstWrite := counter.calls - dst.Bounds().Dx()*dst.Bounds().Dy()
+	ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite - 1}
+	clear(dst.Pix)
+	require.ErrorIs(t, scalePhotoPixels(ctx, dst, src), context.Canceled)
+	require.Equal(t, make([]byte, len(dst.Pix)), dst.Pix)
+}
+
 // cancelAfterContext reports cancellation once Err has been polled limit times.
 type cancelAfterContext struct {
 	context.Context
