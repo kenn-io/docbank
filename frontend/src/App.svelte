@@ -2790,13 +2790,6 @@
       });
   }
 
-  // Sentences from the server read on their own; bare codes need the label.
-  function degradationNote(notes: string[]): string {
-    return notes.every((note) => note.endsWith("."))
-      ? notes.join(" ")
-      : `Search note: ${notes.join(", ")}`;
-  }
-
   // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
@@ -3134,7 +3127,7 @@
       if (requestedSort) applyResultSort(requestedSort);
       naturalSearchNote =
         baseReport.degradations.length > 0
-          ? degradationNote(baseReport.degradations)
+          ? `Search note: ${baseReport.degradations.join(", ")}`
           : baseRows.length === 0 &&
               nameRows.length === 0 &&
               baseReport.coverage.state === "complete" &&

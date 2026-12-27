@@ -24,6 +24,8 @@
 {/if}
 {#if restart.timedOut && restart.embedded}
   <p class="error" role="alert">Docbank is taking longer than usual to restart.</p>
+{:else if restart.timedOut && restart.openedWindow}
+  <p role="status">If a new window didn't open, run <code>docbank web</code>.</p>
 {:else if restart.timedOut}
   <p role="status">If Docbank isn't back yet, wait a moment, then reload this page.</p>
 {:else if restart.started}

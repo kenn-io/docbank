@@ -233,7 +233,7 @@ it.each([
       await tick();
       expect(screen.queryByText("Continuing in a new window")).toBeNull();
       expect(screen.getByRole("status").textContent?.trim()).toBe(
-        "If Docbank isn't back yet, wait a moment, then reload this page.",
+        "If a new window didn't open, run docbank web.",
       );
       expect(screen.getByRole("button", { name: "Restart Docbank" })).toBeTruthy();
     },
@@ -263,8 +263,15 @@ it.each([
   [
     "no window",
     async (_props: ReturnType<typeof open>, restart: HTMLElement) => {
+      vi.useFakeTimers();
       await fireEvent.click(restart);
-      expect(await screen.findByText("Reload this page and sign in again.")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText("Reload this page and sign in again.")).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await tick();
+      expect(screen.getByRole("status").textContent?.trim()).toBe(
+        "If Docbank isn't back yet, wait a moment, then reload this page.",
+      );
     },
     () => Response.json({ open_window: false }, { status: 202 }),
   ],
