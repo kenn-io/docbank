@@ -58,7 +58,7 @@ it("defers restart until the load-file upload ends", async () => {
   await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
 });
 
-it("requires a successful review before starting the durable import", async () => {
+it("requires review before import and defers restart from preview through completion", async () => {
   vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
     container_id: "source",
     format: "zip",
@@ -67,7 +67,7 @@ it("requires a successful review before starting the durable import", async () =
     size: 3,
   });
   vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
-  const start = vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
+  const queued = {
     operation_id: "operation",
     job_id: "job",
     package_id: "package",
@@ -79,7 +79,11 @@ it("requires a successful review before starting the durable import", async () =
     gaps: [],
     created_at: "now",
     updated_at: "now",
-  });
+  };
+  const start = vi.spyOn(loadfile, "startPackageImport").mockResolvedValue(queued);
+  vi.spyOn(loadfile, "readPackageImport")
+    .mockResolvedValueOnce({ ...queued, state: "running" })
+    .mockResolvedValueOnce({ ...queued, state: "complete", committed: 2 });
   render(LoadFileImportDrawer, props);
   await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
     target: { files: [new File(["zip"], "review.zip")] },
@@ -87,6 +91,9 @@ it("requires a successful review before starting the durable import", async () =
   expect(screen.queryByRole("button", { name: "Import package" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
   expect(await screen.findByText("2")).toBeTruthy();
+  const restart = vi.fn();
+  whenTransferEnds(restart);
+  expect(restart).not.toHaveBeenCalled();
   const name = screen.getByLabelText("Package name");
   for (const [value, refused] of [
     ["March delivery", true],
@@ -98,6 +105,7 @@ it("requires a successful review before starting the durable import", async () =
       (screen.getByRole("button", { name: "Import package" }) as HTMLButtonElement).disabled,
     ).toBe(refused);
   }
+  vi.useFakeTimers();
   await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
   expect(start).toHaveBeenCalledWith(
     "session",
@@ -108,7 +116,13 @@ it("requires a successful review before starting the durable import", async () =
     }),
     expect.any(AbortSignal),
   );
-  expect(await screen.findByText("Package import")).toBeTruthy();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(screen.getByText("Package import")).toBeTruthy();
+  expect(restart).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(restart).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(restart).toHaveBeenCalledOnce();
 });
 
 it("refreshes an expired preview using the sealed upload before retrying import", async () => {

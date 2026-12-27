@@ -62,7 +62,7 @@
   let preview = $state<PackagePreflight | null>(null),
     job = $state<PackageImportJob | null>(null);
   let controller = new AbortController();
-  $effect(() => (busy ? holdTransfer(() => onclose()) : undefined));
+  $effect(() => (busy || preview || runningID ? holdTransfer(() => onclose()) : undefined));
   onDestroy(() => controller.abort());
   const runningID = $derived(
     job && ["queued", "running"].includes(job.state) ? job.operation_id : "",
