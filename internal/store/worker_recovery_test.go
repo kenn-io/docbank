@@ -5,21 +5,36 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/document"
 )
 
 func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 	t.Helper()
-	for _, code := range []RenditionFailureCode{RenditionFailureProviderTaskFailed, RenditionFailureProviderAuthentication} {
-		t.Run(string(code), func(t *testing.T) {
+	for _, test := range []struct {
+		provider string
+		code     RenditionFailureCode
+		resume   bool
+	}{
+		{document.WorkerProviderID, RenditionFailureProviderTaskFailed, false},
+		{document.WorkerProviderID, RenditionFailureProviderAuthentication, true},
+		{document.WorkerProviderID, RenditionFailureTerminal, false},
+		// Older versions recorded a rejected Docling polling key as terminal.
+		{document.DoclingProviderID, RenditionFailureTerminal, true},
+	} {
+		t.Run(test.provider+"/"+string(test.code), func(t *testing.T) {
 			s := open(t)
 			versions := seedRenditionCatalogVersions(t, s)
-			request := renditionJobTestRequest(versions[0], catalogProcessingProfile(t, false))
+			profile := catalogProcessingProfileWith(t, false, func(p *document.ProcessingProfileV1) {
+				p.Rendition.Descriptor.ID = test.provider
+			})
+			request := renditionJobTestRequest(versions[0], profile)
+			request.ExecutionIdentity.Authorization.ProviderID = test.provider
 			request.RetryFailedBefore = time.Now()
 			job, waiter := queueRendition(t, s, request)
 			claim, now := claimRendition(t, s, job.ID, "worker")
 			beginRendition(t, s, claim, waiter.ID, request, now)
 			require.NoError(t, s.CheckpointRenditionProvider(t.Context(), claim, "accepted-task", now.Add(2*time.Second)))
-			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, code, now.Add(3*time.Second)))
+			require.NoError(t, s.MarkRenditionJobFailed(t.Context(), claim, test.code, now.Add(3*time.Second)))
 			request.ContentVersionID = versions[1]
 			_, _, err := s.EnqueueRenditionJob(t.Context(), request)
 			require.ErrorIs(t, err, ErrRenditionJobTerminal, "a copy in the same setup must not resend a failed worker task")
@@ -30,7 +45,7 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 			retried, _ := mustEnqueueRendition(t, s, request)
 			require.Equal(t, job.ID, retried.ID)
 			resumed, at := claimRendition(t, s, retried.ID, "retry")
-			if code == RenditionFailureProviderAuthentication {
+			if test.resume {
 				require.Equal(t, "accepted-task", resumed.ResumeHandle, "a rejected key resumes the accepted task")
 				return
 			}
