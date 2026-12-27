@@ -4,32 +4,15 @@ import { showToast } from "./toast.svelte.js";
 // The running upload or import, held by the drawer running it, so that anything else
 // about to take that drawer away can have it ask the user first.
 let held: (() => void) | undefined;
-let waiting: (() => void) | undefined;
 
 export function holdTransfer(askToStop: () => void): () => void {
   held = askToStop;
   return () => {
-    if (held === askToStop) release();
+    if (held === askToStop) held = undefined;
   };
 }
 
-function release(): void {
-  held = undefined;
-  // A drawer lets go and takes hold again when its remaining count changes, so look after that.
-  queueMicrotask(() => {
-    if (held) return;
-    waiting?.();
-    waiting = undefined;
-  });
-}
-
 export const transferRunning = (): boolean => held !== undefined;
-
-// Runs now, or once the running transfer ends. A later call replaces one still waiting.
-export function whenTransferEnds(run: () => void): void {
-  if (held) waiting = run;
-  else run();
-}
 
 export const askToStopTransfer = (): void => held?.();
 

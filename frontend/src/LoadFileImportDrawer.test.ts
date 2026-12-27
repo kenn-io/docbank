@@ -3,7 +3,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import * as loadfile from "./loadfile.js";
 import { APIError } from "./api-transport.js";
 import LoadFileImportDrawer from "./LoadFileImportDrawer.svelte";
-import { whenTransferEnds } from "./runningTransfer.js";
 
 afterEach(() => {
   cleanup();
@@ -37,28 +36,7 @@ const preview = {
   expires_at: "2026-09-22T00:00:00Z",
 };
 
-it("defers restart until the load-file upload ends", async () => {
-  let fail!: (error: Error) => void;
-  const upload = vi.spyOn(loadfile, "uploadPackageZIP").mockImplementation(
-    () =>
-      new Promise<never>((_, reject) => {
-        fail = reject;
-      }),
-  );
-  render(LoadFileImportDrawer, props);
-  await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
-    target: { files: [new File(["zip"], "review.zip")] },
-  });
-  await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
-  expect(upload).toHaveBeenCalledOnce();
-  const restart = vi.fn();
-  whenTransferEnds(restart);
-  expect(restart).not.toHaveBeenCalled();
-  fail(new Error("Upload failed"));
-  await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
-});
-
-it("requires review before import and defers restart from preview through completion", async () => {
+it("requires a successful review before starting the durable import", async () => {
   vi.spyOn(loadfile, "uploadPackageZIP").mockResolvedValue({
     container_id: "source",
     format: "zip",
@@ -67,7 +45,7 @@ it("requires review before import and defers restart from preview through comple
     size: 3,
   });
   vi.spyOn(loadfile, "preflightPackageZIP").mockResolvedValue(preview);
-  const queued = {
+  const start = vi.spyOn(loadfile, "startPackageImport").mockResolvedValue({
     operation_id: "operation",
     job_id: "job",
     package_id: "package",
@@ -79,11 +57,7 @@ it("requires review before import and defers restart from preview through comple
     gaps: [],
     created_at: "now",
     updated_at: "now",
-  };
-  const start = vi.spyOn(loadfile, "startPackageImport").mockResolvedValue(queued);
-  vi.spyOn(loadfile, "readPackageImport")
-    .mockResolvedValueOnce({ ...queued, state: "running" })
-    .mockResolvedValueOnce({ ...queued, state: "complete", committed: 2 });
+  });
   render(LoadFileImportDrawer, props);
   await fireEvent.change(screen.getByLabelText("Choose load-file ZIP"), {
     target: { files: [new File(["zip"], "review.zip")] },
@@ -91,9 +65,6 @@ it("requires review before import and defers restart from preview through comple
   expect(screen.queryByRole("button", { name: "Import package" })).toBeNull();
   await fireEvent.click(screen.getByRole("button", { name: "Upload and preview" }));
   expect(await screen.findByText("2")).toBeTruthy();
-  const restart = vi.fn();
-  whenTransferEnds(restart);
-  expect(restart).not.toHaveBeenCalled();
   const name = screen.getByLabelText("Package name");
   for (const [value, refused] of [
     ["March delivery", true],
@@ -105,7 +76,6 @@ it("requires review before import and defers restart from preview through comple
       (screen.getByRole("button", { name: "Import package" }) as HTMLButtonElement).disabled,
     ).toBe(refused);
   }
-  vi.useFakeTimers();
   await fireEvent.click(screen.getByRole("button", { name: "Import package" }));
   expect(start).toHaveBeenCalledWith(
     "session",
@@ -116,13 +86,7 @@ it("requires review before import and defers restart from preview through comple
     }),
     expect.any(AbortSignal),
   );
-  await vi.advanceTimersByTimeAsync(0);
-  expect(screen.getByText("Package import")).toBeTruthy();
-  expect(restart).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(restart).not.toHaveBeenCalled();
-  await vi.advanceTimersByTimeAsync(1000);
-  expect(restart).toHaveBeenCalledOnce();
+  expect(await screen.findByText("Package import")).toBeTruthy();
 });
 
 it("refreshes an expired preview using the sealed upload before retrying import", async () => {

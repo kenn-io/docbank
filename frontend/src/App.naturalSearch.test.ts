@@ -1436,12 +1436,12 @@ it("offers Restart after the automatic restart fails", async () => {
   expect(harness.restarts).toHaveLength(2);
 });
 
-it.each(["finishes", "stops"])("restarts once when the upload %s after setup", async (outcome) => {
+it("waits for the upload drawer to close before restarting after setup", async () => {
   vi.spyOn(VerifiedUploadChannel.prototype, "connect").mockResolvedValue();
   let finishUpload!: () => void;
   const uploadFile = vi.spyOn(VerifiedUploadChannel.prototype, "uploadFile").mockImplementation(
-    (_parent, file, hash, signal) =>
-      new Promise((resolve, reject) => {
+    (_parent, file, hash) =>
+      new Promise((resolve) => {
         finishUpload = () =>
           resolve({
             status: "added",
@@ -1449,7 +1449,6 @@ it.each(["finishes", "stops"])("restarts once when the upload %s after setup", a
             computed_size: file.size,
             node: node(3, file.name, baseVersion) as Node,
           });
-        signal.addEventListener("abort", () => reject(signal.reason));
       }),
   );
   let status: unknown = localOff;
@@ -1484,13 +1483,10 @@ it.each(["finishes", "stops"])("restarts once when the upload %s after setup", a
   await act(() => new Promise((resolve) => setTimeout(resolve)));
   expect(harness.restarts).toEqual([]);
 
-  if (outcome === "stops") {
-    await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
-    await fireEvent.click(await screen.findByRole("button", { name: "Stop upload" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  } else {
-    finishUpload();
-  }
+  finishUpload();
+  await within(drawer).findByText("Added");
+  expect(harness.restarts).toEqual([]);
+  await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
   await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
 });
 

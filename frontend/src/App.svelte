@@ -87,7 +87,7 @@
   import ProvenanceDrawer from "./ProvenanceDrawer.svelte";
   import SelectionDock from "./SelectionDock.svelte";
   import { photoNavigationGuard } from "./photoNavigation.js";
-  import { askToStopTransfer, transferRunning, whenTransferEnds } from "./runningTransfer.js";
+  import { askToStopTransfer, transferRunning } from "./runningTransfer.js";
   import { PhotoUndoState } from "./photoAuthored.svelte.js";
   import { mapTiles } from "./photoMap.js";
   import PhotosWorkspace, { searchablePhotoView } from "./PhotosWorkspace.svelte";
@@ -1551,6 +1551,7 @@
     error: "",
   });
   let localTextRead: AbortController | undefined;
+  let restartOwed = $state(false);
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -1637,12 +1638,16 @@
   const liveSearchContext = $derived(!snapshotActive && activeQuery !== "");
   const tagBrowse = $derived(activeTagID !== "" && activeQuery === "");
   const panelScreen = $derived(activePanel ? panelScreens[activePanel.kind] : null);
+  const importDrawerOpen = $derived(
+    activePanel !== null &&
+      ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind),
+  );
   // Upload drawers show their own channel notice, so the page banner would repeat it.
   const uploadBannerVisible = $derived(
     (uploadConnectionState === "failed" ||
       uploadConnectionState === "manual" ||
       uploadConnectionState === "fatal") &&
-      !(activePanel && ["photoImport", "upload", "mailbox", "loadFile"].includes(activePanel.kind)),
+      !importDrawerOpen,
   );
   const visibleScreen = $derived<generated.TelemetryEventPropertiesScreen>(
     shortcutHelpOpen
@@ -2640,6 +2645,7 @@
   }
 
   function resetLocalSessionUI(): void {
+    restartOwed = false;
     rememberSession(null);
     cancelReader();
     clearToasts();
@@ -2820,16 +2826,17 @@
     localText.reading = false;
     localText.readError = "";
     if (localText.status) localText.status.restart_required = true;
-    restartWhenIdle(session);
+    restartOwed = true;
   }
 
-  // A restart would cut off an upload or import, so it waits for that to end. It is dropped if the
-  // session changed meanwhile, or the user already restarted.
-  function restartWhenIdle(session: string): void {
-    whenTransferEnds(() => {
-      if (session === webSession && !restart.underway) void restart.restart();
+  // Hosted vaults manage their own upload drawer, so wait until the local vault is back.
+  $effect(() => {
+    if (!restartOwed || importDrawerOpen || hostedRoute !== null) return;
+    restartOwed = false;
+    untrack(() => {
+      if (!restart.underway) void restart.restart();
     });
-  }
+  });
 
   // The hint needs the download size, and only Settings reads the status otherwise.
   // Each search reads again; Turn on stays hidden until that read lands.

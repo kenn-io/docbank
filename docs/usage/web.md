@@ -1056,14 +1056,12 @@ new window opens and signs you in. If it doesn't open, run `docbank web`.
 From another computer, reload the page and
 sign in again. In a host app that embeds Docbank, the host brings its Docbank
 view back. **Restart Docbank** appears if the automatic restart fails or takes
-longer than 15 seconds. If this page is uploading or importing when setup
-finishes, Docbank restarts once the upload or import finishes or you stop it.
-**Restart Docbank** appears during the wait too, but choosing it cuts off the
-upload or import. Keep the drawer open during a
-[load-file import](#import-load-files): Docbank waits for that import only while
-its drawer is open. If you close the drawer, the restart cancels the unfinished
-import. Records already imported stay in the vault, but you must import the ZIP
-again to get the rest. Indexing starts after the restart and covers existing
+longer than 15 seconds. If an upload or import drawer is open when setup
+finishes, Docbank restarts when you close it. Wait for a
+[load-file import](#import-load-files) to finish before closing its drawer,
+because the restart cancels it. Records already imported stay in the vault,
+but you must import the ZIP again to get the rest. The restart also cuts off
+uploads in other tabs and browsers. Indexing starts after the restart and covers existing
 documents and new imports. Matches by meaning appear as documents are
 indexed, so early searches may match only names and text. The built-in setup
 doesn't cover PDFs: search results, a PDF's Text tab, and **Similar documents**
@@ -1246,7 +1244,7 @@ Choose **Settings** in the sidebar, or link to a section at
 `/settings#watched-folders`, or `/settings#protected-folders`. Each change saves
 when you make it. **Photos → Maps** and **Watched folders** changes take effect
 after you restart Docbank. Turning on **Search by meaning** restarts Docbank for
-you, once any upload or import on this page ends. Other changes take effect
+you, once you close any open upload or import drawer. Other changes take effect
 immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a

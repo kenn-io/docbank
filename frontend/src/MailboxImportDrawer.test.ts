@@ -5,7 +5,6 @@ import * as api from "./api-transport.js";
 import * as mailbox from "./mailbox.js";
 import type { MailboxContainer as UnfinishedUpload } from "./generated/docbank.js";
 import MailboxImportDrawer from "./MailboxImportDrawer.svelte";
-import { whenTransferEnds } from "./runningTransfer.js";
 
 const job = {
   id: "job",
@@ -340,13 +339,9 @@ it("discards an upload canceled before its create request is answered", async ()
   render(MailboxImportDrawer, props);
   await chooseAndUpload(new File(["abc"], "mail.mbox"));
   await vi.waitFor(() => expect(declared).not.toBe(""));
-  const restart = vi.fn();
-  whenTransferEnds(restart);
-  expect(restart).not.toHaveBeenCalled();
   await fireEvent.click(screen.getByRole("button", { name: "Cancel upload" }));
   await vi.waitFor(() => expect(deleted).toEqual([`/api/v1/mailbox/containers/${declared}`]));
   await new Promise((resolve) => setTimeout(resolve));
-  expect(restart).toHaveBeenCalledOnce();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 it.each([
