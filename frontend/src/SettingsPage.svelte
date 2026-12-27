@@ -296,7 +296,6 @@
     /* Half the chip's 22px height: one line stays a pill, more lines keep clear corners. */
     border-radius: 11px;
     padding-block: var(--space-2);
-    white-space: normal;
   }
 
   /* kit-ui-check-ignore: the pinned Chip can't wrap its label. */
