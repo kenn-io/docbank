@@ -28,5 +28,9 @@ var daemonRunCmd = &cobra.Command{
 }
 
 func runServe(ctx context.Context) error {
-	return daemonserver.RunForeground(ctx, nil, os.Getenv(daemonconn.EnvBackgroundDaemon) != "1")
+	return runServeWithReady(ctx, nil)
+}
+
+func runServeWithReady(ctx context.Context, ready func(daemonserver.Ready)) error {
+	return daemonserver.RunForeground(ctx, ready, os.Getenv(daemonconn.EnvBackgroundDaemon) != "1")
 }

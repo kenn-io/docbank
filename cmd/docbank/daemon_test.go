@@ -17,8 +17,10 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonserver"
 	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/packagetest"
 )
 
 func TestServeLocksBeforeInitializingVault(t *testing.T) {
@@ -166,15 +168,21 @@ func TestForegroundRunAdvertisesRestartInPlace(t *testing.T) {
 	t.Setenv(daemonconn.EnvBackgroundDaemon, "")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- runServe(ctx) }()
+	ready := make(chan struct{})
+	go func() { done <- runServeWithReady(ctx, func(daemonserver.Ready) { close(ready) }) }()
+	select {
+	case <-ready:
+	case err := <-done:
+		cancel()
+		t.Fatalf("daemon exited before becoming ready: %v", err)
+	case <-time.After(packagetest.DaemonStartTimeout):
+		cancel()
+		t.Fatal("daemon never became ready")
+	}
 	defer func() {
 		cancel()
 		require.NoError(t, <-done)
 	}()
-	require.Eventually(t, func() bool {
-		records, err := daemonconn.RuntimeStore(dir).List()
-		return err == nil && len(records) == 1
-	}, 10*time.Second, 10*time.Millisecond)
 	rec := daemonservertest.WaitFor(t, dir)
 	require.Equal(t, "true", rec.Metadata[daemonconn.MetaRestartInPlace])
 }
