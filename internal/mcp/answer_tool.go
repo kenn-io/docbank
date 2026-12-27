@@ -224,7 +224,7 @@ func answerQuestion(ctx context.Context, session answerReadSession, raw []byte) 
 		}
 		attempt, err := tryProfileSearch(ctx, profiles, selected, candidates, func(code string) bool {
 			return input.Profile == "" && daemonconn.BindingSearchFailure(code)
-		}, keywordReport, func(profile, binding string) (api.DocumentSearchReport, error) {
+		}, func(profile, binding string) (api.DocumentSearchReport, error) {
 			return run(input.Question, profile, binding, "hybrid", input.Rerank)
 		})
 		if err != nil {
@@ -532,54 +532,31 @@ func searchFailureCode(err error) string {
 }
 
 // tryProfileSearch shares candidate order while callers decide retry and fallback policy.
-func tryProfileSearch[T any](ctx context.Context, profiles []api.ProcessingProfileSummary, selected api.ProcessingProfileSummary, candidates []daemonconn.SearchCandidate, retry func(string) bool, keywordOnly func(T) bool, run func(string, string) (T, error)) (profileSearchAttempt[T], error) {
+func tryProfileSearch[T any](ctx context.Context, profiles []api.ProcessingProfileSummary, selected api.ProcessingProfileSummary, candidates []daemonconn.SearchCandidate, retry func(string) bool, run func(string, string) (T, error)) (profileSearchAttempt[T], error) {
 	attempt := profileSearchAttempt[T]{profile: selected}
-	var held *profileSearchAttempt[T]
 	var err, firstErr error
 	for _, candidate := range candidates {
 		attempt.value, err = run(candidate.Profile, candidate.Binding)
 		if err == nil {
-			found := attempt.answeredBy(profiles, candidate)
-			if !keywordOnly(attempt.value) {
-				return found, nil
+			for _, profile := range profiles {
+				if profile.Name == candidate.Profile {
+					attempt.profile = profile
+					break
+				}
 			}
-			held = cmp.Or(held, &found)
-			continue
+			attempt.binding = candidate.Binding
+			return attempt, nil
 		}
 		if ctx.Err() != nil {
 			return attempt, ctx.Err()
 		}
 		facts, _ := toolProblemFacts(err)
 		if !retry(facts.Code) {
-			return attempt.orHeld(held, err)
+			return attempt, err
 		}
 		if attempt.failure == "" {
 			attempt.failure, firstErr = facts.Code, err
 		}
 	}
-	return attempt.orHeld(held, firstErr)
+	return attempt, firstErr
 }
-
-// answeredBy records which candidate produced the value.
-func (a profileSearchAttempt[T]) answeredBy(profiles []api.ProcessingProfileSummary, candidate daemonconn.SearchCandidate) profileSearchAttempt[T] {
-	for _, profile := range profiles {
-		if profile.Name == candidate.Profile {
-			a.profile = profile
-			break
-		}
-	}
-	a.binding = candidate.Binding
-	return a
-}
-
-// orHeld prefers a held keyword answer to a later failure, except a rejected
-// credential.
-func (a profileSearchAttempt[T]) orHeld(held *profileSearchAttempt[T], err error) (profileSearchAttempt[T], error) {
-	if facts, _ := toolProblemFacts(err); held != nil && facts.Code != "unauthorized" {
-		return *held, nil
-	}
-	return a, err
-}
-
-// keywordReport identifies a hybrid request the daemon answered with keywords alone.
-func keywordReport(report api.DocumentSearchReport) bool { return report.ActualMode == "lexical" }

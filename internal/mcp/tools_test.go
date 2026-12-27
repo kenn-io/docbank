@@ -528,8 +528,6 @@ func TestExpectedDomainErrorsAreBoundedToolResults(t *testing.T) {
 		{name: "cursor", err: store.ErrDocumentCursorExpired, code: "cursor_expired", message: "The cursor expired; restart the listing from the first page."},
 		{name: "daemon unavailable", err: fmt.Errorf("private daemon detail: %w", errDaemonUnavailable),
 			code: "daemon_unavailable", redaction: "private daemon detail"},
-		{name: "search by meaning not ready", err: daemonProblem("embedding_runtime_unavailable"), code: "embedding_runtime_unavailable",
-			message: "Search by meaning isn't ready: its model or embedding server is unavailable. Retry later, or use hybrid mode, which returns keyword results and, for the built-in model, says why."},
 		{name: "invalid cursor", err: fmt.Errorf("private cursor detail: %w", store.ErrInvalidDocumentCursor),
 			code: "invalid_document_cursor", redaction: "private cursor detail"},
 		{name: "scope", err: &daemonconn.SourceFenceScopeTooLargeError{ObservedScopeCount: 4097}, code: "scope_too_large"},

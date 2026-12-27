@@ -88,7 +88,7 @@ var readToolDefinitions = []toolDefinition{
 	{name: "get_vault_info", title: "Get vault info", description: "Summarize the selected vault without exposing its host path.", schemas: getVaultInfoSchemas},
 	{name: "list_changes", title: "List changes", description: "Without a cursor, return an empty page and the current checkpoint. Save next_cursor before scanning documents, then resume from it. Later calls return up to 500 changes; repeat while has_more is true.", schemas: listChangesSchemas},
 	{name: "list_documents", title: "List documents", description: "Page through current, live documents with bounded stable ordering.", schemas: listDocumentsSchemas},
-	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return evidence, not a generated answer. Verify sources. Passages must match all prepared words and quoted phrases in one segment; common words may be dropped and regular forms match. Use terms for separate searches. coverage_complete counts embeddings and textless PDF pages (try OCR). For truncated gap lists, narrow scope or use get_processing_coverage with content_version_ids. Missing text or omitted evidence can cause INCOMPLETE_COVERAGE.", schemas: answerQuestionSchemas},
+	{name: "answer_question", openWorld: true, title: "Answer question", description: "Return evidence, not a generated answer. Verify sources. Passages must match all prepared words and quoted phrases in one segment; common words may be dropped and regular forms match. Use terms for separate searches. coverage_complete counts embeddings and textless PDF pages (try OCR). For truncated gap lists, narrow scope or use get_processing_coverage with content_version_ids. Missing text or omitted evidence can also cause INCOMPLETE_COVERAGE.", schemas: answerQuestionSchemas},
 	{name: "search_documents", title: "Search documents", description: "Search live documents. Use filters ({} for all) or content_version_ids (up to 4,096), not both. Omit profile for answer_question selection. Cross-profile keyword hits omit coverage and leave profile empty. See skipped_reasons for errors and setup. Auto may send query text to a provider under existing query-text consent, falling back to keywords. Opt-in reranking sends the query and bounded excerpts to the configured provider under profile consent.", schemas: searchDocumentsSchemas, openWorld: true},
 	findConflictsTool,
 	{name: "get_document", title: "Get document", description: "Read metadata for one exact current document identity.", schemas: getDocumentSchemas},
@@ -691,7 +691,7 @@ func stableDomainErrorWithFacts(err error, facts daemonconn.ProblemFacts, ok boo
 		"kata_evidence_unsupported", "kata_evidence_limit", "kata_timeout", "kata_request_failed", "kata_unauthorized", "kata_forbidden", "kata_issue_unavailable",
 		"kata_token_invalid", "kata_evidence_integrity", "kata_idempotency_deleted":
 		return facts.Code, 0
-	case "reranking_unavailable", "reranking_failed", "vector_backend_unavailable", "embedding_runtime_unavailable":
+	case "reranking_unavailable", "reranking_failed", "vector_backend_unavailable":
 		return facts.Code, 0
 	case "invalid_text_navigation", "text_navigation_limit",
 		"invalid_text_citation", "citation_unavailable", "citation_limit", "invalid_citation_range",
@@ -749,8 +749,6 @@ func domainErrorMessage(code string) string {
 		return message
 	}
 	switch code {
-	case "embedding_runtime_unavailable":
-		return "Search by meaning isn't ready: its model or embedding server is unavailable. Retry later, or use hybrid mode, which returns keyword results and, for the built-in model, says why."
 	case "invalid_resolution":
 		return "Supply a node and version or a SHA-256 and byte size."
 	case "redaction_busy":

@@ -10,7 +10,6 @@ import (
 
 	"github.com/doordash-oss/oapi-codegen-dd/v3/pkg/runtime"
 	"github.com/stretchr/testify/require"
-	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 )
 
@@ -185,13 +184,4 @@ func TestPhotoPreviewConditionalResponses(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestProcessingClientAcceptsModelDownloadFailure(t *testing.T) {
-	request := api.DocumentSearchRequest{Query: "needle", Mode: "hybrid", Profile: "local-text", Scope: &api.DocumentSearchScope{Kind: "all_live"}}
-	report := api.DocumentSearchReport{RequestedMode: "hybrid", ActualMode: "lexical", Coverage: api.DocumentSearchCoverage{State: "unknown"},
-		Degradations: []string{"The search by meaning model isn't ready. This search used keywords only. The model download from huggingface.co failed (network is unreachable)."}}
-	require.NoError(t, validateDocumentSearchReport(request, report))
-	report.Degradations[0] = strings.Repeat("x", 1025)
-	require.Error(t, validateDocumentSearchReport(request, report))
 }

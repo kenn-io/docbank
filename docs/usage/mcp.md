@@ -521,10 +521,7 @@ binding. When all query candidates fail, lexical fallback reports the first
 failure code and adds guidance for consent or index setup. `semantic` preserves
 `consent_required` when consent is missing, expired, or revoked, and other
 `semantic` failures return `semantic_unavailable` with the failure cause or
-setup guidance. While the built-in model isn't ready, `hybrid` and `auto` return
-keyword results and say so in `skipped_reasons`, and `semantic` returns
-`embedding_runtime_unavailable`. A configured embedding server that can't be
-reached returns the same code.
+setup guidance.
 
 To request the profile's configured reranker, set `rerank: true`. Docbank sends
 the query and bounded candidate excerpts to the provider only under your
@@ -574,7 +571,6 @@ at 1 KiB and a stable code:
 - `scope_too_large`
 - `cursor_expired`
 - `daemon_unavailable`
-- `embedding_runtime_unavailable`
 - `daemon_version_order`
 - `invalid_document_cursor`
 - `invalid_rendition_window`

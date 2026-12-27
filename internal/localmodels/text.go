@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,7 +28,6 @@ import (
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedconfig"
@@ -487,166 +485,13 @@ func serverEmbedding(p config.EmbeddingProfileConfig, target processing.LocalTex
 	return p, nil
 }
 
-type TextRuntime struct {
-	mu       sync.Mutex
-	pending  map[string]*retrieval.ModelNotReadyError
-	install  func(context.Context, embedlocal.InstallOptions) (embedlocal.Installation, error)
-	origin   func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error)
-	stop     func(context.Context, int) error
-	service  *processing.Service
-	profiles map[string]processing.ProfileConfig
-	jobs     *jobs.Supervisor
-}
-
-func NewTextRuntime() *TextRuntime {
-	return &TextRuntime{install: embedlocal.Install, origin: modelruntime.LocalEmbeddingOrigin, stop: StopOldEmbeddingServer}
-}
-
-// Bind connects the live providers once the processing service owns them.
-func (r *TextRuntime) Bind(service *processing.Service, supervisor *jobs.Supervisor, profiles map[string]processing.ProfileConfig) {
-	r.service, r.jobs, r.profiles = service, supervisor, profiles
-	service.LocalTextStatus = func() *retrieval.ModelNotReadyError {
-		for _, binding := range profiles[config.LocalTextProfile].Profile.Embeddings {
-			if failure := r.status(binding.Model); failure != nil {
-				return failure
-			}
-		}
-		return service.TextStartupFailure.Load()
-	}
-}
-
-func (r *TextRuntime) status(model string) *retrieval.ModelNotReadyError {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.pending[model]
-}
-
-func (r *TextRuntime) mark(model string, failure *retrieval.ModelNotReadyError, replace bool) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !replace && r.pending[model] != nil {
-		return false
-	}
-	if r.pending == nil {
-		r.pending = make(map[string]*retrieval.ModelNotReadyError)
-	}
-	r.pending[model] = failure
-	return true
-}
-
-func (r *TextRuntime) clear(model string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.pending, model)
-}
-
-func (r *TextRuntime) Startup(ctx context.Context, managed bool, model string) error {
-	if !managed || model == "" {
-		return nil
-	}
-	if failure := r.status(model); failure != nil && failure.Cause != nil {
-		return failure.Cause // The repair job is already retrying.
-	}
-	err := r.startWithDownloadStatus(ctx, model)
-	if err != nil {
-		r.Repair(model, err, nil)
-	}
-	return err
-}
-
-func (r *TextRuntime) startWithDownloadStatus(ctx context.Context, model string) error {
-	owned := false
-	err := StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
-		owned = r.mark(model, &retrieval.ModelNotReadyError{}, false) || owned
-		return true, nil
-	})
-	if err == nil || owned {
-		r.clear(model)
-	}
-	return err
-}
-
-func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error) {
-	if failure := r.status(model); failure != nil {
-		return "", failure
-	}
-	declined := &retrieval.ModelNotReadyError{}
-	origin, err := r.origin(ctx, model, func(context.Context, int64) (bool, error) { return false, declined })
-	if err == nil || ctx.Err() != nil {
-		return origin, err
-	}
-	if errors.Is(err, declined) {
-		err = nil
-	}
-	r.Repair(model, err, nil)
-	return "", &retrieval.ModelNotReadyError{Cause: err}
-}
-
-func (r *TextRuntime) Repair(model string, cause error, probe func(context.Context, string) error) {
-	if !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) {
-		return
-	}
-	err := r.jobs.StartTransient("embed:download:"+strings.ToLower(model), func(ctx context.Context) error {
-		defer r.clear(model)
-		return r.download(ctx, model, probe)
-	})
-	if err != nil {
-		r.clear(model)
-	}
-}
-
-func (r *TextRuntime) download(ctx context.Context, model string, probe func(context.Context, string) error) error {
-	for {
-		active, err := r.active(ctx, model)
-		if err == nil && !active {
+func TextStartup(origin func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error), stop func(context.Context, int) error) func(context.Context, bool, string) error {
+	return func(ctx context.Context, managed bool, model string) error {
+		if !managed || model == "" {
 			return nil
 		}
-		if err == nil && probe != nil {
-			// A live helper can list a deleted model, bypassing installation during discovery.
-			var dir string
-			dir, err = embedlocal.DefaultDir()
-			if err == nil {
-				_, err = r.install(ctx, embedlocal.InstallOptions{DataDir: dir, Model: model, Confirm: func(context.Context, int64) (bool, error) { return true, nil }})
-			}
-		}
-		if err == nil {
-			err = StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) { return true, nil })
-		}
-		if err == nil && probe != nil {
-			var origin string
-			origin, err = r.origin(ctx, model, nil)
-			if err == nil {
-				err = probe(ctx, origin)
-			}
-		}
-		if err == nil {
-			return nil
-		}
-		r.mark(model, &retrieval.ModelNotReadyError{Cause: err}, true)
-		jobs.ReportError(ctx, err)
-		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
-			return err
-		}
+		return StartWithRestart(ctx, origin, stop, model, func(context.Context, int64) (bool, error) { return true, nil })
 	}
-}
-
-func (r *TextRuntime) active(ctx context.Context, model string) (bool, error) {
-	for name, profile := range r.profiles {
-		for _, binding := range profile.Profile.Embeddings {
-			if binding.Model != model || !strings.HasPrefix(profile.EmbeddingDisclosures[binding.Name].Endpoint, "managed:") {
-				continue
-			}
-			active, err := r.service.ProfileQueryConsentActive(ctx, name, binding.Name)
-			if err != nil || active {
-				return active, err
-			}
-			active, err = r.service.ProfileConsentActive(ctx, name)
-			if err != nil || active {
-				return active, err
-			}
-		}
-	}
-	return false, nil
 }
 
 func ProjectTextProfile(cfg config.Config, profiles map[string]processing.ProfileConfig, candidate config.Config, name string, selected processing.ProfileConfig) (config.Config, error) {
@@ -724,23 +569,17 @@ func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, s
 	return setup.Backfill(ctx, logger)
 }
 
-// Before inherited consent is granted, the repair job exits and the startup worker owns retries.
-func reportTextStartup(ctx context.Context, setup *processing.LocalTextSetup, err error) {
-	jobs.ReportError(ctx, err)
-	if setup.Selected == config.LocalTextProfile && err != nil {
-		setup.Service.TextStartupFailure.Store(&retrieval.ModelNotReadyError{Cause: err})
-	} else {
-		setup.Service.TextStartupFailure.Store(nil)
-	}
-}
-
 func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool) (bool, error) {
 	for {
 		active, err := setup.InitializeInherited(ctx, managed)
-		reportTextStartup(ctx, setup, err)
-		if err == nil || !managed {
+		if err == nil {
+			jobs.ReportError(ctx, nil)
+			return active, nil
+		}
+		if !managed {
 			return active, err
 		}
+		jobs.ReportErrorSummary(ctx, err, (&processing.LocalTextStartupError{Cause: err}).Summary())
 		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
 			return false, err
 		}

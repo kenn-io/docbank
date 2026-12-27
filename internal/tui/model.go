@@ -2630,8 +2630,8 @@ func naturalSearchReportNote(report api.DocumentSearchReport) string {
 func naturalSearchCause(value string) string {
 	value = strings.Join(strings.Fields(value), " ")
 	runes := []rune(value)
-	if len(runes) > 1024 {
-		return string(runes[:1024])
+	if len(runes) > 128 {
+		return string(runes[:128])
 	}
 	return value
 }

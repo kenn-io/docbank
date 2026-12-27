@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -23,6 +24,14 @@ import (
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
+
+func TestLocalTextStartupErrorSummary(t *testing.T) {
+	cause := errors.New("connection refused")
+	failure := &LocalTextStartupError{Cause: &url.Error{Op: "Get", URL: "https://models.example/download", Err: fmt.Errorf("dial: %w", cause)}}
+	require.Equal(t, "The model download from models.example failed (connection refused)", failure.Summary())
+	failure.Cause = cause
+	require.Equal(t, "Docbank couldn't download or start the model.", failure.Summary())
+}
 
 func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	t.Parallel()
@@ -1379,17 +1388,16 @@ func TestLocalTextBuildingGatesNamedSearch(t *testing.T) {
 	prepared, err := service.prepareSearch(request, profile)
 	require.NoError(t, err)
 	require.Equal(t, retrieval.ModeLexical, prepared.mode)
+	require.False(t, prepared.hybridWhileBuilding)
 	request.Mode = "semantic"
-	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), ErrSemanticUnavailable)
-	cause := errors.New("download interrupted")
-	service.LocalTextStatus = func() *retrieval.ModelNotReadyError { return &retrieval.ModelNotReadyError{Cause: cause} }
-	require.ErrorIs(t, service.ValidateSearch(t.Context(), request), cause)
+	err = service.ValidateSearch(t.Context(), request)
+	require.ErrorIs(t, err, ErrSemanticNotReady)
+	require.ErrorIs(t, err, ErrSemanticUnavailable)
 	request.Mode = "hybrid"
 	report, err := service.Search(t.Context(), request)
 	require.NoError(t, err)
 	require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-	require.Contains(t, report.Degradations, service.LocalTextStatus().KeywordNote())
-	service.LocalTextStatus = nil
+	require.Contains(t, report.Degradations, retrieval.Degradation("Search by meaning isn't ready. This search used keywords."))
 	service.SetBuilding(false)
 	prepared, err = service.prepareSearch(request, profile)
 	require.NoError(t, err)

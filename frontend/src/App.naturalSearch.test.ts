@@ -851,19 +851,6 @@ it("keeps the current selection when reranking replaces the rows", async () => {
   );
 });
 
-it("labels the reason a search used keywords only", async () => {
-  const note = "The search by meaning model isn't ready. This search used keywords only.";
-  installHarness({
-    profiles: [embeddingProfile],
-    files: [],
-    baseReport: { ...report("hybrid", [], undefined, [note]), actual_mode: "lexical" },
-  });
-  render(App);
-  await screen.findByRole("combobox", { name: "Search syntax: Plain words" });
-  await submitSearch("garden");
-  expect(await screen.findByText(`Search note: ${note}`)).toBeTruthy();
-});
-
 it("keeps base rows with a named degradation note", async () => {
   const file = node(2, "timeout.txt", baseVersion);
   const harness = installHarness({

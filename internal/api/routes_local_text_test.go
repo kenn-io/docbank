@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document/plaintext"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
+	"go.kenn.io/kit/embedlocal"
 	"go.kenn.io/kit/secretref"
 )
 
@@ -29,7 +30,7 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	var startupFailure, saveFailure atomic.Bool
+	var startupFailure, restartRequired, saveFailure atomic.Bool
 	startupFailure.Store(true)
 	ts, live := newTestServer(t, func(deps *api.Deps) {
 		renderer, err := plaintext.New(plaintext.Profile{MaxDocumentBytes: 1 << 20})
@@ -45,6 +46,9 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 		setup := &processing.LocalTextSetup{Service: deps.Processing,
 			Startup: func(_ context.Context, _ bool, model string) error {
 				assert.Equal(t, "synthetic-model", model)
+				if restartRequired.Load() {
+					return &embedlocal.RestartRequiredError{PID: 42}
+				}
 				if startupFailure.Load() {
 					return errors.New("synthetic startup failure")
 				}
@@ -166,6 +170,11 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	require.Contains(t, body, "Docbank couldn't download or start the model.")
 	require.NotContains(t, body, "synthetic startup failure")
 	startupFailure.Store(false)
+	restartRequired.Store(true)
+	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
+	require.Equal(t, http.StatusConflict, response.StatusCode, body)
+	require.Contains(t, body, "embedding_restart_required")
+	restartRequired.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)
 	t.Run("home key file", func(t *testing.T) {

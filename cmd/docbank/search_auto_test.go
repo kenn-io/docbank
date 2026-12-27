@@ -27,7 +27,6 @@ type automaticSearchCase struct {
 	profiles                        []api.ProcessingProfileSummary
 	profileError, searchError       string
 	malformed, cold, mixed          bool
-	lexicalFirst                    bool
 	empty                           bool
 	folderFirst, wantTruncated      bool
 	wantResults, wantFolders        int
@@ -53,9 +52,6 @@ func TestAutomaticSearchSelectionAndFallback(t *testing.T) {
 		{name: "no automatic profile", asOf: "2025-01-01", limit: 1, humanCLI: true, wantCLIError: "--as-of requires"},
 		{name: "dated all bindings fail", asOf: "2025-01-01", profiles: profiles, limit: 50, searchError: "processing_failed", wantSearch: 3, wantError: true},
 		{name: "cold first binding", profiles: profiles, limit: 50, cold: true, wantSearch: 2, wantHybrid: true},
-		{name: "missing model tries next binding", profiles: profiles, limit: 50, lexicalFirst: true, wantSearch: 2, wantHybrid: true},
-		{name: "missing model keeps dated keywords after later failure", asOf: "2025-01-01", profiles: profiles, limit: 50, lexicalFirst: true, searchError: "not_found", wantSearch: 2},
-		{name: "missing model cannot hide auth failure", profiles: profiles, limit: 50, lexicalFirst: true, searchError: "unauthorized", wantSearch: 2, wantError: true},
 		{name: "JSON hybrid", profiles: profiles, limit: 50, jsonCLI: true, wantSearch: 1, wantHybrid: true, wantResults: 1, wantFolders: 1},
 		{name: "JSON folder within limit", profiles: profiles, limit: 1, folderFirst: true, jsonCLI: true, wantSearch: 1, wantHybrid: true, wantFolders: 1, wantTruncated: true},
 		{name: "JSON lexical truncation", profiles: profiles, limit: 1, jsonCLI: true, wantSearch: 1, wantHybrid: true, wantResults: 1, wantTruncated: true},
@@ -113,12 +109,6 @@ func TestAutomaticSearchSelectionAndFallback(t *testing.T) {
 					if tc.wantHybrid {
 						require.NotNil(t, outcome.report)
 						assert.Equal(t, "hybrid", outcome.report.ActualMode)
-					} else if tc.lexicalFirst {
-						require.NotNil(t, outcome.report)
-						assert.Equal(t, "alpha", outcome.profile)
-						assert.Equal(t, "lexical", outcome.report.ActualMode)
-						assert.Equal(t, tc.asOf, outcome.report.AsOf)
-						assert.Contains(t, outcome.report.Degradations, "The search by meaning model isn't ready. This search used keywords only.")
 					} else {
 						assert.Nil(t, outcome.report)
 					}
@@ -220,9 +210,6 @@ func automaticSearchDaemon(t *testing.T, tc automaticSearchCase, record *kitdaem
 			switch {
 			case tc.mixed && *searchCalls == 1:
 				problem(w, "processing_consent_required")
-			case tc.lexicalFirst && *searchCalls == 1:
-				assert.NoError(t, json.MarshalWrite(w, api.DocumentSearchReport{RequestedMode: "hybrid", ActualMode: "lexical", AsOf: body.AsOf,
-					Coverage: api.DocumentSearchCoverage{State: "unknown"}, Degradations: []string{"The search by meaning model isn't ready. This search used keywords only."}}))
 			case tc.cold && *searchCalls == 1:
 				// A binding without a built vector index has no index head.
 				problem(w, "index_unavailable")

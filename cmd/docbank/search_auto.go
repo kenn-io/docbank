@@ -57,16 +57,13 @@ func tryAutomaticSearch(ctx context.Context, c *daemonconn.Connection, query str
 	if len(candidates) == 0 {
 		return automaticSearchOutcome{}, nil
 	}
-	var held, first automaticSearchOutcome
+	var first automaticSearchOutcome
 	var lastErr error
 	for _, candidate := range candidates {
 		report, searchErr := c.SearchDocuments(ctx, api.DocumentSearchRequest{Query: query, Mode: "hybrid",
 			AsOf: asOf, Profile: candidate.Profile, BindingID: candidate.Binding, Limit: limit, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 		if searchErr == nil {
-			if held.keep(&report, candidate.Profile) {
-				return held, nil
-			}
-			continue
+			return automaticSearchOutcome{report: &report, profile: candidate.Profile}, nil
 		}
 		lastErr = searchErr
 		outcome, err := automaticSearchFallback(ctx, searchErr)
@@ -81,25 +78,7 @@ func tryAutomaticSearch(ctx context.Context, c *daemonconn.Connection, query str
 			break
 		}
 	}
-	return held.orFailure(first, lastErr, asOf)
-}
-
-// keep holds the first keyword-only answer while later bindings are tried. It
-// reports whether report searched by meaning, which ends the selection.
-func (o *automaticSearchOutcome) keep(report *api.DocumentSearchReport, profile string) bool {
-	meaning := report.ActualMode != "lexical"
-	if meaning || o.report == nil {
-		*o = automaticSearchOutcome{report: report, profile: profile}
-	}
-	return meaning
-}
-
-// orFailure returns a held keyword answer, or else the first failure.
-func (o *automaticSearchOutcome) orFailure(first automaticSearchOutcome, lastErr error, asOf string) (automaticSearchOutcome, error) {
-	switch {
-	case o.report != nil:
-		return *o, nil
-	case asOf != "":
+	if asOf != "" {
 		return automaticSearchOutcome{}, lastErr
 	}
 	return first, nil

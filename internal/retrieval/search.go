@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -17,46 +16,6 @@ import (
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/docbank/internal/vectorindex"
 )
-
-// ModelNotReadyError retains the cause of a failed local model download or startup.
-type ModelNotReadyError struct{ Cause error }
-
-func (e *ModelNotReadyError) Error() string {
-	message := "The search by meaning model isn't ready"
-	if e.Cause != nil {
-		return message + ": " + e.Cause.Error()
-	}
-	return message + "."
-}
-
-func (e *ModelNotReadyError) Unwrap() error { return e.Cause }
-
-// Summary describes the failure without exposing command output or URL chains.
-func (e *ModelNotReadyError) Summary() string {
-	if e.Cause == nil {
-		return e.Error()
-	}
-	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
-		target, err := url.Parse(failure.URL)
-		if err == nil && target.Scheme == "https" && target.Hostname() != "" && failure.Op != "Post" {
-			root := failure.Err
-			for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
-				root = next
-			}
-			return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
-		}
-		return failure.Err.Error()
-	}
-	return "Docbank couldn't download or start the model."
-}
-
-func (e *ModelNotReadyError) KeywordNote() Degradation {
-	note := "The search by meaning model isn't ready. This search used keywords only."
-	if e.Cause != nil {
-		note += " " + strings.TrimSuffix(e.Summary(), ".") + "."
-	}
-	return Degradation(boundedExcerpt(note, 1024))
-}
 
 type Backend interface {
 	VaultID() string
@@ -202,7 +161,7 @@ func (searcher *Searcher) Search(ctx context.Context, query Query) (Report, erro
 	}
 	// Query encoding leaves lexical candidates in flight while the catalog can
 	// change. Fence the complete report, including its unembedded lexical hits.
-	if searcher.expansion.Enabled || searcher.reranking.Enabled || report.ActualMode == ModeSemantic || query.Mode == ModeHybrid {
+	if searcher.expansion.Enabled || searcher.reranking.Enabled || report.ActualMode == ModeSemantic || report.ActualMode == ModeHybrid {
 		revalidated, err := searcher.revalidateReport(ctx, query, report)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -442,11 +401,6 @@ func (searcher *Searcher) hybrid(ctx context.Context, query Query, requested Mod
 		return Report{}, err
 	}
 	semantic, coverage, semanticTruncated, err := searcher.semantic(ctx, query)
-	if failure, ok := errors.AsType[*ModelNotReadyError](err); ok && ctx.Err() == nil {
-		report := laneReport(requested, ModeLexical, Coverage{State: CoverageUnknown}, lexical, lexicalTruncated)
-		report.Degradations = []Degradation{failure.KeywordNote()}
-		return report, nil
-	}
 	if err != nil {
 		return Report{}, err
 	}

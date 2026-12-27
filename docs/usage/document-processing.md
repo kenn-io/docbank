@@ -51,11 +51,9 @@ on their configured providers. Local setup moves one profile; other configured
 profiles still need their providers. Restarting the daemon restores the saved
 profile, including existing watches.
 
-If the shared server's model is deleted while the daemon runs, the next search
-that needs it starts a new download. While local indexing is on, the daemon
-retries a failed download or server start every minute. Until the model is ready,
-hybrid searches using that model return keyword results and explain why.
-Semantic searches fail with the cause. Automatic searches already use keywords.
+Docbank retries a failed download or server start every minute while local
+indexing is on. While Docbank builds the first index, hybrid searches return
+keyword results and say search by meaning isn't ready.
 
 To use a Kit embedding server instead, pass its URL, model, and vector width
 without `--server`.

@@ -25,7 +25,6 @@ import (
 	"go.kenn.io/docbank/document/voyage"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/kit/embedclient"
 	"go.kenn.io/kit/embedconfig"
 	"go.kenn.io/kit/embedlocal"
@@ -103,56 +102,6 @@ type EmbeddingRuntimeBundle struct {
 }
 
 func ConfigureEmbeddingRuntimeBundle(cfg config.Config) (EmbeddingRuntimeBundle, error) {
-	return ConfigureEmbeddingRuntime(cfg, nil)
-}
-
-type ManagedRuntime interface {
-	Resolve(ctx context.Context, model string) (string, error)
-	Repair(model string, cause error, probe func(context.Context, string) error)
-}
-
-type managedProvider struct {
-	*openaicompat.Client
-
-	runtime ManagedRuntime
-	profile openaicompat.Profile
-}
-
-func (p *managedProvider) Embed(ctx context.Context, inputs []document.EmbeddingInput, auth document.EmbeddingAuthorization) (document.EmbeddingResult, error) {
-	result, err := p.Client.Embed(ctx, inputs, auth)
-	if err == nil || ctx.Err() != nil {
-		return result, err
-	}
-	if _, ok := errors.AsType[*retrieval.ModelNotReadyError](err); ok {
-		return result, err
-	}
-	response, ok := errors.AsType[*openaicompat.ProviderError](err)
-	if ok && response.StatusCode == http.StatusFailedDependency {
-		if p.runtime != nil {
-			p.runtime.Repair(p.profile.Descriptor.Model, err, p.probe)
-		}
-	} else if !errors.Is(err, openaicompat.ErrTransientResponse) {
-		return result, err
-	}
-	return result, &retrieval.ModelNotReadyError{Cause: err}
-}
-
-// Probe the repaired helper directly: ordinary requests still see the download in progress.
-func (p *managedProvider) probe(ctx context.Context, origin string) error {
-	profile := p.profile
-	profile.ResolveOrigin = func(context.Context) (string, error) { return origin, nil }
-	client, err := openaicompat.New(profile, nil, &http.Client{})
-	if err != nil {
-		return err
-	}
-	return retrieval.ProbeEmbedding(ctx, client, profile.MaxInputBytes, profile.MaxResponseBytes)
-}
-
-func ConfigureEmbeddingRuntime(cfg config.Config, runtime ManagedRuntime) (EmbeddingRuntimeBundle, error) {
-	resolve := func(ctx context.Context, model string) (string, error) { return LocalEmbeddingOrigin(ctx, model, nil) }
-	if runtime != nil {
-		resolve = runtime.Resolve
-	}
 	bundle := EmbeddingRuntimeBundle{
 		Providers:   make(map[string]document.EmbeddingProvider),
 		Classifiers: make(map[string]func(error) (processing.EmbeddingProviderFailure, time.Duration))}
@@ -197,14 +146,12 @@ func ConfigureEmbeddingRuntime(cfg config.Config, runtime ManagedRuntime) (Embed
 			classify = classifyBridgeEmbeddingError
 		case OpenAIEmbeddingAdapter:
 			if config.ManagedEmbedding(configured) {
-				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return resolve(ctx, configured.Model) })
+				profile, profileErr := config.ManagedEmbeddingProfile(configured, func(ctx context.Context) (string, error) { return LocalEmbeddingOrigin(ctx, configured.Model, nil) })
 				if profileErr != nil {
 					return bundle, profileErr
 				}
 				descriptor = profile.Descriptor
-				var client *openaicompat.Client
-				client, err = openaicompat.New(profile, nil, &http.Client{})
-				provider = &managedProvider{client, runtime, profile}
+				provider, err = openaicompat.New(profile, nil, &http.Client{})
 				classify = classifyOpenAIEmbeddingError
 				break
 			}
@@ -507,7 +454,7 @@ func classifyOpenAIEmbeddingError(err error) (processing.EmbeddingProviderFailur
 	if errors.Is(err, openaicompat.ErrCapacityResponse) {
 		return processing.EmbeddingProviderCapacity, 0
 	}
-	if _, pending := errors.AsType[*retrieval.ModelNotReadyError](err); pending || errors.Is(err, openaicompat.ErrTransientResponse) {
+	if errors.Is(err, openaicompat.ErrTransientResponse) {
 		delay, _ := openaicompat.RetryAfter(err)
 		return processing.EmbeddingProviderTransient, delay
 	}

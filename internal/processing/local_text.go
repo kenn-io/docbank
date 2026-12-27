@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"path"
 	"slices"
 	"strconv"
@@ -26,6 +27,25 @@ import (
 
 // ErrEmbeddingAccessRefused means the setup probe received HTTP 401 or 403.
 var ErrEmbeddingAccessRefused = errors.New("the embedding server refused access")
+
+type LocalTextStartupError struct{ Cause error }
+
+func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
+func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
+
+func (e *LocalTextStartupError) Summary() string {
+	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
+		target, err := url.Parse(failure.URL)
+		if err == nil && target.Scheme == "https" && target.Hostname() != "" {
+			root := failure.Err
+			for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+				root = next
+			}
+			return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
+		}
+	}
+	return "Docbank couldn't download or start the model."
+}
 
 const localTextSkipLimit = 262_144
 
@@ -509,7 +529,8 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || binding.AuthorizationFingerprint != store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions)) {
 			continue
 		}
-		err = retrieval.ProbeEmbedding(ctx, checked.embedders[binding.Name], binding.MaxInputBytes, binding.MaxResponseBytes)
+		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
+		_, err = checked.embedders[binding.Name].Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
 		break
 	}
 	if err != nil {
@@ -588,7 +609,7 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	}
 	if err := setup.startTextModels(ctx, plan.Managed, service.profiles[plan.Profile]); err != nil {
 		slog.WarnContext(ctx, "local text model did not start", "error", err)
-		return LocalTextPlan{}, &retrieval.ModelNotReadyError{Cause: err}
+		return LocalTextPlan{}, &LocalTextStartupError{Cause: err}
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err

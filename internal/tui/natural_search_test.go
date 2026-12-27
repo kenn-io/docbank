@@ -3,7 +3,6 @@ package tui
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,7 +16,6 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/retrieval"
 )
 
 func naturalSearchReport(nodeID int64, versionID, excerpt string) api.DocumentSearchReport {
@@ -906,12 +904,6 @@ func TestNaturalSearchInactiveSettingsDoNotSubmit(t *testing.T) {
 	model, cmd = updateModel(t, model, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
 	assert.Nil(t, cmd)
 	assert.True(t, model.naturalRerank)
-}
-
-func TestNaturalSearchNoteKeepsDownloadCause(t *testing.T) {
-	failure := &retrieval.ModelNotReadyError{Cause: &url.Error{Op: "Get", URL: "https://models.example.test/model", Err: errors.New("connection refused")}}
-	report := api.DocumentSearchReport{Degradations: []string{string(failure.KeywordNote())}}
-	require.Contains(t, naturalSearchReportNote(report), "connection refused")
 }
 
 func TestNaturalSearchRerankNotesPreserveReceiptOutcomeAndCause(t *testing.T) {

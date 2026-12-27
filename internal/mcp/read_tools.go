@@ -509,7 +509,7 @@ func searchDocuments(
 		nonQueryBinding := slices.Contains(selected.EmbeddingBindings, input.BindingID) && !slices.Contains(selected.QueryEmbeddingBindings, input.BindingID)
 		attempt := profileSearchAttempt[documentSearchResponse]{profile: selected}
 		if (mode == "hybrid" || mode == "semantic") && len(candidates) > 0 && (mode == "semantic" || !nonQueryBinding) && (input.Profile == "" || len(selected.QueryEmbeddingBindings) > 0) {
-			attempt, err = tryProfileSearch(ctx, profiles, selected, candidates, retry, keywordResponse, func(profile, binding string) (documentSearchResponse, error) { return run(profile, binding, mode) })
+			attempt, err = tryProfileSearch(ctx, profiles, selected, candidates, retry, func(profile, binding string) (documentSearchResponse, error) { return run(profile, binding, mode) })
 		} else if mode == "semantic" {
 			attempt.value, err = run(selected.Name, input.BindingID, mode)
 		}
@@ -614,8 +614,6 @@ type documentSearchResponse struct {
 	report     api.DocumentSearchReport
 	documents  []api.DocumentSummary
 }
-
-func keywordResponse(response documentSearchResponse) bool { return keywordReport(response.report) }
 
 func runDocumentSearch(ctx context.Context, c documentClient, input searchDocumentsInput, contentFirst bool, resolved *api.DocumentSourceFenceResolution) (documentSearchResponse, error) {
 	request := api.DocumentSearchRequest{Query: input.Query, Mode: input.Mode, Limit: input.Limit,

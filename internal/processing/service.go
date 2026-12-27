@@ -58,6 +58,7 @@ var (
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
 	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; turn on Search by meaning first`)
 	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
+	ErrSemanticNotReady          = fmt.Errorf("search by meaning isn't ready yet: %w", ErrSemanticUnavailable)
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
 	ErrConsentSaved              = errors.New("processing consent was saved")
@@ -153,8 +154,6 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
-	LocalTextStatus     func() *retrieval.ModelNotReadyError
-	TextStartupFailure  atomic.Pointer[retrieval.ModelNotReadyError]
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
@@ -2002,8 +2001,8 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 	if err != nil {
 		return retrieval.Report{}, err
 	}
-	if prepared.modelUnavailable != nil {
-		report.Degradations = append(report.Degradations, prepared.modelUnavailable.KeywordNote())
+	if prepared.hybridWhileBuilding {
+		report.Degradations = append(report.Degradations, "Search by meaning isn't ready. This search used keywords.")
 	}
 	err = service.applyValidity(ctx, &report, searchScope, asOf)
 	if err != nil {
@@ -2063,7 +2062,7 @@ func (service *Service) beginSearchEgress(ctx context.Context, profile configure
 }
 
 type preparedSearch struct {
-	modelUnavailable    *retrieval.ModelNotReadyError
+	hybridWhileBuilding bool
 	searcher            *retrieval.Searcher
 	mode                retrieval.Mode
 	requestedMode       retrieval.Mode
@@ -2088,10 +2087,6 @@ func (service *Service) prepareSearch(
 	}
 	requestedMode := mode
 	building := request.Profile == config.LocalTextProfile && service.building.Load()
-	var modelErr *retrieval.ModelNotReadyError
-	if building && service.LocalTextStatus != nil && (mode == retrieval.ModeHybrid || mode == retrieval.ModeSemantic) {
-		modelErr = service.LocalTextStatus()
-	}
 	if building && (mode == retrieval.ModeHybrid || mode == retrieval.ModeAuto) {
 		mode = retrieval.ModeLexical
 	}
@@ -2124,10 +2119,7 @@ func (service *Service) prepareSearch(
 			binding, bindingErr = selectDocumentSearchBinding(profile.portable, request.BindingID, mode)
 		}
 		if building && mode == retrieval.ModeSemantic && (bindingErr == nil || errors.Is(bindingErr, ErrSemanticUnavailable)) {
-			if modelErr != nil {
-				return preparedSearch{}, modelErr
-			}
-			return preparedSearch{}, ErrSemanticUnavailable
+			return preparedSearch{}, ErrSemanticNotReady
 		}
 		if selectedSemantic && errors.Is(bindingErr, ErrSemanticUnavailable) {
 			mode = retrieval.ModeLexical
@@ -2184,7 +2176,7 @@ func (service *Service) prepareSearch(
 	if err != nil {
 		return preparedSearch{}, err
 	}
-	return preparedSearch{modelUnavailable: modelErr, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
+	return preparedSearch{hybridWhileBuilding: building && requestedMode == retrieval.ModeHybrid, searcher: searcher, mode: mode, requestedMode: requestedMode, limit: limit,
 		bindingID: request.BindingID, authorization: authorization,
 		rerankingAuthorizer: rerankingAuth}, nil
 }

@@ -10,7 +10,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -358,7 +357,7 @@ func rerankingCandidates(results []Result, limit, maxExcerptBytes int) []Reranki
 			excerpt = result.rerankExcerpt
 		}
 		candidates[index] = RerankingCandidate{Document: result.Document,
-			Excerpt: boundedExcerpt(excerpt, maxExcerptBytes), Evidence: evidence}
+			Excerpt: boundedRerankingExcerpt(excerpt, maxExcerptBytes), Evidence: evidence}
 	}
 	return candidates
 }
@@ -423,15 +422,7 @@ func boundedProviderTotal(perCandidate, candidateCount int) int {
 	return perCandidate * candidateCount
 }
 
-// ProbeEmbedding checks that a provider can embed one short query.
-func ProbeEmbedding(ctx context.Context, provider document.EmbeddingProvider, maxInputBytes, maxResponseBytes int64) error {
-	desc := provider.Descriptor()
-	auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: maxInputBytes, MaxResponseBytes: maxResponseBytes}
-	_, err := provider.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
-	return err
-}
-
-func boundedExcerpt(excerpt string, maxBytes int) string {
+func boundedRerankingExcerpt(excerpt string, maxBytes int) string {
 	excerpt = strings.ToValidUTF8(excerpt, "")
 	if maxBytes <= 0 || len(excerpt) <= maxBytes {
 		return excerpt

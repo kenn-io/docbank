@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -26,11 +25,9 @@ import (
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/home"
-	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/docbank/internal/modelruntimetest"
 	"go.kenn.io/docbank/internal/processing"
-	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 	"go.kenn.io/kit/atomicfile"
 	"go.kenn.io/kit/embedlocal"
@@ -346,7 +343,7 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		require.Equal(t, 123, stopped)
 		return "http://127.0.0.1", nil
 	}
-	start := (&TextRuntime{origin: origin, stop: func(_ context.Context, pid int) error { stopped = pid; return nil }}).Startup
+	start := TextStartup(origin, func(_ context.Context, pid int) error { stopped = pid; return nil })
 	require.NoError(t, start(t.Context(), false, embedlocal.Granite30MModel))
 	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
@@ -577,23 +574,18 @@ func TestRunLocalTextPhase(t *testing.T) {
 				release := make(chan struct{})
 				entered := make(chan struct{})
 				var starts int
-				service.SetBuilding(true)
-				supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
-				defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
-				runtime := NewTextRuntime()
-				runtime.Bind(service, supervisor, profiles)
-				runtime.origin = func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
+				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile}
+				setup.Startup = func(context.Context, bool, string) error {
 					starts++
 					if starts == 1 {
 						close(entered)
 						<-release
 					}
 					if (outcome == "failed" || outcome == "revoked") && starts <= 2 {
-						return "", errors.New("startup failed")
+						return errors.New("startup failed")
 					}
-					return "http://127.0.0.1", nil
+					return nil
 				}
-				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: runtime.Startup}
 				var phase atomic.Int32
 				phase.Store(int32(PhaseStarting))
 				done := make(chan error, 1)
@@ -610,33 +602,24 @@ func TestRunLocalTextPhase(t *testing.T) {
 				require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
-				request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "semantic", AllLive: &store.SearchOptions{}}
-				if outcome == "failed" || outcome == "revoked" {
-					require.ErrorContains(t, service.ValidateSearch(ctx, request), "startup failed")
-					request.Mode = "hybrid"
-					report, err := service.Search(ctx, request)
-					require.NoError(t, err)
-					require.NotEmpty(t, report.Degradations)
-					require.Contains(t, string(report.Degradations[0]), "Docbank couldn't download or start the model.")
-					require.NotContains(t, string(report.Degradations[0]), "startup failed")
-				}
 				if outcome == "revoked" {
 					_, err := service.RevokeConsent(ctx)
 					require.NoError(t, err)
 					time.Sleep(time.Minute)
 					require.NoError(t, <-done)
 					require.Equal(t, 1, starts)
-					require.Nil(t, service.LocalTextStatus())
 					return
 				}
 				if outcome == "failed" {
 					require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
-					time.Sleep(2 * time.Minute)
+					time.Sleep(time.Minute)
+					synctest.Wait()
+					require.Equal(t, 2, starts)
+					time.Sleep(time.Minute)
 					synctest.Wait()
 					require.Equal(t, 3, starts)
 				}
 				require.Equal(t, PhaseReady, InheritedPhase(phase.Load()))
-				require.Nil(t, service.LocalTextStatus())
 			})
 		})
 	}
@@ -714,202 +697,5 @@ func TestLocalTextStatusQueryConsent(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "on", status.State)
 		require.Equal(t, "configured", status.Provider)
-	})
-}
-
-func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
-	ctx := t.Context()
-	var status atomic.Int32
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls.Add(1)
-		if code := status.Load(); code != 0 {
-			w.WriteHeader(int(code))
-			return
-		}
-		modelruntimetest.ServeLocalTextVectors(t, w, r)
-	}))
-	defer server.Close()
-	server.Config.SetKeepAlivesEnabled(false)
-	layout := home.Layout{Root: t.TempDir()}
-	require.NoError(t, layout.Ensure())
-	catalog, err := store.Open(ctx, layout.DBPath())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, catalog.Close()) }()
-	blobs, err := blob.New(store.NewPackCatalog(catalog), layout.BlobsDir())
-	require.NoError(t, err)
-	defer func() { require.NoError(t, blobs.Close()) }()
-	written, err := blobs.WriteDetailedContext(ctx, strings.NewReader("synthetic needle document"))
-	require.NoError(t, err)
-	encoding, err := written.EncodingName()
-	require.NoError(t, err)
-	node, err := catalog.CreateFile(ctx, catalog.RootID(), "needle.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
-	require.NoError(t, err)
-	var missing, optional, blocked, failAfterConfirm atomic.Bool
-	lockErr := errors.New("cannot open installer lock")
-	var downloads, blockedAttempts atomic.Int32
-	var release chan struct{}
-	runtime := &TextRuntime{jobs: jobs.New(ctx, slog.New(slog.DiscardHandler)), origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		if blocked.Load() {
-			blockedAttempts.Add(1)
-			if failAfterConfirm.Load() {
-				_, _ = confirm(ctx, 63)
-			}
-			return "", lockErr
-		}
-		if missing.Load() || optional.Load() {
-			ok, err := confirm(ctx, 63)
-			if !ok {
-				if optional.Load() {
-					return server.URL, nil
-				}
-				return "", err
-			}
-			downloads.Add(1)
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-			missing.Store(false)
-		}
-		return server.URL, nil
-	}}
-	cfg, err := config.Default().WithLocalText(embedlocal.Granite30MModel)
-	require.NoError(t, err)
-	bundle, err := modelruntime.ConfigureEmbeddingRuntime(cfg, runtime)
-	require.NoError(t, err)
-	runtime.profiles, err = modelruntime.ExecutableProcessingProfiles(cfg, bundle)
-	require.NoError(t, err)
-	runtime.profiles = map[string]processing.ProfileConfig{"archive": runtime.profiles[config.LocalTextProfile]}
-	serviceConfig := processing.ServiceConfig{Catalog: catalog, Blobs: blobs, Gate: api.NewOperationGate(), Profiles: runtime.profiles, SpoolDirectory: layout.BlobTmpDir()}
-	service, err := processing.NewService(ctx, serviceConfig)
-	require.NoError(t, err)
-	runtime.Bind(service, runtime.jobs, runtime.profiles)
-	defer service.Stop()
-	defer func() { require.NoError(t, runtime.jobs.Shutdown(context.WithoutCancel(ctx))) }()
-
-	setup := processing.LocalTextSetup{Service: service, Selected: "archive", Startup: runtime.Startup}
-	active, err := setup.InitializeInherited(ctx, true)
-	require.NoError(t, err)
-	require.True(t, active)
-	selector := processing.Selector{Profile: "archive", NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
-	plan, err := service.Plan(ctx, selector)
-	require.NoError(t, err)
-	_, err = service.Start(ctx, processing.StartRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true})
-	require.NoError(t, err)
-	request := processing.SearchRequest{Profile: "archive", Query: "needle", Mode: "hybrid", AllLive: &store.SearchOptions{}}
-	synctest.Test(t, func(t *testing.T) {
-		release = make(chan struct{})
-		resume := sync.OnceFunc(func() { close(release) })
-		defer resume()
-		originalJobs := runtime.jobs
-		supervisor := jobs.New(t.Context(), slog.New(slog.DiscardHandler))
-		defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(t.Context()))) }()
-		runtime.jobs = supervisor
-		defer func() { runtime.jobs = originalJobs }()
-		setup.Candidate = func(string, string) (*processing.Service, error) {
-			return processing.NewService(t.Context(), serviceConfig)
-		}
-		target := processing.LocalTextTarget{Server: "managed"}
-		reapply, err := setup.PlanTarget(t.Context(), target)
-		require.NoError(t, err)
-		blocked.Store(true)
-		failAfterConfirm.Store(true)
-		_, err = setup.ApplyTarget(t.Context(), target, reapply.Fingerprint)
-		require.ErrorIs(t, err, lockErr)
-		synctest.Wait()
-		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
-		attempts := blockedAttempts.Load()
-		require.ErrorIs(t, runtime.Startup(ctx, true, embedlocal.Granite30MModel), lockErr)
-		require.Equal(t, attempts, blockedAttempts.Load(), "repair already scheduled the retry")
-		require.NotNil(t, runtime.status(embedlocal.Granite30MModel))
-		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
-		blocked.Store(false)
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Nil(t, runtime.status(embedlocal.Granite30MModel), "failed setup must retry without a search")
-		failAfterConfirm.Store(false)
-		status.Store(http.StatusServiceUnavailable)
-		fallback, err := service.Search(ctx, request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
-		require.Len(t, fallback.Results, 1)
-		require.Contains(t, string(fallback.Degradations[0]), "503")
-		status.Store(http.StatusFailedDependency)
-		var installs atomic.Int32
-		runtime.install = func(_ context.Context, opts embedlocal.InstallOptions) (embedlocal.Installation, error) {
-			installs.Add(1)
-			status.Store(0)
-			return embedlocal.Installation{}, nil
-		}
-		before := calls.Load()
-		fallback, err = service.Search(ctx, request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeLexical, fallback.ActualMode)
-		synctest.Wait()
-		require.Empty(t, runtime.jobs.Snapshot())
-		require.Equal(t, int32(1), installs.Load())
-		require.Equal(t, before+2, calls.Load(), "the helper must embed a probe before recovery")
-		status.Store(http.StatusFailedDependency)
-		semantic := request
-		semantic.Mode = "semantic"
-		_, err = service.Search(ctx, semantic)
-		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-		profile := runtime.profiles["archive"]
-		classification, _ := profile.EmbeddingClassifiers[profile.Profile.Embeddings[0].Name](err)
-		require.Equal(t, processing.EmbeddingProviderTransient, classification)
-		synctest.Wait()
-		require.Empty(t, runtime.jobs.Snapshot())
-		optional.Store(true)
-		usable, err := service.Search(ctx, request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeHybrid, usable.ActualMode)
-		require.Empty(t, runtime.jobs.Snapshot())
-		optional.Store(false)
-		missing.Store(true)
-		for range 2 {
-			report, err := service.Search(ctx, request)
-			require.NoError(t, err)
-			require.Equal(t, retrieval.ModeLexical, report.ActualMode)
-			require.Contains(t, report.Degradations, retrieval.Degradation("The search by meaning model isn't ready. This search used keywords only."))
-			require.Len(t, report.Results, 1)
-		}
-		synctest.Wait()
-		require.Equal(t, int32(1), downloads.Load())
-		blocked.Store(true)
-		require.ErrorIs(t, runtime.Startup(ctx, true, embedlocal.Granite30MModel), lockErr)
-		require.NotNil(t, runtime.status(embedlocal.Granite30MModel), "setup must not clear an in-progress repair")
-		blocked.Store(false)
-		request.Mode = "semantic"
-		_, err = service.Search(ctx, request)
-		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-		resume()
-		synctest.Wait()
-		require.Empty(t, runtime.jobs.Snapshot())
-		report, err := service.Search(ctx, request)
-		require.NoError(t, err)
-		require.Equal(t, retrieval.ModeSemantic, report.ActualMode)
-		require.Len(t, report.Results, 1)
-		require.Equal(t, int32(1), downloads.Load())
-
-		retry := &TextRuntime{service: service, jobs: supervisor, profiles: runtime.profiles, origin: runtime.origin}
-		blocked.Store(true)
-		_, err = retry.Resolve(t.Context(), embedlocal.Granite30MModel)
-		require.ErrorIs(t, err, lockErr)
-		synctest.Wait()
-		require.ErrorIs(t, retry.status(embedlocal.Granite30MModel), lockErr)
-		_, err = service.RevokeConsent(t.Context())
-		require.NoError(t, err)
-		time.Sleep(time.Minute)
-		synctest.Wait()
-		require.Nil(t, retry.status(embedlocal.Granite30MModel))
-		blocked.Store(false)
-		missing.Store(true)
-		_, err = runtime.Resolve(ctx, embedlocal.Granite30MModel)
-		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
-		synctest.Wait()
-		require.Empty(t, runtime.jobs.Snapshot())
-		require.Equal(t, int32(1), downloads.Load())
 	})
 }
