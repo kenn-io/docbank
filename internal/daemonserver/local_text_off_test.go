@@ -69,6 +69,7 @@ func TestLocalTextTurnOff(t *testing.T) {
 			inbox := t.TempDir()
 			file := filepath.Join(root, "config.toml")
 			var before []byte
+			profile := config.LocalTextProfile
 			if provider == "configured" {
 				const key = "DOCBANK_TEST_EMBED_KEY"
 				t.Setenv(key, "synthetic-key")
@@ -76,9 +77,8 @@ func TestLocalTextTurnOff(t *testing.T) {
 				p := cfg.EmbeddingProfiles["semantic"]
 				p.Activation = string(document.EmbeddingRequired)
 				cfg.EmbeddingProfiles["semantic"] = p
-				cfg.ProcessingProfiles[config.LocalTextProfile] = cfg.ProcessingProfiles["archive"]
-				delete(cfg.ProcessingProfiles, "archive")
-				cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: config.LocalTextProfile, CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}
+				profile = "archive"
+				cfg.Watches = []config.WatchConfig{{Name: "inbox", Source: inbox, Destination: "/inbox", Profile: profile, CaptureOnChange: true, ScanInterval: config.Duration(time.Hour)}}
 				daemonservertest.WriteEmbeddingConfig(t, root, cfg)
 				var err error
 				before, err = os.ReadFile(file)
@@ -112,7 +112,7 @@ func TestLocalTextTurnOff(t *testing.T) {
 			}
 			convert := func(node api.Node) {
 				t.Helper()
-				selector := api.ProcessingSelector{Profile: config.LocalTextProfile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
+				selector := api.ProcessingSelector{Profile: profile, NodeID: node.ID, ContentVersionID: node.CurrentVersionID}
 				plan, err := c.API().PlanDocumentProcessing(t.Context(), &apiclient.PlanDocumentProcessingRequestOptions{Body: &api.ProcessingPlanRequest{Selector: selector}})
 				require.NoError(t, err)
 				job, err := c.StartProcessing(t.Context(), api.StartProcessingRequest{Selector: selector, PlanFingerprint: plan.Fingerprint, Consent: true}, plan.ProfileFingerprint)
@@ -126,7 +126,7 @@ func TestLocalTextTurnOff(t *testing.T) {
 			}
 			search := func(mode string) error {
 				t.Helper()
-				results, err := c.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: config.LocalTextProfile, Query: "leases", Mode: mode, Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
+				results, err := c.SearchDocuments(t.Context(), api.DocumentSearchRequest{Profile: profile, Query: "leases", Mode: mode, Limit: 5, Scope: &api.DocumentSearchScope{Kind: "all_live"}})
 				if err == nil {
 					require.True(t, slices.ContainsFunc(results.Results, func(r api.DocumentSearchResult) bool { return r.NodeID == first.ID }))
 				}
@@ -150,8 +150,16 @@ func TestLocalTextTurnOff(t *testing.T) {
 				if i == 0 {
 					second := upload("second.txt", "another document")
 					if provider == "configured" {
+						plan, err := c.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "local"}})
+						require.NoError(t, err)
+						require.Equal(t, profile, plan.Profile)
+						require.Contains(t, plan.VectorEffect, "Keep existing index")
 						convert(second)
 						require.NoError(t, os.WriteFile(filepath.Join(inbox, "watched.txt"), []byte("watched text"), 0600))
+					} else {
+						stream, err := c.RenditionForSelector(t.Context(), api.ProcessingSelector{Profile: profile, NodeID: second.ID, ContentVersionID: second.CurrentVersionID}, 1<<20)
+						require.NoError(t, err)
+						require.NoError(t, stream.Close())
 					}
 				} else if provider == "configured" {
 					daemonservertest.ResolveNode(t, c, "/inbox/watched.txt")
@@ -163,6 +171,25 @@ func TestLocalTextTurnOff(t *testing.T) {
 			require.NoError(t, search("semantic"))
 			require.Greater(t, requests.Load(), count)
 			require.EqualValues(t, 1, original.Load())
+			setMeaning(t, c, false)
+			restart()
+			_, err := c.API().RevokeDocumentProcessingConsent(t.Context())
+			require.NoError(t, err)
+			status, err := c.API().GetLocalTextStatus(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "consent_withdrawn", status.Reason)
+			plan, err := c.API().PlanLocalText(t.Context(), &apiclient.PlanLocalTextRequestOptions{Body: &api.LocalTextPlanRequest{Server: "auto"}})
+			require.NoError(t, err)
+			require.Equal(t, profile, plan.Profile)
+			_, err = c.API().ApplyLocalText(t.Context(), &apiclient.ApplyLocalTextRequestOptions{Body: &api.LocalTextApplyRequest{Server: "auto", PlanFingerprint: plan.Fingerprint, Consent: true}})
+			require.NoError(t, err)
+			restart()
+			require.NoError(t, search("semantic"))
+			setMeaning(t, c, false)
+			restart()
+			status, err = c.API().GetLocalTextStatus(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "turned_off", status.Reason)
 			if provider == "configured" {
 				after, err := os.ReadFile(file)
 				require.NoError(t, err)

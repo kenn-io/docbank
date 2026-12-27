@@ -131,6 +131,7 @@ type LocalTextProfilePlan struct {
 }
 
 type LocalTextPlan struct {
+	resume             bool
 	Fingerprint        string    `json:"fingerprint"`
 	VaultUID           string    `json:"vault_uid"`
 	Profile            string    `json:"profile"`
@@ -154,6 +155,8 @@ type LocalTextPlan struct {
 // LocalTextSetup builds a private service for the reviewed profile. Activation
 // happens on daemon restart, so all consumers keep one effective identity.
 type LocalTextSetup struct {
+	WithdrawnProfile func(context.Context) (string, bool, error)
+	ResumeCandidate  func(string) (*Service, error)
 	Switch           func(bool) error
 	Service          *Service
 	Previous         *Service
@@ -191,6 +194,19 @@ type LocalTextSetup struct {
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
+	if mode == "auto" && setup.WithdrawnProfile != nil {
+		name, managed, err := setup.WithdrawnProfile(ctx)
+		if err != nil {
+			return LocalTextPlan{}, nil, err
+		}
+		if name != "" {
+			service, err := setup.ResumeCandidate(name)
+			if err != nil {
+				return LocalTextPlan{}, nil, err
+			}
+			return reviewTextProfile(ctx, service, LocalTextPlan{Profile: name, Server: mode, Managed: managed, VectorEffect: "Resume existing index", resume: true})
+		}
+	}
 	if setup.CheckLocal != nil {
 		if err := setup.CheckLocal(); err != nil {
 			return LocalTextPlan{}, nil, err
@@ -237,6 +253,11 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 			return LocalTextPlan{}, nil, err
 		}
 	}
+	return reviewTextProfile(ctx, service, LocalTextPlan{Profile: name, Server: mode, Managed: true, VectorEffect: effect})
+}
+
+func reviewTextProfile(ctx context.Context, service *Service, plan LocalTextPlan) (LocalTextPlan, *Service, error) {
+	name := plan.Profile
 	keep := false
 	defer func() {
 		if !keep {
@@ -251,9 +272,8 @@ func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalText
 	if err != nil {
 		return LocalTextPlan{}, nil, err
 	}
-	plan := LocalTextPlan{VaultUID: service.catalog.VaultID(), Profile: name, Server: mode, ProfileFingerprint: profile.record.Fingerprint,
-		Managed: true, Flow: operation.Flow, RetainedClasses: operation.RetainedClasses, Scope: "this vault and new imports",
-		VectorEffect: effect}
+	plan.VaultUID, plan.ProfileFingerprint = service.catalog.VaultID(), profile.record.Fingerprint
+	plan.Flow, plan.RetainedClasses, plan.Scope = operation.Flow, operation.RetainedClasses, "this vault and new imports"
 	for _, binding := range profile.portable.Embeddings {
 		plan.Models = append(plan.Models, binding.Model)
 	}
@@ -281,7 +301,7 @@ func (setup *LocalTextSetup) startTextModels(ctx context.Context, managed bool, 
 
 func (setup *LocalTextSetup) indexedText(ctx context.Context, name string) (bool, error) {
 	active := setup.Service.profiles[name]
-	for _, binding := range active.portable.Embeddings {
+	for _, binding := range active.canonicalBindings {
 		if binding.InputKind != document.EmbeddingInputRenditionChunk {
 			continue
 		}
@@ -323,7 +343,7 @@ func (setup *LocalTextSetup) targetCandidates(ctx context.Context, target LocalT
 		}
 		if !active {
 			candidate := targetCandidate{name: name, inactive: true}
-			if len(setup.Service.profiles[name].portable.Embeddings) > 0 {
+			if len(setup.Service.profiles[name].canonicalBindings) > 0 {
 				candidate.retained = []LocalTextRetained{{Reason: consentNotActive}}
 			}
 			candidates = append(candidates, candidate)
@@ -470,7 +490,7 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 		if !exists {
 			profile = candidate.service.profiles[name]
 		}
-		bindings := slices.Clone(profile.portable.Embeddings)
+		bindings := slices.Clone(profile.canonicalBindings)
 		for _, next := range nextBindings {
 			if !slices.ContainsFunc(bindings, func(current document.EmbeddingBindingV1) bool { return current.Name == next.Name }) {
 				bindings = append(bindings, next)
@@ -478,13 +498,13 @@ func (setup *LocalTextSetup) reportLaneRows(ctx context.Context, candidates map[
 		}
 		slices.SortFunc(bindings, func(a, b document.EmbeddingBindingV1) int { return strings.Compare(a.Name, b.Name) })
 		for _, binding := range bindings {
-			added := !exists || !slices.ContainsFunc(profile.portable.Embeddings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
+			added := !exists || !slices.ContainsFunc(profile.canonicalBindings, func(current document.EmbeddingBindingV1) bool { return current.Name == binding.Name })
 			endpointProfile := profile
 			if added && exists {
 				endpointProfile = candidate.service.profiles[name]
 			}
 			row := LocalTextLane{Profile: name, Binding: binding.Name, InputKind: binding.InputKind, Provider: binding.Descriptor.ID, Model: binding.Model, Endpoint: laneEndpoint(ctx, endpointProfile, binding.Name), Dimensions: binding.Dimensions, Existing: !added, Moves: added}
-			fallback, noteBindings := laneMove(&row, binding, nextBindings, profile.portable.Embeddings)
+			fallback, noteBindings := laneMove(&row, binding, nextBindings, profile.canonicalBindings)
 			row.Reason = laneReason(row.Moves, fallback, noteBindings, candidate, refusal)
 			rows = append(rows, row)
 		}
@@ -623,7 +643,7 @@ func (setup *LocalTextSetup) Plan(ctx context.Context, mode string) (LocalTextPl
 		return plan, err
 	}
 	defer service.Stop()
-	if plan.Profile != config.LocalTextProfile {
+	if !plan.resume && plan.Profile != config.LocalTextProfile {
 		count, err := (&LocalTextSetup{Service: service, Selected: plan.Profile}).pendingTargetCount(ctx)
 		if err != nil {
 			return plan, err
@@ -665,6 +685,9 @@ func (setup *LocalTextSetup) Apply(ctx context.Context, mode, fingerprint string
 	}
 	if err := service.grantProfileConsent(ctx, service.profiles[plan.Profile], nil); err != nil {
 		return LocalTextPlan{}, err
+	}
+	if plan.resume {
+		return plan, setup.Switch(true)
 	}
 	failures, err := setup.activate(ctx, service, plan)
 	if err != nil {
@@ -966,7 +989,7 @@ func (setup *LocalTextSetup) pendingTargets(ctx context.Context, after string, l
 		// Each pair routes a source to exactly one binding.
 		bindings -= len(profile.mediaFallbackBindings)
 	}
-	if bindings == 0 {
+	if bindings == 0 && (!setup.Service.meaningOff || setup.rendered || profile.portable.Rendition == nil) {
 		return nil, nil
 	}
 	var result []store.DocumentSummary

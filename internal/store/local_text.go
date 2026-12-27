@@ -23,12 +23,19 @@ const liveProcessingTargetsSQL = liveNodesSQL + `SELECT n.id,v.version_id,n.name
 `
 
 // MissingProcessingTargetsAfter excludes published work at the selected
-// profile, including after daemon restart. Failed text jobs remain eligible.
+// profile, including after daemon restart. With no bindings, only a rendition is due.
 func (s *Store) MissingProcessingTargetsAfter(ctx context.Context, profile, after string, bindings, limit int) ([]DocumentSummary, error) {
-	if bindings < 1 || limit < 1 || limit > 1000 {
+	if bindings < 0 || limit < 1 || limit > 1000 {
 		return nil, errors.New("invalid processing backfill bounds")
 	}
-	rows, err := s.db.QueryContext(ctx, liveProcessingTargetsSQL+s.missingTargetsFilter(false, "", 0), after, profile, bindings, limit)
+	filter, args := s.missingTargetsFilter(false, "", 0), []any{after, profile, bindings, limit}
+	if bindings == 0 {
+		filter = ` WHERE v.version_id>$1 AND NOT EXISTS (
+ SELECT 1 FROM rendition_heads rh WHERE rh.content_version_id=v.version_id AND rh.profile_fingerprint=$2)
+ ORDER BY v.version_id LIMIT $3`
+		args = []any{after, profile, limit}
+	}
+	rows, err := s.db.QueryContext(ctx, liveProcessingTargetsSQL+filter, args...)
 	if err != nil {
 		return nil, err
 	}

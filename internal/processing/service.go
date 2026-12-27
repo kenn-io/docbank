@@ -136,6 +136,7 @@ type configuredProfile struct {
 	vectorSpaces              map[string]string
 	mediaMaxBytes             int64
 	portable                  document.ProcessingProfileV1
+	canonicalBindings         []document.EmbeddingBindingV1
 	record                    store.ProcessingProfileRecord
 	provider                  document.RenditionProvider
 	rerankingProvider         retrieval.RerankingProvider
@@ -569,6 +570,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 			return nil, fmt.Errorf("processing profile %q canonical decode: %w", name, err)
 		}
 		configured := configuredProfile{vectorSpaces: make(map[string]string), portable: profile, provider: supplied.RenditionProvider,
+			canonicalBindings:         profile.Embeddings,
 			embeddingSimilarityFloors: maps.Clone(supplied.EmbeddingSimilarityFloors),
 			mediaMaxBytes:             service.mediaMaxBytes,
 			rerankingProvider:         supplied.RerankingProvider, rerankingProfile: supplied.RerankingProfile,
@@ -629,6 +631,8 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 		// Preserve the stored identity so the same index can be used again.
 		if config.MeaningOff && !configured.hasFaces() {
 			configured.portable.Embeddings = nil
+			configured.embedDisclosures = supplied.EmbeddingDisclosures
+			configured.embedders = supplied.EmbeddingProviders
 		}
 		for _, binding := range configured.portable.Embeddings {
 			if binding.MediaFallbackBinding != "" {
@@ -2643,6 +2647,9 @@ func (service *Service) resolve(ctx context.Context, selector Selector) (store.N
 	profile, ok := service.profiles[selector.Profile]
 	if !ok || profile.hasFaces() {
 		return store.Node{}, store.ContentVersion{}, configuredProfile{}, ErrProfileNotConfigured
+	}
+	if service.meaningOff && profile.portable.Rendition == nil && len(profile.portable.Embeddings) == 0 {
+		return store.Node{}, store.ContentVersion{}, configuredProfile{}, ErrSemanticUnavailable
 	}
 	if selector.NodeID <= 0 || selector.ContentVersionID == "" {
 		return store.Node{}, store.ContentVersion{}, configuredProfile{}, errors.New("processing selector is incomplete")

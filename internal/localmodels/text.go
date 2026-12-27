@@ -228,22 +228,46 @@ func InheritedTextChoice(profiles map[string]processing.ProfileConfig) (config.L
 }
 
 func HasTextEmbedding(profiles map[string]processing.ProfileConfig) bool {
-	return textProvider(profiles) != ""
+	_, kind := textProvider(profiles)
+	return kind != ""
 }
 
-func textProvider(profiles map[string]processing.ProfileConfig) string {
-	kind := ""
-	for _, profile := range profiles {
+func textProvider(profiles map[string]processing.ProfileConfig) (name, kind string) {
+	for _, key := range slices.Sorted(maps.Keys(profiles)) {
+		profile := profiles[key]
 		for _, binding := range profile.Profile.Embeddings {
 			if provider := profile.EmbeddingProviders[binding.Name]; provider != nil && binding.InputKind != document.EmbeddingInputImage && provider.Descriptor().SupportsTextQuery {
-				if strings.HasPrefix(profile.EmbeddingDisclosures[binding.Name].Endpoint, "managed://") {
-					return "local"
+				kind, _ = textEndpoint(profile.EmbeddingDisclosures[binding.Name].Endpoint)
+				name = key
+				if kind == "local" {
+					return name, kind
 				}
-				kind = "configured"
 			}
 		}
 	}
-	return kind
+	return name, kind
+}
+
+func textEndpoint(raw string) (string, *url.URL) {
+	endpoint, err := url.Parse(raw)
+	if err == nil && endpoint.Scheme == "managed" {
+		return "local", endpoint
+	}
+	return "configured", endpoint
+}
+
+// WithdrawnTextProfile checks current grants because the revocation fence survives a later grant.
+func WithdrawnTextProfile(ctx context.Context, catalog *store.Store, profiles map[string]processing.ProfileConfig) (string, bool, error) {
+	fence, err := catalog.HasConsentRevocation(ctx, "daemon:operator", "document-processing")
+	if err != nil || !fence {
+		return "", false, err
+	}
+	active, _, err := HasConsentedTextQuery(ctx, catalog, profiles)
+	if err != nil || active {
+		return "", false, err
+	}
+	name, kind := textProvider(profiles)
+	return name, kind == "local", nil
 }
 
 func sharedLocalText() (config.LocalTextConfig, error) {
@@ -699,9 +723,18 @@ func firstConsentedQueryBinding(ctx context.Context, service *processing.Service
 func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfig, service *processing.Service, setup *processing.LocalTextSetup, root string, startupChoice config.LocalTextConfig, restartPending, configured, followed bool, phase InheritedPhase) (api.LocalTextStatus, error) {
 	status := api.LocalTextStatus{RestartRequired: restartPending}
 	if startupChoice.Off && !restartPending {
-		status.Provider = textProvider(profiles)
+		_, status.Provider = textProvider(profiles)
 		if status.Provider != "" {
 			status.State, status.Reason = "off", "turned_off"
+			if setup.WithdrawnProfile != nil {
+				name, _, err := setup.WithdrawnProfile(ctx)
+				if err != nil {
+					return status, err
+				}
+				if name != "" {
+					status.Reason = "consent_withdrawn"
+				}
+			}
 			if status.Provider == "configured" {
 				return status, nil
 			}
@@ -736,14 +769,13 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 			continue
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
-		status.Active, status.Provider, status.State, status.Rebuilding = true, "configured", "on", rebuilding && !restartPending
+		kind, endpoint := textEndpoint(binding.Endpoint)
+		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
 		if startingRebuild {
 			status.State = "starting"
 		}
-		if endpoint, err := url.Parse(binding.Endpoint); err == nil {
-			if endpoint.Scheme == "managed" {
-				status.Provider = "local"
-			} else if profiles[profile.Name].EmbeddingServers[name] {
+		if endpoint != nil && kind != "local" {
+			if profiles[profile.Name].EmbeddingServers[name] {
 				status.Server = endpoint.Host + strings.TrimRight(endpoint.EscapedPath(), "/")
 			} else if endpoint.Port() == "11434" {
 				status.Provider = "ollama"

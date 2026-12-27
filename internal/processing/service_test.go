@@ -701,7 +701,7 @@ func TestProcessingServiceRejectsRevokedRenditionWaiter(t *testing.T) {
 
 func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 	t.Parallel()
-	for _, phase := range []string{"missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization", "optional-provider-authorization"} {
+	for _, phase := range []string{"off", "missing", "revoked", "expired-before", "expired-during", "allowed", "provider-authorization", "optional-provider-authorization"} {
 		t.Run(phase, func(t *testing.T) {
 			t.Parallel()
 			// Consent expiry is measured on the bubble's clock.
@@ -725,9 +725,15 @@ func TestEmbeddingOnlyConsentPreconditions(t *testing.T) {
 					configured.EmbeddingClassifiers = map[string]func(error) (EmbeddingProviderFailure, time.Duration){original.BindingID: func(error) (EmbeddingProviderFailure, time.Duration) { return EmbeddingProviderAuthorization, 0 }}
 					config.Profiles["direct"] = configured
 				}
+				config.MeaningOff = phase == "off"
 				service := mustService(t, config)
 				version := mustVersion(t, fixture.catalog, original.ContentVersionID)
 				selector := Selector{NodeID: version.NodeID, ContentVersionID: version.ID, Profile: "direct"}
+				if phase == "off" {
+					_, err := service.Start(t.Context(), StartRequest{Selector: selector, Consent: true})
+					require.ErrorIs(t, err, ErrSemanticUnavailable)
+					return
+				}
 				plan := mustPlan(t, service, selector)
 				if phase != "missing" {
 					var expiry *time.Time

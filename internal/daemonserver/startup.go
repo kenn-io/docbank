@@ -560,16 +560,26 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		localText.Previous = previous
 		addCleanup(func(context.Context) { previous.Stop() })
 	}
+	newCandidate := func(profiles map[string]processing.ProfileConfig) (*processing.Service, error) {
+		return processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
+			EmbeddingHoldsFrom: processingService,
+			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
+			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
+	}
 	localText.Candidate = func(mode, name string) (*processing.Service, error) {
 		profiles, _, err := candidateProfiles(mode, name, embedlocal.Granite30MModel)
 		if err != nil {
 			return nil, err
 		}
-		service, err := processing.NewService(sigCtx, processing.ServiceConfig{Catalog: s, Blobs: blobs, Gate: operationGate, Logger: logger, Profiles: profiles,
-			EmbeddingHoldsFrom: processingService,
-			MediaMaxBytes:      cfg.Media.MaxSourceBytes,
-			Principal:          "daemon:operator", Scope: "document-processing", SpoolDirectory: layout.BlobTmpDir(), Lifecycle: sigCtx})
-		return service, err
+		return newCandidate(profiles)
+	}
+	if startupChoice.Off {
+		localText.WithdrawnProfile = func(ctx context.Context) (string, bool, error) {
+			return localmodels.WithdrawnTextProfile(ctx, s, processingProfiles)
+		}
+		localText.ResumeCandidate = func(name string) (*processing.Service, error) {
+			return newCandidate(map[string]processing.ProfileConfig{name: processingProfiles[name]})
+		}
 	}
 	localText.SaveTarget = localmodels.TextTargetSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, func(target processing.LocalTextTarget, name string) (config.Config, []processing.LocalTextRetained, error) {
 		return localmodels.TextServerCandidate(baseConfig, choice, target, name)
@@ -586,11 +596,11 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		return service, retained, err
 	}
 	var lanes []*processing.LocalTextSetup
-	if !startupChoice.Off {
+	if localText.Selected != "" {
 		lanes = append(lanes, localText)
-		for _, name := range selectedProfiles {
-			lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
-		}
+	}
+	for _, name := range selectedProfiles {
+		lanes = append(lanes, &processing.LocalTextSetup{Service: processingService, Selected: name, ActivityBegin: tracker.Begin, ActivityEnd: tracker.End})
 	}
 	pdfText := &processing.PDFTextRunner{Service: processingService}
 	if err := pdfText.Initialize(sigCtx); err != nil {
@@ -931,7 +941,7 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 		}
 	}
 	for _, lane := range lanes {
-		if lane == localText {
+		if lane == localText && !startupChoice.Off {
 			continue
 		}
 		if err := jobSupervisor.StartWorker("embed:local-text:"+lane.Selected, func(ctx context.Context) error {
