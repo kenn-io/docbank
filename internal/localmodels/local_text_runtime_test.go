@@ -617,7 +617,8 @@ func TestRunLocalTextPhase(t *testing.T) {
 					report, err := service.Search(ctx, request)
 					require.NoError(t, err)
 					require.NotEmpty(t, report.Degradations)
-					require.Contains(t, string(report.Degradations[0]), "startup failed")
+					require.Contains(t, string(report.Degradations[0]), "Docbank couldn't download or start the model.")
+					require.NotContains(t, string(report.Degradations[0]), "startup failed")
 				}
 				if outcome == "revoked" {
 					_, err := service.RevokeConsent(ctx)

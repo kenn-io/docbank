@@ -163,7 +163,8 @@ func TestLocalTextSetupRouteReviewsConsentAndMapsErrors(t *testing.T) {
 	request.Consent = true
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusServiceUnavailable, response.StatusCode, body)
-	require.Contains(t, body, "synthetic startup failure")
+	require.Contains(t, body, "Docbank couldn't download or start the model.")
+	require.NotContains(t, body, "synthetic startup failure")
 	startupFailure.Store(false)
 	response, body = do(t, ts, http.MethodPost, "/api/v1/processing/local/setup", nil, request)
 	require.Equal(t, http.StatusOK, response.StatusCode, body)

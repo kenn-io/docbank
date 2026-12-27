@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -908,7 +909,7 @@ func TestNaturalSearchInactiveSettingsDoNotSubmit(t *testing.T) {
 }
 
 func TestNaturalSearchNoteKeepsDownloadCause(t *testing.T) {
-	failure := &retrieval.ModelNotReadyError{Cause: errors.New("downloading the embedding model from models.example.test: connection refused")}
+	failure := &retrieval.ModelNotReadyError{Cause: &url.Error{Op: "Get", URL: "https://models.example.test/model", Err: errors.New("connection refused")}}
 	report := api.DocumentSearchReport{Degradations: []string{string(failure.KeywordNote())}}
 	require.Contains(t, naturalSearchReportNote(report), "connection refused")
 }
