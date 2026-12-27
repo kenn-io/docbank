@@ -74,27 +74,9 @@ type LocalTextResult struct {
 }
 
 func fromLocalTextPlan(p processing.LocalTextPlan) LocalTextPlan {
-	return LocalTextPlan{Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
+	return LocalTextPlan{DownloadBytes: p.DownloadBytes, Fingerprint: p.Fingerprint, VaultUID: p.VaultUID, Profile: p.Profile, Server: p.Server,
 		ProfileFingerprint: p.ProfileFingerprint, Models: p.Models, VectorEffect: p.VectorEffect,
 		Retained: p.Retained, Target: p.Target, Profiles: p.Profiles, RetainedClasses: p.RetainedClasses, Scope: p.Scope, Managed: p.Managed, Flow: fromProcessingPlan(processing.Plan{Flow: p.Flow}).Flow}
-}
-
-// localTextPlanWithSize reports the download size the status read shows, so the
-// plan a user consents to carries the size they saw.
-func localTextPlanWithSize(ctx context.Context, d Deps, target processing.LocalTextTarget) (LocalTextPlan, error) {
-	plan, err := d.LocalText.PlanTarget(ctx, target)
-	if err != nil {
-		return LocalTextPlan{}, err
-	}
-	body := fromLocalTextPlan(plan)
-	if d.LocalTextStatus != nil {
-		status, err := d.LocalTextStatus(ctx)
-		if err != nil {
-			return LocalTextPlan{}, err
-		}
-		body.DownloadBytes = &status.DownloadBytes
-	}
-	return body, nil
 }
 
 func localTextTarget(ctx context.Context, server, endpoint, model string, dimensions int, keyFile string) (processing.LocalTextTarget, error) {
@@ -145,11 +127,11 @@ func registerLocalTextRoutes(api huma.API, d Deps) {
 			if err != nil {
 				return nil, err
 			}
-			plan, err := localTextPlanWithSize(ctx, d, target)
+			plan, err := d.LocalText.PlanTarget(ctx, target)
 			if err != nil {
 				return nil, fromProcessingError(err)
 			}
-			return &output{Body: plan}, nil
+			return &output{Body: fromLocalTextPlan(plan)}, nil
 		})
 	type lanesOutput struct {
 		Body struct {

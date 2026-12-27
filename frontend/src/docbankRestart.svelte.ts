@@ -24,7 +24,8 @@ export class DocbankRestart {
     return this.restarting || (this.started && !this.timedOut);
   }
 
-  async restart(): Promise<void> {
+  /** whenIdle leaves a running export or load-file import alone and reports it instead. */
+  async restart(whenIdle = false): Promise<void> {
     clearTimeout(this.timer);
     this.started = false;
     this.timedOut = false;
@@ -32,7 +33,7 @@ export class DocbankRestart {
     this.error = "";
     try {
       const reply = await generated.restartForSettings(
-        { open_window: !this.embedded },
+        { open_window: !this.embedded, ...(whenIdle && { when_idle: true }) },
         { session: this.session() },
       );
       this.openedWindow = reply.open_window;

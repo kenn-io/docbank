@@ -17,8 +17,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
@@ -89,6 +91,32 @@ func TestBrowserRestart(t *testing.T) {
 			}
 		})
 	}
+	t.Run("running export", func(t *testing.T) {
+		t.Parallel()
+		restarts := 0
+		ts, s := newTestServer(t, func(d *api.Deps) {
+			d.LocalTextStatus = func(context.Context) (api.LocalTextStatus, error) {
+				return api.LocalTextStatus{RestartRequired: true}, nil
+			}
+			d.RestartForSettings = func(context.Context, bool) (string, error) { restarts++; return "", nil }
+		})
+		n := createFileWithContent(t, ts, s, "/synthetic.txt", "original")
+		source, err := s.CreateExportSource(t.Context(), "browser", bundle.SourceRequest{OperationID: uuid.NewString(), Kind: "explicit", Members: []bundle.Member{{NodeID: n.ID, VersionID: n.CurrentVersionID, SHA256: n.BlobHash, Size: n.Size}}}, nil)
+		require.NoError(t, err)
+		plan, err := s.CreateExportPlan(t.Context(), "browser", bundle.PlanRequest{OperationID: uuid.NewString(), SourceID: source.ID, MemberHash: source.MemberHash, Roles: []bundle.RolePolicy{{Role: "original"}}})
+		require.NoError(t, err)
+		_, err = s.QueueExportJob(t.Context(), "browser", bundle.JobRequest{OperationID: uuid.NewString(), PlanID: plan.ID, Fingerprint: plan.Fingerprint})
+		require.NoError(t, err)
+		restart := func(body map[string]any, status int) string {
+			res, reply := do(t, ts, http.MethodPost, "/api/v1/settings/restart", nil, body)
+			require.Equal(t, status, res.StatusCode, reply)
+			return reply
+		}
+		require.Contains(t, restart(map[string]any{"when_idle": true}, http.StatusConflict), `"code":"work_running"`)
+		require.Zero(t, restarts)
+		restart(map[string]any{}, http.StatusAccepted)
+		require.Equal(t, 1, restarts, "a person can still restart")
+	})
 	t.Run("remote text", func(t *testing.T) {
 		var got []bool
 		ts, live := newTestServer(t, func(d *api.Deps) {

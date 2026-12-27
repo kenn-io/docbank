@@ -44,7 +44,11 @@ afterEach(() => {
 
 const readyText: rendition.ReadyRenditionText = {
   state: "ready",
-  profile: { name: "private", configuration: "configured", fingerprint: "b".repeat(64) },
+  profile: {
+    name: "private",
+    configuration: "configured",
+    fingerprint: "b".repeat(64),
+  },
   generationID: "c".repeat(64),
   attachmentID: "d".repeat(64),
   buildID: "e".repeat(64),
@@ -60,7 +64,11 @@ beforeEach(() => {
   // The daemon's shape for a processed version with no readable text.
   vi.mocked(rendition.resolveRenditionText).mockResolvedValue({
     state: "verified_empty",
-    profile: { name: "", configuration: "configured", fingerprint: "b".repeat(64) },
+    profile: {
+      name: "",
+      configuration: "configured",
+      fingerprint: "b".repeat(64),
+    },
     generationID: "",
     attachmentID: "",
     buildID: "",
@@ -140,7 +148,10 @@ const nameHits = (...files: (ReturnType<typeof node> | Node)[]) => ({
 });
 
 const rerankedReport = (file: ReturnType<typeof node>, excerpt: string) =>
-  report("hybrid", [result(file, 1, excerpt)], { outcome: "applied", candidate_count: 1 });
+  report("hybrid", [result(file, 1, excerpt)], {
+    outcome: "applied",
+    candidate_count: 1,
+  });
 
 interface HarnessOptions {
   profiles: unknown[];
@@ -314,7 +325,9 @@ function installHarness(options: HarnessOptions) {
     if (nodeMatch) {
       const id = Number(nodeMatch[1]);
       if (id === options.nodeFailure?.id)
-        return new Response("node failure", { status: options.nodeFailure.status });
+        return new Response("node failure", {
+          status: options.nodeFailure.status,
+        });
       const calls = nodeCalls.get(id) ?? 0;
       nodeCalls.set(id, calls + 1);
       const file = options.files.find((item) => item.id === id);
@@ -330,7 +343,9 @@ function installHarness(options: HarnessOptions) {
           headers: { "Content-Type": "application/problem+json" },
         });
       if (options.baseSearchStatus)
-        return new Response("search failure", { status: options.baseSearchStatus });
+        return new Response("search failure", {
+          status: options.baseSearchStatus,
+        });
       if (body.rerank) {
         if (options.rerankPending && options.rerankAbortable)
           return new Promise<Response>((_, reject) =>
@@ -353,7 +368,9 @@ function installHarness(options: HarnessOptions) {
       }
       if (options.legacyPending && legacyCalls === 1) return legacyPending;
       if (options.legacySearchStatus)
-        return new Response("legacy search failure", { status: options.legacySearchStatus });
+        return new Response("legacy search failure", {
+          status: options.legacySearchStatus,
+        });
       return Response.json(
         options.tagSearch ?? {
           hits: [],
@@ -402,9 +419,15 @@ function installHarness(options: HarnessOptions) {
 }
 
 it("switches the top bar between plain words and query syntax", async () => {
-  installHarness({ profiles: [], files: [], baseReport: report("lexical", []) });
+  installHarness({
+    profiles: [],
+    files: [],
+    baseReport: report("lexical", []),
+  });
   render(App);
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   expect(input.getAttribute("placeholder")).toBe("Search names and text");
   await fireEvent.click(screen.getByRole("combobox", { name: "Search syntax: Plain words" }));
   await fireEvent.click(screen.getByRole("option", { name: "Query syntax" }));
@@ -426,7 +449,9 @@ async function draftDescendingSort(field: string): Promise<void> {
 }
 
 async function submitSearch(value: string): Promise<void> {
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   await fireEvent.input(input, { target: { value } });
   await fireEvent.submit(input.closest("form")!);
 }
@@ -539,7 +564,12 @@ it.each([
     };
     const file = node(2, "invoices.txt", baseVersion);
     const harness = installHarness({
-      profiles: [{ ...rerankingProfile, embedding_bindings: embeddings ? ["embed"] : [] }],
+      profiles: [
+        {
+          ...rerankingProfile,
+          embedding_bindings: embeddings ? ["embed"] : [],
+        },
+      ],
       files: liveFiles ? [folder, file] : [folder],
       baseReport: report(
         embeddings ? "hybrid" : "lexical",
@@ -567,7 +597,10 @@ it.each([
       expect(
         screen.getAllByRole("row").filter((row) => row.textContent?.includes("invoices.txt")),
       ).toHaveLength(1);
-      expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", rerank: true });
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        mode: "hybrid",
+        rerank: true,
+      });
     } else {
       expect(screen.queryByText("No documents match the current filter.")).toBeNull();
       expect(harness.postBodies).toHaveLength(embeddings ? 1 : 0);
@@ -593,7 +626,9 @@ it("keeps names and text on GET without a processing profile", async () => {
   await screen.findAllByText("existing.txt");
   await screen.findByRole("button", { name: "Move to trash" });
   await fireEvent.click(
-    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+    await screen.findByRole("combobox", {
+      name: "Browse or filter by tag: All tags",
+    }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "reviewed (1)" }));
   await submitSearch("existing");
@@ -766,7 +801,9 @@ it("reports completed searches and a failed submission once, not reruns", async 
   const harness = installHarness(options);
   render(App);
   await screen.findAllByText("base.txt");
-  const toggle = await screen.findByRole("checkbox", { name: "Rerank results" });
+  const toggle = await screen.findByRole("checkbox", {
+    name: "Rerank results",
+  });
   await fireEvent.click(toggle);
   await submitSearch("annual report");
   await screen.findByText("Reranking results… Base results are shown.");
@@ -907,7 +944,10 @@ it.each([
       localText: { status: () => localOff },
       files: [file],
       baseReport: report("lexical", []),
-      tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+      tagSearch: {
+        hits: [{ node: file, path: file.path, match: "content" }],
+        limit: 1000,
+      },
     });
     render(App);
     await submitSearch("late");
@@ -918,7 +958,10 @@ it.each([
     harness.resolveProfiles(Response.json([]));
     if (legacyPending)
       harness.resolveLegacy(
-        Response.json({ hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 }),
+        Response.json({
+          hits: [{ node: file, path: file.path, match: "content" }],
+          limit: 1000,
+        }),
       );
     const hint = await meaningHint();
     expect(screen.getByText("/late.txt")).toBeTruthy();
@@ -994,7 +1037,12 @@ it("does not rerun the accepted query after a pending legacy search fails", asyn
 });
 
 it("does not rerun an old query while folder navigation is pending", async () => {
-  const folder = { ...node(3, "folder", baseVersion), kind: "dir", mime_type: "", path: "/folder" };
+  const folder = {
+    ...node(3, "folder", baseVersion),
+    kind: "dir",
+    mime_type: "",
+    path: "/folder",
+  };
   const file = node(2, "old-result.txt", baseVersion);
   const harness = installHarness({
     profiles: [],
@@ -1014,7 +1062,13 @@ it("does not rerun an old query while folder navigation is pending", async () =>
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(harness.postBodies).toHaveLength(0);
   harness.resolveChildren(
-    Response.json({ directory: folder, items: [], total: 0, limit: 1000, offset: 0 }),
+    Response.json({
+      directory: folder,
+      items: [],
+      total: 0,
+      limit: 1000,
+      offset: 0,
+    }),
   );
   await screen.findByText("/folder");
   expect(screen.getByRole("combobox", { name: "Search syntax: Plain words" })).toBeTruthy();
@@ -1046,12 +1100,17 @@ it("sends the selected tag filter in the all-live scope", async () => {
   render(App);
   await screen.findAllByText("tagged.txt");
   await fireEvent.click(
-    await screen.findByRole("combobox", { name: "Browse or filter by tag: All tags" }),
+    await screen.findByRole("combobox", {
+      name: "Browse or filter by tag: All tags",
+    }),
   );
   await fireEvent.click(screen.getByRole("option", { name: "reviewed (1)" }));
   await submitSearch("tagged");
   await screen.findByText("tagged excerpt");
-  expect(harness.postBodies[0]?.scope).toEqual({ kind: "all_live", filters: { tag_id: tagID } });
+  expect(harness.postBodies[0]?.scope).toEqual({
+    kind: "all_live",
+    filters: { tag_id: tagID },
+  });
   expect(harness.postBodies[0]).not.toHaveProperty("fence");
 });
 
@@ -1062,7 +1121,10 @@ it("shows the empty-population note and reports a submitted search once", async 
   const harness = installHarness({
     profiles: [rerankingProfile],
     files: [file],
-    rerankReport: report("hybrid", [], { outcome: "skipped", candidate_count: 0 }),
+    rerankReport: report("hybrid", [], {
+      outcome: "skipped",
+      candidate_count: 0,
+    }),
     baseReport: {
       ...report("hybrid", []),
       coverage: {
@@ -1141,7 +1203,9 @@ it("retries a failed meaning search by meaning and reranks it again", async () =
     ["tax form", undefined],
     ["tax form", true],
   ]);
-  const checkbox = await screen.findByRole("checkbox", { name: "Rerank results" });
+  const checkbox = await screen.findByRole("checkbox", {
+    name: "Rerank results",
+  });
   expect((checkbox as HTMLInputElement).checked).toBe(true);
 });
 
@@ -1319,7 +1383,10 @@ function searchWithMeaningOff(localText: HarnessOptions["localText"]) {
     profiles: [],
     files: [file],
     baseReport: report("lexical", []),
-    tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+    tagSearch: {
+      hits: [{ node: file, path: file.path, match: "content" }],
+      limit: 1000,
+    },
     localText,
   });
 }
@@ -1370,6 +1437,7 @@ it.each([
     let status: unknown = { ...localOff, download_bytes: bytes };
     const harness = searchWithMeaningOff({
       status: () => status,
+      plan: () => ({ ...localPlan, download_bytes: bytes }),
       apply: () => {
         status = localSaved;
         const skipped = [
@@ -1403,14 +1471,16 @@ it.each([
           "Check the daemon log, then add a re-exported copy to convert it.",
       ),
     ).toBeTruthy();
-    await waitFor(() => expect(harness.restarts).toEqual([{ open_window: !embedded }]));
+    await waitFor(() =>
+      expect(harness.restarts).toEqual([{ open_window: !embedded, when_idle: true }]),
+    );
     expect(harness.localSetups).toHaveLength(1);
     expect(within(hint).queryByRole("button", { name: "Restart Docbank" })).toBeNull();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
   },
 );
 
-it("offers Restart after the automatic restart fails", async () => {
+it("offers Restart when a running import stops the automatic restart", async () => {
   let status: unknown = localOff;
   let restarts = 0;
   const harness = searchWithMeaningOff({
@@ -1421,19 +1491,97 @@ it("offers Restart after the automatic restart fails", async () => {
     },
     restart: () =>
       ++restarts === 1
-        ? Response.json({ detail: "Failed to launch restart." }, { status: 502 })
+        ? Response.json(
+            { code: "work_running", detail: "An import or export is running." },
+            { status: 409 },
+          )
         : Response.json({ open_window: false }, { status: 202 }),
   });
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
   await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
-  expect(await within(hint).findByText("Failed to launch restart.")).toBeTruthy();
+  expect(await within(hint).findByText("An import or export is running.")).toBeTruthy();
   await fireEvent.click(within(hint).getByRole("button", { name: "Restart Docbank" }));
   expect(
     await within(hint).findByText("Restarting. Reload this page and sign in again."),
   ).toBeTruthy();
-  expect(harness.restarts).toHaveLength(2);
+  expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }, { open_window: true }]);
+});
+
+it("asks before setup can send files to a service the vault already uses", async () => {
+  const hop = (trust_boundary: string, ultimate_processor: string, endpoint: string) => ({
+    trust_boundary,
+    runtime_disclosure: { ultimate_processor, endpoint },
+  });
+  const harness = searchWithMeaningOff({
+    status: () => localOff,
+    plan: () => ({
+      ...localPlan,
+      flow: [
+        hop("hosted_provider", "Docling", "https://docling.example"),
+        hop("operator_network", "kit-embed", "managed://kit-embed/auto"),
+        hop("local_process", "docbank", "in-process"),
+      ],
+    }),
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
+  let dialog = await screen.findByRole("dialog", {
+    name: "Let Docbank use these services?",
+  });
+  expect(
+    within(dialog).getByText(
+      "This vault's setup also uses Docling (https://docling.example). " +
+        "Docbank can send your files and searches there.",
+    ),
+  ).toBeTruthy();
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  const again = await within(hint).findByRole("button", { name: "Turn on" });
+  expect(harness.localSetups).toHaveLength(0);
+
+  await fireEvent.click(again);
+  dialog = await screen.findByRole("dialog", {
+    name: "Let Docbank use these services?",
+  });
+  await fireEvent.click(within(dialog).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
+});
+
+it.each([false, true])("asks again when the download grew (refresh: %s)", async (refresh) => {
+  let status: unknown = { ...localOff, download_bytes: 0 };
+  let reads = 0;
+  let releasePlan: (plan: typeof localPlan) => void = () => {};
+  const pendingPlan = new Promise<typeof localPlan>((resolve) => (releasePlan = resolve));
+  const harness = searchWithMeaningOff({
+    status: () => {
+      reads++;
+      return status;
+    },
+    plan: () => pendingPlan,
+  });
+  render(App);
+  await submitSearch("notes");
+  const hint = await meaningHint();
+  expect(await within(hint).findByText(/Already on this computer/)).toBeTruthy();
+  await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
+  expect(await within(hint).findByText(/Turning on search by meaning/)).toBeTruthy();
+  if (refresh) {
+    status = localOff;
+    await submitSearch("notes again");
+    await waitFor(() => expect(reads).toBeGreaterThanOrEqual(2));
+  }
+  releasePlan(localPlan);
+  const currentHint = await meaningHint();
+  await waitFor(() =>
+    expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
+  );
+  expect(harness.localSetups).toHaveLength(0);
+  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
+  await waitFor(() => expect(harness.localSetups).toHaveLength(1));
 });
 
 it("waits for the upload drawer to close before restarting after setup", async () => {
@@ -1473,7 +1621,9 @@ it("waits for the upload drawer to close before restarting after setup", async (
   await fireEvent.click(screen.getByRole("button", { name: "All files" }));
   await fireEvent.click(await screen.findByRole("button", { name: "Add" }));
   await fireEvent.click(await screen.findByRole("menuitem", { name: "Upload files" }));
-  const drawer = await screen.findByRole("dialog", { name: "Upload documents" });
+  const drawer = await screen.findByRole("dialog", {
+    name: "Upload documents",
+  });
   await fireEvent.change(within(drawer).getByLabelText("Choose local files"), {
     target: { files: [new File(["a"], "a.txt")] },
   });
@@ -1487,7 +1637,7 @@ it("waits for the upload drawer to close before restarting after setup", async (
   await within(drawer).findByText("Added");
   expect(harness.restarts).toEqual([]);
   await fireEvent.click(within(drawer).getByRole("button", { name: "Close upload documents" }));
-  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true }]));
+  await waitFor(() => expect(harness.restarts).toEqual([{ open_window: true, when_idle: true }]));
 });
 
 it("hides Turn on while a later search's read is pending", async () => {
@@ -1545,7 +1695,9 @@ it("shows the read error rather than Restart when no restart is pending and the 
   render(App);
   await submitSearch("notes");
   const hint = await meaningHint();
-  const restart = await within(hint).findByRole("button", { name: "Restart Docbank" });
+  const restart = await within(hint).findByRole("button", {
+    name: "Restart Docbank",
+  });
   status = Response.json({ detail: "Daemon busy" }, { status: 503 });
   await fireEvent.click(restart);
   expect(await within(hint).findByText("Daemon busy")).toBeTruthy();
@@ -1661,7 +1813,9 @@ it.each(["reading status", "turning on"])(
     await submitSearch("notes");
     if (step === "turning on")
       await fireEvent.click(
-        await within(await meaningHint()).findByRole("button", { name: "Turn on" }),
+        await within(await meaningHint()).findByRole("button", {
+          name: "Turn on",
+        }),
       );
     expect(await screen.findByText(/browser session expired or was rejected/)).toBeTruthy();
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
@@ -1743,7 +1897,10 @@ it("shows why natural search controls could not load instead of the off hint", a
     profilesStatus: 503,
     files: [file],
     baseReport: report("lexical", []),
-    tagSearch: { hits: [{ node: file, path: file.path, match: "content" }], limit: 1000 },
+    tagSearch: {
+      hits: [{ node: file, path: file.path, match: "content" }],
+      limit: 1000,
+    },
   };
   installHarness(options);
   render(App);
@@ -1875,7 +2032,9 @@ it("reports explicit file opens and leaves navigation silent", async () => {
     ),
   );
   expect(action).not.toHaveBeenCalled();
-  await fireEvent.keyDown(document.querySelector('tr[data-node-id="4"]')!, { key: "Enter" });
+  await fireEvent.keyDown(document.querySelector('tr[data-node-id="4"]')!, {
+    key: "Enter",
+  });
   expect(action).toHaveBeenCalledOnce();
   expect(action).toHaveBeenCalledWith("short-lived", "document_opened");
   action.mockClear();
@@ -1909,7 +2068,10 @@ it("returns to automatic meaning search with the typed draft when plain words is
   await fireEvent.click(screen.getByRole("combobox", { name: "Search syntax: Query syntax" }));
   await fireEvent.click(screen.getByRole("option", { name: "Plain words" }));
   await waitFor(() =>
-    expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", query: "revised report" }),
+    expect(harness.postBodies.at(-1)).toMatchObject({
+      mode: "hybrid",
+      query: "revised report",
+    }),
   );
 });
 
@@ -1954,7 +2116,12 @@ it.each(["previously displayed", "same"] as const)(
       resolvePending(Response.json(report("hybrid", [result(small, 1, "stale excerpt")])));
       await pending;
     });
-    await waitFor(() => expect(harness.postBodies.at(-1)).toMatchObject({ mode: "hybrid", query }));
+    await waitFor(() =>
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        mode: "hybrid",
+        query,
+      }),
+    );
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull(),
     );
@@ -2060,7 +2227,9 @@ it("filtered search walkthrough reaches accepted results", async () => {
   await waitFor(() =>
     expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull(),
   );
-  const results = await screen.findByRole("region", { name: "Frozen query results" });
+  const results = await screen.findByRole("region", {
+    name: "Frozen query results",
+  });
   expect(within(results).getByText("report.txt")).toBeTruthy();
   expect(await screen.findByText("Filters search names and text only.")).toBeTruthy();
   expect(
@@ -2072,7 +2241,10 @@ it("filtered search walkthrough reaches accepted results", async () => {
   });
   await fireEvent.click(screen.getByRole("button", { name: "Search" }));
   await waitFor(() => expect(harness.postBodies).toHaveLength(2));
-  expect(harness.postBodies[1]).toMatchObject({ mode: "hybrid", query: "annual report" });
+  expect(harness.postBodies[1]).toMatchObject({
+    mode: "hybrid",
+    query: "annual report",
+  });
   await screen.findByText("report excerpt");
   expect(screen.queryByRole("region", { name: "Frozen query results" })).toBeNull();
   expect(screen.queryByRole("dialog", { name: "Filters and sort" })).toBeNull();
@@ -2107,11 +2279,16 @@ it.each([
     if (submission === "Advanced")
       await fireEvent.click(screen.getByRole("button", { name: "Search" }));
     else {
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
       await fireEvent.submit(searchBox().closest("form")!);
     }
     await waitFor(() =>
-      expect(harness.postBodies.at(-1)).toMatchObject({ query: "second search", rerank: true }),
+      expect(harness.postBodies.at(-1)).toMatchObject({
+        query: "second search",
+        rerank: true,
+      }),
     );
     expect(screen.getByRole("columnheader", { name: "Size" }).getAttribute("aria-sort")).toBe(
       "descending",
@@ -2126,7 +2303,10 @@ it.each([
     if (superseded) {
       await submitSearch("newer search");
       await waitFor(() =>
-        expect(harness.postBodies.at(-1)).toMatchObject({ query: "newer search", rerank: true }),
+        expect(harness.postBodies.at(-1)).toMatchObject({
+          query: "newer search",
+          rerank: true,
+        }),
       );
     }
     await fireEvent.click(screen.getByRole("button", { name: "Document" }));
@@ -2267,7 +2447,9 @@ it("keeps the applied query and unapplied draft when the inspector removes the a
   const search = searchBox();
   await fireEvent.input(search, { target: { value: "unfinished draft" } });
   await fireEvent.click(screen.getByRole("button", { name: "Manage" }));
-  const dialog = await screen.findByRole("dialog", { name: "Manage tags for report.txt" });
+  const dialog = await screen.findByRole("dialog", {
+    name: "Manage tags for report.txt",
+  });
   await fireEvent.click(await within(dialog).findByRole("button", { name: "Remove tag reviewed" }));
   await waitFor(() => expect(harness.legacyCalls()).toBe(2));
   const requests = harness.fetchMock.mock.calls.filter(([url]) =>
@@ -2287,7 +2469,11 @@ it.each(["names", "meaning", "frozen"])(
       profiles: mode === "meaning" ? [embeddingProfile] : [],
       files: [file],
       baseReport: report("hybrid", [result(file, 1, "report excerpt")]),
-      tagSearch: { hits: [{ node: file, path: file.path }], limit: 1000, truncated: false },
+      tagSearch: {
+        hits: [{ node: file, path: file.path }],
+        limit: 1000,
+        truncated: false,
+      },
       snapshotRows: [
         {
           node_id: file.id,
@@ -2311,7 +2497,11 @@ it.each(["names", "meaning", "frozen"])(
       const url = String(input);
       if (url === "/api/v1/nodes/2/trash")
         return Promise.resolve(
-          Response.json({ ...file, revision: 2, trashed_at: "2026-09-21T01:00:00Z" }),
+          Response.json({
+            ...file,
+            revision: 2,
+            trashed_at: "2026-09-21T01:00:00Z",
+          }),
         );
       if (url === "/api/v1/nodes/2/restore")
         return Promise.resolve(Response.json({ ...file, revision: 3 }));
@@ -2336,7 +2526,9 @@ it.each(["names", "meaning", "frozen"])(
     await fireEvent.input(screen.getByLabelText("Filters JSON"), {
       target: { value: '{"size_min":' },
     });
-    await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await fireEvent.keyDown(document.activeElement ?? document.body, {
+      key: "Escape",
+    });
     for (const [action, count] of [
       ["Move to trash", 2],
       ["Undo", 3],
@@ -2356,7 +2548,10 @@ it.each(["names", "meaning", "frozen"])(
       if (mode === "frozen") {
         const queries = frozenRequests().map(([, init]) => JSON.parse(String(init?.body)).query);
         expect(queries.at(-1)).toEqual(queries[0]);
-        expect(queries.at(-1)).toMatchObject({ text: "annual report", filters: { size_min: 10 } });
+        expect(queries.at(-1)).toMatchObject({
+          text: "annual report",
+          filters: { size_min: 10 },
+        });
         expect(screen.getByRole("region", { name: "Frozen query results" })).toBeTruthy();
       } else if (mode === "meaning") expect(harness.postBodies.at(-1)?.query).toBe("annual report");
       else {
@@ -2372,7 +2567,9 @@ it.each(["names", "meaning", "frozen"])(
       expect((screen.getByLabelText("Filters JSON") as HTMLTextAreaElement).value).toBe(
         '{"size_min":',
       );
-      await fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+      await fireEvent.keyDown(document.activeElement ?? document.body, {
+        key: "Escape",
+      });
     }
   },
 );
@@ -2394,7 +2591,13 @@ it.each([
 ])("shows the validity reason for %j", async (validity, reason, title) => {
   const file = node(2, "lease-2024.pdf", baseVersion);
   installHarness({
-    profiles: [{ name: "private", fingerprint: "a".repeat(64), embedding_bindings: ["embed"] }],
+    profiles: [
+      {
+        name: "private",
+        fingerprint: "a".repeat(64),
+        embedding_bindings: ["embed"],
+      },
+    ],
     files: [file],
     baseReport: report("hybrid", [{ ...result(file, 1, "renewal excerpt"), validity }]),
   });
@@ -2447,7 +2650,9 @@ it("keeps a Sort by change run as a ranked search from the search box", async ()
     baseReport: report("hybrid", [result(file, 1, "ranked excerpt")]),
   });
   render(App);
-  const input = await screen.findByRole("searchbox", { name: "Search documents" });
+  const input = await screen.findByRole("searchbox", {
+    name: "Search documents",
+  });
   await fireEvent.input(input, { target: { value: "annual report" } });
   await draftDescendingSort("Size");
   await fireEvent.keyDown(window, { key: "Escape" });

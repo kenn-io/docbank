@@ -732,10 +732,15 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 	}
 	status.State, status.Reason = meaningState(facts)
 	status.RestartRequired = restartPending || status.State == "awaiting_restart"
-	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: embedlocal.Granite30MModel})
+	status.DownloadBytes, err = TextDownloadBytes(ctx, embedlocal.Granite30MModel)
+	return status, err
+}
+
+// TextDownloadBytes reports how much the built-in server still has to download to run model.
+func TextDownloadBytes(ctx context.Context, model string) (int64, error) {
+	files, err := embedlocal.Inspect(ctx, embedlocal.Options{SkipOllama: true, Model: model})
 	if err != nil {
-		return status, fmt.Errorf("inspect local embeddings: %w", err)
+		return 0, fmt.Errorf("inspect local embeddings: %w", err)
 	}
-	status.DownloadBytes = files.DownloadBytes
-	return status, nil
+	return files.DownloadBytes, nil
 }

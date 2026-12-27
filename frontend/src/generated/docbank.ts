@@ -8863,6 +8863,8 @@ export interface RestartForSettingsRequest {
   readonly $schema?: string;
   /** @nullable */
   open_window?: boolean | null;
+  /** Return 409 work_running instead of restarting while an export or load-file import is queued or running */
+  when_idle?: boolean;
 }
 
 export interface RevertNodeContentRequest {

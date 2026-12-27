@@ -7,7 +7,11 @@
   import RestartDocbank from "./RestartDocbank.svelte";
   import { DocbankRestart } from "./docbankRestart.svelte.js";
   import { provideSettingsNavigation } from "./settingsNavigation.js";
-  import { settingsSectionFromHash, type SearchByMeaningSetup } from "./settingsOptions.js";
+  import {
+    outsideServices,
+    settingsSectionFromHash,
+    type SearchByMeaningSetup,
+  } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
   import { reportAction, reportFailure, reportSearch } from "./action-events.js";
   import PhotoSearch from "./PhotoSearch.svelte";
@@ -138,6 +142,7 @@
   import Toasts from "./Toasts.svelte";
   import { clearToasts, showToast } from "./toast.svelte.js";
   import { moveToTrash, parentPath, undoTrash } from "./trashActions.js";
+  import PhotoCullConfirmation from "./PhotoCullConfirmation.svelte";
   import PhotoImportDrawer from "./PhotoImportDrawer.svelte";
   import DocumentAddMenu, { type AddChoice } from "./DocumentAddMenu.svelte";
   import EmptyVaultState from "./EmptyVaultState.svelte";
@@ -1553,6 +1558,7 @@
   });
   let localTextRead: AbortController | undefined;
   let restartOwed = $state(false);
+  let setupConfirmation = $state<PhotoCullConfirmation>();
   // One restart serves the search hint and Settings, so a restart started in one is disabled in the other.
   const restart = new DocbankRestart(
     (globalThis as { __KENN_EMBEDDED_KENN_LINKS__?: unknown }).__KENN_EMBEDDED_KENN_LINKS__ ===
@@ -2647,6 +2653,7 @@
 
   function resetLocalSessionUI(): void {
     restartOwed = false;
+    setupConfirmation?.dismiss();
     rememberSession(null);
     cancelReader();
     clearToasts();
@@ -2798,15 +2805,38 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
+  // Clicking Turn on is the consent to the download on screen and to processing on this
+  // computer. A larger download, or a service the profile already sends files to, needs another.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
+    const shown = localText.status?.download_bytes ?? 0;
     localText.pending = true;
     localText.error = "";
     localText.skipped = [];
     let error = "";
     try {
       const plan = await generated.planLocalText({ server: "auto" }, { session });
+      if (session !== webSession) return;
+      const bytes = plan.download_bytes ?? 0;
+      if (bytes > shown) {
+        localText.pending = false;
+        if (localText.status) localText.status.download_bytes = bytes;
+        return;
+      }
+      const services = outsideServices(plan.flow);
+      if (services.length) {
+        const approved = await setupConfirmation?.confirm(
+          "Let Docbank use these services?",
+          "Turn on",
+          `This vault's setup also uses ${services.join(" and ")}. ` +
+            "Docbank can send your files and searches there.",
+        );
+        if (session !== webSession) return;
+        if (!approved) {
+          localText.pending = false;
+          return;
+        }
+      }
       const applied = await generated.applyLocalText(
         { server: "auto", plan_fingerprint: plan.fingerprint, consent: true },
         { session },
@@ -2835,7 +2865,7 @@
     if (!restartOwed || importDrawerOpen || photoDraftDirty || hostedRoute !== null) return;
     restartOwed = false;
     untrack(() => {
-      if (!restart.underway) void restart.restart();
+      if (!restart.underway) void restart.restart(true);
     });
   });
 
@@ -6981,6 +7011,7 @@
 {/if}
 
 {#if hiddenAccess?.setupPrompt}<HiddenSetupModal access={hiddenAccess} />{/if}
+<PhotoCullConfirmation bind:this={setupConfirmation} />
 
 <style>
   .vault-nav {

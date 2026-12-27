@@ -1050,32 +1050,36 @@ external-content pinning are not browser workflows.
 ## Browse tags and search text
 
 To enable text search by meaning, open **Settings → Search by meaning**, review
-the download size, and choose **Turn on** to approve setup. Docbank downloads
-the model, saves your choice, and restarts itself. On Docbank's own computer, a
-new window opens and signs you in. If it doesn't open, run `docbank web`.
-From another computer, reload the page and
-sign in again. In a host app that embeds Docbank, the host brings its Docbank
-view back. **Restart Docbank** appears if the automatic restart fails or takes
+the download size, and choose **Turn on** to approve setup. If the download has
+grown since the page loaded, Docbank shows the new size and waits for you to
+choose **Turn on** again. If this vault's setup also uses other services, such
+as a hosted converter, Docbank names them and asks before it sends them
+anything. Then it downloads the model, saves your choice, and restarts itself.
+On Docbank's own computer, a new window opens and signs you in. If it doesn't
+open, run `docbank web`. From another computer, reload the page and sign in
+again. In a host app that embeds Docbank, the host brings its Docbank view
+back. **Restart Docbank** appears if the automatic restart fails or takes
 longer than 15 seconds. If an upload or import drawer is open when setup
-finishes, Docbank restarts when you close it. Wait for a
-[load-file import](#import-load-files) to finish before closing its drawer,
-because the restart cancels it. Records already imported stay in the vault,
-but you must import the ZIP again to get the rest. The restart also cuts off
-uploads in other tabs and browsers. Indexing starts after the restart and covers existing
-documents and new imports. Matches by meaning appear as documents are
-indexed, so early searches may match only names and text. The built-in setup
-doesn't cover PDFs: search results, a PDF's Text tab, and **Similar documents**
-say so, and the Text tab keeps showing the PDF's page text. When search by
-meaning is off, the hint above search results shows the download size (or
-"Already on this computer") and **Turn on**. A successful built-in Turn on
-records the choice for other tools on this computer that share the built-in
-server. If another tool records it while Docbank is running, Search by meaning
-stays off here until you choose **Turn on** or Docbank next starts. If another
-tool recorded a shared embedding server and listed Docbank, Docbank indexes
-through that server at its next launch instead and shows its address here. If
-setup fails, the page summarizes the error. Choose **Turn on** to try
-again. Configured providers keep their settings and take precedence over shared
-choices.
+finishes, Docbank restarts when you close it. If an export or [load-file
+import](#import-load-files) is still running anywhere, Docbank doesn't restart.
+Choose **Restart Docbank** when it finishes, because restarting sooner cancels
+it. Records already imported stay in the vault, but you must import the ZIP
+again to get the rest. The restart also cuts off uploads in other tabs and
+browsers, and removes finished browser exports. Indexing starts after the
+restart and covers existing documents and new imports. Matches by meaning
+appear as documents are indexed, so early searches may match only names and
+text. The built-in setup doesn't cover PDFs: search results, a PDF's Text tab,
+and **Similar documents** say so, and the Text tab keeps showing the PDF's page
+text. When search by meaning is off, the hint above search results shows the
+download size (or "Already on this computer") and **Turn on**. A successful
+built-in Turn on records the choice for other tools on this computer that share
+the built-in server. If another tool records it while Docbank is running,
+Search by meaning stays off here until you choose **Turn on** or Docbank next
+starts. If another tool recorded a shared embedding server and listed Docbank,
+Docbank indexes through that server at its next launch instead and shows its
+address here. If setup fails, the page summarizes the error. Choose **Turn on**
+to try again. Configured providers keep their settings and take precedence over
+shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search
@@ -1244,8 +1248,8 @@ Choose **Settings** in the sidebar, or link to a section at
 `/settings#watched-folders`, or `/settings#protected-folders`. Each change saves
 when you make it. **Photos → Maps** and **Watched folders** changes take effect
 after you restart Docbank. Turning on **Search by meaning** restarts Docbank for
-you, once you close any open upload or import drawer. Other changes take effect
-immediately.
+you, once you close any open upload or import drawer, unless an export or
+load-file import is running. Other changes take effect immediately.
 
 - **Backups.** Enter a folder and choose **Set up folder**. Docbank creates a
   backup repository there, or opens the one already there, and saves the

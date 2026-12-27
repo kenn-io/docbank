@@ -529,8 +529,9 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 	}
 	localText := &processing.LocalTextSetup{Service: processingService, Selected: choice.Profile,
 		ActivityBegin: tracker.Begin, ActivityEnd: tracker.End,
-		Startup: localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
-		Save:    localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
+		Startup:      localmodels.TextStartup(modelruntime.LocalEmbeddingOrigin, localmodels.StopOldEmbeddingServer),
+		DownloadSize: localmodels.TextDownloadBytes,
+		Save:         localmodels.TextSaver(layout.Root, &restartPending, localmodels.SaveTextChoice, logger),
 		CheckLocal: func() error {
 			current, err := localmodels.ReadTextChoice(layout.Root)
 			if err != nil {
