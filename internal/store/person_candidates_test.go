@@ -200,15 +200,13 @@ func assertCandidateDecisionEpoch(t *testing.T, s *Store, epochBefore int64) {
 	require.Equal(t, epochBefore+1, epoch)
 }
 
-func checkAssertDocumentPersonUsesRevisionFenceAndBindingEpoch(t *testing.T, newStore func(*testing.T) *Store) {
+func checkAssertDocumentPersonUsesRevisionFence(t *testing.T, newStore func(*testing.T) *Store) {
 	t.Helper()
 	t.Parallel()
 	s := newStore(t)
 	_, versionID := seedPeopleVersion(t, s)
 	person := mustPerson(t, s, "Records Team", "operator")
 
-	var epochBefore int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epochBefore))
 	created := mustAssertPerson(t, s, PersonDocumentAssertion{
 		ContentVersionID: versionID, PersonID: person.PersonID, Role: "custodian",
 		Action: "assert", Note: "Reviewed source", Revision: 1,
@@ -227,10 +225,6 @@ func checkAssertDocumentPersonUsesRevisionFenceAndBindingEpoch(t *testing.T, new
 		Role: "custodian", Action: "assert", Revision: created.Revision,
 	})
 	require.ErrorIs(t, err, ErrStaleRevision)
-
-	var epoch int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state WHERE singleton=1`).Scan(&epoch))
-	require.Equal(t, epochBefore+2, epoch)
 }
 
 func checkOpenPersonCandidateReportsQueueCapacity(t *testing.T, newStore func(*testing.T) *Store) {

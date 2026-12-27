@@ -44,7 +44,7 @@ func checkDocumentPeopleFactsRetiredSender(t *testing.T, newStore func(*testing.
 			require.NoError(t, err)
 			_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
 				People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-				Resolution: DocumentPeopleResolution{SuppressedActors: 1}, InputsSHA256: fakeHash("a5"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+				Resolution: DocumentPeopleResolution{SuppressedActors: 1}, InputsSHA256: fakeHash("a5"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 			})
 			require.NoError(t, err)
 			for _, safe := range []bool{true, false} {
@@ -77,7 +77,7 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	require.NoError(t, err)
 	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a2"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a2"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err := s.DocumentPeopleFacts(ctx, version.ID, false)
@@ -107,7 +107,7 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	require.NoError(t, err)
 	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err = s.DocumentPeopleFacts(ctx, version.ID, false)
@@ -148,7 +148,7 @@ func checkDocumentPeopleFactsMergeResolvesCandidate(t *testing.T, newStore func(
 	require.Len(t, input.Bindings["email:shared@example.test"], 1)
 	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
 		People:       document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err = s.DocumentPeopleFacts(ctx, version.ID, false)
@@ -187,7 +187,7 @@ func checkDocumentPeopleFactsRejectedCandidateKeepsName(t *testing.T, newStore f
 		},
 		Resolution: DocumentPeopleResolution{UnresolvedActors: 1}, InputsSHA256: fakeHash("a6"),
 		ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID,
-		BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	for _, safe := range []bool{true, false} {
@@ -243,7 +243,7 @@ func checkDocumentPeopleFactsLinkedCandidateAfterMergeAndSplit(t *testing.T, new
 				EventGenerationID: input.EventGenerationID, Edges: edges,
 			},
 			InputsSHA256: fakeSHA256([]byte(assertionID + personID)), ResolverFingerprint: document.PersonResolverFingerprint(),
-			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+			NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 		})
 		require.NoError(t, err)
 		for _, safe := range []bool{true, false} {
@@ -379,7 +379,7 @@ func checkDocumentPeopleFactsSensitiveUnresolvedActor(t *testing.T, newStore fun
 	require.NoError(t, err)
 	_, err = s.PublishDocumentPeople(t.Context(), DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 3}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		Resolution: DocumentPeopleResolution{UnresolvedActors: 3}, InputsSHA256: fakeHash("a4"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	safe, err := s.DocumentPeopleFacts(t.Context(), version.ID, true)
@@ -426,7 +426,7 @@ func checkDocumentPeopleFactsCandidateQueueOverflow(t *testing.T, newStore func(
 	require.NoError(t, err)
 	_, err = s.PublishDocumentPeople(ctx, DocumentPeoplePublication{
 		People:     document.DocumentPeopleV1{ContractVersion: document.PersonContractV1, ContentVersionID: version.ID, EventGenerationID: input.EventGenerationID, Edges: []document.DocumentPersonEdgeV1{}},
-		Resolution: DocumentPeopleResolution{UnresolvedActors: 1, CandidateOverflow: input.CandidateOverflow}, InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, NodeRevision: input.NodeRevision,
+		Resolution: DocumentPeopleResolution{UnresolvedActors: 1, CandidateOverflow: input.CandidateOverflow}, InputsSHA256: fakeHash("a3"), ResolverFingerprint: document.PersonResolverFingerprint(), NodeID: input.NodeID, BindingEpoch: input.BindingEpoch, AssertionRevisions: input.AssertionRevisions, NodeRevision: input.NodeRevision,
 	})
 	require.NoError(t, err)
 	facts, err := s.DocumentPeopleFacts(ctx, version.ID, true)
@@ -484,6 +484,10 @@ func checkDocumentPeopleFactsPublicationAndFailure(t *testing.T, newStore func(*
 	check("published", true)
 	person, err = s.UpdatePerson(ctx, person.PersonID, person.Revision, "Renamed")
 	require.NoError(t, err)
+	check("published", true)
+	mustAddIdentity(t, s, person.PersonID, person.Revision, PersonIdentity{Kind: "email", ValueDisplay: "assigned@example.test",
+		Origin: "operator", EvidenceKind: "operator_assertion", EvidenceID: "address", Confidence: "operator_asserted"})
+	person = mustPersonByID(t, s, person.PersonID)
 	check("pending", false)
 	_, err = s.StartDocumentEventRebuild(ctx, "00000000-0000-4000-8000-000000000001", DocumentEventRebuildRequestSHA256)
 	require.NoError(t, err)

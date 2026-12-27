@@ -2086,7 +2086,9 @@ suppression rules. Inputs include current custodians and operator assertions.
 Preparing inputs in an audited vault does not create unaudited person authority.
 
 Preparation and publication use writer admission. Publication checks the person
-binding epoch, event generation and node revision before writing. Retained
+binding epoch, event generation, node revision and the version's assertion
+revisions before writing. A result that found the review queue full is read again
+once the queue has room. Retained
 generations are insert-only; edges, the current head, publication epoch and change
 events commit together. An identical replay keeps the existing publication, and
 input-only changes do not emit a processed event when the result is unchanged.

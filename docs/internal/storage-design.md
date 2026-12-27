@@ -780,8 +780,15 @@ The `persons` row owns a canonical display name, origin, lifecycle state, and
 revision. `person_aliases` resolves merged IDs to the surviving row. Identity,
 external UID, custodian assignment, document assertion, and match-candidate
 records refer to that canonical ID and are exported as JSONL. The store checks
-the expected revision inside each committing transaction and advances the
-document-people binding epoch after every successful person edit.
+the expected revision inside each committing transaction.
+
+An edit marks stale only the documents whose people it can change. Creating or
+renaming a person marks none. A document assertion or photo mark marks its own
+version. A face decision marks the photos it covers and any document that found
+the review queue full. Identity, external UID, custodian, retirement,
+merge, and split edits can reach any document, so they advance the
+document-people binding epoch and the backfill visits the whole vault. So does
+deleting a version that carries an assertion.
 
 The person merge and split receipts bind their operation UUID and request
 members. Replaying the same request returns the stored receipt. A different
@@ -799,7 +806,7 @@ Person name search ignores case and accents. At read time, it applies `docbank_m
 
 `photo_faces` stores a content-version ID, normalized box, revision, optional assertion ID, nullable detector measurements, and detector request fingerprint. Boxes are fractions of the EXIF-oriented preview before authored rotation; changing a photo's rotation leaves stored geometry unchanged. Naming writes the shared `person_document_assertions` row with role `depicted`; a whole-photo mark uses that row without inventing a face. Adding a face or whole-photo mark to an existing active assertion preserves its `recorded_at`. Multiple faces of one person on one version share that row. Face reads return asserted people and suppressed records referenced by faces in the same Hidden-gated transaction. A new version of a file starts with no marks. The same read lists people asserted on another version of any image or RAW file in that photo, including a paired file's current version, with no `depicted` row of any action on the requested version or a later version of the file that held the assertion. Removing a mark on one file of a RAW+JPEG pair does not suppress the other file's mark, so that person can be listed again once the version holding the removal is replaced. A superseded version lists nobody, since it cannot take a mark. They are offered, never copied, because the new bytes may show a different picture.
 
-Each photo version is limited to 1,000 faces and 1,000 depicted assertions, including suppressed rows. A write past either limit fails with `ErrPhotoFaceLimit`. A newly created assertion advances the binding epoch only when its version has a document-event head.
+Each photo version is limited to 1,000 faces and 1,000 depicted assertions, including suppressed rows. A write past either limit fails with `ErrPhotoFaceLimit`. A mark, a face decision, or an undo marks only its own version's derived people stale.
 
 Manual boxed creates use the caller's face UUID for replay. A replay with the same ID, version and box returns the saved face and, for a named face, its saved assertion, even after that person retires; a supplied person must be the saved person or a person merged into it. Replay follows `person_merges` receipts because retirement turns aliases into deletion tombstones. Existing-face edits use revision-fenced decisions. Face candidates carry `depicted` occurrences with `face` evidence; grouped candidates keep their original evidence and digest when superseded, with a separate normalized remainder.
 
