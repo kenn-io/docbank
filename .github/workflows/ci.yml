@@ -342,7 +342,12 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go') || contains(fromJSON(needs.changes.outputs.groups), 'frontend')) }}
     env:
       DOWNLOAD_RETRY: kit-retry 3 5
-    name: Browser reports and original exports
+    name: Browser ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part takes about half of the test time.
+        part: [reports and photo tabs, contrast and photo map]
     runs-on: ${{ github.event_name == 'merge_group' && 'namespace-profile-linux-4cpu' || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -377,18 +382,24 @@ jobs:
           kit-retry 3 5 node frontend/node_modules/@playwright/test/cli.js install chromium
 
       - name: Qualify browser workflow with both SQLite builds
-        run: make report-export-browser-test theme-contrast-browser-test similar-documents-browser-test email-search-browser-test
+        if: matrix.part == 'reports and photo tabs'
+        run: make report-export-browser-test
+
+      - name: Qualify contrast, similar documents and email search
+        if: matrix.part == 'contrast and photo map'
+        run: make theme-contrast-browser-test similar-documents-browser-test email-search-browser-test
 
       - name: Upload Playwright report-export results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: playwright-report-export-attempt-${{ github.run_attempt }}
+          name: playwright-report-export-${{ strategy.job-index }}-attempt-${{ github.run_attempt }}
           path: frontend/test-results/playwright/report-export-*.json
           retention-days: 14
           if-no-files-found: ignore
 
       - name: Qualify photo map in Chromium
+        if: matrix.part == 'contrast and photo map'
         env:
           CGO_ENABLED: "0"
         run: make photo-map-browser-test
@@ -404,7 +415,7 @@ jobs:
 
       # Playwright clears this directory at the start of the next suite.
       - name: Upload photo-map failure page snapshots
-        if: always()
+        if: always() && matrix.part == 'contrast and photo map'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: photo-map-failure-context-attempt-${{ github.run_attempt }}
@@ -414,6 +425,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Qualify live photo tabs in Chromium
+        if: matrix.part == 'reports and photo tabs'
         env:
           CGO_ENABLED: "0"
         run: make photo-tabs-browser-test
