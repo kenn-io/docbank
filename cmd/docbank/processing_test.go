@@ -19,7 +19,22 @@ import (
 
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/processing"
 )
+
+func TestWriteLocalTextResultNamesUnconvertedFiles(t *testing.T) {
+	t.Parallel()
+	var output bytes.Buffer
+	require.NoError(t, writeLocalTextResult(&output, "Switched to the embedding server.",
+		[]processing.LocalTextSkipped{{Path: "/docs/field.markdown", Code: "unsupported_input"},
+			{Path: "/docs/scan\npart.pdf", Code: "operator_required"},
+			{Path: "/docs/call.mp3", Code: "provider_task_failed"},
+			{Path: "/docs/long.pdf", Code: "document_chars_exceeded", FailureCharacters: 101, FailureCharacterLimit: 100}}))
+	require.Equal(t, "Switched to the embedding server.\nNot converted: /docs/field.markdown (unsupported input)\n"+
+		"Not converted: /docs/scan\\npart.pdf (Docbank couldn't finish converting this file and won't send it again; check the daemon log, then add a re-exported copy to convert it)\n"+
+		"Not converted: /docs/call.mp3 (the worker couldn't process this file; check the worker's backend key and make sure Docling is running; if you change the key, restart the worker with the same job storage directory; then run setup again)\n"+
+		"Not converted: /docs/long.pdf (the text is 101 characters and this profile's character limit is 100; raise max_document_chars (audio and video must also fit max_transcript_chars), then run docbank daemon restart; if it prints fingerprints, copy them into the rendition profile it names and repeat until it starts; then run `docbank processing build` on this file with that profile, `--plan-fingerprint` from `docbank processing plan`, and `--consent`)\n", output.String())
+}
 
 const processingTestVersionID = "123e4567-e89b-42d3-a456-426614174000"
 
@@ -403,7 +418,9 @@ func TestProcessingStatusShowsEmbeddingReuse(t *testing.T) {
 	var out bytes.Buffer
 	cmd := &cobra.Command{}
 	cmd.SetOut(&out)
-	require.NoError(t, writeProcessingStatus(cmd, api.ProcessingStatus{ReusedRows: 4, ProviderCalls: 2}))
+	require.NoError(t, writeProcessingStatus(cmd, api.ProcessingStatus{ReusedRows: 4, ProviderCalls: 2,
+		FailureCode: "document_chars_exceeded", FailureCharacters: 131900, FailureCharacterLimit: 100000}))
 	assert.Regexp(t, `embedding inputs reused:\s+4\b`, out.String())
 	assert.Regexp(t, `provider calls:\s+2\b`, out.String())
+	assert.Regexp(t, `characters:\s+131900 \(limit 100000\)`, out.String())
 }
