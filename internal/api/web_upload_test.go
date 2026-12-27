@@ -743,8 +743,8 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 	t.Parallel()
 	ts, catalog := newTestServer(t, nil)
 	conn := browserUploadSocket(t, ts)
-	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json"}
-	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`)}
+	names := []string{"Trip/chat.jpg.supplemental-metadata.json", "Trip/chat.jpg", "Trip/metadata.json", "Trip/chat.jpg.json", "Trip/chat.png", "Trip/chat.png.json", "Trip/chat-edited.jpg"}
+	contents := [][]byte{[]byte(`{"photoTakenTime":{"timestamp":"1436011200"}}`), mediatest.JPEG(2, 2, color.RGBA{R: 255, A: 255}), []byte(`{}`), []byte(`{"title":"chat.jpg"}`), []byte("another picture"), []byte(`{"photoTakenTime":{"timestamp":"1700505000"}}`), mediatest.JPEG(2, 2, color.RGBA{B: 255, A: 255})}
 	files := make([]map[string]any, len(names))
 	hashes := make([]string, len(names))
 	for i, name := range names {
@@ -760,38 +760,43 @@ func TestBrowserPhotoImportTakeoutDate(t *testing.T) {
 		}))
 		message := readPhotoResponse(t, conn)
 		require.Equal(t, "photo_import_plan", message.Type)
-		require.Len(t, message.Groups, 1)
-		assert.Equal(t, [][]int{{1, 4, 3, 0, 5}}, message.Groups)
+		assert.ElementsMatch(t, [][]int{{1, 4, 3, 0, 5}, {6, 3, 0}}, message.Groups)
 		assert.Equal(t, []int{2}, message.Unsupported)
 		assert.Equal(t, map[int]string{2: "Unsupported type"}, message.SkipReasons)
 		return message
 	}
 	planned := plan(false)
-	var declared []string
-	for _, index := range planned.Groups[0] {
-		declared = append(declared, hashes[index])
+	for group, members := range planned.Groups {
+		var declared []string
+		for _, index := range members {
+			declared = append(declared, hashes[index])
+		}
+		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
+			"import_id": planned.ImportID, "group": group, "hashes": declared}))
+		for _, index := range members {
+			require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
+			require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
+			require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
+		}
+		require.Equal(t, "added", readPhotoResponse(t, conn).Receipt.Status)
 	}
-	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{"type": "begin_photo_group", "request_id": "group",
-		"import_id": planned.ImportID, "group": 0, "hashes": declared}))
-	for _, index := range planned.Groups[0] {
-		require.Equal(t, "ready", readPhotoResponse(t, conn).Type)
-		require.NoError(t, conn.Write(t.Context(), websocket.MessageBinary, contents[index]))
-		require.NoError(t, wsjson.Write(t.Context(), conn, map[string]string{"type": "end", "request_id": "group"}))
-	}
-	reply := readPhotoResponse(t, conn)
-	require.Equal(t, "added", reply.Receipt.Status)
 
 	expression, err := query.Parse([]byte(`{"filters":{}}`))
 	require.NoError(t, err)
 	page, err := catalog.ListPhotoAssets(t.Context(), store.PhotoBrowseRequest{Query: expression}, nil)
 	require.NoError(t, err)
-	require.Len(t, page.Items, 2)
-	for _, item := range page.Items {
-		require.NotNil(t, item.Fields.CaptureTime)
+	require.Len(t, page.Items, 3)
+	for _, row := range page.Items {
+		require.NotNil(t, row.Fields.CaptureTime, row.Name)
+		// The edited copy takes chat.jpg's date, not chat.png's.
+		if row.Name == "chat-edited.jpg" {
+			day := time.Unix(1436011200, 0).Local().Format(time.DateOnly)
+			assert.True(t, strings.HasPrefix(*row.Fields.CaptureTime, day), *row.Fields.CaptureTime)
+		}
 	}
 	_, err = catalog.NodeByPath(t.Context(), "/photos/chat.jpg.supplemental-metadata.json")
 	require.ErrorIs(t, err, store.ErrNotFound)
-	assert.Equal(t, []int{0}, plan(true).Present)
+	assert.Equal(t, []int{0, 1}, plan(true).Present)
 }
 
 func TestBrowserPhotoAmbiguityReceipt(t *testing.T) {
@@ -1382,6 +1387,25 @@ func TestBrowserPhotoPlanSkipsLeadingUnsupportedFilesWithoutHashes(t *testing.T)
 	require.Equal(t, "photo_group_receipt", receipt.Type)
 	require.Equal(t, "added", receipt.Receipt.Status)
 	require.NotEmpty(t, receipt.Receipt.AssetID)
+}
+
+// The chosen folder may itself be hidden; what counts is a hidden name inside it.
+func TestBrowserPhotoPlanSkipsHiddenFiles(t *testing.T) {
+	t.Parallel()
+	ts, _ := newTestServer(t, nil)
+	conn := browserUploadSocket(t, ts)
+	var files []map[string]any
+	for _, name := range []string{".card/IMG_1.jpg", ".card/._IMG_1.jpg", "card/.Trashes/501/IMG_2.jpg", "._IMG_3.jpg", "IMG_3.jpg"} {
+		files = append(files, map[string]any{"relative_path": name, "size": 1})
+	}
+	require.NoError(t, wsjson.Write(t.Context(), conn, map[string]any{
+		"type": "plan_photo_import", "request_id": "plan", "destination": "/photos",
+		"source_id": "20000000-0000-4000-8000-000000000014", "files": files,
+	}))
+	plan := readPhotoResponse(t, conn)
+	require.Equal(t, "photo_import_plan", plan.Type, "%s: %s", plan.Code, plan.Detail)
+	require.Equal(t, map[int]string{1: "Hidden file", 2: "Hidden file", 3: "Hidden file"}, plan.SkipReasons)
+	require.Equal(t, [][]int{{4}, {0}}, plan.Groups)
 }
 
 func TestBrowserPhotoPlanRejectsZeroSource(t *testing.T) {

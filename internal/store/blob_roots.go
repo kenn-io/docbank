@@ -1,10 +1,8 @@
 package store
 
-import "strings"
-
-const (
-	columnBlobHash     = "blob_hash"
-	columnSourceSHA256 = "source_sha256"
+import (
+	"go.kenn.io/docbank/internal/vaultrecord"
+	"strings"
 )
 
 // blobReference names one catalog column whose rows keep a blob reachable.
@@ -30,31 +28,31 @@ func (reference blobReference) conditionSQL() string {
 // Visual preview sources are omitted because the Go writer binds them to the
 // same hash as their content version, which is already listed.
 var blobRootReferences = []blobReference{
-	{table: "bates_artifacts", column: columnBlobHash, condition: "r.state = 'verified'"},
+	{table: "bates_artifacts", column: vaultrecord.ColumnBlobHash, condition: "r.state = 'verified'"},
 	{table: "packages", column: "manifest_blob_sha256", condition: "r.state <> 'purged'"},
 	{table: "collection_snapshot_representations", column: "blob_sha256", condition: "r.status = 'available'"},
-	{table: "export_members", column: columnBlobHash},
-	{table: "export_role_roots", column: columnBlobHash},
-	{table: "content_versions", column: columnBlobHash},
-	{table: "email_part_artifacts", column: columnBlobHash},
-	{table: "mailbox_chunks", column: columnBlobHash, condition: "EXISTS (SELECT 1 FROM mailbox_containers c WHERE c.id=r.container_id AND c.state='sealed')"},
-	{table: "rendition_builds", column: columnSourceSHA256},
-	{table: "rendition_jobs", column: columnSourceSHA256},
-	{table: "rendition_artifacts", column: columnBlobHash},
+	{table: "export_members", column: vaultrecord.ColumnBlobHash},
+	{table: "export_role_roots", column: vaultrecord.ColumnBlobHash},
+	{table: "content_versions", column: vaultrecord.ColumnBlobHash},
+	{table: "email_part_artifacts", column: vaultrecord.ColumnBlobHash},
+	{table: "mailbox_chunks", column: vaultrecord.ColumnBlobHash, condition: "EXISTS (SELECT 1 FROM mailbox_containers c WHERE c.id=r.container_id AND c.state='sealed')"},
+	{table: "rendition_builds", column: vaultrecord.ColumnSourceSHA256},
+	{table: "rendition_jobs", column: vaultrecord.ColumnSourceSHA256},
+	{table: "rendition_artifacts", column: vaultrecord.ColumnBlobHash},
 	{table: "embedding_input_generations", column: "generation_blob_hash"},
 	{table: "embedding_input_generations", column: "evidence_fingerprint", condition: "r.generation_blob_hash IS NOT NULL"},
 	{table: "embedding_vector_sets", column: "payload_blob_hash"},
 	{table: "visual_preview_generations", column: "output_blob_hash"},
-	{table: "page_images", column: columnBlobHash},
+	{table: "page_images", column: vaultrecord.ColumnBlobHash},
 }
 
 // blobGCHolds keep a blob out of ordinary garbage collection without making
 // it reachable: rendition bytes staged before a manifest owns them, and
 // exact-erasure targets that the derivative purge path retires itself.
 var blobGCHolds = []blobReference{
-	{table: "mailbox_chunks", column: columnBlobHash},
-	{table: "rendition_blob_staging", column: columnBlobHash},
-	{table: "derivative_blob_purge_pending", column: columnBlobHash},
+	{table: "mailbox_chunks", column: vaultrecord.ColumnBlobHash},
+	{table: "rendition_blob_staging", column: vaultrecord.ColumnBlobHash},
+	{table: "derivative_blob_purge_pending", column: vaultrecord.ColumnBlobHash},
 	{table: "package_preflights", column: "manifest_blob_sha256"},
 	{table: "package_preflights", column: "diagnostics_blob_sha256"},
 }

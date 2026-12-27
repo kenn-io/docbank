@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -33,6 +34,15 @@ type Entry struct {
 	SHA256 string    `json:"sha256"`
 	Size   int64     `json:"size"`
 	File   *zip.File `json:"-"`
+
+	// metadata marks a file that macOS added when it packed a folder. It is
+	// listed, because a job stores one hash per listed entry, but never read.
+	metadata bool
+}
+
+// mailboxes returns the entries that hold messages.
+func mailboxes(entries []Entry) []Entry {
+	return slices.DeleteFunc(slices.Clone(entries), func(entry Entry) bool { return entry.metadata })
 }
 
 const maxDirectoryBytes = 8 << 20
@@ -222,10 +232,11 @@ func zipDirectory(r io.ReaderAt, size int64, limits ArchiveLimits) (*zip.Reader,
 		size := int64(f.UncompressedSize64) //nolint:gosec // Bounded by EntryBytes above.
 		total += size
 		if !f.FileInfo().IsDir() && strings.EqualFold(path.Ext(f.Name), ".mbox") {
-			entries = append(entries, Entry{Index: i, Name: name, Size: size, File: f})
+			metadata := strings.HasPrefix(path.Base(clean), "._") || slices.Contains(strings.Split(clean, "/"), "__MACOSX")
+			entries = append(entries, Entry{Index: i, Name: name, Size: size, File: f, metadata: metadata})
 		}
 	}
-	if len(entries) == 0 {
+	if len(mailboxes(entries)) == 0 {
 		return nil, nil, store.ErrMailboxInvalid
 	}
 	return archive, entries, nil

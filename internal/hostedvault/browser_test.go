@@ -71,6 +71,11 @@ func TestForwarderListProvidersRedactsHelperAndHandlesInvalidConfig(t *testing.T
 	assert.Equal(t, http.StatusServiceUnavailable, refused.Status)
 	assert.Equal(t, "provider_config_invalid", refused.Code)
 	assert.NotContains(t, refused.Detail, "/home/alice")
+
+	err = badForwarder.EnsureAccess(t.Context(), "work", uuid.New(), "", false)
+	refused, ok = errors.AsType[*hostedvault.RefusalError](err)
+	require.True(t, ok, "%v", err)
+	assert.Equal(t, "provider_config_invalid", refused.Code)
 }
 
 func TestForwarderDiscoverSingleFlightAndIndependentCancellation(t *testing.T) {

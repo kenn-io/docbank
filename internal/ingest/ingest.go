@@ -19,6 +19,7 @@ import (
 
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // OriginalRetentionImplementationID is the version label exercised by format qualification fixtures.
@@ -95,6 +96,10 @@ type Report struct {
 	Skipped  int
 	Excluded int
 	Failed   []FileError
+
+	// fileFailures counts the Failed entries that are files a preflight scan
+	// counts, so progress and its total cover the same set.
+	fileFailures int
 }
 
 // ProgressEvent reports bytes read and file outcomes observed so far. A file
@@ -153,7 +158,7 @@ func (p *progressTracker) report(rep Report, final bool) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.event.FilesDone = int64(rep.Added + rep.Skipped + len(rep.Failed))
+	p.event.FilesDone = int64(rep.Added + rep.Skipped + rep.fileFailures)
 	p.event.Added = rep.Added
 	p.event.Skipped = rep.Skipped
 	p.event.Excluded = rep.Excluded
@@ -364,7 +369,7 @@ func (ing *Ingester) prepareContent(
 	ctx context.Context, name, mimeType string, r io.Reader, expectedHash string, expectedSize int64,
 ) (*PreparedUpload, error) {
 	var result UploadResult
-	name, err := store.NormalizeName(name)
+	name, err := vaultrecord.NormalizeName(name)
 	if err != nil {
 		return nil, err
 	}
@@ -798,6 +803,7 @@ func (files *filesystemIngest) addTree(
 					return ctxErr
 				}
 				rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
+				rep.fileFailures++
 				progress.report(*rep, false)
 				if _, rootFailed := directoryErrors[walkRoot]; rootFailed {
 					return fs.SkipAll
@@ -902,7 +908,7 @@ func (files *filesystemIngest) addOne(
 	}
 	file := pendingLocalFile{parent: parent, openPath: openPath, sourcePath: sourcePath}
 	if replace {
-		name, err := store.NormalizeName(filepath.Base(sourcePath))
+		name, err := vaultrecord.NormalizeName(filepath.Base(sourcePath))
 		if err != nil {
 			file.err = fmt.Errorf("normalizing destination name for %s: %w", sourcePath, err)
 		} else {
@@ -938,6 +944,7 @@ func (files *filesystemIngest) recordOutcome(
 			files.admissionRejected = true
 		}
 		rep.Failed = append(rep.Failed, FileError{Path: reportPath(sourcePath), Err: err})
+		rep.fileFailures++
 	} else {
 		files.applyResolution(resolution)
 		if files.run.Stored() {

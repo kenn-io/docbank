@@ -108,7 +108,7 @@ func TestEmailBodyProfileIsCanonicalAndRecipeBound(t *testing.T) {
 	current, err := EmailBodyProfileV1(recipe)
 	require.NoError(t, err)
 	require.Equal(t, 18, current.Rendition.MaxUnits)
-	for _, revision := range []int{-1, 0, 7} {
+	for _, revision := range []int{-1, 0, 8} {
 		recipe.ImplementationRevision = revision
 		_, err = EmailBodyProfileV1(recipe)
 		require.ErrorContains(t, err, "unsupported")
@@ -120,6 +120,19 @@ func validDecodedEmail() EmailV1 {
 	root := "1"
 	media := "application/octet-stream"
 	return EmailV1{ContractVersion: EmailContractV1, Source: EmailSourceV1{SHA256: strings.Repeat("a", 64), Size: 2, Verification: EmailVerificationVerified}, Recipe: testEmailRecipe(), Outcome: EmailOutcomeDecoded, Inventory: &EmailInventoryV1{State: EmailInventoryComplete, RootPath: &root, Parts: []EmailPartV1{{Path: "1", SiblingOrder: 1, Depth: 1, MessagePath: "1", Media: EmailMediaV1{Declared: &media, Diagnostics: []EmailDiagnosticV1{}}, HeaderBlock: &EmailArtifactRefV1{Role: EmailArtifactRawHeaders, SHA256: hash, Size: 2}, Headers: []EmailHeaderV1{}, Filename: EmailFilenameV1{Fields: []int{}, State: EmailInterpretationMissing}, ContentID: EmailContentIDV1{Fields: []int{}, State: EmailInterpretationMissing}, DecodeState: EmailDecodeDecoded, Protection: EmailProtectionNone, Payload: &EmailArtifactRefV1{Role: EmailArtifactDecodedPayload, SHA256: hash, Size: 0}, Diagnostics: []EmailDiagnosticV1{}}}, Messages: []EmailMessageV1{{Path: "1", Fields: EmailFieldsV1{Subject: []EmailDecodedFieldV1{}, From: []EmailDecodedFieldV1{}, To: []EmailDecodedFieldV1{}, Cc: []EmailDecodedFieldV1{}, Bcc: []EmailDecodedFieldV1{}, ReplyTo: []EmailDecodedFieldV1{}, MessageID: []EmailDecodedFieldV1{}, InReplyTo: []EmailDecodedFieldV1{}, References: []EmailDecodedFieldV1{}}, Date: EmailDateV1{State: EmailDateMissing, Fields: []int{}, TimezoneState: EmailTimezoneMissing, Diagnostics: []EmailDiagnosticV1{}}, Alternatives: []EmailAlternativeV1{}, RelatedGroups: []EmailRelatedGroupV1{}, Diagnostics: []EmailDiagnosticV1{}}}, Diagnostics: []EmailDiagnosticV1{}}}
+}
+
+// Vaults hold evidence whose long names were cut at the end.
+func TestMarshalEmailV1KeepsStoredFilenamesOfEarlierRevisions(t *testing.T) {
+	value := validDecodedEmail()
+	long := strings.Repeat("a", 250) + ".txt"
+	value.Inventory.Parts[0].Filename = EmailFilenameV1{Fields: []int{}, State: EmailInterpretationDecoded, Decoded: &long, SafeName: strings.Repeat("a", 240)}
+	value.Recipe.ImplementationRevision = 6
+	_, _, err := MarshalEmailV1(value)
+	require.NoError(t, err)
+	value.Recipe.ImplementationRevision = 7
+	_, _, err = MarshalEmailV1(value)
+	require.ErrorContains(t, err, "safe filename")
 }
 
 func TestMarshalEmailV1RejectsNullListsUnsafeIntegersAndGraphDrift(t *testing.T) {

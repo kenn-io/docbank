@@ -10,6 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/pdfstamp"
 	"go.kenn.io/docbank/internal/query"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const (
@@ -914,6 +915,7 @@ func getProcessingPlanSchemas() (schema, schema) {
 		"consent_state":               enumSchema("active", "required", "expired", "revoked"),
 		"backup_consequence":          stringSchema(4096),
 		"rendition_ineligible_reason": stringSchema(64),
+		"failure_characters":          integerSchema(0, math.MaxInt32), "failure_character_limit": integerSchema(0, math.MaxInt32),
 		"watch_embedding_consent": objectSchema(schema{
 			"fingerprint": sha256Schema(),
 			"state":       enumSchema("active", "required", "expired", "revoked"),
@@ -929,6 +931,7 @@ func getProcessingStatusSchemas() (schema, schema) {
 	output := rootObjectSchema(withPrivateCache(schema{
 		schemaJobIDField: sha256Schema(), "content_version_id": uuidSchema(), schemaStateField: stringSchema(64), "phase": stringSchema(64),
 		"failure_code": stringSchema(64), "embedding_job_ids": arraySchema(sha256Schema(), 64),
+		"failure_characters": integerSchema(0, math.MaxInt32), "failure_character_limit": integerSchema(0, math.MaxInt32),
 		"completed_bindings": integerSchema(0, 64), "reused_rows": integerSchema(0, 0), "provider_calls": schema{"type": "integer", minField: 0, "description": "Provider batches, not HTTP requests."},
 	}), cacheRequired(schemaJobIDField, schemaStateField, "phase", "embedding_job_ids", "completed_bindings", "reused_rows", "provider_calls")...)
 	return input, output
@@ -971,12 +974,12 @@ func startProcessingSchemas() (schema, schema) {
 
 func photoFileSchema() schema {
 	return objectSchema(schema{
-		"confirmed_fields":  integerSchema(0, int64(store.PhotoConfirmedAll)),
+		"confirmed_fields":  integerSchema(0, int64(vaultrecord.PhotoConfirmedAll)),
 		schemaRevisionField: integerSchema(1, 0),
 		"rating":            integerSchema(0, 5),
 		"flag":              enumSchema(query.PhotoFlags()...),
 		"label":             enumSchema(query.PhotoColorLabels()...),
-		"caption":           stringSchema(store.MaxPhotoAuthoredTextBytes), "creator": stringSchema(store.MaxPhotoAuthoredTextBytes), "copyright": stringSchema(store.MaxPhotoAuthoredTextBytes),
+		"caption":           stringSchema(vaultrecord.MaxPhotoAuthoredTextBytes), "creator": stringSchema(vaultrecord.MaxPhotoAuthoredTextBytes), "copyright": stringSchema(vaultrecord.MaxPhotoAuthoredTextBytes),
 		"rotation":           schema{"type": "integer", "enum": []int{0, 90, 180, 270}},
 		"id":                 uuidSchema(),
 		"asset_id":           uuidSchema(),

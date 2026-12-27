@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // BenchmarkCollectionsPage keeps membership and page size fixed while the
@@ -44,7 +45,7 @@ func BenchmarkCollectionsPage(b *testing.B) {
 					}
 					for _, node := range nodes {
 						fact := metadataProvenance{
-							Type: metadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
+							Type: vaultrecord.MetadataProvenanceType, NodeID: node.ID, IngestID: run.ID(),
 							OriginalPath: "/synthetic/" + node.Name,
 						}
 						identity, err := provenanceIdentity(fact)

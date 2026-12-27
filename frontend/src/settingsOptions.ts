@@ -1,6 +1,6 @@
 import type { SelectDropdownOption } from "@kenn-io/kit-ui";
 import { APIError } from "./api-transport.js";
-import type { LocalTextStatus, Tag } from "./generated/docbank.js";
+import type { LocalTextSkipped, LocalTextStatus, Tag } from "./generated/docbank.js";
 
 export const settingsSections = [
   "backups",
@@ -27,6 +27,8 @@ export type SearchByMeaningSetup = {
   readError: string;
   pending: boolean;
   error: string;
+  /** Files the last Turn on finished without converting. */
+  skipped?: LocalTextSkipped[];
 };
 
 /** Keeps a value set elsewhere, such as in config.toml, selectable. */

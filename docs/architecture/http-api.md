@@ -1,5 +1,5 @@
 ---
-last_edited: 2026-12-22
+last_edited: 2026-12-24
 title: HTTP API
 description: The agent-first HTTP API, with filesystem-shaped endpoints, revision preconditions, and the daemon's error contract.
 ---
@@ -358,7 +358,16 @@ before answering. If inspection refuses the source,
 `rendition_ineligible_reason` names the reason, such as
 `unbounded_media_family`, `semantic_units_exceeded`, or
 `unsupported_media_type`, and starting the plan fails with
-`rendition_source_ineligible`. Locked PDFs are the exception: the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
+`rendition_source_ineligible`.
+
+For `office_external_reference`, a client can ask the user to approve
+processing a DOCX, PPTX, XLSX, ODT, ODS, or ODP file whose converter may contact
+external sites or read linked files. Send `allow_office_external_references: true` in the start
+request only for that run. A background worker verifies the approved
+inspection against the queued job's checksum. Later runs still require their
+own approval. Provider consent alone leaves this check in place.
+
+For locked PDFs, the built-in PDF text extractor, Docling, and Mistral start a job that ends `failed` with `failure_code=pdf_password_required` when no configured password opens the PDF. A start request may include `pdf_password` for that run; an incorrect password returns 422 `pdf_password_incorrect` before consent or a job is created. With a conversion worker profile, a job ends `failed` with `failure_code=provider_task_failed` when the worker accepted the file and then reported a retryable failure. The worker keeps the input, and starting the plan again resubmits it under the same request key; see [Recover a failed conversion](../usage/conversion-worker.md#recover-a-failed-conversion).
 If the daemon refuses the configured password file, planning or starting
 returns 409 `rendition_operator_required` with the fixed detail
 `PDF passwords file can't be read; check media.pdf_passwords_file`, omitting
@@ -933,9 +942,15 @@ one-based PDF page numbers that have no text layer. Each response inspects at
 most 16 candidate builds and returns at most 8,192 page numbers; if
 `page_coverage` is `partial`, narrow the source fence to inspect more pages.
 `page_coverage_unavailable` reports evidence the daemon could not read. Text
-rendition receipts also expose `pages_without_text` for the source PDF
-independently of the selected profile, or `page_coverage: "unavailable"` when
-the daemon could not read its evidence.
+rendition receipts list PDF pages without a text layer in `pages_without_text`
+regardless of the selected profile, or report `page_coverage: "unavailable"`
+when the daemon could not read the evidence. The daemon returns the scan
+alone if it covers every typed page. Otherwise, it returns the text layer
+and includes `scanned` only if the scan adds pages. This second reading has
+its own `profile_fingerprint`, `attachment_id`, `build_id`, and `artifact`.
+When both readings are present, each `artifact.pages` lists the one-based
+page numbers of its Markdown sections in order. Keep all typed sections,
+add scanned sections only for pages without typed text, and sort by page.
 
 `POST /search` takes a JSON body and is separate from ordinary lexical
 `GET /search`:
@@ -1121,7 +1136,7 @@ envelope. Common processing codes include:
 | 422 | `processing_profile_unavailable`, `foreign_vault`, `version_node_mismatch` | Profile or source identity does not match |
 | 422 | `invalid_processing_consent_expiry`, `search_query_required`, `validation` | Invalid expiry, blank query, or request schema violation |
 | 422 | `semantic_unavailable` | The profile has no query-capable binding for semantic search, or no embeddings for hybrid search |
-| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required` or `provider_task_failed` |
+| 422 | `rendition_failed` | Required rendition work failed. The terminal status keeps a more specific `failure_code`, such as `pdf_password_required`, `provider_task_failed`, `provider_authentication`, `unsupported_input`, `provider_rejected`, or `document_chars_exceeded`, which comes with `failure_characters` and `failure_character_limit` (a refused restart of that file carries both in the 422 body). Starting the plan again sends a failed conversion once more, except for `document_chars_exceeded`: that file is sent again only after `max_document_chars` is raised (audio and video must also fit `max_transcript_chars`) and Docbank restarted. Raising `max_transcript_chars` also [changes two fingerprints](../configuration.md#supplied-audio-transcription) |
 | 422 | `pdf_password_incorrect` | The supplied password does not open the PDF; no job or consent is created |
 | 422 | `rendition_source_ineligible` | Local inspection refuses to send this source to the rendition provider; the plan's `rendition_ineligible_reason` says why. A locked PDF that no configured password opens instead creates a job that ends `failed` with `failure_code=pdf_password_required` |
 | 404 | `not_found` | Requested node, version, binding, job, or active rendition is absent |
@@ -2111,11 +2126,11 @@ children; processing metadata does not turn its source into an email child.
 `GET /api/v1/photos/nodes/{node_id}/asset` return at most 256 members, the
 resolved display pointer, its source (`asset`, `vault`, `default`, or `none`),
 and the asset ETag. The default display order is RAW, image, then video. The
-vault `image` preference puts image before RAW. If Docbank can't
+vault `image` preference puts image before RAW. Trashed members are skipped
+while the asset has a live RAW or image, previewable or not. If Docbank can't
 preview the RAW or image that order picks, such as a CR3, ORF, RW2, HEIC, or
 TIFF, the asset displays its first previewable RAW or image in the same order,
-when it has one. That fallback skips trashed members while the asset has a live
-RAW or image. An asset override wins over all of these. A sidecar must point
+when it has one. An asset override wins over all of these. A sidecar must point
 to a same-asset RAW or image member and is never displayable.
 
 Create and promote act on live file nodes, while attach, detach, exclude,

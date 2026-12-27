@@ -315,9 +315,7 @@ type photoExportWriter struct {
 }
 
 func (w photoExportWriter) Write(p []byte) (int, error) {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	n, err := w.dst.Write(p)
 	if err != nil {
 		return n, fmt.Errorf("writing rendered photo: %w", err)
@@ -326,9 +324,7 @@ func (w photoExportWriter) Write(p []byte) (int, error) {
 }
 
 func (w photoExportWriter) WriteByte(b byte) error {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	if err := w.dst.WriteByte(b); err != nil {
 		return fmt.Errorf("writing rendered photo byte: %w", err)
 	}
@@ -336,9 +332,7 @@ func (w photoExportWriter) WriteByte(b byte) error {
 }
 
 func (w photoExportWriter) Flush() error {
-	if err := w.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(w.ctx)
 	if err := w.dst.Flush(); err != nil {
 		return fmt.Errorf("flushing rendered photo: %w", err)
 	}

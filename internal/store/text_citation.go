@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"go.kenn.io/docbank/document"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // RetainedTextCitation checks a published historical attachment in one snapshot.
@@ -46,7 +47,7 @@ func retainedTextCitation(
 	if err != nil {
 		return RetainedText{}, err
 	}
-	if node.Kind != nodeKindFile || node.TrashedAt != nil {
+	if node.Kind != vaultrecord.NodeKindFile || node.TrashedAt != nil {
 		return RetainedText{}, document.ErrCitationUnavailable
 	}
 	version, err := scanContentVersion(tx.QueryRowContext(ctx,

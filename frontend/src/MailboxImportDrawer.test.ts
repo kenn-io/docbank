@@ -23,8 +23,12 @@ const job = {
   started_at: "2026-09-12T00:00:00Z",
 };
 // The drawer lists unfinished uploads beside its job requests.
-function mockJobs(...replies: unknown[][]) {
-  const jobs = vi.fn(async () => (replies.length > 1 ? replies.shift() : replies[0]));
+function mockJobs(...replies: (unknown[] | Error)[]) {
+  const jobs = vi.fn(async () => {
+    const reply = replies.length > 1 ? replies.shift() : replies[0];
+    if (reply instanceof Error) throw reply;
+    return reply;
+  });
   vi.spyOn(api, "sessionJSON").mockImplementation(async (path) =>
     path.endsWith("/containers") ? [] : jobs(),
   );
@@ -76,21 +80,35 @@ it.each([{ jobs: [] }, { jobs: [{ ...job, state: "complete" }] }])(
     expect(request).toHaveBeenCalledTimes(1);
   },
 );
-it("polls the selected job until it finishes and then stops", async () => {
-  vi.useFakeTimers();
-  const request = mockJobs(
-    [{ ...job, state: "running" }],
-    [{ ...job, state: "complete", scanned_tail: true }],
-  );
-  const oncomplete = vi.fn();
-  render(MailboxImportDrawer, { ...props, oncomplete });
-  await vi.advanceTimersByTimeAsync(1000);
-  await tick();
-  expect(screen.getByText("Import complete")).toBeTruthy();
-  expect(oncomplete).toHaveBeenCalledTimes(1);
-  await vi.advanceTimersByTimeAsync(5000);
-  expect(request).toHaveBeenCalledTimes(2);
-});
+it.each([
+  { cancel: false, left: undefined },
+  { cancel: true, left: "Cancel refused" },
+])(
+  "polls until the job finishes, then clears only the failed status read (cancel: $cancel)",
+  async ({ cancel, left }) => {
+    vi.useFakeTimers();
+    const request = mockJobs(
+      [{ ...job, state: "running" }],
+      ...(cancel ? [new Error("Cancel refused")] : []),
+      new Error("Status read failed"),
+      [{ ...job, state: "complete", scanned_tail: true }],
+    );
+    const oncomplete = vi.fn();
+    render(MailboxImportDrawer, { ...props, oncomplete });
+    await vi.advanceTimersByTimeAsync(0);
+    if (cancel) await fireEvent.click(screen.getByRole("button", { name: "Cancel import" }));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(screen.getByRole("alert").textContent?.trim()).toBe(left ?? "Status read failed");
+    await vi.advanceTimersByTimeAsync(1000);
+    await tick();
+    expect(screen.getByText("Import complete")).toBeTruthy();
+    expect(screen.queryByRole("alert")?.textContent?.trim()).toBe(left);
+    expect(oncomplete).toHaveBeenCalledTimes(1);
+    const requests = request.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(request).toHaveBeenCalledTimes(requests);
+  },
+);
 async function previewMailbox(
   entryCount: number,
   uploads: UnfinishedUpload[] = [],

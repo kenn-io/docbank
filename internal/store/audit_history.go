@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/audithistory"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 const maxAuditHistoryPage = 500
@@ -58,7 +60,7 @@ type AuditAttachmentIdentity struct {
 // AuditAttachmentState is the typed before/after state of one attached record.
 // The enclosing change Kind determines which fields are present.
 type AuditAttachmentState struct {
-	Photo         *PhotoAuthoredSnapshot
+	Photo         *vaultrecord.PhotoAuthoredSnapshot
 	TagID         string
 	NodeID        int64
 	TagName       string
@@ -308,87 +310,75 @@ func projectAuditEvent(raw []byte, sequence int64) (AuditEvent, error) {
 	if err != nil {
 		return AuditEvent{}, fmt.Errorf("decoding stored audit event: %w", err)
 	}
-	event, err := auditNestedField(wrapper, auditEventField)
+	event, err := audithistory.AuditNestedField(wrapper, audithistory.AuditEventField)
 	if err != nil {
 		return AuditEvent{}, err
 	}
 	result := AuditEvent{OperationSequence: sequence}
-	if result.ID, err = auditDigestField(event, "event_id"); err != nil {
+	if result.ID, err = audithistory.AuditDigestField(event, "event_id"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.OperationID, err = auditUUIDField(event, auditOperationIDField); err != nil {
+	if result.OperationID, err = audithistory.AuditUUIDField(event, audithistory.AuditOperationIDField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.Ordinal, err = auditInt64UnsignedField(event, auditEventOrdinalField); err != nil {
+	if result.Ordinal, err = audithistory.AuditInt64UnsignedField(event, audithistory.AuditEventOrdinalField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.NodeID, err = auditInt64UnsignedField(event, metadataNodeIDField); err != nil {
+	if result.NodeID, err = audithistory.AuditInt64UnsignedField(event, vaultrecord.MetadataNodeIDField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.Kind, err = auditTextField(event, "event_kind"); err != nil {
+	if result.Kind, err = audithistory.AuditTextField(event, "event_kind"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.ScopeID, err = auditUUIDField(event, auditScopeIDField); err != nil {
+	if result.ScopeID, err = audithistory.AuditUUIDField(event, audithistory.AuditScopeIDField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.RecordedAt, err = auditTimestampField(event, auditRecordedAtField); err != nil {
+	if result.RecordedAt, err = audithistory.AuditTimestampField(event, audithistory.AuditRecordedAtField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.Origin, err = auditTextField(event, auditOriginField); err != nil {
+	if result.Origin, err = audithistory.AuditTextField(event, audithistory.AuditOriginField); err != nil {
 		return AuditEvent{}, err
 	}
 	if result.AgentLabel, err = auditOptionalTextField(event, auditAgentLabelField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.PriorNodeRevision, err = auditInt64UnsignedField(event, "prior_node_revision"); err != nil {
+	if result.PriorNodeRevision, err = audithistory.AuditInt64UnsignedField(event, "prior_node_revision"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.ResultingNodeRevision, err = auditInt64UnsignedField(event, "resulting_node_revision"); err != nil {
+	if result.ResultingNodeRevision, err = audithistory.AuditInt64UnsignedField(event, "resulting_node_revision"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.PriorCurrentVersionID, err = auditOptionalUUIDField(event, "prior_current_version_id"); err != nil {
+	if result.PriorCurrentVersionID, err = audithistory.AuditOptionalUUIDField(event, "prior_current_version_id"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.ResultingCurrentVersionID, err = auditOptionalUUIDField(event, "resulting_current_version_id"); err != nil {
+	if result.ResultingCurrentVersionID, err = audithistory.AuditOptionalUUIDField(event, "resulting_current_version_id"); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.SourceVersionID, err = auditOptionalUUIDField(event, auditSourceVersionIDField); err != nil {
+	if result.SourceVersionID, err = audithistory.AuditOptionalUUIDField(event, audithistory.AuditSourceVersionIDField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.TargetNodeID, err = auditOptionalNodeIDField(event, auditTargetNodeIDField); err != nil {
+	if result.TargetNodeID, err = auditOptionalNodeIDField(event, audithistory.AuditTargetNodeIDField); err != nil {
 		return AuditEvent{}, err
 	}
-	if result.BaselineDigest, err = auditOptionalDigestField(event, auditBaselineDigestField); err != nil {
+	if result.BaselineDigest, err = audithistory.AuditOptionalDigestField(event, audithistory.AuditBaselineDigestField); err != nil {
 		return AuditEvent{}, err
 	}
 	if result.Attachment, err = projectAuditAttachment(event); err != nil {
 		return AuditEvent{}, err
 	}
 	if result.Kind == "node_path" {
-		if result.OldPath, err = auditEventPathField(event, auditPreField); err != nil {
+		if result.OldPath, err = auditEventPathField(event, audithistory.AuditPreField); err != nil {
 			return AuditEvent{}, err
 		}
-		if result.NewPath, err = auditEventPathField(event, auditPostField); err != nil {
+		if result.NewPath, err = auditEventPathField(event, audithistory.AuditPostField); err != nil {
 			return AuditEvent{}, err
 		}
-	}
-	return result, nil
-}
-
-func auditTimestampField(record audit.Record, name string) (string, error) {
-	value, err := auditField(record, name)
-	if err != nil {
-		return "", err
-	}
-	result, ok := value.TimestampValue()
-	if !ok {
-		return "", fmt.Errorf("audit field %s.%s is not a timestamp", record.Kind, name)
 	}
 	return result, nil
 }
 
 func auditOptionalTextField(record audit.Record, name string) (*string, error) {
-	value, err := auditField(record, name)
+	value, err := audithistory.AuditField(record, name)
 	if err != nil {
 		return nil, err
 	}
@@ -402,23 +392,8 @@ func auditOptionalTextField(record audit.Record, name string) (*string, error) {
 	return &result, nil
 }
 
-func auditOptionalDigestField(record audit.Record, name string) (*string, error) {
-	value, err := auditField(record, name)
-	if err != nil {
-		return nil, err
-	}
-	if value.IsAbsent() {
-		return nil, nil //nolint:nilnil // A nil pointer is the canonical absent optional digest.
-	}
-	result, ok := value.DigestValue()
-	if !ok {
-		return nil, fmt.Errorf("audit field %s.%s is not an optional digest", record.Kind, name)
-	}
-	return &result, nil
-}
-
 func auditOptionalNodeIDField(record audit.Record, name string) (*int64, error) {
-	value, err := auditField(record, name)
+	value, err := audithistory.AuditField(record, name)
 	if err != nil {
 		return nil, err
 	}
@@ -451,11 +426,11 @@ func projectAuditAttachment(event audit.Record) (*AuditAttachmentChange, error) 
 	if identity == nil {
 		return nil, errors.New("audit attachment lacks its stable identity")
 	}
-	before, err := auditOptionalNestedField(event, auditPreField)
+	before, err := auditOptionalNestedField(event, audithistory.AuditPreField)
 	if err != nil {
 		return nil, err
 	}
-	after, err := auditOptionalNestedField(event, auditPostField)
+	after, err := auditOptionalNestedField(event, audithistory.AuditPostField)
 	if err != nil {
 		return nil, err
 	}
@@ -487,26 +462,26 @@ func projectAuditAttachmentIdentity(
 	switch kind {
 	case "photo_authored":
 		if record.Kind != "photo_authored_identity" {
-			return result, ErrInvalidPhotoAsset
+			return result, vaultrecord.ErrInvalidPhotoAsset
 		}
-		result.FileID, err = auditUUIDField(record, "file_id")
-	case auditTagDefinitionKind:
+		result.FileID, err = audithistory.AuditUUIDField(record, "file_id")
+	case audithistory.AuditTagDefinitionKind:
 		if record.Kind != "tag_definition_identity" {
 			return result, fmt.Errorf("tag-definition identity has kind %q", record.Kind)
 		}
-		result.TagID, err = auditUUIDField(record, "tag_id")
-	case auditTagAssignmentKind:
+		result.TagID, err = audithistory.AuditUUIDField(record, "tag_id")
+	case audithistory.AuditTagAssignmentKind:
 		if record.Kind != "tag_assignment_identity" {
 			return result, fmt.Errorf("tag-assignment identity has kind %q", record.Kind)
 		}
-		if result.TagID, err = auditUUIDField(record, "tag_id"); err == nil {
-			result.NodeID, err = auditInt64UnsignedField(record, metadataNodeIDField)
+		if result.TagID, err = audithistory.AuditUUIDField(record, "tag_id"); err == nil {
+			result.NodeID, err = audithistory.AuditInt64UnsignedField(record, vaultrecord.MetadataNodeIDField)
 		}
 	case "provenance":
 		if record.Kind != "provenance_identity_ref" {
 			return result, fmt.Errorf("provenance identity has kind %q", record.Kind)
 		}
-		result.ProvenanceID, err = auditDigestField(record, "identity")
+		result.ProvenanceID, err = audithistory.AuditDigestField(record, "identity")
 	default:
 		return result, fmt.Errorf("unsupported audit attachment kind %q", kind)
 	}
@@ -526,35 +501,35 @@ func projectAuditAttachmentState(
 	var err error
 	switch kind {
 	case "photo_authored":
-		var snapshot PhotoAuthoredSnapshot
-		snapshot, err = photoAuthoredFromAudit(*record)
+		var snapshot vaultrecord.PhotoAuthoredSnapshot
+		snapshot, err = audithistory.PhotoAuthoredFromAudit(*record)
 		result.Photo = &snapshot
 		result.NodeID = snapshot.NodeID
-	case auditTagDefinitionKind:
-		if result.TagID, err = auditUUIDField(*record, "tag_id"); err == nil {
-			result.TagName, err = auditTextField(*record, "name")
+	case audithistory.AuditTagDefinitionKind:
+		if result.TagID, err = audithistory.AuditUUIDField(*record, "tag_id"); err == nil {
+			result.TagName, err = audithistory.AuditTextField(*record, "name")
 		}
-	case auditTagAssignmentKind:
-		if result.TagID, err = auditUUIDField(*record, "tag_id"); err == nil {
-			result.NodeID, err = auditInt64UnsignedField(*record, metadataNodeIDField)
+	case audithistory.AuditTagAssignmentKind:
+		if result.TagID, err = audithistory.AuditUUIDField(*record, "tag_id"); err == nil {
+			result.NodeID, err = audithistory.AuditInt64UnsignedField(*record, vaultrecord.MetadataNodeIDField)
 		}
 	case "provenance":
-		if result.ProvenanceID, err = auditDigestField(*record, "identity"); err != nil {
+		if result.ProvenanceID, err = audithistory.AuditDigestField(*record, "identity"); err != nil {
 			break
 		}
-		if result.NodeID, err = auditInt64UnsignedField(*record, metadataNodeIDField); err != nil {
+		if result.NodeID, err = audithistory.AuditInt64UnsignedField(*record, vaultrecord.MetadataNodeIDField); err != nil {
 			break
 		}
-		if result.IngestID, err = auditUUIDField(*record, "ingest_id"); err != nil {
+		if result.IngestID, err = audithistory.AuditUUIDField(*record, "ingest_id"); err != nil {
 			break
 		}
 		if result.OriginalPath, err = auditOptionalBytesField(*record, "original_path"); err != nil {
 			break
 		}
-		if result.OriginalMTime, err = auditOptionalTimestampField(*record, "original_mtime"); err != nil {
+		if result.OriginalMTime, err = audithistory.AuditOptionalTimestampField(*record, "original_mtime"); err != nil {
 			break
 		}
-		result.Supersedes, err = auditOptionalDigestField(*record, "supersedes")
+		result.Supersedes, err = audithistory.AuditOptionalDigestField(*record, "supersedes")
 	default:
 		return nil, fmt.Errorf("unsupported audit attachment kind %q", kind)
 	}
@@ -565,7 +540,7 @@ func projectAuditAttachmentState(
 }
 
 func auditOptionalNestedField(record audit.Record, name string) (*audit.Record, error) {
-	value, err := auditField(record, name)
+	value, err := audithistory.AuditField(record, name)
 	if err != nil {
 		return nil, err
 	}
@@ -580,7 +555,7 @@ func auditOptionalNestedField(record audit.Record, name string) (*audit.Record, 
 }
 
 func auditOptionalBytesField(record audit.Record, name string) (*string, error) {
-	value, err := auditField(record, name)
+	value, err := audithistory.AuditField(record, name)
 	if err != nil {
 		return nil, err
 	}
@@ -595,38 +570,23 @@ func auditOptionalBytesField(record audit.Record, name string) (*string, error) 
 	return &text, nil
 }
 
-func auditOptionalTimestampField(record audit.Record, name string) (*string, error) {
-	value, err := auditField(record, name)
-	if err != nil {
-		return nil, err
-	}
-	if value.IsAbsent() {
-		return nil, nil //nolint:nilnil // A nil pointer is the canonical absent timestamp.
-	}
-	result, ok := value.TimestampValue()
-	if !ok {
-		return nil, fmt.Errorf("audit field %s.%s is not an optional timestamp", record.Kind, name)
-	}
-	return &result, nil
-}
-
 func auditEventPathField(record audit.Record, name string) (*AuditPathState, error) {
-	state, err := auditNestedField(record, name)
+	state, err := audithistory.AuditNestedField(record, name)
 	if err != nil {
 		return nil, err
 	}
-	if state.Kind != auditPathStateKind {
+	if state.Kind != audithistory.AuditPathStateKind {
 		return nil, fmt.Errorf("audit field %s.%s is not a path state", record.Kind, name)
 	}
-	value, err := auditField(state, auditPathField)
+	value, err := audithistory.AuditField(state, audithistory.AuditPathField)
 	if err != nil {
 		return nil, err
 	}
 	path, ok := value.BytesValue()
 	if !ok {
-		return nil, fmt.Errorf("audit field %s.%s is not a byte path", state.Kind, auditPathField)
+		return nil, fmt.Errorf("audit field %s.%s is not a byte path", state.Kind, audithistory.AuditPathField)
 	}
-	stateValue, err := auditTextField(state, auditStateField)
+	stateValue, err := audithistory.AuditTextField(state, audithistory.AuditStateField)
 	if err != nil {
 		return nil, err
 	}
@@ -720,7 +680,7 @@ func decodeAuditHistoryCursor(raw string, nodeID int64) (auditHistoryCursor, err
 	ordinal, ordinalErr := strconv.ParseInt(parts[2], 10, 64)
 	if nodeErr != nil || sequenceErr != nil || ordinalErr != nil ||
 		parsedNodeID != nodeID || nodeID < 1 || sequence < 1 || ordinal < 0 ||
-		validateAuditDigest("history event", parts[3]) != nil {
+		audithistory.ValidateAuditDigest("history event", parts[3]) != nil {
 		return auditHistoryCursor{}, fmt.Errorf("%w: invalid or mismatched fields", ErrInvalidAuditCursor)
 	}
 	return auditHistoryCursor{
@@ -758,7 +718,7 @@ func decodeAuditScopeHistoryCursor(raw, scopeID string) (auditScopeHistoryCursor
 	sequence, sequenceErr := strconv.ParseInt(parts[1], 10, 64)
 	ordinal, ordinalErr := strconv.ParseInt(parts[2], 10, 64)
 	if parts[0] != scopeID || sequenceErr != nil || ordinalErr != nil ||
-		sequence < 1 || ordinal < 0 || validateAuditDigest("history event", parts[3]) != nil {
+		sequence < 1 || ordinal < 0 || audithistory.ValidateAuditDigest("history event", parts[3]) != nil {
 		return auditScopeHistoryCursor{}, fmt.Errorf("%w: invalid or mismatched fields", ErrInvalidAuditCursor)
 	}
 	return auditScopeHistoryCursor{

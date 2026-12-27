@@ -16,6 +16,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"go.kenn.io/kit/search/textmatch"
 	"go.kenn.io/kit/search/textmatch/textmatchtest"
 )
@@ -250,7 +251,7 @@ func TestSearchKeepsTheRulesMarks(t *testing.T) {
 
 				authored := albumAsset(t, s, "one.jpg")
 				_, err := editPhotoAuthored(t.Context(), s, []PhotoAuthoredTarget{{FileID: authored.Files[0].ID,
-					Revision: authored.Files[0].Revision, Patch: PhotoAuthoredPatch{Caption: new("Frau Müller " + tc.word)}}})
+					Revision: authored.Files[0].Revision, Patch: vaultrecord.PhotoAuthoredPatch{Caption: new("Frau Müller " + tc.word)}}})
 				require.NoError(t, err)
 				tagged := albumAsset(t, s, "two.jpg")
 				tag, err := s.CreateTag(t.Context(), "Øresund "+tc.word)

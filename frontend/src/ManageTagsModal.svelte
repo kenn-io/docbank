@@ -89,7 +89,10 @@
         onauthfailure(cause);
         return;
       }
-      failure = cause instanceof Error ? cause.message : String(cause);
+      if (cause instanceof APIError && cause.code === "stale_revision") {
+        const kind = node.kind === "dir" ? "folder" : "file";
+        failure = `Could not ${assign ? "add" : "remove"} ${tag.name}. The ${kind} changed. Close this dialog, refresh, and try again.`;
+      } else failure = cause instanceof Error ? cause.message : String(cause);
     } finally {
       if (!destroyed) pendingTagID = "";
     }
@@ -149,6 +152,9 @@
       </p>
     {/if}
 
+    <!-- Above the tag field, whose list reopens downward after each pick. -->
+    {#if failure}<p class="failure" data-kit-tone="danger" role="alert">{failure}</p>{/if}
+
     <div class="add-row">
       <TagPicker
         {session}
@@ -169,8 +175,6 @@
     {#if catalogTotal > catalog.length}
       <p class="bounded">Showing the first {catalog.length} of {catalogTotal} tags.</p>
     {/if}
-
-    {#if failure}<p class="failure" data-kit-tone="danger" role="alert">{failure}</p>{/if}
   </div>
   {#snippet footer()}
     <Button surface="soft" disabled={pendingTagID !== ""} onclick={close}>Done</Button>

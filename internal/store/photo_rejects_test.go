@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 func rejectOriginals(t *testing.T, s *Store, asset PhotoAsset) {
@@ -57,19 +58,19 @@ func publishRejectedXMP(t *testing.T, s *Store, work PhotoXMPWork) {
 	t.Helper()
 	plan, _ := PlanPhotoXMP(work, work.Steps(), "")
 	if work.Sidecar != nil {
-		packet := PhotoXMPPacket{PhotoAuthored: work.Original.Authored(), Present: work.Original.Confirmed | PhotoXMPKeywordsBit, Keywords: work.Keywords}
+		packet := vaultrecord.PhotoXMPPacket{PhotoAuthored: work.Original.Authored(), Present: work.Original.Confirmed | PhotoXMPKeywordsBit, Keywords: work.Keywords}
 		packet.Confirmed = 0
 		packet.FlagOwner = ""
 		if work.History != nil && work.History.WrittenVersion == work.Sidecar.Node.CurrentVersionID {
 			packet = work.History.Settled.Packet
 			if packet.LegacyReject {
 				packet.Rating = 0
-				packet.Ignored |= PhotoConfirmedRating
+				packet.Ignored |= vaultrecord.PhotoConfirmedRating
 			}
 		}
 		plan, _ = planXMP(work, packet, "")
 	} else {
-		plan.Packet = PhotoXMPPacket{Flag: "reject", Present: PhotoConfirmedRating | PhotoConfirmedFlag, Ignored: PhotoConfirmedRating, LegacyReject: true, Keywords: []string{}}
+		plan.Packet = vaultrecord.PhotoXMPPacket{Flag: "reject", Present: vaultrecord.PhotoConfirmedRating | vaultrecord.PhotoConfirmedFlag, Ignored: vaultrecord.PhotoConfirmedRating, LegacyReject: true, Keywords: []string{}}
 		plan.Write = true
 	}
 	_, err := s.PublishPhotoXMP(t.Context(), plan, browseHash(work.Original.ID), 8, BlobPhysical{Encoding: "raw", StoredBytes: 8, Created: true})
@@ -93,7 +94,7 @@ func syncRejectedAsset(t *testing.T, s *Store, assetID string) PhotoAsset {
 
 func rejectTarget(file PhotoFile) PhotoAuthoredTarget {
 	return PhotoAuthoredTarget{
-		FileID: file.ID, Revision: file.Revision, Patch: PhotoAuthoredPatch{Flag: new("reject")},
+		FileID: file.ID, Revision: file.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")},
 	}
 }
 
@@ -172,7 +173,7 @@ func checkPhotoRejectsMoveGuards(t *testing.T, open func(*testing.T) *Store) {
 			switch change {
 			case "duplicate target":
 				preview.Targets = append(preview.Targets, preview.Targets[0])
-				wantErr = ErrInvalidPhotoAsset
+				wantErr = vaultrecord.ErrInvalidPhotoAsset
 			case "hidden locked at preflight and at move":
 				err = s.LockPhotoHidden(ctx)
 				wantErr = ErrHiddenLocked
@@ -189,7 +190,7 @@ func checkPhotoRejectsMoveGuards(t *testing.T, open func(*testing.T) *Store) {
 				}
 				preview.Targets = []PhotoRejectTarget{{AssetID: trashed.ID, Revision: trashed.Revision, MemberRevision: memberRevision}}
 			case "flag reread":
-				_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: original.ID, Revision: original.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+				_, err = editPhotoAuthored(ctx, s, []PhotoAuthoredTarget{{FileID: original.ID, Revision: original.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}})
 			case "hidden state":
 				require.NoError(t, s.SetupPhotoHidden(ctx, "synthetic-passcode"))
 				_, err = s.SetPhotoAssetHidden(ctx, asset.ID, asset.Revision, true)
@@ -363,7 +364,7 @@ func TestPhotoRejectsFileBound(t *testing.T) {
 		AssetID: extra.ID, Revision: extra.Revision, MemberRevision: memberRevision,
 	})
 	_, err = s.MovePhotoRejects(t.Context(), false, oversized)
-	require.ErrorIs(t, err, ErrInvalidPhotoAsset)
+	require.ErrorIs(t, err, vaultrecord.ErrInvalidPhotoAsset)
 	require.ErrorContains(t, err, "at most 1000 live files")
 	unchanged, err := s.TrashedRoots(t.Context())
 	require.NoError(t, err)
@@ -394,8 +395,8 @@ func checkPhotoRejectsMixedAndUnchanged(t *testing.T, open func(*testing.T) *Sto
 			mustMove(t, s, *node.ParentID, dir.ID, node.Name+"-folder", UnconditionalRev)
 		}
 		raw, image := fileByRole(asset.Files, PhotoRoleRAW), fileByRole(asset.Files, PhotoRoleImage)
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: PhotoAuthoredPatch{Flag: new("reject")}}})
-		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: image.ID, Revision: image.Revision, Patch: PhotoAuthoredPatch{Flag: new("pick")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: raw.ID, Revision: raw.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("reject")}}})
+		mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: image.ID, Revision: image.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Flag: new("pick")}}})
 		node := mustNode(t, s, image.NodeID)
 		mustTrash(t, s, node.ID, node.Revision)
 		rawNode := mustNode(t, s, raw.NodeID)

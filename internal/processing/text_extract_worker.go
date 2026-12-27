@@ -39,6 +39,7 @@ type textExtractCatalog interface {
 	PendingTextExtractions(ctx context.Context, limit int) ([]store.ExtractionCandidate, error)
 	DeferTextExtraction(ctx context.Context, blobHash string, notBefore time.Time) error
 	RecordExtraction(ctx context.Context, result store.ExtractionResult) error
+	TextAdded() <-chan struct{}
 }
 
 type batchedTextExtractCatalog interface {
@@ -55,6 +56,7 @@ type TextExtractWorker struct {
 	catalog       textExtractCatalog
 	blobs         verifiedBlobReader
 	mutate        func(context.Context, func() error) error
+	wake          <-chan struct{}
 	seedBatchSize int
 	interval      time.Duration
 	retry         time.Duration
@@ -73,6 +75,7 @@ func NewTextExtractWorker(
 	}
 	return &TextExtractWorker{
 		catalog: catalog, blobs: blobs, mutate: mutate,
+		wake:          catalog.TextAdded(),
 		seedBatchSize: textExtractSeedBatchSize,
 		interval:      textExtractDefaultInterval, retry: textExtractDefaultRetry,
 	}, nil
@@ -123,7 +126,7 @@ func (w *TextExtractWorker) Run(ctx context.Context) error {
 
 // idle waits for the next scan and reports false once ctx ends.
 func (w *TextExtractWorker) idle(ctx context.Context, found bool) bool {
-	return jobs.Idle(ctx, w.interval, found) == nil
+	return jobs.IdleUntil(ctx, w.interval, found, w.wake).Err == nil
 }
 
 // ScanOnce processes one bounded batch and returns the number attempted.
@@ -159,8 +162,7 @@ func (w *TextExtractWorker) ScanOnce(ctx context.Context) (int, error) {
 
 func (w *TextExtractWorker) extractOne(ctx context.Context, item store.ExtractionCandidate) error {
 	if item.Size > MaxExtractTextBytes {
-		return w.recordFailure(ctx, item.BlobHash,
-			fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes))
+		return w.recordFailure(ctx, item.BlobHash, store.TextLimitFailure)
 	}
 	stream, streamSize, err := w.blobs.OpenStreamContext(ctx, item.BlobHash)
 	if err != nil {
@@ -196,8 +198,7 @@ func (w *TextExtractWorker) extractOne(ctx context.Context, item store.Extractio
 		return w.recordFailure(ctx, item.BlobHash, "content is not readable plain text")
 	}
 	if int64(len(data)) > MaxExtractTextBytes {
-		return w.recordFailure(ctx, item.BlobHash,
-			fmt.Sprintf("text exceeds the %d-byte extraction limit", MaxExtractTextBytes))
+		return w.recordFailure(ctx, item.BlobHash, store.TextLimitFailure)
 	}
 	return w.catalog.RecordExtraction(ctx, store.ExtractionResult{
 		BlobHash: item.BlobHash, Extractor: TextExtractorName,

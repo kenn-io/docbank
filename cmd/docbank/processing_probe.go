@@ -16,6 +16,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/filepublish"
 	"go.kenn.io/docbank/internal/home"
+	"go.kenn.io/docbank/internal/modelruntime"
 	"go.kenn.io/kit/safefileio"
 )
 
@@ -67,7 +68,7 @@ func newMistralProbeClient(ctx context.Context, cfg config.Config, profile strin
 		return mistral.Policy{}, nil, config.RenditionProfileConfig{}, err
 	}
 	binding := strings.TrimPrefix(configured.CredentialBinding, "credential:")
-	secrets, httpClient, err := renditionProviderClient(cfg, configured.Runtime.ProviderEgressConfig)
+	secrets, httpClient, err := modelruntime.RenditionProviderClient(cfg, configured.Runtime.ProviderEgressConfig)
 	if err != nil {
 		return mistral.Policy{}, nil, config.RenditionProfileConfig{}, err
 	}

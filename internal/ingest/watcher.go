@@ -20,6 +20,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // WatchOutcome describes what one stable watched-file observation changed.
@@ -114,7 +115,7 @@ func validateVirtualDestination(destination string) error {
 		if segment == "" {
 			continue
 		}
-		if _, err := store.NormalizeName(segment); err != nil {
+		if _, err := vaultrecord.NormalizeName(segment); err != nil {
 			return fmt.Errorf("watched destination %q: %w", destination, err)
 		}
 	}

@@ -1367,7 +1367,16 @@ it.each([false, true])(
       status: () => status,
       apply: () => {
         status = localSaved;
-        return Promise.resolve(Response.json(localPlan));
+        const skipped = [
+          {
+            path: "/Reports/scan.pdf",
+            code: "document_chars_exceeded",
+            failure_characters: 131900,
+            failure_character_limit: 100000,
+          },
+          { path: "/Reports/lost.pdf", code: "operator_required" },
+        ];
+        return Promise.resolve(Response.json({ ...localPlan, skipped }));
       },
     });
     render(App);
@@ -1377,6 +1386,18 @@ it.each([false, true])(
 
     await fireEvent.click(within(hint).getByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restart required");
+    expect(
+      within(hint).getByText(
+        "/Reports/scan.pdf: The text is 131,900 characters. This profile allows 100,000.",
+        { exact: false },
+      ),
+    ).toBeTruthy();
+    expect(
+      within(hint).getByText(
+        "/Reports/lost.pdf: Docbank couldn't finish converting this file and won't send it again. " +
+          "Check the daemon log, then add a re-exported copy to convert it.",
+      ),
+    ).toBeTruthy();
     expect(harness.localSetups).toHaveLength(1);
     expect(screen.queryByRole("main", { name: "Settings" })).toBeNull();
 
@@ -1742,7 +1763,19 @@ it("reruns automatic search when reranking changes", async () => {
   await screen.findByText("auto excerpt");
   expect(harness.postBodies.at(-1)?.mode).toBe("hybrid");
   options.rerankReport = rerankedReport(file, "reranked excerpt");
+
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  fetchMock.mockImplementation(async (input, init) => {
+    await held;
+    return original(input, init);
+  });
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));
+  await waitFor(() => expect(screen.getByRole("status", { name: "Loading vault" })).toBeTruthy());
+  release();
+
   await screen.findByText("reranked excerpt");
   expect(harness.postBodies.at(-1)?.rerank).toBe(true);
   await fireEvent.click(screen.getByRole("checkbox", { name: "Rerank results" }));

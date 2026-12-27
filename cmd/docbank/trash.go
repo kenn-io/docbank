@@ -56,7 +56,7 @@ var trashListCmd = &cobra.Command{
 				return err
 			}
 			_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n",
-				formatNodeSelector(n.ID), trashedAt, n.Name)
+				formatNodeSelector(n.ID), trashedAt, displayName(n.Name))
 		}
 		return w.Flush()
 	},
@@ -100,7 +100,10 @@ space then requires repack.`,
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%d trashed root(s) eligible for permanent deletion\n",
 			rep.CandidateRoots)
 		if rep.RetainedRoots > 0 {
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "retained %d trashed root(s) referenced by email publications or photo checkouts\n", rep.RetainedRoots)
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(),
+				"retained %d trashed root(s) still needed by recordings, imported packages, email records, photo checkouts, or exports\n"+
+					"recordings and imported packages cannot be deleted; exported documents can be, about 10 minutes after `docbank export release`\n",
+				rep.RetainedRoots)
 		}
 		if rep.HeldRoots > 0 {
 			_, _ = fmt.Fprintf(cmd.OutOrStdout(),

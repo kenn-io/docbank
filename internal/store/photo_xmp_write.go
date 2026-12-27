@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"go.kenn.io/docbank/internal/vaultrecord"
 	"path"
 	"slices"
 	"strings"
@@ -19,12 +20,12 @@ type PhotoXMPPlan struct {
 	Choice    string
 	Refusal   string
 	State     string
-	Conflicts PhotoAuthoredFields
+	Conflicts vaultrecord.PhotoAuthoredFields
 	// ConflictPath is the outside source that caused the conflict, empty for Docbank's own versions.
 	ConflictPath string
-	Outside      []PhotoXMPSource
-	Packet       PhotoXMPPacket
-	Values       PhotoAuthored
+	Outside      []vaultrecord.PhotoXMPSource
+	Packet       vaultrecord.PhotoXMPPacket
+	Values       vaultrecord.PhotoAuthored
 	Keywords     []string
 	// Suppliers are the sidecar versions that supplied an imported value, first one first.
 	Suppliers []string
@@ -101,14 +102,14 @@ func (s *Store) publishPhotoXMPTx(ctx context.Context, tx *sql.Tx, run IngestRun
 		if plan.Conflicts&PhotoXMPKeywordsBit != 0 {
 			keywords = plan.Packet.Keywords
 		}
-		return nil, s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStateConflict, Conflicts: plan.Conflicts, ConflictPath: plan.ConflictPath, ConflictFileID: sc.FileID, Fold: plan.Fold, ConflictKeywords: keywords, ConflictValues: new(PhotoXMPOverlay(PhotoAuthored{}, plan.Packet.PhotoAuthored, plan.Conflicts))})
+		return nil, s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStateConflict, Conflicts: plan.Conflicts, ConflictPath: plan.ConflictPath, ConflictFileID: sc.FileID, Fold: plan.Fold, ConflictKeywords: keywords, ConflictValues: new(vaultrecord.PhotoXMPOverlay(vaultrecord.PhotoAuthored{}, plan.Packet.PhotoAuthored, plan.Conflicts))})
 	}
-	r := photoXMPSync{}
+	r := vaultrecord.PhotoXMPSync{}
 	if old := w.History; old != nil {
 		r.ImportReceiptID, r.WrittenVersion = old.ImportReceiptID, old.WrittenVersion
 	}
 	if sc != nil {
-		r.Sidecar = PhotoSidecarProvenance{NodeID: sc.Node.ID, VersionID: sc.Node.CurrentVersionID, FileID: sc.FileID}
+		r.Sidecar = vaultrecord.PhotoSidecarProvenance{NodeID: sc.Node.ID, VersionID: sc.Node.CurrentVersionID, FileID: sc.FileID}
 		var err error
 		if r.Outside, err = s.livePhotoXMPSourcesTx(ctx, tx, sc.Node.ID, plan.Outside); err != nil {
 			return nil, err
@@ -135,12 +136,12 @@ func (s *Store) publishPhotoXMPTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	if !plan.Write {
 		digest = sc.Node.BlobHash
 	}
-	r.Settled = PhotoXMPSnapshot{Digest: digest, VersionID: r.Sidecar.VersionID, SourceOrientation: w.Orientation, Packet: plan.Packet.keepReadable(w.History), Catalog: plan.Values, Keywords: plan.Keywords}
+	r.Settled = vaultrecord.PhotoXMPSnapshot{Digest: digest, VersionID: r.Sidecar.VersionID, SourceOrientation: w.Orientation, Packet: plan.Packet.KeepReadable(w.History), Catalog: plan.Values, Keywords: plan.Keywords}
 
 	var ignored []string
-	for _, field := range photoAuthoredFields {
-		if plan.Packet.Ignored&field.bit != 0 && (!plan.Packet.LegacyReject || field.bit != PhotoConfirmedRating) {
-			ignored = append(ignored, field.name)
+	for _, field := range vaultrecord.PhotoAuthoredFieldList {
+		if plan.Packet.Ignored&field.Bit != 0 && (!plan.Packet.LegacyReject || field.Bit != vaultrecord.PhotoConfirmedRating) {
+			ignored = append(ignored, field.Name)
 		}
 	}
 	reason := ""
@@ -150,33 +151,8 @@ func (s *Store) publishPhotoXMPTx(ctx context.Context, tx *sql.Tx, run IngestRun
 	return imported, s.settlePhotoXMPTx(ctx, tx, w, photoXMPReceipt{State: PhotoXMPStateSynced, Reason: reason, Sync: &r})
 }
 
-// keepReadable gives each field this packet could not read the value of the last
-// settled packet that could, so a later removal compares with a real ancestor.
-func (p PhotoXMPPacket) keepReadable(old *photoXMPSync) PhotoXMPPacket {
-	if old == nil {
-		return p
-	}
-	return p.keepUnreadable(old.Settled.Packet)
-}
-
-// keepUnreadable retains comparison evidence for properties this packet cannot
-// read. A rating of -1 supplies new rejection evidence while keeping the rating.
-func (p PhotoXMPPacket) keepUnreadable(base PhotoXMPPacket) PhotoXMPPacket {
-	keep := p.Ignored &^ base.Ignored
-	p.PhotoAuthored = PhotoXMPOverlay(p.PhotoAuthored, base.PhotoAuthored, keep)
-	p.Present = p.Present&^keep | base.Present&keep
-	if p.Ignored&PhotoConfirmedRating != 0 && !p.LegacyReject {
-		p.LegacyReject = base.LegacyReject
-	}
-	if keep&PhotoConfirmedRotation != 0 {
-		p.Rotation, p.Orientation = base.Rotation, base.Orientation
-	}
-	p.Ignored &^= keep
-	return p
-}
-
 // livePhotoXMPSourcesTx drops packets of sources the sidecar no longer has.
-func (s *Store) livePhotoXMPSourcesTx(ctx context.Context, tx *sql.Tx, nodeID int64, sources []PhotoXMPSource) ([]PhotoXMPSource, error) {
+func (s *Store) livePhotoXMPSourcesTx(ctx context.Context, tx *sql.Tx, nodeID int64, sources []vaultrecord.PhotoXMPSource) ([]vaultrecord.PhotoXMPSource, error) {
 	if len(sources) == 0 {
 		return nil, nil
 	}
@@ -184,7 +160,7 @@ func (s *Store) livePhotoXMPSourcesTx(ctx context.Context, tx *sql.Tx, nodeID in
 	if err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(slices.Clone(sources), func(s PhotoXMPSource) bool {
+	return slices.DeleteFunc(slices.Clone(sources), func(s vaultrecord.PhotoXMPSource) bool {
 		return !slices.ContainsFunc(live, func(l photoXMPSourceVersion) bool { return l.Path == s.Path })
 	}), nil
 }
@@ -204,7 +180,7 @@ func (s *Store) CheckPhotoXMPPairing(ctx context.Context, w PhotoXMPWork, extens
 	})
 }
 
-var errPhotoXMPUnpaired = fmt.Errorf("%w: the sidecar does not uniquely match this original; correct its attachment or filename", ErrInvalidPhotoAsset)
+var errPhotoXMPUnpaired = fmt.Errorf("%w: the sidecar does not uniquely match this original; correct its attachment or filename", vaultrecord.ErrInvalidPhotoAsset)
 
 // CheckPhotoXMPClaim refuses a source copy whose extension claim names a different original. The
 // copy is read against the original's retained source filenames in its own folder, or in any
@@ -260,7 +236,7 @@ func (s *Store) importPhotoXMPTx(ctx context.Context, tx *sql.Tx, w PhotoXMPWork
 		return PhotoAuthoredReceipt{}, err
 	}
 	loaded := map[string]photoAuthoredLoaded{f.ID: {f, n}}
-	provenance := &PhotoSidecarProvenance{NodeID: w.Sidecar.Node.ID, VersionID: imp.Suppliers[0], FileID: w.Sidecar.FileID}
+	provenance := &vaultrecord.PhotoSidecarProvenance{NodeID: w.Sidecar.Node.ID, VersionID: imp.Suppliers[0], FileID: w.Sidecar.FileID}
 	receipt, err := s.applyPhotoAuthoredValuesTx(ctx, tx, []PhotoAuthoredTarget{{FileID: f.ID, Revision: f.Revision, restore: &imp.Values}}, photoAuthoredApply{sidecar: provenance, force: true, loaded: loaded})
 	if err != nil {
 		return PhotoAuthoredReceipt{}, err
@@ -296,7 +272,7 @@ func (s *Store) photoXMPKeywordEditsTx(ctx context.Context, tx *sql.Tx, nodeID i
 			if id, err = newUUIDv4(); err != nil {
 				return nil, err
 			}
-			err = s.createTagTx(ctx, tx, Tag{ID: id, Name: name, Revision: 1})
+			err = s.createTagTx(ctx, tx, vaultrecord.Tag{ID: id, Name: name, Revision: 1})
 		}
 		if err != nil {
 			return nil, err
@@ -311,10 +287,10 @@ func (s *Store) photoXMPKeywordEditsTx(ctx context.Context, tx *sql.Tx, nodeID i
 
 // writePhotoXMPSidecarTx publishes a new version of the sidecar, or creates
 // and attaches one beside the original.
-func (s *Store) writePhotoXMPSidecarTx(ctx context.Context, tx *sql.Tx, run IngestRun, w PhotoXMPWork, hash string, size int64, physical BlobPhysical) (PhotoSidecarProvenance, error) {
+func (s *Store) writePhotoXMPSidecarTx(ctx context.Context, tx *sql.Tx, run IngestRun, w PhotoXMPWork, hash string, size int64, physical BlobPhysical) (vaultrecord.PhotoSidecarProvenance, error) {
 	if sc := w.Sidecar; sc != nil {
 		published, _, err := s.replaceContentTx(ctx, tx, sc.Node, sc.Node.Revision, hash, size, "application/rdf+xml", physical)
-		return PhotoSidecarProvenance{NodeID: sc.Node.ID, VersionID: published.CurrentVersionID, FileID: sc.FileID}, err
+		return vaultrecord.PhotoSidecarProvenance{NodeID: sc.Node.ID, VersionID: published.CurrentVersionID, FileID: sc.FileID}, err
 	}
 	parent := s.RootID()
 	if w.Node.ParentID != nil {
@@ -322,21 +298,21 @@ func (s *Store) writePhotoXMPSidecarTx(ctx context.Context, tx *sql.Tx, run Inge
 	}
 	written, _, _, err := s.ingestFileTx(ctx, tx, run, parent, w.Node.Name+".xmp", hash, size, "application/rdf+xml", "docbank:xmp:"+w.Original.ID, "", ingestFileOptions{exact: true, deferPhotoEnrollment: true}, physical)
 	if err != nil {
-		return PhotoSidecarProvenance{}, err
+		return vaultrecord.PhotoSidecarProvenance{}, err
 	}
 	before, err := photoAssetByIDQuery(ctx, tx, w.Original.AssetID)
 	if err != nil {
-		return PhotoSidecarProvenance{}, err
+		return vaultrecord.PhotoSidecarProvenance{}, err
 	}
 	if err := s.insertPhotoFileTx(ctx, tx, PhotoFile{AssetID: w.Original.AssetID, NodeID: written.Node.ID, Role: PhotoRoleSidecar, SidecarOfID: &w.Original.ID, CreatedAt: nowRFC3339()}); err != nil {
-		return PhotoSidecarProvenance{}, err
+		return vaultrecord.PhotoSidecarProvenance{}, err
 	}
 	if _, err := s.commitPhotoAssetTx(ctx, tx, before, before, "attach"); err != nil {
-		return PhotoSidecarProvenance{}, err
+		return vaultrecord.PhotoSidecarProvenance{}, err
 	}
 	var fileID string
 	if err := tx.QueryRowContext(ctx, `SELECT file_id FROM photo_files WHERE node_id=$1`, written.Node.ID).Scan(&fileID); err != nil {
-		return PhotoSidecarProvenance{}, err
+		return vaultrecord.PhotoSidecarProvenance{}, err
 	}
-	return PhotoSidecarProvenance{NodeID: written.Node.ID, VersionID: written.Node.CurrentVersionID, FileID: fileID}, validatePhotoAssetGraph(ctx, tx, before.ID)
+	return vaultrecord.PhotoSidecarProvenance{NodeID: written.Node.ID, VersionID: written.Node.CurrentVersionID, FileID: fileID}, validatePhotoAssetGraph(ctx, tx, before.ID)
 }

@@ -75,6 +75,7 @@
   let loading = $state(false);
   let error = $state("");
   let originalFallback = $state(false);
+  let scanFailed = $state(false);
   let find = $state("");
   let findOpen = $state(false);
   let highlightSetID = $state("");
@@ -149,6 +150,7 @@
         loading = true;
         text = "";
         originalFallback = false;
+        scanFailed = false;
         activeMatch = 0;
         resolution = next;
         if (next.state === "ready") {
@@ -158,6 +160,7 @@
             inputs.authorizationRevision,
             next,
             controller.signal,
+            () => (scanFailed = current),
           );
           if (current) text = received;
         } else if (next.state !== "verified_empty") {
@@ -182,7 +185,7 @@
             }
           }
         }
-        if (current) {
+        if (current && !scanFailed) {
           completedKey = key;
           completedResolution = fingerprint;
         }
@@ -451,6 +454,9 @@
         {stateMessage(resolution.state as Exclude<RenditionTextResolution["state"], "ready">)}
       </p>
     {/if}
+    {#if scanFailed}<p class="notice" class:search-note={searchContext} role="status">
+        Text from scanned pages couldn't be loaded, so some pages are missing.
+      </p>{/if}
     <div class="verified-text-frame" bind:this={textFrame}>
       <pre
         bind:this={textBox}

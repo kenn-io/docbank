@@ -51,6 +51,7 @@ func TestTransferVerifyWritesInvalidReportAndReturnsIntegrityExit(t *testing.T) 
 	resetFlags(rootCmd)
 	code := runProcess([]string{"transfer", "verify", path, "--json"}, &stdout, &stderr)
 	assert.Equal(t, exitIntegrity, code)
+	assert.Contains(t, stderr.String(), "docbank transfer verify --help")
 	var report transfer.Report
 	require.NoError(t, json.Unmarshal(stdout.Bytes(), &report))
 	assert.False(t, report.Valid)

@@ -96,6 +96,7 @@ func (v *Vault) ProcessingStatus(ctx context.Context, request ProcessingStatusRe
 		return ProcessingStatus{}, err
 	}
 	return ProcessingStatus{JobID: status.JobID, State: status.State, Phase: status.Phase,
+		FailureCharacters: status.FailureCharacters, FailureCharacterLimit: status.FailureCharacterLimit,
 		FailureCode: status.FailureCode, EmbeddingJobIDs: status.EmbeddingJobIDs,
 		CompletedBindings: status.CompletedBindings, ReusedRows: status.ReusedRows, ProviderCalls: status.ProviderCalls}, nil
 }
@@ -226,6 +227,7 @@ func fromProcessingPlan(plan internalprocessing.Plan) ProcessingPlan {
 		RetainedClasses: plan.RetainedClasses, ConsentRequired: plan.ConsentRequired,
 		BackupConsequence:         plan.BackupConsequence,
 		RenditionIneligibleReason: plan.RenditionIneligibleReason,
+		FailureCharacters:         plan.FailureCharacters, FailureCharacterLimit: plan.FailureCharacterLimit,
 		Estimate: ProcessingEstimate{SourceBytes: plan.Estimate.SourceBytes,
 			ProviderCalls: plan.Estimate.ProviderCalls, VectorSpaces: plan.Estimate.VectorSpaces},
 		Flow: make([]ProcessingFlowHop, len(plan.Flow))}

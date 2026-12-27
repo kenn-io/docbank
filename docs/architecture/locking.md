@@ -60,8 +60,10 @@ A `vault.lock` alone cannot coordinate overlapping roots because `/restore` and
 `/restore/nested` contain different lock files. Docbank therefore also keeps a
 canonical per-user target-lock registry at
 `~/.local/state/docbank/target-locks`, resolved from the operating-system user
-record rather than `HOME` or XDG environment variables. Each daemon or restore
-takes shared locks for the filesystem identities of all ancestors and an
+record rather than `HOME` or XDG environment variables. Containers often run as
+a Unix user ID that has no user record. Docbank then uses `HOME`, so give every
+process that shares vault trees the same `HOME`. Each daemon or restore takes
+shared locks for the filesystem identities of all ancestors and an
 exclusive lock for its root identity. Unix keys these identities by device and
 inode, and Windows uses volume serial and file ID. Parent and descendant trees
 consequently conflict in either acquisition order, while disjoint sibling vault

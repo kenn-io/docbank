@@ -183,6 +183,10 @@ docbank package members <package-id> [--after-ordinal N] [--limit 100] [--json]
 docbank package record <package-id> <row-id> [--json]
 ```
 
+You cannot permanently delete an imported package's documents. `document remove`
+moves them to the trash, and
+[`trash empty` keeps them there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 Import a review production as one auditable package. `preflight` validates a
 directory holding the DAT or CSV load file, an optional OPT or LFP page map,
 and the referenced original documents, images, and supplied text. It reports
@@ -651,7 +655,10 @@ docbank cards match <question...> [--root /answer-cards] [--limit 3] [--json]
 Finds approved answers whose question or alternate phrasing matches the query.
 The limit is 1–10. Matching uses Unicode-normalized token overlap, a fixed
 stopword list, and a minimum Dice score of 0.75. Numeric expressions must agree,
-including decimal and date order. Empty searchable token sets never match.
+including decimal and date order. A question and a phrasing also don't match if
+only one has a negation such as "not" or "can't", or if a name in one is missing
+from the other. A name is any capitalized word after the first. Negations are
+recognized in English only. Empty searchable token sets never match.
 Each phrasing is scored separately; the highest score wins. Ties use the number
 of phrasings above the threshold, then the card path.
 
@@ -1151,7 +1158,8 @@ Age previews report their evaluated cutoff. Because wall-clock aging does not
 advance a node revision, a later `--older-than ... --run` can also select
 versions that crossed the same age boundary after the preview. To execute the
 exact previewed set, pass its candidate IDs back through repeated `--version`
-flags. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
+flags. The text preview lists the first 100 candidate IDs; `--json` lists all of
+them. Explicit-ID requests accept at most 1,000 IDs; when applying a larger
 exact set, re-read the node revision between batches.
 
 Pruning removes version records without reclaiming disk space. Human and JSON
@@ -1759,6 +1767,13 @@ emits the job record, and `--ndjson` emits a job event followed by a terminal
 status event; these two output flags are mutually exclusive. A failed required
 operation exits nonzero and includes an accepted job ID when available, which
 you should keep after an interrupted response.
+
+Not in the latest release yet
+
+When the plan reports `office_external_reference`, add
+`--allow-office-external-references` to `build` to approve linked resources
+for this run only. The converter may contact external sites or read linked
+files. You still need `--consent`.
 
 `consent-watch-embeddings` grants permission to embed text chunks from
 published renditions of files routed to the profile by a watch. Use the watch
@@ -2437,11 +2452,17 @@ later acquisition owner exists.
 `media operation` prints the saved receipt of a `media submit --reference-file`
 call by its operation ID, which helps recover after a lost reply.
 
+You cannot permanently delete a retained recording. `document remove` moves it to
+the trash, and [`trash empty` keeps it there](usage/trash-and-gc.md#what-emptying-trash-keeps).
+
 `media submit` accepts bounded WAV, MP3, and M4A files. It verifies the
 declared size and SHA-256 computed by the CLI, retains the original bytes, and
 records the caller occurrence separately. Submitting the same bytes again
 reuses one source version while keeping each occurrence independently
-revocable. An empty processing profile means retention only.
+revocable. If that recording is in the trash, `media submit` refuses and names
+the `document restore` command; it does not restore the recording itself. A
+damaged or unsupported file is refused with the reason. An empty processing
+profile means retention only.
 
 M4A uses `.m4a` and `audio/mp4`; the HTTP and embedded APIs also accept
 `audio/x-m4a` and store the canonical `audio/mp4` type. The MP4 container must
@@ -2470,7 +2491,9 @@ a caption or transcript. Pass
 fixed upload table maps `.mp4` to `video/mp4` and `.srt` to
 `application/x-subrip`. The receipt returns the input ID; when more than one
 transcript exists for the recording, pass that value with
-`media retry --supplied-input-id INPUT_ID`. The selected input stays fixed for
+`media retry --supplied-input-id INPUT_ID`. The import refuses a SubRip file
+that is not UTF-8 or has a broken caption, and names the problem and the
+caption's position in the file. The selected input stays fixed for
 the job, and importing another transcript does not change work already queued.
 Artifact imports retain inputs only; run `media retry` after importing to
 request processing. Retry selects the caller's newest visible occurrence for
@@ -2485,7 +2508,18 @@ used by search and export, while `supplied-captions` retains timed
 and hybrid search are not configured for supplied captions. `media retry`
 queues work only when the exact processing consent is still valid, then returns
 without waiting for the provider, and the daemon resumes queued work after a
-restart. In `media status`, `operation_id`, `operation_state`, `job_id`, and
+restart. To grant that consent, get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Run
+`docbank processing plan id:<node-id> --profile <profile>`, then
+`docbank processing build` with its `--plan-fingerprint` and `--consent`, and
+last `media retry` with a new `--operation-id`. The retry uses the finished
+build; without it, `media status` keeps saying `unprocessed`. A build always
+takes the newest transcript or caption file. To process an older one with
+`--supplied-input-id`, grant the plan's fingerprint through
+[`POST /api/v1/processing/consent/grants`](architecture/http-api.md#processing-consent)
+instead of building, and then run `media retry` with that ID. In
+`media status`, `operation_id`, `operation_state`, `job_id`, and
 `supplied_input_id` describe the newest processing attempt. Its
 `operation_state` is `queued` while the recording waits to be sent to the
 provider, `running` from when Docbank starts sending it, and then `succeeded`

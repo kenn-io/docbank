@@ -1,0 +1,654 @@
+package audithistory
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"go.kenn.io/docbank/internal/audit"
+	"go.kenn.io/docbank/internal/vaultrecord"
+)
+
+const (
+	tagDefinitionCreate = "create"
+	tagDefinitionRename = "rename"
+)
+
+type ReplayedTagDefinitionChange struct {
+	tagID      string
+	kind       string
+	pre        audit.Record
+	post       audit.Record
+	change     audit.Record
+	digest     string
+	candidates []replayedAuditedTagCandidate
+}
+
+type replayedAuditedTagCandidate struct {
+	nodeID  uint64
+	scopeID string
+}
+
+func attachedMutationKind(
+	mutation audit.Record, deltaRecords map[string]StoredAuditRecord,
+) (string, error) {
+	digest, err := AuditDigestField(mutation, "attached_metadata_change_digest")
+	if err != nil {
+		return "", err
+	}
+	delta, ok := deltaRecords[digest]
+	if !ok {
+		return "", errors.New("attached-metadata mutation lacks its delta")
+	}
+	changes, err := AuditRecordListField(delta.Record, "changes")
+	if err != nil {
+		return "", err
+	}
+	if len(changes) == 0 {
+		return "", errors.New("attached-metadata mutation has no changes")
+	}
+	for _, change := range changes {
+		kind, err := AuditTextField(change, "record_kind")
+		if err != nil {
+			return "", err
+		}
+		if kind != AuditTagDefinitionKind {
+			continue
+		}
+		_, hasPre, err := optionalNestedAuditRecord(change, AuditPreField)
+		if err != nil {
+			return "", err
+		}
+		_, hasPost, err := optionalNestedAuditRecord(change, AuditPostField)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case hasPre && !hasPost:
+			return "tag_delete", nil
+		case hasPre && hasPost:
+			return "tag_rename", nil
+		default:
+			return "", errors.New("audited tag definition has an unsupported transition")
+		}
+	}
+	if len(changes) == 1 {
+		kind, err := AuditTextField(changes[0], "record_kind")
+		if err != nil {
+			return "", err
+		}
+		if kind == vaultrecord.MetadataProvenanceVersionBindingType {
+			return "", errors.New("attached-metadata mutation cannot contain only a provenance binding")
+		}
+		return kind, nil
+	}
+	if len(changes) == 2 || len(changes) == 3 {
+		var ingests, provenance, bindings int
+		for _, change := range changes {
+			kind, err := AuditTextField(change, "record_kind")
+			if err != nil {
+				return "", err
+			}
+			switch kind {
+			case vaultrecord.MetadataIngestType:
+				ingests++
+			case vaultrecord.MetadataProvenanceType:
+				provenance++
+			case vaultrecord.MetadataProvenanceVersionBindingType:
+				bindings++
+			default:
+				return "", errors.New("attached-metadata mutation has unsupported mixed changes")
+			}
+		}
+		if provenance == 1 && ingests <= 1 && bindings <= 1 &&
+			ingests+provenance+bindings == len(changes) {
+			return vaultrecord.MetadataProvenanceType, nil
+		}
+	}
+	return "", errors.New("attached-metadata mutation has unsupported mixed changes")
+}
+
+func (replay *AuditedHistoryReplay) ApplyUnscopedTagDefinitionChange(
+	vaultID string, allocation StoredAuditRecord,
+	deltaRecords map[string]StoredAuditRecord, usedDeltas map[string]bool,
+) error {
+	operationID, err := AuditUUIDField(allocation.Record, AuditOperationIDField)
+	if err != nil {
+		return err
+	}
+	nextCount, err := replay.validateAllocationBase(vaultID, operationID, allocation)
+	if err != nil {
+		return err
+	}
+	if err := requireAuditBool(allocation.Record, "has_audited_mutation", false); err != nil {
+		return err
+	}
+	if err := requireAuditAbsent(allocation.Record, "mutation_hash"); err != nil {
+		return err
+	}
+	if err := requireAuditBool(
+		allocation.Record, "has_attached_metadata_change", true,
+	); err != nil {
+		return err
+	}
+	digest, err := AuditDigestField(allocation.Record, "attached_metadata_change_digest")
+	if err != nil {
+		return err
+	}
+	if handled, err := replay.applyUnscopedDerivativeSuppressionChanges(
+		operationID, digest, allocation, nextCount, deltaRecords, usedDeltas,
+	); handled || err != nil {
+		return err
+	}
+	if handled, err := replay.applyUnscopedPhotoBurstChanges(operationID, digest, allocation, nextCount, deltaRecords, usedDeltas); handled || err != nil {
+		return err
+	}
+	deletion, err := attachedDeltaContainsTagDelete(digest, deltaRecords)
+	if err != nil {
+		return err
+	}
+	if deletion {
+		transition, err := replay.validateTagDeletionDelta(
+			operationID, digest, deltaRecords, usedDeltas,
+		)
+		if err != nil {
+			return err
+		}
+		transition.candidates, err = replay.auditedTagDefinitionCandidates(
+			transition.tagID,
+		)
+		if err != nil {
+			return err
+		}
+		if len(transition.candidates) != 0 {
+			return errors.New("tag deletion omits required audited effects")
+		}
+		if err := requireAuditUnsigned(
+			allocation.Record, AuditAttachedMetadataChangeCountField, transition.changeCount,
+		); err != nil {
+			return err
+		}
+		if err := replay.applyTagDeletionState(transition, nil); err != nil {
+			return err
+		}
+		replay.AllocationCount, replay.AllocationHead = nextCount, allocation.Digest
+		return nil
+	}
+	if err := requireAuditUnsigned(
+		allocation.Record, AuditAttachedMetadataChangeCountField, 1,
+	); err != nil {
+		return err
+	}
+	transition, err := replay.ValidateTagDefinitionDelta(
+		operationID, digest, deltaRecords, usedDeltas,
+	)
+	if err != nil {
+		return err
+	}
+	if transition.kind != tagDefinitionCreate && transition.kind != tagDefinitionRename {
+		return errors.New("unscoped tag-definition operation has an unsupported transition")
+	}
+	transition.candidates, err = replay.auditedTagDefinitionCandidates(transition.tagID)
+	if err != nil {
+		return err
+	}
+	if len(transition.candidates) != 0 {
+		return errors.New("tag definition change omits required audited effects")
+	}
+	if err := replay.applyTagDefinitionState(transition, nil); err != nil {
+		return err
+	}
+	replay.AllocationCount, replay.AllocationHead = nextCount, allocation.Digest
+	return nil
+}
+
+func (replay *AuditedHistoryReplay) ValidateTagDefinitionDelta(
+	operationID, digest string, deltaRecords map[string]StoredAuditRecord,
+	usedDeltas map[string]bool,
+) (ReplayedTagDefinitionChange, error) {
+	delta, ok := deltaRecords[digest]
+	if !ok || usedDeltas[digest] {
+		return ReplayedTagDefinitionChange{}, errors.New(
+			"tag definition change lacks one unique attached-metadata delta",
+		)
+	}
+	if err := requireAuditUUID(delta.Record, AuditOperationIDField, operationID); err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	changes, err := AuditRecordListField(delta.Record, "changes")
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	if len(changes) != 1 {
+		return ReplayedTagDefinitionChange{}, errors.New(
+			"tag definition change must contain exactly one attached-metadata change",
+		)
+	}
+	change := changes[0]
+	if err := RequireAuditText(change, "record_kind", AuditTagDefinitionKind); err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	pre, hasPre, err := optionalNestedAuditRecord(change, AuditPreField)
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	post, hasPost, err := optionalNestedAuditRecord(change, AuditPostField)
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	transition := ReplayedTagDefinitionChange{change: change, digest: digest, pre: pre, post: post}
+	switch {
+	case !hasPre && hasPost:
+		transition.kind = tagDefinitionCreate
+	case hasPre && hasPost:
+		transition.kind = tagDefinitionRename
+	default:
+		return ReplayedTagDefinitionChange{}, errors.New(
+			"tag definition delta is neither a creation nor rename",
+		)
+	}
+	record := post
+	if err := validateReplayedTagDefinition(record); err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	identity, err := AttachedAuditIdentity(record)
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	storedIdentity, err := AuditNestedField(change, "stable_identity")
+	if err != nil || !AuditRecordEqual(storedIdentity, identity) {
+		return ReplayedTagDefinitionChange{}, errors.New(
+			"tag definition identity does not match its record",
+		)
+	}
+	transition.tagID, err = AuditUUIDField(record, "tag_id")
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	if err := replay.validateTagDefinitionNameAvailable(record, transition.tagID); err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	key, err := AttachedAuditKey(record)
+	if err != nil {
+		return ReplayedTagDefinitionChange{}, err
+	}
+	current, exists := replay.Attachments[key]
+	if transition.kind == tagDefinitionCreate {
+		if replay.tagDefinitionIDs[transition.tagID] {
+			return ReplayedTagDefinitionChange{}, fmt.Errorf(
+				"tag creation reuses definition identity %s", transition.tagID,
+			)
+		}
+	} else {
+		if err := validateReplayedTagDefinition(pre); err != nil {
+			return ReplayedTagDefinitionChange{}, err
+		}
+		preIdentity, err := AttachedAuditIdentity(pre)
+		if err != nil || !AuditRecordEqual(preIdentity, identity) {
+			return ReplayedTagDefinitionChange{}, errors.New("tag rename changes stable identity")
+		}
+		if !exists || !AuditRecordEqual(current, pre) {
+			return ReplayedTagDefinitionChange{}, errors.New(
+				"tag rename pre-state does not match replayed metadata",
+			)
+		}
+		if AuditRecordEqual(pre, post) {
+			return ReplayedTagDefinitionChange{}, errors.New("tag rename does not change its definition")
+		}
+	}
+	usedDeltas[digest] = true
+	return transition, nil
+}
+
+func (replay *AuditedHistoryReplay) validateTagDefinitionNameAvailable(
+	definition audit.Record, tagID string,
+) error {
+	name, err := AuditTextField(definition, "name")
+	if err != nil {
+		return err
+	}
+	for _, current := range replay.Attachments {
+		if current.Kind != AuditTagDefinitionKind {
+			continue
+		}
+		currentID, err := AuditUUIDField(current, "tag_id")
+		if err != nil {
+			return err
+		}
+		if currentID == tagID {
+			continue
+		}
+		currentName, err := AuditTextField(current, "name")
+		if err != nil {
+			return err
+		}
+		if currentName == name {
+			return fmt.Errorf("tag definition name %q already exists in replay", name)
+		}
+	}
+	return nil
+}
+
+func validateReplayedTagDefinition(definition audit.Record) error {
+	if definition.Kind != AuditTagDefinitionKind {
+		return errors.New("tag definition change carries the wrong record kind")
+	}
+	tagID, err := AuditUUIDField(definition, "tag_id")
+	if err != nil {
+		return err
+	}
+	name, err := AuditTextField(definition, "name")
+	if err != nil {
+		return err
+	}
+	normalized, err := vaultrecord.NormalizeTagName(name)
+	if err != nil {
+		return fmt.Errorf("tag %s has an invalid name: %w", tagID, err)
+	}
+	if normalized != name {
+		return fmt.Errorf("tag %s has an invalid canonical name", tagID)
+	}
+	return nil
+}
+
+func (replay *AuditedHistoryReplay) auditedTagDefinitionCandidates(
+	tagID string,
+) ([]replayedAuditedTagCandidate, error) {
+	scopeIDs := make([]string, 0, len(replay.scopes))
+	for scopeID := range replay.scopes {
+		scopeIDs = append(scopeIDs, scopeID)
+	}
+	slices.Sort(scopeIDs)
+	var result []replayedAuditedTagCandidate
+	for _, record := range replay.Attachments {
+		if record.Kind != AuditTagAssignmentKind {
+			continue
+		}
+		candidateTagID, err := AuditUUIDField(record, "tag_id")
+		if err != nil {
+			return nil, err
+		}
+		if candidateTagID != tagID {
+			continue
+		}
+		nodeID, err := AuditUnsignedField(record, vaultrecord.MetadataNodeIDField)
+		if err != nil {
+			return nil, err
+		}
+		for _, scopeID := range scopeIDs {
+			if replay.scopes[scopeID].memberSet[nodeID] {
+				result = append(result, replayedAuditedTagCandidate{
+					nodeID: nodeID, scopeID: scopeID,
+				})
+			}
+		}
+	}
+	slices.SortFunc(result, func(left, right replayedAuditedTagCandidate) int {
+		if left.nodeID < right.nodeID {
+			return -1
+		}
+		if left.nodeID > right.nodeID {
+			return 1
+		}
+		return strings.Compare(left.scopeID, right.scopeID)
+	})
+	return result, nil
+}
+
+func (replay *AuditedHistoryReplay) ApplyTagDefinitionRename(
+	vaultID string, mutation, allocation StoredAuditRecord,
+	scopeIDs []string, scopeEntries map[string]StoredAuditRecord,
+	deltaRecords, eventRecords map[string]StoredAuditRecord,
+	usedDeltas, usedEvents map[string]bool,
+) error {
+	operationID, err := AuditUUIDField(mutation.Record, AuditOperationIDField)
+	if err != nil {
+		return err
+	}
+	auditSequence, err := PositiveAuditInteger("operation sequence", replay.AllocationCount+1)
+	if err != nil {
+		return err
+	}
+	if err := requireAuditUUID(mutation.Record, AuditVaultIDField, vaultID); err != nil {
+		return err
+	}
+	if err := requireAuditUnsigned(mutation.Record, "operation_sequence", auditSequence); err != nil {
+		return err
+	}
+	if err := requireAuditAbsent(mutation.Record, "grouping_id"); err != nil {
+		return err
+	}
+	digest, err := AuditDigestField(mutation.Record, "attached_metadata_change_digest")
+	if err != nil {
+		return err
+	}
+	transition, err := replay.ValidateTagDefinitionDelta(
+		operationID, digest, deltaRecords, usedDeltas,
+	)
+	if err != nil {
+		return err
+	}
+	if transition.kind != tagDefinitionRename {
+		return errors.New("audited tag-definition mutation is not a rename")
+	}
+	transition.candidates, err = replay.auditedTagDefinitionCandidates(transition.tagID)
+	if err != nil {
+		return err
+	}
+	if len(transition.candidates) == 0 {
+		return errors.New("tag rename fabricates an audited mutation without affected members")
+	}
+	if err := requireAuditedTagScopeFanout("rename", scopeIDs, transition.candidates); err != nil {
+		return err
+	}
+	if err := replay.validateTagRenameEvents(
+		mutation.Record, operationID, transition, eventRecords, usedEvents,
+	); err != nil {
+		return err
+	}
+	if err := replay.validateMemberStateChanges(
+		mutation.Record, auditedTagCandidateNodeIDs(transition.candidates),
+	); err != nil {
+		return err
+	}
+	bindings, err := AuditRecordListField(mutation.Record, "baselines")
+	if err != nil {
+		return err
+	}
+	if len(bindings) != 0 {
+		return errors.New("tag rename cannot bind an enrollment baseline")
+	}
+	if err := requireAuditAbsentFields(
+		mutation.Record, AuditTopologyDeltaField, "path_effect_digest", "witness_change_digest",
+	); err != nil {
+		return err
+	}
+	for _, field := range []string{"path_effect_count", AuditWitnessChangeCountField} {
+		if err := requireAuditUnsigned(mutation.Record, field, 0); err != nil {
+			return err
+		}
+	}
+	if err := requireAuditUnsigned(
+		mutation.Record, AuditAttachedMetadataChangeCountField, 1,
+	); err != nil {
+		return err
+	}
+	if err := requireAuditDigest(
+		mutation.Record, "attached_metadata_change_digest", transition.digest,
+	); err != nil {
+		return err
+	}
+	if err := replay.advanceScopes(vaultID, mutation, scopeIDs, scopeEntries); err != nil {
+		return err
+	}
+	if err := replay.advanceAllocation(
+		vaultID, operationID, mutation, allocation, transition.digest, 1,
+	); err != nil {
+		return err
+	}
+	return replay.applyTagDefinitionState(transition, &mutation.Record)
+}
+
+func (replay *AuditedHistoryReplay) validateTagRenameEvents(
+	mutation audit.Record, operationID string, transition ReplayedTagDefinitionChange,
+	eventRecords map[string]StoredAuditRecord, usedEvents map[string]bool,
+) error {
+	events, err := AuditRecordListField(mutation, "events")
+	if err != nil {
+		return err
+	}
+	if len(events) != len(transition.candidates) {
+		return errors.New("tag rename event set does not match assigned audited nodes")
+	}
+	identity, err := AttachedAuditIdentity(transition.pre)
+	if err != nil {
+		return err
+	}
+	ordinal := uint64(0)
+	for index, candidate := range transition.candidates {
+		event := events[index]
+		if err := validateAuditEventWrapper(
+			operationID, ordinal, event, eventRecords, usedEvents,
+		); err != nil {
+			return err
+		}
+		state := replay.States[candidate.nodeID]
+		revision, err := AuditUnsignedField(state, "node_revision")
+		if err != nil {
+			return err
+		}
+		current, err := AuditOptionalUUIDField(state, "current_version_id")
+		if err != nil {
+			return err
+		}
+		storedIdentity, err := AuditNestedField(event, "attachment_identity")
+		if err != nil || !AuditRecordEqual(storedIdentity, identity) {
+			return errors.New("tag rename event identity does not match its definition")
+		}
+		checks := []func() error{
+			func() error { return requireAuditUUID(event, AuditOperationIDField, operationID) },
+			func() error { return requireAuditUnsigned(event, vaultrecord.MetadataNodeIDField, candidate.nodeID) },
+			func() error { return RequireAuditText(event, "event_kind", "tag_rename") },
+			func() error { return requireAuditUUID(event, AuditScopeIDField, candidate.scopeID) },
+			func() error { return RequireAuditText(event, "attachment_kind", AuditTagDefinitionKind) },
+			func() error { return requireAuditUnsigned(event, AuditEventOrdinalField, ordinal) },
+			func() error { return requireAuditUnsigned(event, "prior_node_revision", revision) },
+			func() error { return requireAuditUnsigned(event, "resulting_node_revision", revision+1) },
+			func() error { return requireAuditOptionalUUID(event, "prior_current_version_id", current) },
+			func() error { return requireAuditOptionalUUID(event, "resulting_current_version_id", current) },
+			func() error { return requireMatchingEventEnvelope(mutation, event) },
+			func() error {
+				return requireAuditAbsentFields(
+					event, AuditTargetNodeIDField, "source_version_id", AuditTopologyDeltaField,
+					"baseline_digest",
+				)
+			},
+		}
+		for _, check := range checks {
+			if err := check(); err != nil {
+				return err
+			}
+		}
+		for _, side := range []struct {
+			name string
+			want audit.Record
+		}{{AuditPreField, transition.pre}, {AuditPostField, transition.post}} {
+			got, err := AuditNestedField(event, side.name)
+			if err != nil || !AuditRecordEqual(got, side.want) {
+				return fmt.Errorf("tag rename event %s does not match its delta", side.name)
+			}
+		}
+		ordinal++
+	}
+	return nil
+}
+
+func (replay *AuditedHistoryReplay) applyTagDefinitionState(
+	transition ReplayedTagDefinitionChange, mutation *audit.Record,
+) error {
+	record := transition.post
+	key, err := AttachedAuditKey(record)
+	if err != nil {
+		return err
+	}
+	replay.Attachments[key] = record
+	replay.tagDefinitionIDs[transition.tagID] = true
+	return replay.applyTagAffectedNodeState(
+		auditedTagCandidateNodeIDs(transition.candidates), mutation,
+	)
+}
+
+func auditedTagCandidateNodeIDs(candidates []replayedAuditedTagCandidate) []uint64 {
+	result := make([]uint64, 0, len(candidates))
+	for _, candidate := range candidates {
+		if len(result) == 0 || result[len(result)-1] != candidate.nodeID {
+			result = append(result, candidate.nodeID)
+		}
+	}
+	return result
+}
+
+func auditedTagCandidateScopeIDs(candidates []replayedAuditedTagCandidate) []string {
+	seen := make(map[string]bool)
+	for _, candidate := range candidates {
+		seen[candidate.scopeID] = true
+	}
+	result := make([]string, 0, len(seen))
+	for scopeID := range seen {
+		result = append(result, scopeID)
+	}
+	slices.Sort(result)
+	return result
+}
+
+func requireAuditedTagScopeFanout(
+	kind string, scopeIDs []string, candidates []replayedAuditedTagCandidate,
+) error {
+	if derived := auditedTagCandidateScopeIDs(candidates); !slices.Equal(scopeIDs, derived) {
+		return fmt.Errorf("tag %s scope chains do not match assigned audited nodes", kind)
+	}
+	return nil
+}
+
+func (replay *AuditedHistoryReplay) applyTagAffectedNodeState(
+	candidates []uint64, mutation *audit.Record,
+) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	if mutation == nil {
+		return errors.New("scoped tag-definition change lacks its mutation")
+	}
+	modifiedAt, err := AuditField(*mutation, AuditRecordedAtField)
+	if err != nil {
+		return err
+	}
+	for _, nodeID := range candidates {
+		state := replay.States[nodeID]
+		revision, err := AuditUnsignedField(state, "node_revision")
+		if err != nil {
+			return err
+		}
+		current, err := AuditField(state, "current_version_id")
+		if err != nil {
+			return err
+		}
+		replay.States[nodeID] = audit.Record{Kind: "member_state", Fields: []audit.Field{
+			{Name: vaultrecord.MetadataNodeIDField, Value: audit.Unsigned(nodeID)},
+			{Name: "node_revision", Value: audit.Unsigned(revision + 1)},
+			{Name: "current_version_id", Value: current},
+		}}
+		index, ok := replay.TopologyIndex[nodeID]
+		if !ok {
+			return fmt.Errorf("tagged audited node %d is absent from topology", nodeID)
+		}
+		replay.Topology[index], err = ReplaceAuditRecordField(
+			replay.Topology[index], "modified_at", modifiedAt,
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

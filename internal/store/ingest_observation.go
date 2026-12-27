@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.kenn.io/docbank/internal/query"
+	"go.kenn.io/docbank/internal/vaultrecord"
 )
 
 // latestIngestObservationMatchesTx reports whether recording this observation
@@ -210,10 +211,10 @@ func (s *Store) observeOperationalIngestTx(
 		}
 		operation.recordedAt = observed.Add(time.Nanosecond).UTC().Format(timestampLayout)
 	}
-	var binding *ProvenanceVersionBinding
+	var binding *vaultrecord.ProvenanceVersionBinding
 	if observedVersionID != "" {
-		binding = &ProvenanceVersionBinding{ProvenanceIdentity: fact.Identity, ContentVersionID: observedVersionID,
-			ObservedAt: operation.recordedAt, BasisRef: provenanceVersionBindingBasis}
+		binding = &vaultrecord.ProvenanceVersionBinding{ProvenanceIdentity: fact.Identity, ContentVersionID: observedVersionID,
+			ObservedAt: operation.recordedAt, BasisRef: vaultrecord.ProvenanceVersionBindingBasis}
 		if err := s.bindProvenanceVersionTx(ctx, tx, *binding); err != nil {
 			return Node{}, fmt.Errorf("binding operational ingest observation: %w", err)
 		}
