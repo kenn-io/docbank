@@ -593,10 +593,7 @@ func TestLocalTextBackfillRecoversBesidePermanentFailure(t *testing.T) {
 			}
 			return time.Now().UTC().Add(time.Duration(clock.Add(1)) * 10 * time.Second)
 		}
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "outage.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		node := storeFile(t, fixture.catalog, fixture.blobs, "outage.pdf", mediatest.PDF(), "application/pdf")
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- setup.Backfill(ctx, nil) }()
@@ -661,10 +658,7 @@ func TestLocalTextHoldsActivityUntilPublication(t *testing.T) {
 				for _, item := range initial {
 					require.NoError(t, setup.process(t.Context(), item))
 				}
-				written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-				require.NoError(t, err)
-				node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "pending-index.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-				require.NoError(t, err)
+				node := storeFile(t, fixture.catalog, fixture.blobs, "pending-index.pdf", mediatest.PDF(), "application/pdf")
 				require.NoError(t, setup.process(t.Context(), store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}))
 				space := setup.Service.profiles[setup.Selected].vectorSpaces["chunk"]
 				if missing {
@@ -743,10 +737,7 @@ func TestLocalTextOffSkipsConvertedTargets(t *testing.T) {
 func TestLocalTextPurgeSuppressionControlsTargets(t *testing.T) {
 	t.Parallel()
 	fixture, setup := newLocalTextBackfillFixture(t, newWorkerProvider(t))
-	written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-	require.NoError(t, err)
-	node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "purged.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-	require.NoError(t, err)
+	node := storeFile(t, fixture.catalog, fixture.blobs, "purged.pdf", mediatest.PDF(), "application/pdf")
 	item := store.DocumentSummary{NodeID: node.ID, ContentVersionID: node.CurrentVersionID, Name: node.Name}
 	require.NoError(t, setup.process(t.Context(), item))
 	profile := setup.Service.profiles[setup.Selected]
@@ -1476,10 +1467,7 @@ func TestLocalTextBuildingFinishes(t *testing.T) {
 		require.NoError(t, err)
 		_, _, err = fixture.catalog.Trash(t.Context(), version.NodeID, store.UnconditionalRev)
 		require.NoError(t, err)
-		written, err := fixture.blobs.WriteDetailedContext(t.Context(), bytes.NewReader(mediatest.PDF()))
-		require.NoError(t, err)
-		node, err := fixture.catalog.CreateFile(t.Context(), fixture.catalog.RootID(), "failed.pdf", written.Hash, written.Size, "application/pdf", processingBlobPhysical(t, written))
-		require.NoError(t, err)
+		node := storeFile(t, fixture.catalog, fixture.blobs, "failed.pdf", mediatest.PDF(), "application/pdf")
 		setup.Service.SetBuilding(true)
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
