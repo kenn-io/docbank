@@ -107,7 +107,7 @@ func TestForegroundRestart(t *testing.T) {
 			if mode == "stop" {
 				waitFor("between")
 				// On macOS the PID remains visible to Stop until we reap the child.
-				go wait()
+				go func() { _ = wait() }()
 				stopped, err := daemonconn.Stop(ctx, root)
 				require.NoError(t, err)
 				require.NotNil(t, stopped)
