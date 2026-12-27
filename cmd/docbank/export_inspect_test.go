@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.kenn.io/docbank/document/bundle"
 	"go.kenn.io/docbank/internal/apiclient"
+	"go.kenn.io/docbank/internal/daemonservertest"
 )
 
 func TestExportInspectionPreflight(t *testing.T) {
@@ -41,7 +42,7 @@ func TestExportCLIInspection(t *testing.T) {
 			[]byte(fmt.Sprintf("synthetic original %d", i)), 0o600))
 	}
 	mustCLI(t, append(addArgs, "--dest", "/")...)
-	connection := daemonClient(t)
+	connection := daemonservertest.Client(t)
 	var members []bundle.Member
 	for i := range 51 {
 		node, lookupErr := connection.API().ResolvePath(t.Context(), &apiclient.ResolvePathRequestOptions{

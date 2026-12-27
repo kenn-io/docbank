@@ -537,7 +537,7 @@ func (s *Store) TrashEmpty(ctx context.Context, olderThan time.Duration, run boo
 
 // TrashEmptyBounded finishes the last complete photo group even if it exceeds maxRoots.
 // More reports whether another deletable root existed beyond this batch.
-// Retained counts all age-matching roots retained by email publications or photo checkouts, outside the batch limit.
+// Retained counts all age-matching roots whose content is still needed (see trashEmpty), outside the batch limit.
 // Held counts photo-held roots that the batch reached before it stopped.
 func (s *Store) TrashEmptyBounded(
 	ctx context.Context, olderThan time.Duration, maxRoots int, run bool,
@@ -558,51 +558,44 @@ func (s *Store) trashEmpty(
 		where += ` AND trashed_at <= $1`
 		args = append(args, Now().UTC().Add(-olderThan).Format(timestampLayout))
 	}
-	// Media, mailbox, and package authority retain exact content versions.
-	// Exclude their source and attachment subtrees so a retained document
-	// cannot abort deletion of unrelated trash roots.
-	deletable := where + ` AND NOT EXISTS (
-		WITH RECURSIVE subtree(id) AS (
-			SELECT nodes.id
-			UNION ALL
-			SELECT child.id FROM nodes child JOIN subtree parent ON child.parent_id=parent.id
-		)
-		SELECT 1 FROM content_versions version JOIN subtree ON subtree.id=version.node_id
-		WHERE EXISTS (SELECT 1 FROM media_source_versions source
+	// A trash root is retained when any version under it is still needed. Both
+	// the retained count and the deletion selection use this one list, so a held
+	// root never aborts deletion of unrelated roots.
+	const retainedRoots = `WITH RECURSIVE doomed(root_id, id) AS (
+		SELECT id, id FROM nodes WHERE trash_name IS NOT NULL
+		UNION ALL
+		SELECT d.root_id, n.id FROM nodes n JOIN doomed d ON n.parent_id=d.id
+	)
+	SELECT d.root_id FROM doomed d JOIN content_versions version ON version.node_id=d.id
+	WHERE EXISTS (SELECT 1 FROM media_source_versions source
 			WHERE source.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM media_input_artifacts input
+	   OR EXISTS (SELECT 1 FROM media_input_artifacts input
 			WHERE input.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
+	   OR EXISTS (SELECT 1 FROM mailbox_transfer_receipts receipt
 			WHERE receipt.target_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM email_document_relations relation
-			JOIN mailbox_transfer_receipts receipt ON receipt.document_publication_id=relation.operation_id
-			WHERE relation.child_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_members member
 			WHERE member.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
+	   OR EXISTS (SELECT 1 FROM collection_snapshot_representations representation
 			WHERE representation.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_labels label
+	   OR EXISTS (SELECT 1 FROM package_labels label
 			WHERE label.content_version_id=version.version_id)
-		   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
+	   OR EXISTS (SELECT 1 FROM package_import_receipts receipt
 			WHERE receipt.content_version_id=version.version_id)
-	)`
-	// Protect the entire trash root when any descendant version is retained.
-	// UNION deduplicates ancestors shared by multiple retained occurrences.
-	const retainedNodes = `WITH RECURSIVE retained(id) AS (
-		SELECT v.node_id FROM content_versions v
-		WHERE EXISTS(SELECT 1 FROM email_document_publications p WHERE p.parent_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM email_document_relations r WHERE r.child_version_id=v.version_id)
-		   OR EXISTS(SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id WHERE e.version_id=v.version_id AND (` + photoCheckoutHoldPredicate + `))
-		UNION
-		SELECT n.parent_id FROM nodes n JOIN retained r ON n.id=r.id WHERE n.parent_id IS NOT NULL
-	) SELECT id FROM retained`
-	deletable += ` AND id NOT IN (` + retainedNodes + `)`
+	   OR EXISTS (SELECT 1 FROM email_document_publications publication
+			WHERE publication.parent_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM email_document_relations relation
+			WHERE relation.child_version_id=version.version_id)
+	   OR EXISTS (SELECT 1 FROM photo_checkout_entries e JOIN photo_checkouts c ON c.checkout_id=e.checkout_id
+			WHERE e.version_id=version.version_id AND (` + photoCheckoutHoldPredicate + `))
+	   OR EXISTS (SELECT 1 FROM export_members held
+			WHERE held.version_id=version.version_id)`
+	deletable := where + ` AND id NOT IN (` + retainedRoots + `)`
 	runTx := s.withReadTx
 	if run {
 		runTx = s.withLogicalTx
 	}
 	err := runTx(ctx, func(tx *sql.Tx) error {
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedNodes+`)`, args...).Scan(&rep.Retained); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM nodes WHERE `+where+` AND id IN (`+retainedRoots+`)`, args...).Scan(&rep.Retained); err != nil {
 			return fmt.Errorf("counting retained trash roots: %w", err)
 		}
 		batch, err := s.photoTrashSelectionTx(ctx, tx, deletable, args, maxRoots)

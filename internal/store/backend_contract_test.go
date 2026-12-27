@@ -1909,6 +1909,13 @@ var backendSuites = []backendSuite{
 			t.Helper()
 			checkPhotoImportEditedSourceBecomesNewVersion(t, newPostgresQueryStore)
 		}},
+		{"PhotoImportReusedMemoryCardPreservesDistinctPhotos", func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkPhotoImportReusedMemoryCardPreservesDistinctPhotos(t, newPostgresQueryStore)
+		}},
 		{"PhotoImportCreateOnlyPreservesGroupContent", func(t *testing.T) { t.Helper(); checkPhotoImportCreateOnlyPreservesGroupContent(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
 			checkPhotoImportCreateOnlyPreservesGroupContent(t, newPostgresQueryStore)
@@ -2511,6 +2518,7 @@ var backendSuites = []backendSuite{
 		{"CompatibleRenditions", func(t *testing.T) { t.Helper(); checkCompatibleRenditions(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkCompatibleRenditions(t, newPostgresQueryStore) }},
 		{"RenditionWorkerResume", func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkRenditionWorkerResume(t, newPostgresQueryStore) }},
 		{"WorkerFailedTaskRetry", func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkWorkerFailedTaskRetry(t, newPostgresQueryStore) }},
+		{"FailedRenditionRetryOnRequest", func(t *testing.T) { t.Helper(); checkFailedRenditionRetryOnRequest(t, newTestStore) }, func(t *testing.T) { t.Helper(); checkFailedRenditionRetryOnRequest(t, newPostgresQueryStore) }},
 
 		{"ProcessingConsentAuthorizesOnlyExactCurrentGrant", func(t *testing.T) { t.Helper(); checkProcessingConsentAuthorizesOnlyExactCurrentGrant(t, newTestStore) }, func(t *testing.T) {
 			t.Helper()
@@ -2718,6 +2726,13 @@ var backendSuites = []backendSuite{
 	{name: "schema", postgres: "installed catalog comparison", scope: "Logical columns, keys and indexes; explicit engine differences.", scenarios: []backendScenario{{"Schema", nil, checkBackendSchemaPostgres}}},
 	{name: "tree", postgres: "native operations", scope: "Node projections, directory pages, paths, names and snapshots.", scenarios: []backendScenario{
 		{"NodeQueries", checkNodeQueriesSQLite, checkNodeQueriesPostgres},
+		{"TrashEmptyRetainsHeldVersions", func(t *testing.T) {
+			t.Helper()
+			checkTrashEmptyRetainsHeldVersions(t, newTestStore)
+		}, func(t *testing.T) {
+			t.Helper()
+			checkTrashEmptyRetainsHeldVersions(t, newPostgresQueryStore)
+		}},
 	}},
 	{name: "history", postgres: "native operations", scope: "Content-version reads and repeatable-read snapshots.", scenarios: []backendScenario{
 		{"ContentVersionQueries", checkContentVersionQueriesSQLite, checkContentVersionQueriesPostgres},

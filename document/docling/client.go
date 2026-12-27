@@ -8,7 +8,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
-	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -19,6 +18,7 @@ import (
 
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/internal/providerutil"
+	"go.kenn.io/docbank/document/media"
 	"go.kenn.io/docbank/document/providerhttp"
 	"go.kenn.io/docbank/internal/recordtime"
 )
@@ -417,20 +417,7 @@ type doclingResult struct {
 func (client *Client) submit(run *rendering, fields [][2]string) (taskResponse, error) {
 	filename := run.metadata.Filename
 	if filename == "" {
-		filename = "document"
-		// Windows may have no OpenDocument entries in its MIME registry.
-		switch run.metadata.MediaType {
-		case "application/vnd.oasis.opendocument.text":
-			filename += ".odt"
-		case "application/vnd.oasis.opendocument.spreadsheet":
-			filename += ".ods"
-		case impressMediaType:
-			filename += ".odp"
-		default:
-			if extensions, _ := mime.ExtensionsByType(run.metadata.MediaType); len(extensions) != 0 {
-				filename += extensions[0]
-			}
-		}
+		filename = "document" + media.ExtensionForMediaType(run.metadata.MediaType)
 	}
 	if strings.ContainsAny(filename, "\r\n") {
 		return taskResponse{}, provider.Classified(document.RenditionErrorPolicyRejected,
@@ -1063,7 +1050,7 @@ func taskStatusError(status string) error {
 	case "failure":
 		return provider.Malformed("Docling task failed", nil)
 	case "skipped":
-		return provider.Classified(document.RenditionErrorPolicyRejected, "Docling task was skipped", nil)
+		return provider.Classified(document.RenditionErrorUnsupportedInput, "Docling task was skipped", nil)
 	default:
 		return provider.Malformed("Docling task status is unsupported", nil)
 	}

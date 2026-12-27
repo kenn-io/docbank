@@ -60,20 +60,27 @@ Docbank defaults to the `mboxrd` dialect. For `mboxo` files, pass
 Before publishing any message from a Google Takeout ZIP, the background job
 verifies the entire archive. It refuses unsafe paths, symlinks, bad CRCs, and
 excessive expanded data, never extracts files to a caller-selected directory,
-and skips empty mailbox entries. When you resume a job, Docbank reuses the
-verified entry hashes and continues after the last committed message, though
-compressed entries still require decompression through that position.
+and skips empty mailbox entries and the `__MACOSX` and `._` files that macOS
+adds to a ZIP. An earlier version stopped at those files; run
+`docbank email mailbox continue <id>` to finish such an import. When you resume
+a job, Docbank reuses the verified entry hashes and continues after the last
+committed message, though compressed entries still require decompression through
+that position.
 
-Mailbox jobs survive a daemon restart. Use `mailbox cancel <id>` to stop a job
-and `mailbox resume <id>` to resume a canceled or failed one. After each
+Mailbox jobs survive a daemon restart and an upgrade of Docbank. Use
+`mailbox cancel <id>` to stop a job and `mailbox resume <id>` to resume a
+canceled or failed one. After each
 100,000 messages, run `mailbox continue <id>` to scan the next segment of the
 same source into the same collection. Job reports separate imported, rejected,
 pending, and canceled occurrences, and a partial report with an unscanned tail
 is not a completed import. To fetch another receipts page, pass the last
 returned ordinal as `--after`.
 
-Source labels stay in occurrence provenance. To assign existing Docbank tags
-during import, opt in with `--label-tag 'Project=existing-tag-id'`. Label
+Source labels stay in occurrence provenance. Docbank decodes encoded headers
+and keeps commas inside quoted labels. A message keeps at most 100 labels of up
+to 256 bytes each; it is still imported, and the `reason` in its receipt says
+how many labels were not kept. Messages that are already in the vault keep the
+labels they were imported with. To assign existing Docbank tags during import, opt in with `--label-tag 'Project=existing-tag-id'`. Label
 mappings are job settings and cannot be changed, and all mapped tags must exist
 when a job starts or resumes. A queued or running job prevents deletion of its
 mapped tags. If you delete a mapped tag while a job is paused, that job cannot
@@ -87,12 +94,13 @@ and grant consent. Mailbox import does not provide PDF email export.
 Docbank stores each container as ordered, verified 64 MiB chunks up to 256 GiB,
 with each MBOX or ZIP entry limited to 50 GiB. A ZIP is limited to 1,000
 entries and 200 GiB of expanded data. Each emitted EML message is limited to
-128 MiB, and Docbank records malformed or oversized messages as rejected. There
-are at most two active uploads per owner and eight globally; incomplete uploads
-expire 24 hours after creation, while sealed sources have no expiry. Globally,
-at most two jobs run at once and at most eight are queued or running, with at
-most two queued or running per owner. These limits bound work and are not
-throughput claims.
+128 MiB, and Docbank records malformed or oversized messages as rejected. A
+message cut off before its closing boundary is imported with the parts that
+arrived. There are at most two active uploads per owner and eight globally;
+incomplete uploads expire 24 hours after creation, while sealed sources have no
+expiry. Globally, at most two jobs run at once and at most eight are queued or
+running, with at most two queued or running per owner. These limits bound work
+and are not throughput claims.
 
 ### Explicit EML transfers
 
@@ -120,6 +128,9 @@ while deleting unrelated eligible trash. Ordinary
 identity.
 
 ## Receive a numbered redaction package
+
+Imported documents stay for good: you can move them to the trash, but
+[emptying the trash keeps them](trash-and-gc.md#what-emptying-trash-keeps).
 
 To import a recipient's numbered redaction package without allocating numbers
 locally:

@@ -2,6 +2,7 @@ package processing
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -11,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"math"
 	"mime"
@@ -56,6 +58,7 @@ const (
 var (
 	ErrForeignVault              = errors.New("processing source fence belongs to another vault")
 	ErrProfileNotConfigured      = errors.New("processing profile is not configured")
+	ErrNothingToMove             = errors.New(`nothing to move to the embedding server yet; set up local text search first with "docbank processing local --server local"`)
 	ErrSemanticUnavailable       = errors.New("semantic retrieval is not configured")
 	ErrPlanChanged               = errors.New("processing plan changed after preview")
 	ErrConsentRequired           = errors.New("processing consent is required")
@@ -123,6 +126,8 @@ type ServiceConfig struct {
 	WatchProfiles      []string
 	StartPhotoSetup    func(context.Context) string
 	PhotoSetupStatus   func() string
+	// Logger receives conversion failures; nil uses slog.Default().
+	Logger *slog.Logger
 }
 
 type configuredProfile struct {
@@ -152,6 +157,7 @@ func (profile configuredProfile) hasFaces() bool {
 }
 
 type Service struct {
+	logger              *slog.Logger
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser
@@ -293,6 +299,8 @@ type Plan struct {
 	// plan fingerprints match those computed before this field existed.
 	RenditionIneligibleReason string                     `json:",omitzero"`
 	WatchEmbeddingConsent     *WatchEmbeddingConsentPlan `json:",omitzero"`
+	FailureCharacters         int                        `json:",omitzero"`
+	FailureCharacterLimit     int                        `json:",omitzero"`
 }
 
 type WatchEmbeddingConsentPlan struct {
@@ -388,6 +396,10 @@ type Status struct {
 	FailureCode       string
 	EmbeddingJobIDs   []string
 	CompletedBindings int
+	// FailureCharacters and FailureCharacterLimit size a document that
+	// exceeded its profile's max_document_chars.
+	FailureCharacters     int
+	FailureCharacterLimit int
 }
 
 type Rendition struct {
@@ -485,7 +497,7 @@ func NewService(ctx context.Context, config ServiceConfig) (*Service, error) {
 	mediaOriginProbes := make(map[string]MediaOriginProbe, len(config.MediaOriginProbes))
 	maps.Copy(mediaOriginProbes, config.MediaOriginProbes)
 	service := &Service{navigationSlots: semaphore.NewWeighted(2), textParser: newTextSectionParser,
-		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate,
+		catalog: config.Catalog, blobs: config.Blobs, gate: config.Gate, logger: config.Logger,
 		profiles:         make(map[string]configuredProfile, len(config.Profiles)),
 		startPhotoSetup:  config.StartPhotoSetup,
 		photoSetupStatus: config.PhotoSetupStatus,
@@ -842,14 +854,11 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	var ineligibleReason string
+	var capability media.CapabilityRecord
 	if profile.portable.Rendition != nil {
-		capability, err := service.inspectPlannedRendition(ctx, node, version, profile)
+		capability, err = service.inspectPlannedRendition(ctx, node, version, profile)
 		if err != nil {
 			return Plan{}, err
-		}
-		if !capability.Eligible {
-			ineligibleReason = string(capability.Reason)
 		}
 	}
 	// A ready photo preview is immutable. Inspect it before estimating its
@@ -858,7 +867,13 @@ func (service *Service) Plan(ctx context.Context, selector Selector) (Plan, erro
 	if err != nil {
 		return Plan{}, err
 	}
-	plan.RenditionIneligibleReason = ineligibleReason
+	if !capability.Eligible {
+		plan.RenditionIneligibleReason = string(capability.Reason)
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			plan.RenditionIneligibleReason = string(failure.Code)
+			plan.FailureCharacters, plan.FailureCharacterLimit = failure.Characters, failure.CharacterLimit
+		}
+	}
 	// Current grants are advisory; execution checks them again. Grant changes
 	// do not change the reviewed source, disclosure, or plan fingerprint.
 	plan.ConsentState = "active"
@@ -1450,8 +1465,8 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			DisclosureFingerprint:   profile.record.RenditionDisclosureFingerprint,
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
-		// Background setup always sets run options; a person's start sets none.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}), prepared)
+		// Explicit setup requests retries; a single build sets no run options.
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}
@@ -1476,7 +1491,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		return service.renditionResult(ctx, waiterID)
 	}
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: service.catalog, Blobs: service.blobs,
-		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker",
+		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker", Logger: service.logger,
 		LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 	if err != nil {
 		return renditionRun{}, err
@@ -1495,7 +1510,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 			if current.FailureCode == store.RenditionFailureConsent {
 				return renditionRun{}, ErrConsentRequired
 			}
-			return renditionRun{}, fmt.Errorf("%w: %s", ErrRenditionFailed, current.FailureCode)
+			return renditionRun{}, &store.RenditionJobFailedError{Code: current.FailureCode, Characters: current.FailureCharacters, CharacterLimit: current.FailureCharacterLimit}
 		case store.RenditionJobOperatorRequired:
 			return renditionRun{}, ErrRenditionOperatorRequired
 		}
@@ -1709,6 +1724,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
 			string(rendition.Phase), string(rendition.FailureCode)
+		status.FailureCharacters, status.FailureCharacterLimit = rendition.FailureCharacters, rendition.FailureCharacterLimit
 	}
 	for index, embedding := range embeddings {
 		status.EmbeddingJobIDs[index] = embedding.ID
@@ -2897,6 +2913,9 @@ func prepareProviderExecution(ctx context.Context, catalog *store.Store, blobs *
 		}
 	}
 	if !capability.Eligible && capability.Reason != media.CapabilityReasonPDFPasswordRequired {
+		if failure := officeCharacterFailure(capability, profile); failure != nil {
+			return providerExecution{}, fmt.Errorf("%w: %w", ErrSourceIneligible, failure)
+		}
 		if password, _ := ctx.Value(pdfPasswordKey{}).(string); password != "" {
 			return providerExecution{}, &PDFSourceIneligibleError{Reason: capability.Reason}
 		}
@@ -3064,12 +3083,25 @@ inspected:
 		capability.MediaFamily == "audio" && capability.Measurements.DurationMS > time.Hour.Milliseconds() {
 		capability.Eligible, capability.Reason = false, "worker_audio_duration_exceeded"
 	}
-	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
+	if (capability.Eligible || capability.Reason == media.CapabilityReasonOfficeExternalReference || capability.Reason == media.CapabilityReasonSemanticUnits) && !profile.provider.Descriptor().Supports(document.RenditionFormatCapability{
 		MediaFamily: capability.MediaFamily, MediaType: capability.MediaType, InputKind: policy.InputKind,
 	}) {
 		capability.Eligible, capability.Reason = false, media.CapabilityReasonUnsupported
 	}
 	return capability, nil
+}
+
+// The inspector groups character, line, and other limits under one reason.
+func officeCharacterFailure(capability media.CapabilityRecord, profile configuredProfile) *store.RenditionJobFailedError {
+	if capability.Reason != media.CapabilityReasonSemanticUnits || capability.MediaFamily != "word" {
+		return nil
+	}
+	limit := profile.portable.EvidenceLexical.MaxDocumentChars
+	if capability.Measurements.Characters <= int64(limit) {
+		return nil
+	}
+	return &store.RenditionJobFailedError{Code: store.RenditionFailureDocumentCharsExceeded,
+		Characters: int(capability.Measurements.Characters), CharacterLimit: limit}
 }
 
 func renditionInspectionPolicy(
@@ -3408,35 +3440,7 @@ func syntheticFilename(original, mediaType string, disclose bool) string {
 	if disclose && filepath.Base(original) == original && original != "." && original != "" {
 		return original
 	}
-	return "document" + extensionForMediaType(mediaType)
-}
-
-func extensionForMediaType(value string) string {
-	base, _, _ := mime.ParseMediaType(value)
-	// Use the spellings accepted by capability inspection, independent of the
-	// host MIME database's aliases. Sealed identities withhold the source name.
-	if extension := map[string]string{
-		"text/plain": ".txt", "text/markdown": ".md", "text/x-rst": ".rst",
-		"application/x-tex": ".tex", "application/x-ndjson": ".jsonl",
-		"application/xml": ".xml", "application/yaml": ".yaml",
-		"text/x-go": ".go", "text/x-python": ".py", "text/javascript": ".js",
-		"image/jpeg": ".jpg", "audio/wav": ".wav", "audio/x-wav": ".wav", "video/mp4": ".mp4", "video/quicktime": ".mov",
-		"audio/mpeg": ".mp3", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "message/rfc822": ".eml",
-		"application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
-		"application/vnd.oasis.opendocument.presentation":                         ".odp",
-		"application/vnd.oasis.opendocument.text":                                 ".odt",
-		"application/epub+zip":                                                    ".epub", "application/vnd.oasis.opendocument.spreadsheet": ".ods",
-		"application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
-		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
-	}[base]; extension != "" {
-		return extension
-	}
-	extensions, _ := mime.ExtensionsByType(base)
-	if len(extensions) == 0 {
-		return ".bin"
-	}
-	sort.Strings(extensions)
-	return extensions[0]
+	return "document" + cmp.Or(media.ExtensionForMediaType(mediaType), ".bin")
 }
 
 func sourceFormat(filename, family, mediaType string) string {

@@ -68,7 +68,8 @@ with Voyage. The default semantic search uses the Kit binding. Semantic search
 can't reach files that stay with Voyage. A text-only model leaves
 media unchanged. The preview lists each moved profile and the providers retained
 within consented profiles, with reasons.
-If nothing can move, the command saves nothing and exits with an error.
+If nothing can move, the command saves nothing and exits with an error. On a
+new vault, run `docbank processing local --server local` first.
 
 If the server requires an API key, save the key in a
 [secret file](../configuration.md#secret-files) and pass its path, absolute or
@@ -259,10 +260,13 @@ fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
 For supplied recordings, `media submit` stores the original bytes and caller
-occurrence before processing starts. Review the ASR plan, grant its exact
-disclosure, and track the attempt with `media status`. After a transient or
-credential failure, `media retry` queues a later attempt. It still requires the
-same consent and returns before the provider finishes, and `coverage_state`
+occurrence before processing starts. Get the recording's node ID with
+`docbank document versions show <content-version-id>`, using the
+`content_version_id` from `media status`. Review its ASR plan with
+`processing plan`, grant that exact disclosure with `processing build --consent`,
+and then run `media retry`, so that `media status` shows the attempt. After a
+transient or credential failure, `media retry` queues a later attempt. It still
+requires the same consent and returns before the provider finishes, and `coverage_state`
 keeps the last successful transcript separate from the newest attempt.
 
 For automation, `processing profiles`, `plan`, and `status` accept `--json`.
@@ -1009,8 +1013,26 @@ again once they finish. It doesn't send a file a second time.
 
 If Docling no longer has the task, Docbank sends the file again only if it has
 made fewer than three attempts. Revoking processing consent stops the checks. A missing or rejected
-Docling credential, or another permanent error, ends the job, and building again
-does not reopen it.
+Docling credential, or another permanent error, ends the job. Correct the cause,
+then build again: `processing build`, a text search setup that converts files,
+a request to process an email attachment, `media submit`, and `media retry`
+send a failed file once more. Background indexing doesn't start a retry,
+but it finishes an interrupted media submit or retry. Text search setup lists
+each copy it couldn't convert. Docbank uploads the file again, even if Docling
+had already accepted it.
+
+A file with more text than `max_document_chars` (audio and video must also
+fit `max_transcript_chars`) is sent again only after you raise the limit and
+restart Docbank. Raising `max_transcript_chars` also
+[changes two fingerprints](../configuration.md#supplied-audio-transcription).
+
+The failure names a rejected API key, a file type the provider doesn't accept,
+or text longer than the profile's `max_document_chars` (audio and video must
+also fit `max_transcript_chars`). Text search setup finishes without a file that fails and lists it. If Docbank can't finish a
+conversion, because the result never arrived or couldn't be saved, it won't
+send that file again. Check the daemon log, then add a re-exported copy.
+A rejected API key stops setup instead: correct the key, restart
+Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 
 A finished result must download within `request_timeout`. If it takes longer,
 Docbank keeps trying the download again.

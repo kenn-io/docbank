@@ -18,6 +18,7 @@ import (
 
 	"go.kenn.io/docbank/docbank/provider"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/daemonserver"
 )
 
 var (
@@ -133,7 +134,7 @@ var providerListCmd = &cobra.Command{
 	Short:   "List provider connections",
 	Args:    cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, _ []string) error {
-		file, err := loadProviders()
+		file, err := daemonserver.LoadProviders()
 		if err != nil {
 			return err
 		}
@@ -168,7 +169,7 @@ var providerVaultsCmd = &cobra.Command{
 	Short:   "List the vaults a provider lets you open",
 	Args:    cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		file, err := loadProviders()
+		file, err := daemonserver.LoadProviders()
 		if err != nil {
 			return err
 		}
@@ -214,14 +215,6 @@ func unknownVaultError[V any](providerName, wanted string, vaults []V, identify 
 	}
 	slices.Sort(choices)
 	return fmt.Errorf("provider %s has no vault %q; vaults: %s", providerName, wanted, cmp.Or(strings.Join(choices, ", "), "none"))
-}
-
-func loadProviders() (config.HostedProvidersFile, error) {
-	store, err := config.DefaultHostedProviderStore()
-	if err != nil {
-		return config.HostedProvidersFile{}, err
-	}
-	return store.Load()
 }
 
 func discoverVaults(ctx context.Context, name string, connection provider.Connection, helper []string) (provider.Discovery, error) {

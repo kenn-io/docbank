@@ -33,7 +33,7 @@ func TestSafeEmailFilenameShortensOnRuneBoundary(t *testing.T) {
 		name, input, path, want string
 	}{
 		{"239 plus multibyte", strings.Repeat("a", 239) + "é", "1", strings.Repeat("a", 239)},
-		{"trailing dot after truncation", strings.Repeat("a", 239) + ".tail", "1", strings.Repeat("a", 239)},
+		{"trailing dot before the extension", strings.Repeat("a", 234) + ".mid.tail", "1", strings.Repeat("a", 234) + ".tail"},
 		{"reserved at cap", "CON." + strings.Repeat("a", 236), "1", "_CON." + strings.Repeat("a", 235)},
 		{"longest valid fallback", strings.Repeat(".", 241), strings.Repeat("123456789.", 15) + "123456789", "part-" + strings.Repeat("123456789-", 15) + "123456789"},
 	}

@@ -632,6 +632,10 @@ export interface Error {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -3673,6 +3677,8 @@ export interface GCReport {
   removed: number;
   removed_blobs: number;
   run: boolean;
+  /** Extracted texts whose document is gone; a run removes them, and with them their hold on the document's bytes */
+  unattached_texts: number;
   untracked_files: number;
 }
 
@@ -4147,6 +4153,37 @@ export interface LocalTextPlanRequest {
   embedding_model?: string;
   embedding_server?: string;
   server: LocalTextPlanRequestServer;
+}
+
+export interface LocalTextSkipped {
+  code: string;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
+  path: string;
+}
+
+export interface LocalTextResult {
+  /** A URL to the JSON Schema for this object. */
+  readonly $schema?: string;
+  download_bytes?: number;
+  enabled?: boolean;
+  fingerprint: string;
+  flow: ProcessingFlowHop[];
+  managed: boolean;
+  models: string[];
+  profile: string;
+  profile_fingerprint: string;
+  profiles?: LocalTextProfilePlan[];
+  retained?: string[];
+  retained_classes: string[];
+  scope: string;
+  server: string;
+  skipped?: LocalTextSkipped[];
+  target?: LocalTextTarget;
+  vault_uid: string;
+  vector_effect: string;
 }
 
 export type LocalTextStatusPhotoSetup = typeof LocalTextStatusPhotoSetup[keyof typeof LocalTextStatusPhotoSetup];
@@ -8015,6 +8052,10 @@ export interface ProcessingStatus {
   /** @minimum 0 */
   completed_bindings: number;
   embedding_job_ids: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   failure_code?: string;
   /** @pattern ^[0-9a-f]{64}$ */
   job_id: string;
@@ -8079,6 +8120,10 @@ export interface ProcessingPlan {
   consent_state: ProcessingPlanConsentState;
   disclosed_classes: string[];
   estimate: ProcessingEstimate;
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   /** @pattern ^[0-9a-f]{64}$ */
   fingerprint: string;
   flow: ProcessingFlowHop[];
@@ -10596,6 +10641,10 @@ export type GetExportJobEventsDefault = {
      * @maxItems 20
      */
   face_version_ids?: string[];
+  /** @minimum 0 */
+  failure_character_limit?: number;
+  /** @minimum 0 */
+  failure_characters?: number;
   hidden_face_conflict?: boolean;
   inaccessible_face_conflict?: boolean;
   more?: boolean;
@@ -21228,7 +21277,7 @@ export const getApplyLocalTextUrl = () => {
 /**
  * @summary Approve vault-wide and ongoing text indexing
  */
-export const applyLocalText = async (localTextApplyRequest: LocalTextApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextPlan> => {
+export const applyLocalText = async (localTextApplyRequest: LocalTextApplyRequest, options?: Parameters<typeof sessionJSON>[1]): Promise<LocalTextResult> => {
 
     const getHeaders = (h?: NonNullable<RequestInit['headers']>): Record<string, string | readonly string[]> => {
     if (!h) return {};
@@ -21244,7 +21293,7 @@ export const applyLocalText = async (localTextApplyRequest: LocalTextApplyReques
     }
     return headers;
   };
-return sessionJSON<LocalTextPlan>(getApplyLocalTextUrl(),
+return sessionJSON<LocalTextResult>(getApplyLocalTextUrl(),
   {
     ...options,
     method: 'POST',

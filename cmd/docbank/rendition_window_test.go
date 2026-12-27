@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/api"
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/modelruntimetest"
 )
 
 func TestRenditionWindowPreflight(t *testing.T) {
@@ -74,7 +75,7 @@ func windowTestServer(t *testing.T, handle func(http.ResponseWriter, *http.Reque
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v1/nodes/42":
-			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", Name: "notes.pdf", Path: "/notes.pdf", CurrentVersionID: processingTestVersionID, Revision: 1, BlobHash: sha256Hex("source"), Size: 100}))
+			assert.NoError(t, json.MarshalWrite(w, api.Node{ID: 42, Kind: "file", Name: "notes.pdf", Path: "/notes.pdf", CurrentVersionID: processingTestVersionID, Revision: 1, BlobHash: modelruntimetest.SHA256Hex("source"), Size: 100}))
 		case "GET /api/v1/vault":
 			assert.NoError(t, json.MarshalWrite(w, api.VaultIdentity{VaultID: inspectionTestVaultID}))
 		default:
@@ -92,7 +93,7 @@ func TestRenditionWindowCLI(t *testing.T) {
 	for _, scenario := range []string{"discovery", "pinned zero", "pinned continuation",
 		"wrong build", "wrong profile", "pinned wrong profile", "missing profile", "stale"} {
 		t.Run(scenario, func(t *testing.T) {
-			profile, attachment, build := sha256Hex("profile"), sha256Hex("attachment"), sha256Hex("build")
+			profile, attachment, build := modelruntimetest.SHA256Hex("profile"), modelruntimetest.SHA256Hex("attachment"), modelruntimetest.SHA256Hex("build")
 			options := renditionWindowOptions{selector: nodeSelector{id: 42},
 				version: uuid.MustParse(processingTestVersionID), profile: "archive", maxChars: 3, asJSON: true}
 			if strings.HasPrefix(scenario, "pinned") {
@@ -125,7 +126,7 @@ func TestRenditionWindowCLI(t *testing.T) {
 						Items: []api.DocumentSummary{{NodeID: 42, ContentVersionID: processingTestVersionID,
 							Name: "notes.pdf", Path: "/notes.pdf", ModifiedAt: "2026-10-04T12:00:00Z",
 							ActiveRenditions: []api.DocumentRenditionIdentity{
-								{ProfileFingerprint: sha256Hex("other"), AttachmentID: sha256Hex("other"), BuildID: build},
+								{ProfileFingerprint: modelruntimetest.SHA256Hex("other"), AttachmentID: modelruntimetest.SHA256Hex("other"), BuildID: build},
 								{ProfileFingerprint: profile, AttachmentID: attachment, BuildID: build},
 							}}}}))
 				case "POST /api/v1/renditions/windows":
@@ -137,15 +138,15 @@ func TestRenditionWindowCLI(t *testing.T) {
 						Offset: options.offset, MaxChars: 3}, request)
 					result := api.RenditionTextWindow{VaultID: inspectionTestVaultID, NodeID: 42,
 						ContentVersionID: processingTestVersionID, AttachmentID: attachment,
-						BuildID: build, ProfileFingerprint: profile, Checksum: sha256Hex("artifact"),
+						BuildID: build, ProfileFingerprint: profile, Checksum: modelruntimetest.SHA256Hex("artifact"),
 						MediaType: "text/markdown", Text: "é界🙂", RequestedOffset: options.offset,
 						ActualStart: options.offset, ActualEnd: options.offset + 3,
 						NextOffset: options.offset + 3, ResponseBytes: 9}
 					if scenario == "wrong build" {
-						result.BuildID = sha256Hex("wrong")
+						result.BuildID = modelruntimetest.SHA256Hex("wrong")
 					}
 					if strings.Contains(scenario, "wrong profile") {
-						result.ProfileFingerprint = sha256Hex("wrong")
+						result.ProfileFingerprint = modelruntimetest.SHA256Hex("wrong")
 					}
 					assert.NoError(t, json.MarshalWrite(w, result))
 				default:
@@ -190,7 +191,7 @@ func TestRenditionWindowCLI(t *testing.T) {
 func TestRenditionWindowOutput(t *testing.T) {
 	options := renditionWindowOptions{profile: "archive", maxChars: 3}
 	window := api.RenditionTextWindow{NodeID: 42, ContentVersionID: processingTestVersionID,
-		AttachmentID: sha256Hex("attachment"), Text: "é界🙂", ActualStart: 1, ActualEnd: 4, NextOffset: 4}
+		AttachmentID: modelruntimetest.SHA256Hex("attachment"), Text: "é界🙂", ActualStart: 1, ActualEnd: 4, NextOffset: 4}
 	cmd, output := processingTestCommand()
 	require.NoError(t, writeRenditionWindow(cmd.OutOrStdout(), options, window))
 	require.Contains(t, output.String(), "[1, 4)")
@@ -231,9 +232,9 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 			for _, name := range []string{"zeta", "alpha"} {
 				if _, ok := tc.states[name]; ok {
 					if name != tc.unnamed {
-						profiles = append(profiles, api.ProcessingProfileSummary{Name: name, Fingerprint: sha256Hex(name)})
+						profiles = append(profiles, api.ProcessingProfileSummary{Name: name, Fingerprint: modelruntimetest.SHA256Hex(name)})
 					}
-					renditions = append(renditions, api.DocumentRenditionIdentity{ProfileFingerprint: sha256Hex(name), AttachmentID: sha256Hex(name + "attachment"), BuildID: sha256Hex(name + "build")})
+					renditions = append(renditions, api.DocumentRenditionIdentity{ProfileFingerprint: modelruntimetest.SHA256Hex(name), AttachmentID: modelruntimetest.SHA256Hex(name + "attachment"), BuildID: modelruntimetest.SHA256Hex(name + "build")})
 				}
 			}
 			server := windowTestServer(t, func(w http.ResponseWriter, r *http.Request) bool {
@@ -255,7 +256,7 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
 					name := ""
 					for candidate := range tc.states {
-						if sha256Hex(candidate) == request.Observed.ProfileFingerprint {
+						if modelruntimetest.SHA256Hex(candidate) == request.Observed.ProfileFingerprint {
 							name = candidate
 						}
 					}
@@ -263,20 +264,20 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 					assert.True(t, ok)
 					assert.Empty(t, request.Profile)
 					assert.True(t, request.ExactRendition)
-					assert.Equal(t, sha256Hex(name+"attachment"), request.Observed.AttachmentID)
-					assert.Equal(t, sha256Hex(name+"build"), request.Observed.BuildID)
+					assert.Equal(t, modelruntimetest.SHA256Hex(name+"attachment"), request.Observed.AttachmentID)
+					assert.Equal(t, modelruntimetest.SHA256Hex(name+"build"), request.Observed.BuildID)
 					if state == "rendition_text_too_large" {
 						w.WriteHeader(http.StatusRequestEntityTooLarge)
 						_, _ = w.Write([]byte(`{"status":413,"code":"rendition_text_too_large"}`))
 					} else {
 						receipt := apiclient.RenditionTextReceipt{
 							State:        apiclient.RenditionTextReceiptState(state),
-							Source:       apiclient.RenditionTextSource{NodeID: 42, Revision: 1, VersionID: processingTestVersionID, BlobHash: sha256Hex("source"), Size: 100, MediaType: "application/pdf"},
+							Source:       apiclient.RenditionTextSource{NodeID: 42, Revision: 1, VersionID: processingTestVersionID, BlobHash: modelruntimetest.SHA256Hex("source"), Size: 100, MediaType: "application/pdf"},
 							Profile:      apiclient.RenditionTextProfile{Name: name, Configuration: apiclient.RenditionTextProfileConfigurationConfigured, Fingerprint: request.Observed.ProfileFingerprint},
 							AttachmentID: request.Observed.AttachmentID, BuildID: request.Observed.BuildID,
 						}
 						if state == "ready" {
-							receipt.Artifact = &apiclient.RenditionTextArtifact{ID: "artifact_" + sha256Hex("artifact"), Sha256: sha256Hex("artifact"), Size: 9, MediaType: "text/markdown; charset=utf-8"}
+							receipt.Artifact = &apiclient.RenditionTextArtifact{ID: "artifact_" + modelruntimetest.SHA256Hex("artifact"), Sha256: modelruntimetest.SHA256Hex("artifact"), Size: 9, MediaType: "text/markdown; charset=utf-8"}
 						}
 						assert.NoError(t, json.MarshalWrite(w, receipt))
 					}
@@ -284,8 +285,8 @@ func TestRenditionWindowProfileSelection(t *testing.T) {
 					windowCalls++
 					var request api.RenditionWindowRequest
 					assert.NoError(t, json.UnmarshalRead(r.Body, &request))
-					assert.Equal(t, sha256Hex(tc.want+"attachment"), request.AttachmentID)
-					assert.NoError(t, json.MarshalWrite(w, api.RenditionTextWindow{VaultID: inspectionTestVaultID, NodeID: 42, ContentVersionID: processingTestVersionID, AttachmentID: request.AttachmentID, BuildID: sha256Hex(tc.want + "build"), ProfileFingerprint: sha256Hex(tc.want), Checksum: sha256Hex("artifact"), MediaType: "text/markdown", Text: "page text", ActualEnd: 9, NextOffset: 9, ResponseBytes: 9, EOF: true}))
+					assert.Equal(t, modelruntimetest.SHA256Hex(tc.want+"attachment"), request.AttachmentID)
+					assert.NoError(t, json.MarshalWrite(w, api.RenditionTextWindow{VaultID: inspectionTestVaultID, NodeID: 42, ContentVersionID: processingTestVersionID, AttachmentID: request.AttachmentID, BuildID: modelruntimetest.SHA256Hex(tc.want + "build"), ProfileFingerprint: modelruntimetest.SHA256Hex(tc.want), Checksum: modelruntimetest.SHA256Hex("artifact"), MediaType: "text/markdown", Text: "page text", ActualEnd: 9, NextOffset: 9, ResponseBytes: 9, EOF: true}))
 				default:
 					return false
 				}

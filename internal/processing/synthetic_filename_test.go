@@ -6,12 +6,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Capability inspection accepts these containers only under these extensions,
+// Capability inspection accepts these types only under these extensions,
 // so a withheld source name must not depend on the host MIME database, which
 // may not list them.
 func TestSyntheticFilenameUsesInspectedContainerExtensions(t *testing.T) {
 	t.Parallel()
 	for mediaType, want := range map[string]string{
+		"text/plain": "document.txt",
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   "document.docx",
 		"application/vnd.oasis.opendocument.presentation":                           "document.odp",
 		"application/vnd.oasis.opendocument.text":                                   "document.odt",

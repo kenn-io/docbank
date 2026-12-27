@@ -15,6 +15,7 @@ import (
 	"go.kenn.io/docbank/internal/apiclient"
 	"go.kenn.io/docbank/internal/blob"
 	"go.kenn.io/docbank/internal/daemonconn"
+	"go.kenn.io/docbank/internal/daemonservertest"
 	"go.kenn.io/docbank/internal/store"
 
 	"github.com/stretchr/testify/require"
@@ -33,10 +34,10 @@ func TestCardsCheckReportsSourceChange(t *testing.T) {
 	setupVaultHome(t)
 	source := writeSourceFile(t, "source.txt", "test")
 	mustCLI(t, "add", source, "--dest", "/sources")
-	c := daemonClient(t)
+	c := daemonservertest.Client(t)
 	info, err := c.API().VaultInfo(t.Context())
 	require.NoError(t, err)
-	node := resolveNode(t, c, "/sources/source.txt")
+	node := daemonservertest.ResolveNode(t, c, "/sources/source.txt")
 	digest := strings.Repeat("a", 64)
 	content := fmt.Sprintf(`---
 docbank_answer_card: 1
@@ -63,7 +64,7 @@ Test answer.
 		file := writeSourceFile(t, name, content)
 		mustCLI(t, "add", file, "--dest", "/answer-cards")
 	}
-	imported := resolveNode(t, c, "/answer-cards/card.txt")
+	imported := daemonservertest.ResolveNode(t, c, "/answer-cards/card.txt")
 	require.Equal(t, "text/plain; charset=utf-8", imported.MimeType)
 	foreign := writeSourceFile(t, "foreign.md", strings.Replace(content, info.VaultID, "00000000-0000-4000-8000-000000000099", 1))
 	mustCLI(t, "add", foreign, "--dest", "/answer-cards")
@@ -87,9 +88,9 @@ Test answer.
 	require.Contains(t, table, "citation 0: new_version")
 	out = mustCLI(t, "cards", "check", "--run", "--json")
 	require.Contains(t, out, `"reason":"new_version"`)
-	latched := resolveNode(t, c, "/answer-cards/card.md")
+	latched := daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 	mustCLI(t, "cards", "check", "--run")
-	require.Equal(t, latched.Revision, resolveNode(t, c, "/answer-cards/card.md").Revision)
+	require.Equal(t, latched.Revision, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").Revision)
 	mustCLI(t, "rm", "/sources/source.txt")
 	out = mustCLI(t, "cards", "check", "--json")
 	require.Contains(t, out, `"reason":"new_version"`)
@@ -164,8 +165,8 @@ func setupApprovalCard(t *testing.T, quote string, currentText ...string) (*daem
 	t.Cleanup(fixture.start(t, root))
 	file := writeSourceFile(t, "card.md", content)
 	mustCLI(t, "add", file, "--dest", "/answer-cards")
-	c := daemonClient(t)
-	return c, resolveNode(t, c, "/answer-cards/card.md")
+	c := daemonservertest.Client(t)
+	return c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 }
 
 func readApprovalCard(t *testing.T, c *daemonconn.Connection, node api.Node) ([]byte, answercard.Card) {
@@ -203,7 +204,7 @@ func TestCardsApproveLifecycle(t *testing.T) {
 			require.Contains(t, out, "Question: What is the source text?")
 			require.Contains(t, out, "Alternate: source text")
 			require.Contains(t, out, "[1] /source.pdf: test")
-			after := resolveNode(t, c, "/answer-cards/card.md")
+			after := daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 			require.NotEqual(t, before.CurrentVersionID, after.CurrentVersionID)
 			_, card := readApprovalCard(t, c, after)
 			require.Equal(t, "test", card.Citations[0].Quote)
@@ -225,7 +226,7 @@ func TestCardsApproveLifecycle(t *testing.T) {
 		mustCLI(t, "cards", "approve", "/answer-cards/card.md", "--yes")
 		mustCLI(t, "rm", "/source.pdf")
 		mustCLI(t, "cards", "check", "--run")
-		latched := resolveNode(t, c, "/answer-cards/card.md")
+		latched := daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 		_, card := readApprovalCard(t, c, latched)
 		require.Equal(t, answercard.Stale, card.Effective(nil).State)
 		require.Equal(t, "trashed", card.Stale.Reason)
@@ -233,7 +234,7 @@ func TestCardsApproveLifecycle(t *testing.T) {
 		out := mustCLI(t, "cards", "check", "--json")
 		require.Contains(t, out, `"state":"stale"`)
 		mustCLI(t, "cards", "approve", "/answer-cards/card.md", "--yes")
-		_, card = readApprovalCard(t, c, resolveNode(t, c, "/answer-cards/card.md"))
+		_, card = readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
 		require.Nil(t, card.Stale)
 		require.Equal(t, answercard.Approved, card.Effective(nil).State)
 	})
@@ -244,17 +245,17 @@ func TestCardsApproveRefusals(t *testing.T) {
 		c, before := setupApprovalCard(t, "fake")
 		_, err := runCLI(t, "cards", "approve", "/answer-cards/card.md", "--yes")
 		require.ErrorContains(t, err, "quote_mismatch")
-		require.Equal(t, before.CurrentVersionID, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+		require.Equal(t, before.CurrentVersionID, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 	})
 	t.Run("unavailable quote", func(t *testing.T) {
 		c, before := setupApprovalCard(t, "test")
 		data, card := readApprovalCard(t, c, before)
 		file := writeSourceFile(t, "missing.md", strings.Replace(string(data), card.Citations[0].RenditionAttachmentID, strings.Repeat("f", 64), 1))
 		mustCLI(t, "put", file, "/answer-cards/card.md")
-		before = resolveNode(t, c, "/answer-cards/card.md")
+		before = daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 		_, err := runCLI(t, "cards", "approve", "/answer-cards/card.md", "--yes")
 		require.ErrorContains(t, err, "citation_unavailable")
-		require.Equal(t, before.CurrentVersionID, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+		require.Equal(t, before.CurrentVersionID, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 	})
 	t.Run("concurrent card edit", func(t *testing.T) {
 		c, before := setupApprovalCard(t, "test")
@@ -263,13 +264,13 @@ func TestCardsApproveRefusals(t *testing.T) {
 		err := answercard.Approve(t.Context(), c, before, false, func(answercard.Card, []string) (bool, error) {
 			file := writeSourceFile(t, "edited.md", strings.Replace(string(data), "Test answer.", "Edited answer.", 1))
 			mustCLI(t, "put", file, "/answer-cards/card.md")
-			edited = resolveNode(t, c, "/answer-cards/card.md")
+			edited = daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 			return true, nil
 		})
 		require.ErrorContains(t, err, "stale_revision")
-		c = daemonClient(t)
-		_, card := readApprovalCard(t, c, resolveNode(t, c, "/answer-cards/card.md"))
-		require.Equal(t, edited.CurrentVersionID, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+		c = daemonservertest.Client(t)
+		_, card := readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
+		require.Equal(t, edited.CurrentVersionID, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 		require.Equal(t, answercard.Draft, card.Effective(nil).State)
 	})
 	t.Run("cancelled empty quote writes nothing", func(t *testing.T) {
@@ -280,7 +281,7 @@ func TestCardsApproveRefusals(t *testing.T) {
 			return false, nil
 		})
 		require.ErrorContains(t, err, "approval cancelled")
-		require.Equal(t, before.CurrentVersionID, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+		require.Equal(t, before.CurrentVersionID, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 	})
 }
 
@@ -298,7 +299,7 @@ func TestCardsMatchCLI(t *testing.T) {
 	}
 	out := mustCLI(t, "cards", "match", "unrelated library hours", "--json")
 	require.Contains(t, out, `"status":"no_match"`)
-	_, card := readApprovalCard(t, c, resolveNode(t, c, "/answer-cards/card.md"))
+	_, card := readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
 	source, err := c.API().GetNode(t.Context(), &apiclient.GetNodeRequestOptions{PathParams: &apiclient.GetNodePath{ID: card.Citations[0].NodeID}})
 	require.NoError(t, err)
 	replacement := writeSourceFile(t, "replacement.txt", "changed synthetic source")
@@ -319,7 +320,7 @@ func TestCardsApproveRebind(t *testing.T) {
 		require.Error(t, err)
 		out := mustCLI(t, "cards", "approve", "/answer-cards/card.md", "--rebind", "--yes")
 		require.Contains(t, out, "[1] /source.pdf: test")
-		_, card := readApprovalCard(t, c, resolveNode(t, c, "/answer-cards/card.md"))
+		_, card := readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
 		require.Equal(t, answercard.Approved, card.Effective(nil).State)
 		require.NotEqual(t, old.Citations[0].Start, card.Citations[0].Start)
 		resolved, err := c.ResolveTextCitation(t.Context(), card.Citations[0].TextCitation())
@@ -337,7 +338,7 @@ func TestCardsApproveRebind(t *testing.T) {
 			data, _ := readApprovalCard(t, c, before)
 			_, err := runCLI(t, "cards", "approve", "/answer-cards/card.md", "--rebind", "--yes")
 			require.ErrorContains(t, err, tc.reason)
-			unchanged, _ := readApprovalCard(t, c, resolveNode(t, c, "/answer-cards/card.md"))
+			unchanged, _ := readApprovalCard(t, c, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md"))
 			require.Equal(t, data, unchanged)
 		})
 	}
@@ -349,10 +350,10 @@ func TestCardsApproveRebind(t *testing.T) {
 		second := strings.Replace(s[start:end], `quote: "test"`, `quote: "fake"`, 1)
 		file := writeSourceFile(t, "two.md", s[:end]+second+s[end:])
 		mustCLI(t, "put", file, "/answer-cards/card.md")
-		before = resolveNode(t, c, "/answer-cards/card.md")
+		before = daemonservertest.ResolveNode(t, c, "/answer-cards/card.md")
 		_, err := runCLI(t, "cards", "approve", "/answer-cards/card.md", "--rebind", "--yes")
 		require.ErrorContains(t, err, "citation 1: rebind_refused: missing")
-		require.Equal(t, before.CurrentVersionID, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+		require.Equal(t, before.CurrentVersionID, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 	})
 	for _, change := range []string{"source", "card", "cancel"} {
 		t.Run("rechecks after confirm "+change, func(t *testing.T) {
@@ -368,14 +369,14 @@ func TestCardsApproveRebind(t *testing.T) {
 				case "card":
 					file := writeSourceFile(t, "edited.md", strings.Replace(string(data), "Test answer.", "Edited answer.", 1))
 					mustCLI(t, "put", file, "/answer-cards/card.md")
-					expected = resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID
+					expected = daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID
 					want = "stale_revision"
 				}
 				return change != "cancel", nil
 			})
 			require.ErrorContains(t, err, want)
-			c = daemonClient(t)
-			require.Equal(t, expected, resolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
+			c = daemonservertest.Client(t)
+			require.Equal(t, expected, daemonservertest.ResolveNode(t, c, "/answer-cards/card.md").CurrentVersionID)
 		})
 	}
 }

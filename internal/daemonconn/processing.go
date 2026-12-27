@@ -303,6 +303,10 @@ func (stream *ProcessingEventStream) Next() (api.ProcessingJobEvent, error) {
 	switch event.Status.State {
 	case "failed", "abandoned", "operator_required":
 		cause := codeToTypedErr[event.Status.FailureCode]
+		if event.Status.FailureCharacterLimit > 0 {
+			cause = fmt.Errorf("%w; %s; then plan and build again",
+				store.ErrRenditionJobTerminal, processing.CharacterLimitMessage(event.Status.FailureCharacters, event.Status.FailureCharacterLimit))
+		}
 		if cause == nil {
 			cause = fmt.Errorf("document processing %s: %s", event.Status.State, event.Status.FailureCode)
 		}

@@ -42,17 +42,28 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 		sensitive string
 		facts     map[string]document.SourceMetadataValueV1
 	}{
-		{name: "PDF info and XMP", payload: syntheticMetadataPDF(9), keys: []string{"created", "creators", "description", "keywords", "modified", "page_count", "pdf.info.embedded_file_count", "pdf.info.encrypted", "pdf.info.has_javascript", "pdf.info.has_launch_actions", "pdf.info.signature_field_count", "subject", "title"}},
+		{name: "PDF info and XMP", payload: syntheticMetadataPDFWithInfo(9,
+			"<< /Title (Quarterly report) /Author (Records Office, Inc.; Clerk, Jo) /Subject (Synthetic) /Keywords (one,two) /CreationDate (D:20240102030405) >>"),
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("Records Office, Inc.", "Clerk, Jo"), "keywords": listValue("one", "two")}, keys: []string{"created", "creators", "description", "keywords", "modified", "page_count", "pdf.info.embedded_file_count", "pdf.info.encrypted", "pdf.info.has_javascript", "pdf.info.has_launch_actions", "pdf.info.signature_field_count", "subject", "title"}},
 		{name: "PDF locked", payload: locked, facts: map[string]document.SourceMetadataValueV1{"pdf.info.encrypted": {Kind: document.SourceMetadataBoolean, Boolean: new(true)}}, keys: []string{"pdf.info.encrypted"}},
 		{name: "OOXML core, app, and custom", payload: ooxml, keys: []string{"created", "office.core.word_count", "office.custom.matter_number", "page_count", "title"}},
 		{name: "RFC 5322 email", payload: []byte("From: Ada <ada@example.test>\r\nTo: Grace <grace@example.test>\r\nBcc: Private <private@example.test>\r\nSubject: Synthetic mail\r\nDate: Tue, 2 Jan 2024 03:04:05 -0700\r\n\r\nbody"), keys: []string{"email.bcc", "email.from", "email.sent", "email.subject", "email.to"}, sensitive: "email.bcc"},
 		{name: "iCalendar", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Synthetic meeting\r\nDTSTART:20240102T030405\r\nDTEND:20240102T040405\r\nEND:VEVENT\r\nEND:VCALENDAR"), keys: []string{"calendar.event.e000001.end", "calendar.event.e000001.start", "title"}},
+		{name: "iCalendar quoted colon, escapes and reminder", payload: []byte("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\n" +
+			"ORGANIZER;CN=\"Budget: Office\":mailto:clerk@example.test\r\nSUMMARY:Budget\\, staffing\\; Q3\r\n" +
+			"BEGIN:VALARM\r\nDESCRIPTION:This is an event reminder\r\nEND:VALARM\r\nEND:VEVENT\r\nEND:VCALENDAR"),
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("mailto:clerk@example.test"), "title": stringValue("Budget, staffing; Q3")},
+			keys:  []string{"creators", "title"}},
+		{name: "iCalendar with byte order mark", payload: []byte("\ufeffBEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDESCRIPTION:Line one\\nLine two\r\nEND:VEVENT\r\nEND:VCALENDAR"),
+			facts: map[string]document.SourceMetadataValueV1{"description": stringValue("Line one\nLine two")},
+			keys:  []string{"description"}},
 		{name: "JPEG EXIF", payload: syntheticExifJPEG(), keys: []string{"creators", "description", "media.container.animated", "media.container.format", "media.container.frame_count", "media.container.height_px", "media.container.kind", "media.container.width_px"}},
 		{name: "ID3 media tags", payload: syntheticID3Tag(4,
 			syntheticID3Frame{id: "TIT2", encoding: 3, text: []byte("Synthetic song")},
-			syntheticID3Frame{id: "TPE1", encoding: 3, text: []byte("Ada")},
+			syntheticID3Frame{id: "TPE1", encoding: 3, text: []byte("Records Office, Inc.\x00Clerk, Casey")},
 			syntheticID3Frame{id: "TALB", encoding: 3, text: []byte("Synthetic album")}),
-			keys: []string{"creators", "media.id3.album", "title"}},
+			facts: map[string]document.SourceMetadataValueV1{"creators": listValue("Records Office, Inc.", "Clerk, Casey")},
+			keys:  []string{"creators", "media.id3.album", "title"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			metadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), testCase.payload)
@@ -77,6 +88,14 @@ func TestExtractSourceMetadataFromSyntheticFormats(t *testing.T) {
 			assert.NotContains(t, string(canonical), "source_path")
 		})
 	}
+}
+
+func listValue(values ...string) document.SourceMetadataValueV1 {
+	return document.SourceMetadataValueV1{Kind: document.SourceMetadataStringList, Strings: values}
+}
+
+func stringValue(value string) document.SourceMetadataValueV1 {
+	return document.SourceMetadataValueV1{Kind: document.SourceMetadataString, String: &value}
 }
 
 func TestExtractSourceMetadataReadsVisualContainerFacts(t *testing.T) {
@@ -2080,6 +2099,43 @@ func TestExifCR3CaptureCompanions(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "2024-01-02T03:04:05.7-05:00", stamp.Normalized)
 	require.Empty(t, metadata.Warnings)
+}
+
+func TestPhotoCaptureIdentityMatchesExtractSourceMetadata(t *testing.T) {
+	t.Parallel()
+	jpegTIFF := syntheticTIFF(42,
+		[]syntheticTIFFEntry{tiffASCII(0x010f, "Canon"), tiffASCII(0x0110, "Canon EOS R5")},
+		[]syntheticTIFFEntry{tiffASCII(0x9003, "2025:01:10 09:00:00"), tiffASCII(0xa431, "SER-123")},
+	)
+	for _, tc := range []struct {
+		name     string
+		payload  []byte
+		complete bool
+	}{
+		{name: "jpeg", payload: jpegWithExif(jpegTIFF), complete: true},
+		{name: "tiff", payload: syntheticRichExifTIFF(), complete: true},
+		{name: "raf", payload: syntheticRAF(), complete: true},
+		{name: "cr3", payload: syntheticCR3(), complete: true},
+		{name: "plain_non_exif", payload: []byte("not a camera image"), complete: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			expectedMetadata, err := ExtractSourceMetadata(t.Context(), sourceMetadataTestSpool(t), tc.payload)
+			require.NoError(t, err)
+			expected := store.PhotoCaptureIdentityFromMetadata(expectedMetadata)
+			require.Equal(t, tc.complete, expected.Complete())
+
+			fromReader, err := PhotoCaptureIdentityFromReader(t.Context(), bytes.NewReader(tc.payload), int64(len(tc.payload)))
+			require.NoError(t, err)
+			require.Equal(t, expected, fromReader)
+
+			sum := sha256.Sum256(tc.payload)
+			fromBlob, err := PhotoCaptureIdentityFromBlob(t.Context(), &sourceMetadataReaderStub{payload: tc.payload},
+				store.SourceMetadataTarget{SourceSHA256: hex.EncodeToString(sum[:]), Size: int64(len(tc.payload))})
+			require.NoError(t, err)
+			require.Equal(t, expected, fromBlob)
+		})
+	}
 }
 
 func TestExtractSourceMetadataPDFLeadingBytes(t *testing.T) {
