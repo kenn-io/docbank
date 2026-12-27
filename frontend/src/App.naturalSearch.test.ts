@@ -1455,7 +1455,10 @@ it.each([
     render(App);
     await submitSearch("notes");
     const hint = await meaningHint();
-    if (bytes) expect(await within(hint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+    if (bytes)
+      expect(
+        await within(hint).findByText(/Downloads 290 MB once\. Turning it on restarts Docbank/),
+      ).toBeTruthy();
 
     await fireEvent.click(await within(hint).findByRole("button", { name: "Turn on" }));
     await within(hint).findByText("Restarting");
@@ -1579,7 +1582,9 @@ it.each([false, true])("asks again when the download grew (refresh: %s)", async 
     expect(within(currentHint).queryByText(/Turning on search by meaning/)).toBeNull(),
   );
   expect(harness.localSetups).toHaveLength(0);
-  expect(await within(currentHint).findByText(/Downloads 290 MB once/)).toBeTruthy();
+  expect(
+    await within(currentHint).findByText(/Downloads 290 MB once\. Turning it on restarts Docbank/),
+  ).toBeTruthy();
   await fireEvent.click(within(currentHint).getByRole("button", { name: "Turn on" }));
   await waitFor(() => expect(harness.localSetups).toHaveLength(1));
 });
@@ -1759,7 +1764,7 @@ it.each([
   let drawer = await openSearchByMeaning();
   expect((await within(drawer).findByRole("alert")).textContent).toBe("Download failed");
   expect(
-    await within(drawer).findByText("Downloads 290 MB once, shared by all Kenn apps"),
+    await within(drawer).findByText(/^Downloads 290 MB once, shared by all Kenn apps/),
   ).toBeTruthy();
   await closeSettings();
 

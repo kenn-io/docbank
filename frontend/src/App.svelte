@@ -10,6 +10,7 @@
   import {
     outsideServices,
     settingsSectionFromHash,
+    setupRestarts,
     type SearchByMeaningSetup,
   } from "./settingsOptions.js";
   import ExportMenu from "./ExportMenu.svelte";
@@ -6157,7 +6158,7 @@
                             hint: `${searchByMeaningOff}. ${(status.download_bytes
                               ? `Downloads ${formatSize(status.download_bytes)} once`
                               : "Already on this computer"
-                            ).replaceAll(" ", "\u00a0")}`,
+                            ).replaceAll(" ", "\u00a0")}. ${setupRestarts}`,
                           }}
                           onturnon={turnOnLocalText}
                         />

@@ -36,6 +36,9 @@ export type SearchByMeaningSetup = {
   skipped?: LocalTextSkipped[];
 };
 
+/** Said beside every Turn on, since setup ends with a restart that other browsers notice. */
+export const setupRestarts = "Turning it on restarts Docbank";
+
 /** The services a setup plan can send files or searches to, apart from Docbank's own server. */
 export function outsideServices(flow: ProcessingFlowHop[]): string[] {
   const outside = flow.filter(

@@ -20,6 +20,7 @@
   import SettingsWatchedFolders from "./SettingsWatchedFolders.svelte";
   import SettingsProtectedFolders from "./SettingsProtectedFolders.svelte";
   import {
+    setupRestarts,
     type SearchByMeaningSetup,
     type SettingsSectionID,
     type TagChoices,
@@ -173,6 +174,8 @@
               : {
                   name: "",
                   keepsIndex: "",
+                  download: `Downloads {size} once, shared by all Kenn apps. ${setupRestarts}`,
+                  downloaded: `Already on this computer. ${setupRestarts}`,
                   turningOn: meaning?.rebuilding ? "Rebuilding" : "Turning on",
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
                 }}

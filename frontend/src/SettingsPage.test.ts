@@ -108,7 +108,7 @@ async function choose(group: string, option: string) {
   await fireEvent.click(await screen.findByRole("option", { name: option }));
 }
 
-const offLine = "Downloads 290 MB once, shared by all Kenn apps";
+const offLine = "Downloads 290 MB once, shared by all Kenn apps. Turning it on restarts Docbank";
 
 it.each<
   [
@@ -132,7 +132,7 @@ it.each<
   [
     "off with the server downloaded",
     { status: { ...localOff, download_bytes: 0 } },
-    "Already on this computer",
+    "Already on this computer. Turning it on restarts Docbank",
     true,
   ],
   ["off after a failed setup", { status: localOff, error: "Download failed" }, offLine, true],

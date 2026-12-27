@@ -1071,15 +1071,15 @@ appear as documents are indexed, so early searches may match only names and
 text. The built-in setup doesn't cover PDFs: search results, a PDF's Text tab,
 and **Similar documents** say so, and the Text tab keeps showing the PDF's page
 text. When search by meaning is off, the hint above search results shows the
-download size (or "Already on this computer") and **Turn on**. A successful
-built-in Turn on records the choice for other tools on this computer that share
-the built-in server. If another tool records it while Docbank is running,
-Search by meaning stays off here until you choose **Turn on** or Docbank next
-starts. If another tool recorded a shared embedding server and listed Docbank,
-Docbank indexes through that server at its next launch instead and shows its
-address here. If setup fails, the page summarizes the error. Choose **Turn on**
-to try again. Configured providers keep their settings and take precedence over
-shared choices.
+download size (or "Already on this computer"), a note that setup restarts
+Docbank, and **Turn on**. A successful built-in Turn on records the choice for
+other tools on this computer that share the built-in server. If another tool
+records it while Docbank is running, Search by meaning stays off here until you
+choose **Turn on** or Docbank next starts. If another tool recorded a shared
+embedding server and listed Docbank, Docbank indexes through that server at its
+next launch instead and shows its address here. If setup fails, the page
+summarizes the error. Choose **Turn on** to try again. Configured providers
+keep their settings and take precedence over shared choices.
 
 To search, enter a word or phrase in the search box and press **Enter**.
 Results can match a live document name or verified extracted text. When search
