@@ -1190,46 +1190,31 @@ func TestVisualPreviewJPEGDCAboveCeiling(t *testing.T) {
 func TestScalePhotoPixelsMatchesWrappedSource(t *testing.T) {
 	t.Parallel()
 	bounds := image.Rect(0, 0, 37, 23)
-	for _, src := range []image.Image{
-		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio444),
-		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio422),
-		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio420),
-		image.NewYCbCr(bounds, image.YCbCrSubsampleRatio440),
-		image.NewGray(bounds),
-	} {
-		noise := rand.NewChaCha8([32]byte{1})
-		fill := func(plane []byte) {
+	scale := func(src image.Image) []byte {
+		t.Helper()
+		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
+		require.NoError(t, scalePhotoPixels(t.Context(), dst, src))
+		return dst.Pix
+	}
+	noise := rand.NewChaCha8([32]byte{1})
+	gray := image.NewGray(bounds)
+	_, err := noise.Read(gray.Pix)
+	require.NoError(t, err)
+	require.Equal(t, scale(struct{ image.Image }{gray}), scale(gray))
+	for _, ratio := range []image.YCbCrSubsampleRatio{image.YCbCrSubsampleRatio444, image.YCbCrSubsampleRatio422, image.YCbCrSubsampleRatio420, image.YCbCrSubsampleRatio440} {
+		src := image.NewYCbCr(bounds, ratio)
+		for _, plane := range [][]byte{src.Y, src.Cb, src.Cr} {
 			_, err := noise.Read(plane)
 			require.NoError(t, err)
 		}
-		name := "gray"
-		switch img := src.(type) {
-		case *image.Gray:
-			fill(img.Pix)
-		case *image.YCbCr:
-			name = img.SubsampleRatio.String()
-			fill(img.Y)
-			fill(img.Cb)
-			fill(img.Cr)
-		}
-		t.Run(name, func(t *testing.T) {
-			got := image.NewNRGBA(image.Rect(0, 0, 13, 9))
-			want := image.NewNRGBA(got.Bounds())
-			require.NoError(t, scalePhotoPixels(t.Context(), got, src))
-			require.NoError(t, scalePhotoPixels(t.Context(), want, struct{ image.Image }{src}))
-			require.Equal(t, want.Pix, got.Pix)
-			if img, ok := src.(*image.YCbCr); ok {
-				clear(got.Pix)
-				require.NoError(t, scalePhotoPixels(t.Context(), got, newPhotoRowCache(t.Context(), img)))
-				require.Equal(t, want.Pix, got.Pix)
-			}
-		})
+		want := scale(struct{ image.Image }{src})
+		require.Equal(t, want, scale(src), ratio)
+		require.Equal(t, want, scale(newPhotoRowCache(t.Context(), src)), ratio)
 	}
 }
 
 func TestScalePhotoPixelsFastPathLimit(t *testing.T) {
 	t.Parallel()
-	// Source selection needs only the header, not the pixel buffers.
 	src := &image.YCbCr{Rect: image.Rect(0, 0, 4000, 3250), SubsampleRatio: image.YCbCrSubsampleRatio420}
 	require.Same(t, src, photoScaleSource(t.Context(), src))
 	src.Rect.Max.X++
@@ -1243,9 +1228,7 @@ func TestScalePhotoPixelsCancellation(t *testing.T) {
 		ctx := &cancelAfterContext{Context: t.Context(), limit: 1}
 		cache := newPhotoRowCache(ctx, src)
 		require.Equal(t, src.RGBA64At(0, 0), cache.RGBA64At(0, 0))
-		require.PanicsWithValue(t, photoPixelsCanceled{context.Canceled}, func() {
-			cache.RGBA64At(0, 1)
-		})
+		require.PanicsWithValue(t, photoPixelsCanceled{context.Canceled}, func() { cache.RGBA64At(0, 1) })
 	})
 	t.Run("writing output", func(t *testing.T) {
 		dst := image.NewNRGBA(image.Rect(0, 0, 13, 9))
@@ -1257,9 +1240,8 @@ func TestScalePhotoPixelsCancellation(t *testing.T) {
 		ctx := &cancelAfterContext{Context: t.Context(), limit: firstWrite}
 		got := image.NewNRGBA(dst.Bounds())
 		require.ErrorIs(t, scalePhotoPixels(ctx, got, src), context.Canceled)
-		want := image.NewNRGBA(dst.Bounds())
-		copy(want.Pix, dst.Pix[:4])
-		require.Equal(t, want.Pix, got.Pix)
+		clear(dst.Pix[4:])
+		require.Equal(t, dst.Pix, got.Pix)
 	})
 }
 

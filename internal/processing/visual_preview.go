@@ -725,6 +725,12 @@ func drawPhotoPixels(ctx context.Context, dst draw.Image, src image.Image, op dr
 	return ctx.Err()
 }
 
+func checkPhotoCancellation(ctx context.Context) {
+	if err := ctx.Err(); err != nil {
+		panic(photoPixelsCanceled{err})
+	}
+}
+
 // Image callbacks cannot return errors. Unwind only our own cancellation
 // sentinel so pixel work stops synchronously; unrelated panics still propagate.
 func recoverPhotoCancellation(err *error) {
@@ -741,9 +747,7 @@ func scalePhotoPixels(ctx context.Context, dst *image.NRGBA, src image.Image) (e
 	defer recoverPhotoCancellation(&err)
 	kernel := *xdraw.CatmullRom
 	kernel.At = func(t float64) float64 {
-		if err := ctx.Err(); err != nil {
-			panic(photoPixelsCanceled{err})
-		}
+		checkPhotoCancellation(ctx)
 		return xdraw.CatmullRom.At(t)
 	}
 	kernel.Scale(photoScaleDestination{dst, ctx}, dst.Bounds(), photoScaleSource(ctx, src), src.Bounds(), draw.Src, nil)
@@ -766,6 +770,8 @@ func photoScaleSource(ctx context.Context, src image.Image) image.Image {
 				return img
 			}
 			return newPhotoRowCache(ctx, img)
+		case image.YCbCrSubsampleRatio411, image.YCbCrSubsampleRatio410:
+			// x/image/draw has no specialized loop for these layouts.
 		}
 	}
 	return photoContextImage{src, ctx}
@@ -775,6 +781,7 @@ func photoScaleSource(ctx context.Context, src image.Image) image.Image {
 // pixel once at full precision and check for cancellation between rows.
 type photoRowCache struct {
 	*image.YCbCr
+
 	ctx context.Context
 	y   int
 	row []color.RGBA64
@@ -786,9 +793,7 @@ func newPhotoRowCache(ctx context.Context, src *image.YCbCr) *photoRowCache {
 
 func (p *photoRowCache) RGBA64At(x, y int) color.RGBA64 {
 	if y != p.y {
-		if err := p.ctx.Err(); err != nil {
-			panic(photoPixelsCanceled{err})
-		}
+		checkPhotoCancellation(p.ctx)
 		for i := range p.row {
 			p.row[i] = p.YCbCr.RGBA64At(p.Rect.Min.X+i, y)
 		}
@@ -806,16 +811,12 @@ type photoContextImage struct {
 }
 
 func (p photoContextImage) At(x, y int) color.Color {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	return p.Image.At(x, y)
 }
 
 func (p photoContextImage) RGBA64At(x, y int) color.RGBA64 {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	if src, ok := p.Image.(image.RGBA64Image); ok {
 		return src.RGBA64At(x, y)
 	}
@@ -842,9 +843,7 @@ type photoScaleDestination struct {
 }
 
 func (p photoScaleDestination) SetRGBA64(x, y int, c color.RGBA64) {
-	if err := p.ctx.Err(); err != nil {
-		panic(photoPixelsCanceled{err})
-	}
+	checkPhotoCancellation(p.ctx)
 	p.NRGBA.SetRGBA64(x, y, c)
 }
 
