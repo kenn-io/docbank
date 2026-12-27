@@ -621,6 +621,7 @@ func (s *Server) registerKeyChallenge(mux *http.ServeMux) {
 }
 
 // registerShutdown adds the hidden token-gated endpoint daemon stop uses.
+// Not in the OpenAPI document: it is lifecycle plumbing, not agent surface.
 func (s *Server) registerShutdown(mux *http.ServeMux) {
 	if s.deps.ShutdownToken == "" {
 		return
@@ -633,7 +634,7 @@ func (s *Server) registerShutdown(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusAccepted)
 		if s.deps.Shutdown != nil {
-			s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
+			go s.deps.Shutdown(r.URL.Query().Get("restart") == "true")
 		}
 	})
 }

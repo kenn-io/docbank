@@ -113,6 +113,7 @@ type ManagedRuntime interface {
 
 type managedProvider struct {
 	*openaicompat.Client
+
 	runtime ManagedRuntime
 	profile openaicompat.Profile
 }
@@ -144,10 +145,7 @@ func (p *managedProvider) probe(ctx context.Context, origin string) error {
 	if err != nil {
 		return err
 	}
-	d := profile.Descriptor
-	auth := document.EmbeddingAuthorization{ProviderID: d.ID, DescriptorFingerprint: d.Fingerprint, PolicyFingerprint: d.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: profile.MaxInputBytes, MaxResponseBytes: profile.MaxResponseBytes}
-	_, err = client.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
-	return err
+	return retrieval.ProbeEmbedding(ctx, client, profile.MaxInputBytes, profile.MaxResponseBytes)
 }
 
 func ConfigureEmbeddingRuntime(cfg config.Config, runtime ManagedRuntime) (EmbeddingRuntimeBundle, error) {

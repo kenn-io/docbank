@@ -897,7 +897,6 @@ func stop(ctx context.Context, root string, restarting bool) (*kitdaemon.Runtime
 		rec, ok, err = liveRuntimeRecord(root)
 		stopFn = signalStopRecord
 		delete(rec.Metadata, MetaExplicitStart)
-		delete(rec.Metadata, MetaRestartInPlace)
 	}
 	if err != nil || !ok {
 		return nil, err

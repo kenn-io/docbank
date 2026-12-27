@@ -336,24 +336,6 @@ func TestInheritedLocalText(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestLocalTextStartupRetainsFailureUntilRetry(t *testing.T) {
-	offline := errors.New("download offline")
-	failure := offline
-	runtime := &TextRuntime{origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
-		ok, err := confirm(ctx, 63)
-		require.NoError(t, err)
-		require.True(t, ok)
-		return "", failure
-	}}
-	model := embedlocal.Granite30MModel
-	require.ErrorIs(t, runtime.Startup(t.Context(), true, model), offline)
-	require.NotNil(t, runtime.status(model))
-	require.ErrorIs(t, runtime.status(model), offline)
-	failure = nil
-	require.NoError(t, runtime.Startup(t.Context(), true, model))
-	require.Nil(t, runtime.status(model))
-}
-
 func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 	stopped := 0
 	origin := func(_ context.Context, model string, _ func(context.Context, int64) (bool, error)) (string, error) {
@@ -364,7 +346,7 @@ func TestLocalTextStartupRestartsOldHelper(t *testing.T) {
 		require.Equal(t, 123, stopped)
 		return "http://127.0.0.1", nil
 	}
-	start := (&TextRuntime{service: &processing.Service{}, origin: origin, stop: func(_ context.Context, pid int) error { stopped = pid; return nil }}).Startup
+	start := (&TextRuntime{origin: origin, stop: func(_ context.Context, pid int) error { stopped = pid; return nil }}).Startup
 	require.NoError(t, start(t.Context(), false, embedlocal.Granite30MModel))
 	require.Zero(t, stopped)
 	require.NoError(t, start(t.Context(), true, embedlocal.Granite30MModel))
@@ -744,13 +726,16 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	require.NoError(t, err)
 	node, err := catalog.CreateFile(ctx, catalog.RootID(), "needle.txt", written.Hash, written.Size, "text/plain", store.BlobPhysical{Encoding: encoding, StoredBytes: written.StoredSize})
 	require.NoError(t, err)
-	var missing, optional, blocked atomic.Bool
+	var missing, optional, blocked, failAfterConfirm atomic.Bool
 	lockErr := errors.New("cannot open installer lock")
 	var downloads atomic.Int32
 	release := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(release) })
 	runtime := &TextRuntime{jobs: jobs.New(ctx, slog.New(slog.DiscardHandler)), origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		if blocked.Load() {
+			if failAfterConfirm.Load() {
+				_, _ = confirm(ctx, 63)
+			}
 			return "", lockErr
 		}
 		if missing.Load() || optional.Load() {
@@ -808,6 +793,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		reapply, err := setup.PlanTarget(t.Context(), target)
 		require.NoError(t, err)
 		blocked.Store(true)
+		failAfterConfirm.Store(true)
 		_, err = setup.ApplyTarget(t.Context(), target, reapply.Fingerprint)
 		require.ErrorIs(t, err, lockErr)
 		synctest.Wait()
@@ -816,6 +802,7 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		require.Nil(t, runtime.status(embedlocal.Granite30MModel), "failed setup must retry without a search")
+		failAfterConfirm.Store(false)
 
 		blocked.Store(true)
 		_, err = runtime.Resolve(t.Context(), embedlocal.Granite30MModel)

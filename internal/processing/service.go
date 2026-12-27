@@ -1993,12 +1993,11 @@ func (service *Service) Search(ctx context.Context, request SearchRequest) (retr
 		searchScope.VectorSpaceID = profile.vectorSpaces[prepared.bindingID]
 	}
 	candidateLimit := min(profile.portable.Retrieval.LexicalLimit+profile.portable.Retrieval.VectorLimit, document.MaxRetrievalCandidateLimit)
-	query := retrieval.Query{Text: request.Query, Mode: prepared.mode,
+	report, err := prepared.searcher.Search(ctx, retrieval.Query{Text: request.Query, Mode: prepared.mode,
 		LexicalLimit: profile.portable.Retrieval.LexicalLimit, VectorLimit: profile.portable.Retrieval.VectorLimit,
 		Limit: candidateLimit, Scope: searchScope, ContentFirst: request.ContentFirst,
 		ProcessingProfileFingerprint: profile.record.Fingerprint, BindingID: prepared.bindingID,
-		Authorization: prepared.authorization}
-	report, err := prepared.searcher.Search(ctx, query)
+		Authorization: prepared.authorization})
 	if err != nil {
 		return retrieval.Report{}, err
 	}

@@ -146,15 +146,11 @@ type Ready struct {
 // A non-nil ready runs once the runtime record, listeners, and supervised jobs
 // are in place, just before the HTTP servers start.
 func Serve(ctx context.Context, ready func(Ready)) error {
-	return runDaemon(ctx, ready, false)
+	return RunForeground(ctx, ready, false)
 }
 
-func RunForeground(ctx context.Context, inPlace bool) error {
-	return runDaemon(ctx, nil, inPlace)
-}
-
-// Keep handling termination while the vault and listeners are between runs.
-func runDaemon(ctx context.Context, ready func(Ready), inPlace bool) error {
+// RunForeground keeps handling termination while the vault and listeners are between runs.
+func RunForeground(ctx context.Context, ready func(Ready), inPlace bool) error {
 	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	var recPath string

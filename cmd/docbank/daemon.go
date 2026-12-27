@@ -28,7 +28,7 @@ var daemonRunCmd = &cobra.Command{
 }
 
 func runServe(ctx context.Context) error {
-	return daemonserver.RunForeground(ctx, os.Getenv(daemonconn.EnvBackgroundDaemon) != "1" && containerProcess(os.Getpid(), os.Getppid()))
+	return daemonserver.RunForeground(ctx, nil, os.Getenv(daemonconn.EnvBackgroundDaemon) != "1" && containerProcess(os.Getpid(), os.Getppid()))
 }
 
 func containerProcess(pid, parent int) bool {

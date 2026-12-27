@@ -509,8 +509,7 @@ func (setup *LocalTextSetup) ApplyTarget(ctx context.Context, target LocalTextTa
 		if desc.ID != openaicompat.ProviderID || desc.Model != target.EmbeddingModel || binding.AuthorizationFingerprint != store.LengthPrefixedSHA256(target.EmbeddingServer, target.EmbeddingModel, strconv.Itoa(target.EmbeddingDimensions)) {
 			continue
 		}
-		auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: binding.MaxInputBytes, MaxResponseBytes: binding.MaxResponseBytes}
-		_, err = checked.embedders[binding.Name].Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
+		err = retrieval.ProbeEmbedding(ctx, checked.embedders[binding.Name], binding.MaxInputBytes, binding.MaxResponseBytes)
 		break
 	}
 	if err != nil {

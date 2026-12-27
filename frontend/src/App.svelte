@@ -2790,7 +2790,6 @@
       });
   }
 
-  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   // Sentences from the server read on their own; bare codes need the label.
   function degradationNote(notes: string[]): string {
     return notes.every((note) => note.endsWith("."))
@@ -2798,6 +2797,7 @@
       : `Search note: ${notes.join(", ")}`;
   }
 
+  // Clicking Turn on is the consent, so the reviewed plan is applied without another prompt.
   async function turnOnLocalText(): Promise<void> {
     const session = webSession;
     localText.pending = true;

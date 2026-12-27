@@ -329,8 +329,7 @@ server may require a different key, or may not allow requests from the daemon
 host. An unavailable server returns `503` (`embedding_runtime_unavailable`).
 Setup returns the same code, with the cause, when the built-in model can't be
 downloaded or started, as does a semantic search while that model isn't ready.
-Hybrid and automatic searches return keyword results instead and say why in
-`degradations`.
+Hybrid searches return keyword results instead and say why in `degradations`.
 
 `GET /processing/profiles` returns an array of executable profiles with `name`,
 `fingerprint`, `rendition`, and `embedding_bindings`. An empty array means no
@@ -1533,7 +1532,7 @@ document it serves, though the committed `internal/api/openapi.yaml` includes
 it (operation `shutdownDaemon`). It backs `docbank daemon stop` and is not
 auth-exempt: it requires both the API key and its own shutdown token.
 With `?restart=true`, a daemon that advertises in-place restart in its runtime
-record reopens the vault after a clean shutdown. Without it, the daemon exits.
+record reopens the vault after shutdown. Without it, the daemon exits.
 `POST /api/daemon/web-session` exchanges that master authority for a random
 daemon-lifetime browser token, an independent upload-proof secret, and the
 fresh loopback origin dedicated to that daemon lifetime.

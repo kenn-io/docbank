@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/store"
 )
 
@@ -420,6 +421,14 @@ func boundedProviderTotal(perCandidate, candidateCount int) int {
 		return math.MaxInt
 	}
 	return perCandidate * candidateCount
+}
+
+// ProbeEmbedding checks that a provider can embed one short query.
+func ProbeEmbedding(ctx context.Context, provider document.EmbeddingProvider, maxInputBytes, maxResponseBytes int64) error {
+	desc := provider.Descriptor()
+	auth := document.EmbeddingAuthorization{ProviderID: desc.ID, DescriptorFingerprint: desc.Fingerprint, PolicyFingerprint: desc.PolicyFingerprint, MaxBatchItems: 1, MaxInputBytes: maxInputBytes, MaxResponseBytes: maxResponseBytes}
+	_, err := provider.Embed(ctx, []document.EmbeddingInput{{Key: "setup", Role: document.EmbeddingRoleQuery, Kind: document.EmbeddingInputQueryText, Text: "setup"}}, auth)
+	return err
 }
 
 func boundedExcerpt(excerpt string, maxBytes int) string {

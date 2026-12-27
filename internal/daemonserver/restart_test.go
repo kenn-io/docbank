@@ -42,7 +42,7 @@ func TestForegroundRestart(t *testing.T) {
 				return store.ReleasedSchemaUpgradeStatus{}, ctx.Err()
 			}
 		}
-		err := RunForeground(t.Context(), true)
+		err := RunForeground(t.Context(), nil, true)
 		if !errors.Is(err, context.Canceled) {
 			require.NoError(t, err)
 		}

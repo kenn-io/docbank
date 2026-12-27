@@ -355,7 +355,6 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 					}
 					return nil
 				}
-
 				active, err := setup.InitializeInherited(t.Context(), true)
 				require.NoError(t, err)
 				require.False(t, active)

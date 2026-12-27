@@ -556,9 +556,6 @@ func (r *TextRuntime) Startup(ctx context.Context, managed bool, model string) e
 }
 
 func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error) {
-	if r.service == nil {
-		return modelruntime.LocalEmbeddingOrigin(ctx, model, nil)
-	}
 	if failure := r.status(model); failure != nil {
 		return "", failure
 	}
@@ -575,7 +572,7 @@ func (r *TextRuntime) Resolve(ctx context.Context, model string) (string, error)
 }
 
 func (r *TextRuntime) Repair(model string, cause error, probe func(context.Context, string) error) {
-	if !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) || r.jobs == nil {
+	if !r.mark(model, &retrieval.ModelNotReadyError{Cause: cause}, false) {
 		return
 	}
 	err := r.jobs.StartTransient("embed:download:"+strings.ToLower(model), func(ctx context.Context) error {

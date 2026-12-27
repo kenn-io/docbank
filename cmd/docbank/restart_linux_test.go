@@ -20,7 +20,7 @@ import (
 func TestForegroundRestartInPlace(t *testing.T) {
 	const child = "DOCBANK_TEST_FOREGROUND"
 	if os.Getenv(child) == "1" {
-		require.NoError(t, daemonserver.RunForeground(t.Context(), true))
+		require.NoError(t, daemonserver.RunForeground(t.Context(), nil, true))
 		return
 	}
 	bin := buildDocbank(t)
