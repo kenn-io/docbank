@@ -245,7 +245,7 @@ func runPDFTextWorker(t *testing.T, service *Service) {
 	mustRunRendition(t, worker)
 }
 
-func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
+func TestPDFTextInitializeKeepsEarlierDecision(t *testing.T) {
 	t.Parallel()
 	fixture := newPublicationFixture(t)
 	name, profile := mustPDFTextProfile(t)
@@ -267,10 +267,26 @@ func TestPDFTextInitializePreservesRevokedConsent(t *testing.T) {
 	profile.Profile.Rendition.Descriptor.Fingerprint = provider.Descriptor().Fingerprint
 	profile.RenditionProvider = provider
 	upgraded := newPDFTextService(t, fixture, profile)
-	require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
-	active, err = upgraded.ProfileConsentActive(t.Context(), name)
+	request := upgraded.profileConsentRequests(upgraded.profiles[name])[0]
+	initialize := func() store.DisclosureDecision {
+		require.NoError(t, (&PDFTextRunner{Service: upgraded}).Initialize(t.Context()))
+		decision, err := fixture.catalog.LastDisclosureDecision(t.Context(), request.Principal, request.Scope, request.DisclosureFingerprint)
+		require.NoError(t, err)
+		active, err := upgraded.ProfileConsentActive(t.Context(), name)
+		require.NoError(t, err)
+		require.Equal(t, decision.Allowed, active)
+		return decision
+	}
+	require.False(t, initialize().Allowed, "revoked")
+	past, later := time.Now().Add(-time.Hour), time.Now().Add(time.Hour).UTC().Truncate(time.Millisecond)
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &past))
+	require.False(t, initialize().Allowed, "expired")
+	require.NoError(t, service.grantProfileConsent(t.Context(), service.profiles[name], &later))
+	decision := initialize()
+	require.True(t, decision.Allowed)
+	require.Equal(t, &later, decision.ExpiresAt)
+	_, err = fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
 	require.NoError(t, err)
-	require.False(t, active)
 }
 
 //nolint:paralleltest // Qualified PDFium accounts for process-wide RSS.

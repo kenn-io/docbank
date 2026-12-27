@@ -675,11 +675,22 @@ func (s *Store) HasConsentRevocation(ctx context.Context, principal, scope strin
 	return fence != 0, err
 }
 
-// DisclosureConsentRevoked reports whether a disclosure that was once granted,
-// under any version of its profile, has been revoked and not granted again.
-func (s *Store) DisclosureConsentRevoked(ctx context.Context, principal, scope, disclosure string) (bool, error) {
-	revoked := false
+// DisclosureDecision is what a person last decided about a disclosure under any
+// version of its profile.
+type DisclosureDecision struct {
+	Decided bool
+	// Allowed is false after a revocation or when every grant has expired.
+	Allowed bool
+	// ExpiresAt is nil when a grant has no end date.
+	ExpiresAt *time.Time
+}
+
+// LastDisclosureDecision reads the decision that a new version of a profile
+// must keep.
+func (s *Store) LastDisclosureDecision(ctx context.Context, principal, scope, disclosure string) (DisclosureDecision, error) {
+	var decision DisclosureDecision
 	err := s.withStorageTx(ctx, func(tx *sql.Tx) error {
+		decision = DisclosureDecision{}
 		incarnation, err := currentProcessingIncarnationIDTx(ctx, tx)
 		if err != nil {
 			return err
@@ -689,17 +700,34 @@ func (s *Store) DisclosureConsentRevoked(ctx context.Context, principal, scope, 
 		if err != nil {
 			return err
 		}
-		var granted sql.NullInt64
-		if err := tx.QueryRowContext(ctx, `
-			SELECT MAX(revocation_fence) FROM processing_consent_grants
-			WHERE vault_uid=$1 AND incarnation_id=$2 AND principal=$3 AND scope=$4 AND disclosure_fingerprint=$5`,
-			s.vaultID, incarnation, storedString(postgres, principal), storedString(postgres, scope), disclosure).Scan(&granted); err != nil {
+		// A grant without an end date sorts first, then the latest end date.
+		var grantFence int64
+		var expires sql.NullString
+		err = tx.QueryRowContext(ctx, `
+			SELECT revocation_fence,expires_at FROM processing_consent_grants
+			WHERE vault_uid=$1 AND incarnation_id=$2 AND principal=$3 AND scope=$4 AND disclosure_fingerprint=$5
+			ORDER BY revocation_fence DESC,CASE WHEN expires_at IS NULL THEN 0 ELSE 1 END,expires_at DESC
+			LIMIT 1`,
+			s.vaultID, incarnation, storedString(postgres, principal), storedString(postgres, scope), disclosure).Scan(&grantFence, &expires)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
 			return fmt.Errorf("reading earlier processing consent: %w", err)
 		}
-		revoked = granted.Valid && granted.Int64 < fence
+		decision.Decided = true
+		decision.Allowed = grantFence == fence
+		if expires.Valid {
+			expiry, err := time.Parse(timestampLayout, expires.String)
+			if err != nil {
+				return fmt.Errorf("reading earlier processing consent: invalid grant expiry: %w", err)
+			}
+			decision.ExpiresAt = &expiry
+			decision.Allowed = decision.Allowed && expiry.After(Now())
+		}
 		return nil
 	})
-	return revoked, err
+	return decision, err
 }
 
 func normalizeConsentAuthority(
