@@ -110,6 +110,10 @@ func TestLocalTextSelectionFormat(t *testing.T) {
 		got, err := ReadTextChoice(root)
 		require.NoError(t, err)
 		require.Equal(t, choice, got)
+		data, err := os.ReadFile(filepath.Join(root, "local-text.json"))
+		require.NoError(t, err)
+		// An older Docbank rejects the field, so only a turned-off choice has it.
+		require.Equal(t, choice.Off, strings.Contains(string(data), `"off"`), string(data))
 	}
 }
 
