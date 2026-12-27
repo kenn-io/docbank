@@ -291,6 +291,20 @@
     color: color-mix(in srgb, var(--accent-amber) 65%, var(--text-primary));
   }
 
+  /* A long server name wraps inside the card; a phone has no hover to show a cut one. */
+  .row :global(.kit-chip) {
+    /* Half the chip's 22px height: one line stays a pill, more lines keep clear corners. */
+    border-radius: 11px;
+    padding-block: var(--space-2);
+    white-space: normal;
+  }
+
+  /* kit-ui-check-ignore: the pinned Chip can't wrap its label. */
+  .row :global(.kit-chip__label) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .row :global(.kit-chip--tone-muted) {
     color: var(--text-secondary);
   }
