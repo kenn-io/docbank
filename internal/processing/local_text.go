@@ -36,21 +36,21 @@ func (e *LocalTextStartupError) Error() string { return e.Cause.Error() }
 func (e *LocalTextStartupError) Unwrap() error { return e.Cause }
 
 func (e *LocalTextStartupError) Summary() string {
-	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
-		target, err := url.Parse(failure.URL)
-		if err == nil && target.Scheme == "https" && target.Hostname() != "" {
-			root := failure.Err
-			for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
-				root = next
-			}
-			return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
-		}
+	failure, _ := errors.AsType[*url.Error](e.Cause)
+	failure = cmp.Or(failure, &url.Error{Err: e.Cause})
+	root := failure.Err
+	for next := errors.Unwrap(root); next != nil; next = errors.Unwrap(root) {
+		root = next
 	}
-	errno, ok := errors.AsType[syscall.Errno](e.Cause)
-	if !ok && !strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+	if target, err := url.Parse(failure.URL); err == nil && target.Scheme == "https" && target.Hostname() != "" {
+		return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
+	}
+	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok || strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+		root = cmp.Or(errno, syscall.ENOSPC)
+	} else if !strings.HasPrefix(root.Error(), "HTTP ") {
 		return "Docbank couldn't download or start the model."
 	}
-	return fmt.Sprintf("Docbank couldn't download or start the model (%s).", cmp.Or(errno, syscall.ENOSPC))
+	return fmt.Sprintf("Docbank couldn't download or start the model (%s).", root)
 }
 
 // ErrConversionKeyRejected stops setup when the conversion provider refuses
