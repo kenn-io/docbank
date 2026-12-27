@@ -186,6 +186,8 @@
                   ...(meaning?.server && { on: `On · ${meaning.server}` }),
                   // A provider that isn't built in has nothing to download.
                   ...(meaning?.provider === "configured" && { downloaded: "No download needed" }),
+                  // Turn off shows beside Turn on here, so the chip says why both do.
+                  ...(meaning?.state === "failed" && { off: "Setup failed", downloaded: "" }),
                 }}
             readonly={meaningRow.kind === "ollama" || searchByMeaning.turningOff}
             onturnon={onturnonsearchbymeaning}

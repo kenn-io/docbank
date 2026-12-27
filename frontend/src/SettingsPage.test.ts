@@ -148,10 +148,13 @@ it.each<
   ],
   [
     "off after a failed setup of a chosen provider",
-    { status: { ...localOff, state: "failed" } },
-    offLine,
+    { status: { ...localOff, state: "failed", download_bytes: 0 } },
+    "Setup failed",
     true,
     true,
+    async () => {
+      expect(screen.queryByText("Already on this computer")).toBeNull();
+    },
   ],
   [
     "turned off with a configured provider",

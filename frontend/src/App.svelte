@@ -7101,6 +7101,11 @@
     margin-block: -6px;
   }
 
+  /* A narrow screen breaks the hint between sentences, not between its "·" and Turn on. */
+  .search-meaning-hint :global(.kit-search-by-meaning-hint) {
+    text-wrap: balance;
+  }
+
   .search-controls {
     display: flex;
     align-items: center;
