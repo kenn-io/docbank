@@ -51,7 +51,6 @@ func (e *ModelNotReadyError) KeywordNote() Degradation {
 	note := "The search by meaning model isn't ready. This search used keywords only."
 	if e.Cause != nil {
 		cause := strings.TrimPrefix(e.Summary(), "The search by meaning model isn't ready: ")
-		cause, _, _ = strings.Cut(cause, "\n")
 		note += " " + strings.TrimSuffix(cause, ".") + "."
 	}
 	return Degradation(boundedExcerpt(note, 1024))

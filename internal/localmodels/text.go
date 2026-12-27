@@ -511,7 +511,7 @@ func (r *TextRuntime) Bind(service *processing.Service, supervisor *jobs.Supervi
 				return failure
 			}
 		}
-		return nil
+		return service.TextStartupFailure.Load()
 	}
 }
 
@@ -544,13 +544,24 @@ func (r *TextRuntime) Startup(ctx context.Context, managed bool, model string) e
 	if !managed || model == "" {
 		return nil
 	}
-	err := StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
-		r.mark(model, &retrieval.ModelNotReadyError{}, false)
-		return true, nil
-	})
-	r.clear(model)
+	if failure := r.status(model); failure != nil && failure.Cause != nil {
+		return failure.Cause // The repair job is already retrying.
+	}
+	err := r.startWithDownloadStatus(ctx, model)
 	if err != nil {
 		r.Repair(model, err, nil)
+	}
+	return err
+}
+
+func (r *TextRuntime) startWithDownloadStatus(ctx context.Context, model string) error {
+	owned := false
+	err := StartWithRestart(ctx, r.origin, r.stop, model, func(context.Context, int64) (bool, error) {
+		owned = r.mark(model, &retrieval.ModelNotReadyError{}, false) || owned
+		return true, nil
+	})
+	if err == nil || owned {
+		r.clear(model)
 	}
 	return err
 }
@@ -713,10 +724,20 @@ func RunText(ctx context.Context, setup *processing.LocalTextSetup, inherited, s
 	return setup.Backfill(ctx, logger)
 }
 
+// Before inherited consent is granted, the repair job exits and the startup worker owns retries.
+func reportTextStartup(ctx context.Context, setup *processing.LocalTextSetup, err error) {
+	jobs.ReportError(ctx, err)
+	if setup.Selected == config.LocalTextProfile && err != nil {
+		setup.Service.TextStartupFailure.Store(&retrieval.ModelNotReadyError{Cause: err})
+	} else {
+		setup.Service.TextStartupFailure.Store(nil)
+	}
+}
+
 func initializeLocalText(ctx context.Context, setup *processing.LocalTextSetup, managed bool) (bool, error) {
 	for {
 		active, err := setup.InitializeInherited(ctx, managed)
-		jobs.ReportError(ctx, err)
+		reportTextStartup(ctx, setup, err)
 		if err == nil || !managed {
 			return active, err
 		}

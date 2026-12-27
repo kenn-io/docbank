@@ -182,7 +182,7 @@ func TestHybridModelFailureRechecksKeywordHits(t *testing.T) {
 	searcher, backend, provider, descriptor := retrievalSearcherFixture(t, true, 1)
 	backend.lexical = []store.ExplainedLexicalCandidate{{Node: store.Node{ID: 5, CurrentVersionID: "version-lexical", Name: "lexical.pdf"}, Path: "/lexical.pdf", Match: store.SearchMatchName, EvidenceKind: "node_name", Excerpt: "lexical.pdf"}}
 	query := Query{Text: "query", Mode: ModeHybrid, Limit: 3, ProcessingProfileFingerprint: strings.Repeat("a", 64), BindingID: "required", Authorization: retrievalAuthorization(descriptor)}
-	provider.err = &ModelNotReadyError{Cause: errors.New("offline")}
+	provider.err = &ModelNotReadyError{Cause: errors.New("model file missing\ndownload failed: offline")}
 	provider.onEmbed = func() { backend.lexical = nil }
 	report := mustSearch(t, searcher, query)
 	require.Equal(t, 1, backend.lexicalCalls)

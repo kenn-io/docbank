@@ -154,6 +154,7 @@ func (profile configuredProfile) hasFaces() bool {
 
 type Service struct {
 	LocalTextStatus     func() *retrieval.ModelNotReadyError
+	TextStartupFailure  atomic.Pointer[retrieval.ModelNotReadyError]
 	building            atomic.Bool
 	navigationSlots     *semaphore.Weighted
 	textParser          func() parser.Parser

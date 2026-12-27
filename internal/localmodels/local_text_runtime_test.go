@@ -577,17 +577,23 @@ func TestRunLocalTextPhase(t *testing.T) {
 				release := make(chan struct{})
 				entered := make(chan struct{})
 				var starts int
-				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: func(context.Context, bool, string) error {
+				service.SetBuilding(true)
+				supervisor := jobs.New(ctx, slog.New(slog.DiscardHandler))
+				defer func() { require.NoError(t, supervisor.Shutdown(context.WithoutCancel(ctx))) }()
+				runtime := NewTextRuntime()
+				runtime.Bind(service, supervisor, profiles)
+				runtime.origin = func(context.Context, string, func(context.Context, int64) (bool, error)) (string, error) {
 					starts++
 					if starts == 1 {
 						close(entered)
 						<-release
 					}
 					if (outcome == "failed" || outcome == "revoked") && starts <= 2 {
-						return errors.New("startup failed")
+						return "", errors.New("startup failed")
 					}
-					return nil
-				}}
+					return "http://127.0.0.1", nil
+				}
+				setup := &processing.LocalTextSetup{Service: service, Selected: config.LocalTextProfile, Startup: runtime.Startup}
 				var phase atomic.Int32
 				phase.Store(int32(PhaseStarting))
 				done := make(chan error, 1)
@@ -604,12 +610,22 @@ func TestRunLocalTextPhase(t *testing.T) {
 				require.Equal(t, PhaseStarting, InheritedPhase(phase.Load()))
 				close(release)
 				synctest.Wait()
+				request := processing.SearchRequest{Profile: config.LocalTextProfile, Query: "needle", Mode: "semantic", AllLive: &store.SearchOptions{}}
+				if outcome == "failed" || outcome == "revoked" {
+					require.ErrorContains(t, service.ValidateSearch(ctx, request), "startup failed")
+					request.Mode = "hybrid"
+					report, err := service.Search(ctx, request)
+					require.NoError(t, err)
+					require.NotEmpty(t, report.Degradations)
+					require.Contains(t, string(report.Degradations[0]), "startup failed")
+				}
 				if outcome == "revoked" {
 					_, err := service.RevokeConsent(ctx)
 					require.NoError(t, err)
 					time.Sleep(time.Minute)
 					require.NoError(t, <-done)
 					require.Equal(t, 1, starts)
+					require.Nil(t, service.LocalTextStatus())
 					return
 				}
 				if outcome == "failed" {
@@ -619,6 +635,7 @@ func TestRunLocalTextPhase(t *testing.T) {
 					require.Equal(t, 3, starts)
 				}
 				require.Equal(t, PhaseReady, InheritedPhase(phase.Load()))
+				require.Nil(t, service.LocalTextStatus())
 			})
 		})
 	}
@@ -729,10 +746,11 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 	require.NoError(t, err)
 	var missing, optional, blocked, failAfterConfirm atomic.Bool
 	lockErr := errors.New("cannot open installer lock")
-	var downloads atomic.Int32
+	var downloads, blockedAttempts atomic.Int32
 	var release chan struct{}
 	runtime := &TextRuntime{jobs: jobs.New(ctx, slog.New(slog.DiscardHandler)), origin: func(ctx context.Context, _ string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 		if blocked.Load() {
+			blockedAttempts.Add(1)
 			if failAfterConfirm.Load() {
 				_, _ = confirm(ctx, 63)
 			}
@@ -801,6 +819,11 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		require.ErrorIs(t, err, lockErr)
 		synctest.Wait()
 		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
+		attempts := blockedAttempts.Load()
+		require.ErrorIs(t, runtime.Startup(ctx, true, embedlocal.Granite30MModel), lockErr)
+		require.Equal(t, attempts, blockedAttempts.Load(), "repair already scheduled the retry")
+		require.NotNil(t, runtime.status(embedlocal.Granite30MModel))
+		require.ErrorIs(t, runtime.status(embedlocal.Granite30MModel), lockErr)
 		blocked.Store(false)
 		time.Sleep(time.Minute)
 		synctest.Wait()
@@ -853,6 +876,10 @@ func TestMissingTextModelRecoversDuringSearch(t *testing.T) {
 		}
 		synctest.Wait()
 		require.Equal(t, int32(1), downloads.Load())
+		blocked.Store(true)
+		require.ErrorIs(t, runtime.Startup(ctx, true, embedlocal.Granite30MModel), lockErr)
+		require.NotNil(t, runtime.status(embedlocal.Granite30MModel), "setup must not clear an in-progress repair")
+		blocked.Store(false)
 		request.Mode = "semantic"
 		_, err = service.Search(ctx, request)
 		require.ErrorAs(t, err, new(*retrieval.ModelNotReadyError))
