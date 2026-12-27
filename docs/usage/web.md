@@ -1070,7 +1070,7 @@ server. If another tool records it while Docbank is running, Search by meaning
 stays off here until you choose **Turn on** or Docbank next starts. If another
 tool recorded a shared embedding server and listed Docbank, Docbank indexes
 through that server at its next launch instead and shows its address here. If
-setup fails, the page shows the cause, and you can choose **Turn on** to try
+setup fails, the page summarizes the error. Choose **Turn on** to try
 again. Configured providers keep their settings and take precedence over shared
 choices.
 

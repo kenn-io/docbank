@@ -168,11 +168,11 @@ func TestModelNotReadySummaryNamesTheFailedDownloadHost(t *testing.T) {
 	ping := &ModelNotReadyError{Cause: &url.Error{Op: "Get", URL: "http://127.0.0.1:4567/api/ping", Err: errors.New("connection refused")}}
 	require.Equal(t, "connection refused", ping.Summary())
 	other := &ModelNotReadyError{Cause: errors.New("disk full")}
-	require.Equal(t, other.Error(), other.Summary())
+	require.Equal(t, "Docbank couldn't download or start the model.", other.Summary())
 }
 
 func TestModelFailureFitsSearchReport(t *testing.T) {
-	failure := &ModelNotReadyError{Cause: errors.New(strings.Repeat("界", 500))}
+	failure := &ModelNotReadyError{Cause: &url.Error{Op: "Get", URL: "https://example.test/model", Err: errors.New(strings.Repeat("界", 500))}}
 	note := string(failure.KeywordNote())
 	require.LessOrEqual(t, len(note), 1024)
 	require.True(t, utf8.ValidString(note))
@@ -189,7 +189,7 @@ func TestHybridModelFailureRechecksKeywordHits(t *testing.T) {
 	require.Len(t, backend.revalidated, 1)
 	require.Empty(t, report.Results)
 	require.Equal(t, ModeLexical, report.ActualMode)
-	require.Contains(t, string(report.Degradations[0]), "offline")
+	require.Equal(t, "The search by meaning model isn't ready. This search used keywords only. Docbank couldn't download or start the model.", string(report.Degradations[0]))
 	provider.err = errors.New("other failure")
 	_, err := searcher.Search(t.Context(), query)
 	require.ErrorIs(t, err, provider.err)

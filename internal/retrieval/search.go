@@ -31,8 +31,11 @@ func (e *ModelNotReadyError) Error() string {
 
 func (e *ModelNotReadyError) Unwrap() error { return e.Cause }
 
-// Summary is Error with a failed download cut to its host and last cause, without the URL chain.
+// Summary describes the failure without exposing command output or URL chains.
 func (e *ModelNotReadyError) Summary() string {
+	if e.Cause == nil {
+		return e.Error()
+	}
 	if failure, ok := errors.AsType[*url.Error](e.Cause); ok {
 		target, err := url.Parse(failure.URL)
 		if err == nil && target.Scheme == "https" && target.Hostname() != "" && failure.Op != "Post" {
@@ -44,14 +47,13 @@ func (e *ModelNotReadyError) Summary() string {
 		}
 		return failure.Err.Error()
 	}
-	return e.Error()
+	return "Docbank couldn't download or start the model."
 }
 
 func (e *ModelNotReadyError) KeywordNote() Degradation {
 	note := "The search by meaning model isn't ready. This search used keywords only."
 	if e.Cause != nil {
-		cause := strings.TrimPrefix(e.Summary(), "The search by meaning model isn't ready: ")
-		note += " " + strings.TrimSuffix(cause, ".") + "."
+		note += " " + strings.TrimSuffix(e.Summary(), ".") + "."
 	}
 	return Degradation(boundedExcerpt(note, 1024))
 }
