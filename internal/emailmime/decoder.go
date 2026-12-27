@@ -403,12 +403,6 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 			d.parts[partIndex].Media.Declared = &declared
 		}
 	}
-	// Stop before even a malformed child header can report a path
-	// deeper than the inventory format allows.
-	if depth >= d.limits.Depth && (strings.HasPrefix(mediaType, "multipart/") || mediaType == "message/rfc822") {
-		d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth+1))
-		return nil
-	}
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if boundary == "" {
@@ -426,6 +420,10 @@ func (d *decoder) parseEntity(path string, parent *string, sibling, depth int, m
 		return nil
 	}
 	if mediaType == "message/rfc822" {
+		if depth >= d.limits.Depth {
+			d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, path, int64(d.limits.Depth), int64(depth+1))
+			return nil
+		}
 		nestedPath := path + ".1"
 		parentPath := path
 		file, openErr := d.spool.openRegular(payloadName)
@@ -519,13 +517,15 @@ func (d *decoder) parseMultipart(parentPath string, depth int, messagePath, payl
 		part, nextErr := reader.NextRawPart()
 		// The standard parser also returns EOF from an unfinished header.
 		// A new opening delimiter distinguishes that refusal from the final boundary.
-		if nextErr == io.EOF && input.headerStart <= lastBodyStart {
+		switch {
+		case nextErr == io.EOF && input.headerStart <= lastBodyStart:
 			return nil
-		}
-		if nextErr != nil {
-			if hasOperationalFailure(nextErr) {
-				return fmt.Errorf("read email MIME part: %w", nextErr)
-			}
+		case hasOperationalFailure(nextErr):
+			return fmt.Errorf("read email MIME part: %w", nextErr)
+		case depth >= d.limits.Depth:
+			d.stop(document.EmailDiagnosticDepthLimit, document.EmailOperationStructure, parentPath, int64(d.limits.Depth), int64(depth+1))
+			return nil
+		case nextErr != nil:
 			code := document.EmailDiagnosticBoundaryInvalid
 			if errors.Is(nextErr, io.EOF) || errors.Is(nextErr, io.ErrUnexpectedEOF) {
 				code = document.EmailDiagnosticBoundaryUnclosed
@@ -544,11 +544,8 @@ func (d *decoder) parseMultipart(parentPath string, depth int, messagePath, payl
 		if headerErr != nil {
 			return headerErr
 		}
-		if err = d.parseEntity(currentPath, &parentPath, next, depth+1, messagePath, multipartPayload{part}, &block); err != nil {
+		if err = d.parseEntity(currentPath, &parentPath, next, depth+1, messagePath, multipartPayload{part}, &block); err != nil || d.termination != nil {
 			return err
-		}
-		if d.termination != nil {
-			return nil
 		}
 	}
 }
