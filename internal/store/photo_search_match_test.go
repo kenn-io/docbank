@@ -86,6 +86,40 @@ func TestPhotoSearchCacheSurvivesExportProgress(t *testing.T) {
 	}
 }
 
+func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	albumAsset(t, s, "harbor.jpg")
+	linked := seedDocumentPeopleEvent(t, s, "letter.txt", "d5", nil)
+	unlinked := seedDocumentPeopleEvent(t, s, "note.txt", "d6", nil)
+	// The first publication gives the letter's author a person record.
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	withoutPeople := documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	execStorageTx(t, s, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
+
+	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor"}`)}
+	want := mustBrowse(t, s, request, nil)
+	require.Len(t, want.Items, 1)
+	searches := 0
+	recordPhotoFTSSearches(t, s, &searches)
+	events := watchPhotoChanges(t, s)
+
+	withoutPeople = documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, unlinked.ID))
+	withoutPeople.People.Edges = []document.DocumentPersonEdgeV1{}
+	mustPublishPeople(t, s, withoutPeople)
+	require.Empty(t, events, "a document that links to nobody changes no open view")
+	mustPublishPeople(t, s, documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, linked.ID)))
+	requirePhotoSignal(t, events, "the People view lists people by their document links")
+	require.Equal(t, want, mustBrowse(t, s, request, nil))
+	require.Zero(t, searches, "people updates must not repeat the search")
+
+	mustMarkPerson(t, s, want.Items[0].ContentVersionID, mustPerson(t, s, "Grace", "operator").PersonID, "")
+	mustBrowse(t, s, request, nil)
+	require.NotZero(t, searches, "a person tag can change which photos match")
+}
+
 func recordPhotoFTSSearches(t *testing.T, s *Store, count *int) {
 	t.Helper()
 	recordPhotoStatements(t, s, func(statement string) {

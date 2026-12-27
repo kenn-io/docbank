@@ -735,12 +735,16 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 			return err
 		}
 	}
-	changed := capture && photoChanged(ctx, tx)
+	// Without capture, assume the write changed both.
+	viewChanged, searchChanged := true, true
+	if capture {
+		viewChanged, searchChanged = photoChanged(ctx, tx)
+	}
 	if wrote {
 		// Readers bracket their SQLite snapshot with this stamp, so a commit
 		// cannot appear in the snapshot under the previous revision.
 		s.commitsInFlight.Add(1)
-		if !capture || changed {
+		if searchChanged {
 			s.photoSearchRevision.Add(1)
 		}
 		if s.photoSearchTest != nil && s.photoSearchTest.beforeCommitHook != nil {
@@ -750,7 +754,7 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	commitErr := tx.Commit()
 	if wrote {
 		s.writeRevision.Add(1)
-		if !capture || changed {
+		if searchChanged {
 			s.photoSearchRevision.Add(1)
 		}
 		s.commitsInFlight.Add(-1)
@@ -767,7 +771,7 @@ func (s *Store) storageTx(ctx context.Context, counts, notifyPhotos bool, fn fun
 	if dropped {
 		s.photoEvents.installed.Store(false)
 	}
-	if notifyPhotos && (changed || !capture && s.hasPhotoSubscribers()) {
+	if notifyPhotos && viewChanged && (capture || s.hasPhotoSubscribers()) {
 		s.publishPhotoChange()
 	}
 	return nil

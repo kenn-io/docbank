@@ -494,8 +494,10 @@ an edit from one path becomes a separate file.
 
 While a live photo stream is open, the writer connection carries temp triggers
 on every real table in the main schema except the ones `photoUnwatchedTables`
-lists. A trigger only records that something changed, in a one-row temp table, and
-a commit that left a row there signals every stream once. Photo imports pay for
+lists. A trigger only records that something changed, in a small temp table, and
+a commit that left a row there signals every stream once. The same record drops
+kept photo search matches, except for the tables `photoSearchUnreadTables` lists:
+they refresh open views but cannot change which photos match. Photo imports pay for
 the triggers, and so do writes that touch no photo. The last subscriber removes
 them. Run `BenchmarkPhotoImportMetadata` (its `subscriber=true` cases) and
 `BenchmarkNonPhotoIngest` with `-benchtime=3x`, with and without CGo, for current
