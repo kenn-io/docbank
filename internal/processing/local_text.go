@@ -46,11 +46,11 @@ func (e *LocalTextStartupError) Summary() string {
 			return fmt.Sprintf("The model download from %s failed (%s)", target.Hostname(), root)
 		}
 	}
-	const message = "Docbank couldn't download or start the model"
-	if errno, ok := errors.AsType[syscall.Errno](e.Cause); ok {
-		return fmt.Sprintf("%s (%s).", message, errno)
+	errno, ok := errors.AsType[syscall.Errno](e.Cause)
+	if !ok && !strings.Contains(strings.ToLower(e.Cause.Error()), syscall.ENOSPC.Error()) {
+		return "Docbank couldn't download or start the model."
 	}
-	return message + "."
+	return fmt.Sprintf("Docbank couldn't download or start the model (%s).", cmp.Or(errno, syscall.ENOSPC))
 }
 
 // ErrConversionKeyRejected stops setup when the conversion provider refuses

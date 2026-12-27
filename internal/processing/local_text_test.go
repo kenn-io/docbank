@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -117,10 +118,13 @@ func TestLocalTextFailedConsentAndSavePreserveSelection(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlanChanged)
 	require.Equal(t, "previous-profile", saved)
 	nextConfig = config
-	startupFailure := errors.New("synthetic startup failure")
+	startupFailure := fmt.Errorf("resolve model example: exit status 1: write /private/model: %s", strings.ToUpper(syscall.ENOSPC.Error()))
 	setup.Startup = func(context.Context, bool, string) error { return startupFailure }
 	_, err = setup.Apply(t.Context(), "local", plan.Fingerprint)
 	require.ErrorIs(t, err, startupFailure)
+	var failure *LocalTextStartupError
+	require.ErrorAs(t, err, &failure)
+	require.Equal(t, fmt.Sprintf("Docbank couldn't download or start the model (%s).", syscall.ENOSPC), failure.Summary())
 	require.Equal(t, "previous-profile", saved)
 	for _, request := range service.profileConsentRequests(service.profiles["local-text"]) {
 		_, err := fixture.catalog.AuthorizeProviderOperation(t.Context(), request)
