@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -61,11 +62,10 @@ func TestForegroundRestart(t *testing.T) {
 			stdout, err := cmd.StdoutPipe()
 			require.NoError(t, err)
 			require.NoError(t, cmd.Start())
+			wait := sync.OnceValue(cmd.Wait)
 			defer func() {
-				if cmd.ProcessState == nil {
-					cancel()
-					_ = cmd.Wait()
-				}
+				cancel()
+				_ = wait()
 			}()
 			signals := bufio.NewReader(stdout)
 			waitFor := func(want string) {
@@ -106,11 +106,13 @@ func TestForegroundRestart(t *testing.T) {
 			require.NoError(t, c.Shutdown(ctx, rec.Metadata["shutdown_token"], mode == "stop"))
 			if mode == "stop" {
 				waitFor("between")
+				// On macOS the PID remains visible to Stop until we reap the child.
+				go wait()
 				stopped, err := daemonconn.Stop(ctx, root)
 				require.NoError(t, err)
 				require.NotNil(t, stopped)
 			}
-			require.NoError(t, cmd.Wait())
+			require.NoError(t, wait())
 			records, err := daemonconn.RuntimeStore(root).List()
 			require.NoError(t, err)
 			require.Empty(t, records)
