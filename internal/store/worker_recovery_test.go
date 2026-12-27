@@ -18,8 +18,8 @@ func checkWorkerFailedTaskRetry(t *testing.T, open func(*testing.T) *Store) {
 		{document.WorkerProviderID, RenditionFailureProviderTaskFailed, false},
 		{document.WorkerProviderID, RenditionFailureProviderAuthentication, true},
 		{document.WorkerProviderID, RenditionFailureTerminal, false},
-		// Older versions recorded a rejected Docling polling key as terminal.
-		{document.DoclingProviderID, RenditionFailureTerminal, true},
+		{document.DoclingProviderID, RenditionFailureTerminal, false},
+		{document.DoclingProviderID, RenditionFailureProviderAuthentication, true},
 	} {
 		t.Run(test.provider+"/"+string(test.code), func(t *testing.T) {
 			s := open(t)
