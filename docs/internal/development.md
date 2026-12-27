@@ -2974,7 +2974,7 @@ The browser proofs still install Poppler, util-linux, and Chromium on their runn
 The GHCR package must be public so fork pull requests can reuse the image.
 
 Go jobs restore build and module caches through `.github/actions/go-cache-restore`
-by group: Linux CGO, Linux pure-Go, lint (with the golangci-lint analysis
+by group: Linux CGO, Linux pure-Go, Linux with the race detector (PostgreSQL jobs), macOS, lint (with the golangci-lint analysis
 cache), and each Windows architecture. Only `main` pushes save, once per group
 per day, from the job that builds the most of that group; pull requests restore
 without saving so they cannot evict `main`'s caches from the repository quota.

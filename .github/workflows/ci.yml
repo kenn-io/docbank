@@ -98,7 +98,7 @@ jobs:
   postgres:
     needs: changes
     if: &go-changed-outside-queue ${{ github.event_name != 'merge_group' && !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.all == 'true' || contains(fromJSON(needs.changes.outputs.groups), 'go')) }}
-    name: PostgreSQL ${{ matrix.version }} metadata
+    name: PostgreSQL ${{ matrix.version }} ${{ matrix.suite }}
     runs-on: ubuntu-26.04
     # Cold builds and all test suites share this job's budget.
     timeout-minutes: 24
@@ -106,10 +106,11 @@ jobs:
       fail-fast: false
       matrix:
         version: [16, 18]
+        # The Store suite takes as long as all the others together.
+        suite: [store, other]
         # Use pgvector images so vector-index tests can install the extension.
         # Pin by version and digest so a moving tag cannot change pgvector
-        # under CI. The job name uses only the version, and a renovate.json
-        # custom manager updates these images.
+        # under CI. A renovate.json custom manager updates these images.
         include:
           - version: 16
             image: pgvector/pgvector:1.0.0-pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
@@ -133,7 +134,8 @@ jobs:
       - name: Restore Go caches
         uses: $/.github/actions/go-cache-restore
         with:
-          group: linux-cgo
+          group: linux-race
+          save-owner: ${{ matrix.version == 18 && matrix.suite == 'other' }}
       - name: Install mise tools
         uses: jdx/mise-action@v5.2.6
         with:
@@ -143,16 +145,26 @@ jobs:
         env:
           DOCBANK_REQUIRE_EVERYSTATE: "1"
           DOCBANK_TEST_POSTGRES_DSN: postgres://docbank_test:docbank_test@127.0.0.1:5432/docbank_test?sslmode=disable
-        run: make test-pg PG_SUITE=postgres-${{ matrix.version }}
+          PG_SUITE: postgres-${{ matrix.version }}
+        run: make ${{ matrix.suite == 'store' && 'test-pg-store' || 'test-pg PG_SKIP=store' }}
 
       - name: Upload Go test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: gotestsum-postgres-${{ matrix.version }}-attempt-${{ github.run_attempt }}
+          name: gotestsum-postgres-${{ matrix.version }}-${{ matrix.suite }}-attempt-${{ github.run_attempt }}
           path: gotestsum/*.json
           retention-days: 14
           if-no-files-found: ignore
+
+      # The other suites' packages are already compiled here.
+      - name: Compile the Store tests for the Go cache
+        if: matrix.version == 18 && matrix.suite == 'other' && github.event_name == 'push' && env.GO_CACHE_HIT != 'true'
+        run: go test -race -tags fts5 -exec true ./internal/store
+
+      - name: Save Go caches
+        if: matrix.version == 18 && matrix.suite == 'other'
+        uses: $/.github/actions/go-cache-save
 
   postgres-no-pgvector:
     needs: changes
