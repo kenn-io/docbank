@@ -53,6 +53,7 @@ const (
 	DefaultSearchLimit = 20
 	MaxSearchLimit     = 100
 	timestampForm      = "2006-01-02T15:04:05.000000000Z"
+	phaseEmbedding     = "embedding"
 )
 
 var (
@@ -1636,7 +1637,7 @@ func (service *Service) profileStatus(ctx context.Context, jobID, profileFingerp
 	embeddings = selectBindingJobs(jobID, selectedMediaJobs(profile, jobID, embeddings))
 	status := aggregateStatus(jobID, rendition, embeddings)
 	if status.State == "completed" && !service.meaningOff && missingRequiredEmbedding(profile, embeddings) {
-		status.State, status.Phase = "partial", "embedding"
+		status.State, status.Phase = "partial", phaseEmbedding
 	}
 	return status, nil
 }
@@ -1735,7 +1736,7 @@ func missingRequiredEmbedding(profile document.ProcessingProfileV1, embeddings [
 func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	embeddings []store.EmbeddingJobStatus,
 ) Status {
-	status := Status{JobID: jobID, State: "completed", Phase: "embedding",
+	status := Status{JobID: jobID, State: "completed", Phase: phaseEmbedding,
 		EmbeddingJobIDs: make([]string, len(embeddings))}
 	if rendition != nil {
 		status.State, status.Phase, status.FailureCode = string(rendition.State),
@@ -1763,7 +1764,7 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 				state = statusPartial
 			}
 			if state == wanted {
-				status.State, status.Phase = state, "embedding"
+				status.State, status.Phase = state, phaseEmbedding
 				status.FailureCode = string(embedding.FailureCode)
 				return status
 			}
@@ -1771,13 +1772,13 @@ func aggregateStatus(jobID string, rendition *store.RenditionJob,
 	}
 	for _, embedding := range embeddings {
 		if embedding.State != statusCompleted && !embeddingJobSatisfied(embedding) {
-			status.State, status.Phase = embedding.State, "embedding"
+			status.State, status.Phase = embedding.State, phaseEmbedding
 			status.FailureCode = string(embedding.FailureCode)
 			return status
 		}
 	}
 	if len(embeddings) != 0 {
-		status.State, status.Phase, status.FailureCode = "completed", "embedding", ""
+		status.State, status.Phase, status.FailureCode = "completed", phaseEmbedding, ""
 	}
 	return status
 }
