@@ -358,8 +358,12 @@ func openBackupForCapture(ctx context.Context, d Deps, request backupCreateReque
 	if err != nil {
 		return nil, err
 	}
-	if request.ExpectedBackupFolder != nil && filepath.Clean(*request.ExpectedBackupFolder) != filepath.Clean(repo.Root()) {
-		return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+	if request.ExpectedBackupFolder != nil {
+		// Settings show the path as written while its drive is not connected.
+		expected, err := home.AbsolutePath(*request.ExpectedBackupFolder)
+		if err != nil || expected != filepath.Clean(repo.Root()) {
+			return nil, NewError(http.StatusConflict, "backup_folder_changed", "Backup folder changed. Refresh settings and try again.")
+		}
 	}
 	return repo, nil
 }

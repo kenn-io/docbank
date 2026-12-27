@@ -23,6 +23,7 @@ import (
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/store"
+	"go.kenn.io/kit/backup"
 	"go.kenn.io/kit/pack"
 )
 
@@ -270,6 +271,26 @@ func TestBrowserBackupRejectsStaleFolder(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
 	res, body = do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"force_unlock": true})
 	require.Equal(t, http.StatusForbidden, res.StatusCode, body)
+}
+
+func TestBrowserBackupAcceptsFolderAfterDriveReconnects(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes .. from a path before it follows links")
+	}
+	root := t.TempDir()
+	require.NoError(t, os.Symlink(filepath.Join(root, "drive", "sub"), filepath.Join(root, "link")))
+	// Docbank started without the drive, so it kept the path as written.
+	written := root + "/link/../backups"
+	ts, _ := newTestServer(t, func(d *api.Deps) { d.Cfg.Backup.Repo = written })
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "drive", "sub"), 0o700))
+	_, err := backup.Init(filepath.Join(root, "drive", "backups"))
+	require.NoError(t, err)
+	headers := map[string]string{"X-Api-Key": "", api.WebSessionHeader: issueWebSession(t, ts)}
+	for folder, status := range map[string]int{written: http.StatusOK, root + "/backups": http.StatusConflict} {
+		res, body := do(t, ts, http.MethodPost, "/api/v1/backup/snapshots", headers, map[string]any{"expected_backup_folder": folder})
+		require.Equal(t, status, res.StatusCode, body)
+	}
 }
 
 func TestSettingsRetriesAfterConfigSaveFails(t *testing.T) {
