@@ -22,6 +22,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/document/openaicompat"
 	"go.kenn.io/docbank/internal/config"
+	"go.kenn.io/docbank/internal/jobs"
 	"go.kenn.io/docbank/internal/retrieval"
 	"go.kenn.io/docbank/internal/store"
 )
@@ -751,18 +752,27 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
-// Backfill retries a failed list, including a start skipped for consent.
+// Recheck consent before each retry of a skipped model start.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]store.DocumentSummary, error) {
-	if setup.skippedStartup != nil {
+	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
 		if err != nil {
 			return nil, err
 		}
-		if active {
-			if err := setup.inheritedStartup(ctx, *setup.skippedStartup); err != nil {
-				return nil, err
-			}
+		if !active {
+			jobs.ReportError(ctx, nil)
+			break
+		}
+		err = setup.inheritedStartup(ctx, *setup.skippedStartup)
+		if err == nil {
+			jobs.ReportError(ctx, nil)
 			setup.skippedStartup = nil
+			break
+		}
+		jobs.ReportErrorSummary(ctx, err, (&LocalTextStartupError{Cause: err}).Summary())
+		jobs.ReportRetryPending(ctx, true)
+		if err := jobs.Idle(ctx, time.Minute, false); err != nil {
+			return nil, err
 		}
 	}
 	return setup.targets(ctx, after, limit)

@@ -389,9 +389,14 @@ func TestLocalTextBackfillAfterConsentRenewal(t *testing.T) {
 					pending, err := setup.Pending(t.Context())
 					require.NoError(t, err)
 					require.True(t, pending, "no document may be processed without the helper")
-					time.Sleep(2 * time.Minute)
-					synctest.Wait()
-					require.Equal(t, int64(3), startups.Load())
+					for attempt := int64(1); attempt <= 2; attempt++ {
+						time.Sleep(time.Minute - time.Second)
+						synctest.Wait()
+						require.Equal(t, attempt, startups.Load())
+						time.Sleep(time.Second)
+						synctest.Wait()
+						require.Equal(t, attempt+1, startups.Load())
+					}
 					require.Nil(t, setup.skippedStartup)
 				} else {
 					require.False(t, setup.Service.Building())
