@@ -280,6 +280,16 @@ func TestInspectWordHyperlinkAndLimits(t *testing.T) {
 	require.True(t, record.Eligible, record.Reason)
 	require.EqualValues(t, 4, record.Measurements.Characters)
 	require.EqualValues(t, 1, record.Measurements.TextLines)
+	for _, part := range []zipEntry{
+		{"word/schema.xml", `<xs:import xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+		{"customXml/item2.xml", `<xs:include xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+	} {
+		t.Run(part.name, func(t *testing.T) {
+			data := zipBytes(t, append(entries, part))
+			policy := inspectionPolicy(data, "report.docx", mime)
+			require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
 	entries[2].body = strings.Replace(entries[2].body, "</w:p>", `<w:other r:link="r1"/></w:p>`, 1)
 	data = zipBytes(t, entries)
 	policy = inspectionPolicy(data, "report.docx", mime)
