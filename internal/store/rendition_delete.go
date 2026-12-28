@@ -311,7 +311,7 @@ func (s *Store) reconcileRenditionJobsAfterWaiterDeletionTx(
 	return nil
 }
 
-// Run after version deletion, and during GC for older orphans. Keep blocking
+// Run after version deletion, and at startup for older orphans. Keep blocking
 // automatic resubmission while any version still uses the source.
 func (s *Store) deleteOrphanedAmbiguousJobsTx(ctx context.Context, tx *sql.Tx) error {
 	const orphan = `state='operator_required' AND NOT EXISTS (

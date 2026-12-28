@@ -553,6 +553,41 @@ func TestGCReleasesAmbiguousJobAfterLastSourceIsDeleted(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestStartupRemovesJobLeftByEarlierReleaseBeforeGCPreview(t *testing.T) {
+	t.Parallel()
+	s := newTestStore(t)
+	ctx := t.Context()
+	file := mustFile(t, s, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
+	request := renditionJobTestRequest(file.CurrentVersionID, catalogProcessingProfile(t, false))
+	job, waiter := queueRendition(t, s, request)
+	claim, now := claimRendition(t, s, job.ID, "worker:earlier-release")
+	beginRendition(t, s, claim, waiter.ID, request, now)
+	require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+	// Earlier releases deleted the file and kept the job and its roots.
+	for _, statement := range []string{
+		`CREATE TRIGGER keep_job BEFORE DELETE ON rendition_jobs BEGIN SELECT RAISE(IGNORE); END`,
+		`CREATE TRIGGER keep_roots BEFORE DELETE ON current_rendition_roots BEGIN SELECT RAISE(IGNORE); END`,
+	} {
+		_, err := s.db.ExecContext(ctx, statement)
+		require.NoError(t, err)
+	}
+	_, _, err := s.Trash(ctx, file.ID, -1)
+	require.NoError(t, err)
+	_, err = s.TrashEmpty(ctx, 0, true)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(ctx, `DROP TRIGGER keep_job; DROP TRIGGER keep_roots`)
+	require.NoError(t, err)
+	_, err = s.RenditionJobByID(ctx, job.ID)
+	require.NoError(t, err)
+
+	require.NoError(t, s.ExpireInterruptedRenditionLeases(ctx, now.Add(time.Minute)))
+	preview, err := s.UnreachableBlobs(ctx)
+	require.NoError(t, err)
+	require.Len(t, preview, 1)
+	assert.Equal(t, catalogSourceHash, preview[0].Hash)
+}
+
 func TestTrashEmptyRemovesRenditionAttachment(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
