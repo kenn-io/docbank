@@ -18,6 +18,7 @@ import (
 	"go.kenn.io/docbank/document"
 	"go.kenn.io/docbank/internal/config"
 	"go.kenn.io/docbank/internal/hostedvault"
+	"go.kenn.io/docbank/internal/store"
 )
 
 const (
@@ -277,7 +278,10 @@ func parseHostedBrowserGet(
 		if !isCanonicalPositiveInt64(sub[1]) {
 			return hostedBrowserRoute{}, false
 		}
-		query, ok := parseBoundedPageQuery(rawQuery, 5000)
+		query, ok := parseBoundedPageQuery(rawQuery, 5000, map[string][]string{
+			"sort":      {store.ChildSortName, store.ChildSortType, store.ChildSortSize, store.ChildSortModified},
+			"direction": {"asc", "desc"},
+		})
 		if !ok {
 			return hostedBrowserRoute{}, false
 		}
@@ -290,7 +294,7 @@ func parseHostedBrowserGet(
 		if !isCanonicalPositiveInt64(sub[1]) {
 			return hostedBrowserRoute{}, false
 		}
-		query, ok := parseBoundedPageQuery(rawQuery, 1000)
+		query, ok := parseBoundedPageQuery(rawQuery, 1000, nil)
 		if !ok {
 			return hostedBrowserRoute{}, false
 		}
@@ -331,7 +335,9 @@ func parseHostedBrowserGet(
 	return hostedBrowserRoute{}, false
 }
 
-func parseBoundedPageQuery(rawQuery string, maxLimit int) (string, bool) {
+// parseBoundedPageQuery accepts limit, offset, and each parameter named in
+// choices with one of its listed values.
+func parseBoundedPageQuery(rawQuery string, maxLimit int, choices map[string][]string) (string, bool) {
 	if rawQuery == "" {
 		return "", true
 	}
@@ -358,7 +364,10 @@ func parseBoundedPageQuery(rawQuery string, maxLimit int) (string, bool) {
 			}
 			clean.Set("offset", strconv.Itoa(offset))
 		default:
-			return "", false
+			if !slices.Contains(choices[key], entries[0]) {
+				return "", false
+			}
+			clean.Set(key, entries[0])
 		}
 	}
 	return clean.Encode(), true

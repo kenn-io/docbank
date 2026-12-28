@@ -16,34 +16,35 @@ import (
 func TestPhotoPreparedSkipsTrashedMembersAndRefusesStaleSelection(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name           string
-		displayTrashed bool
-		scope          string
-		stale          bool
-		targets        int
-		assets         int
+		name    string
+		allGone bool // every picture of the photo is in the trash
+		scope   string
+		stale   bool
+		targets int
+		assets  int
 	}{
 		{"member/asset", false, "asset", false, 1, 1},
 		{"member/assets", false, "assets", false, 2, 0},
 		{"member/query", false, "query", false, 2, 0},
-		{"display/asset", true, "asset", true, 0, 0},
-		{"display/assets", true, "assets", true, 1, 0},
-		{"display/query", true, "query", false, 1, 1},
+		{"gone/asset", true, "asset", true, 0, 0},
+		{"gone/assets", true, "assets", true, 1, 0},
+		{"gone/query", true, "query", false, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestStore(t)
 			ctx := t.Context()
 			asset := authoredPair(t, s)
 			member := fileByRole(asset.Files, PhotoRoleRAW)
-			if (member.ID == *asset.DisplayFileID) != tc.displayTrashed {
+			if member.ID == *asset.DisplayFileID {
 				member = fileByRole(asset.Files, PhotoRoleImage)
-			}
-			if tc.displayTrashed {
-				asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &member.ID)
 			}
 			mustEditAuthored(t, s, []PhotoAuthoredTarget{{FileID: member.ID, Revision: member.Revision, Patch: vaultrecord.PhotoAuthoredPatch{Rating: new(5), Flag: new("pick")}}})
 			node := mustNode(t, s, member.NodeID)
 			mustTrash(t, s, node.ID, node.Revision)
+			if tc.allGone {
+				shown := fileByID(asset.Files, *mustAsset(t, s, asset.ID).DisplayFileID)
+				mustTrash(t, s, shown.NodeID, UnconditionalRev)
+			}
 			other := albumAsset(t, s, "other.jpg")
 			q, err := query.Parse([]byte(`{}`))
 			require.NoError(t, err)

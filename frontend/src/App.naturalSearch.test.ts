@@ -224,7 +224,7 @@ function installHarness(options: HarnessOptions) {
       return new Response(null, { status: 204 });
     }
     if (url === "/api/v1/path?path=%2F") return Response.json(root);
-    if (url === "/api/v1/nodes/1/children?limit=1000&offset=0") {
+    if (url.startsWith("/api/v1/nodes/1/children?limit=1000&offset=0")) {
       return Response.json({
         directory: root,
         items: options.files,
@@ -233,7 +233,7 @@ function installHarness(options: HarnessOptions) {
         offset: 0,
       });
     }
-    if (url === "/api/v1/nodes/3/children?limit=1000&offset=0") {
+    if (url.startsWith("/api/v1/nodes/3/children?limit=1000&offset=0")) {
       if (options.childrenPending) return childrenPending;
       return Response.json({
         directory: options.files.find((file) => file.id === 3) ?? root,

@@ -109,7 +109,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	readDB := stdlib.OpenDB(*config)
 	t.Cleanup(func() { require.NoError(t, readDB.Close()) })
 	reader := &Store{db: readDB, rootID: s.RootID()}
-	page, err := reader.DirectoryChildrenPage(ctx, dirID, 10, 0)
+	page, err := reader.DirectoryChildrenPage(ctx, dirID, ChildOrder{}, 10, 0)
 	require.NoError(t, writeErr)
 	require.NoError(t, err)
 	require.Equal(t, "snapshot-before", page.Directory.Node.Name)
@@ -118,7 +118,7 @@ func checkDirectorySnapshotPostgres(t *testing.T, s *Store) {
 	require.Len(t, page.Children, 1)
 	require.Equal(t, childID, page.Children[0].ID)
 
-	after, err := s.DirectoryChildrenPage(ctx, dirID, 10, 0)
+	after, err := s.DirectoryChildrenPage(ctx, dirID, ChildOrder{}, 10, 0)
 	require.NoError(t, err)
 	require.Equal(t, "snapshot-after", after.Directory.Node.Name)
 	require.Equal(t, "/snapshot-after", after.Directory.Path)
@@ -198,7 +198,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		mustExec(t, tx, `UPDATE nodes SET trashed_at=$1 WHERE id=$2`, recordedAt, trashID)
 		require.NoError(t, tx.Commit())
 
-		first, err := s.DirectoryChildrenPage(ctx, dirID, 1, 0)
+		first, err := s.DirectoryChildrenPage(ctx, dirID, ChildOrder{}, 1, 0)
 		require.NoError(t, err)
 		require.Equal(t, NodeView{Node: dir, Path: "/café"}, first.Directory)
 		require.Equal(t, 2, first.Total)
@@ -208,14 +208,14 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		require.Equal(t, 2, total)
 		require.Equal(t, []Node{file}, last)
-		empty, err := s.DirectoryChildrenPage(ctx, dirID, 1, 2)
+		empty, err := s.DirectoryChildrenPage(ctx, dirID, ChildOrder{}, 1, 2)
 		require.NoError(t, err)
 		require.Equal(t, 2, empty.Total)
 		require.Empty(t, empty.Children)
 
-		_, err = s.DirectoryChildrenPage(ctx, fileID, 1, 0)
+		_, err = s.DirectoryChildrenPage(ctx, fileID, ChildOrder{}, 1, 0)
 		require.ErrorIs(t, err, ErrNotDir)
-		_, err = s.DirectoryChildrenPage(ctx, trashID, 1, 0)
+		_, err = s.DirectoryChildrenPage(ctx, trashID, ChildOrder{}, 1, 0)
 		require.ErrorIs(t, err, ErrNotFound)
 		_, err = s.NodeViewByID(ctx, 1<<62)
 		require.ErrorIs(t, err, ErrNotFound)
@@ -240,7 +240,7 @@ func checkNodeQueries(t *testing.T, s *Store) {
 		require.NoError(t, err)
 		var names []string
 		for offset := 0; offset < 6; offset += 2 {
-			page, err := s.DirectoryChildrenPage(ctx, orderedDir, 2, offset)
+			page, err := s.DirectoryChildrenPage(ctx, orderedDir, ChildOrder{}, 2, offset)
 			require.NoError(t, err)
 			require.Equal(t, 6, page.Total)
 			for _, child := range page.Children {

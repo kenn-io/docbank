@@ -338,13 +338,19 @@ func registerReadRoutes(api huma.API, d Deps) {
 	}
 	huma.Register(api, huma.Operation{
 		OperationID: "listChildren", Method: http.MethodGet, Path: "/api/v1/nodes/{id}/children",
-		Summary: "List a directory's live children (dirs first, name-sorted), paginated",
+		Summary: "List a directory's live children (dirs first), paginated",
+		Description: "The whole directory is ordered before limit and offset apply. " +
+			"Directories come before files in either direction, and entries that tie " +
+			"order by name, then ID. type orders files by the file type the web app shows.",
 	}, func(ctx context.Context, in *struct {
-		ID     int64 `path:"id"`
-		Limit  int   `query:"limit" default:"500" minimum:"1" maximum:"5000"`
-		Offset int   `query:"offset" default:"0" minimum:"0"`
+		ID        int64  `path:"id"`
+		Limit     int    `query:"limit" default:"500" minimum:"1" maximum:"5000"`
+		Offset    int    `query:"offset" default:"0" minimum:"0"`
+		Sort      string `query:"sort" default:"name" enum:"name,type,size,modified_at"`
+		Direction string `query:"direction" default:"asc" enum:"asc,desc"`
 	}) (*childrenPage, error) {
-		page, err := d.Store.DirectoryChildrenPage(ctx, in.ID, in.Limit, in.Offset)
+		page, err := d.Store.DirectoryChildrenPage(ctx, in.ID,
+			store.ChildOrder{Sort: in.Sort, Descending: in.Direction == "desc"}, in.Limit, in.Offset)
 		if err != nil {
 			return nil, FromStoreError(err)
 		}

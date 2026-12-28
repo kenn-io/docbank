@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -55,4 +56,34 @@ func TestBlankFaceBoxAndCardsRunRootRefused(t *testing.T) {
 	require.NoError(t, err)
 	_, _ = runCLI(t, create...) // The fake's reply is wrong for create; only the request matters.
 	assert.Equal(t, int32(2), requests.Load())
+}
+
+// An unset shell variable must not drop a filter and return everything.
+func TestBlankFilterRefused(t *testing.T) {
+	var requests atomic.Int32
+	setupFakeDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusInternalServerError)
+	})
+	commands := []struct {
+		args    []string
+		filters []string
+	}{
+		{[]string{"search", "invoice"}, []string{"tag", "mime-type", "under", "modified-since",
+			"modified-before", "as-of", "pdf-filter", "version"}},
+		{[]string{"package", "list"}, []string{"direction"}},
+		{[]string{"labels", "lookup", "ACME000001"}, []string{"package", "label-set", "provenance"}},
+		{[]string{"document", "validity", "/lease.pdf"}, []string{"as-of"}},
+		{[]string{"formats"}, []string{"family", "format", "extension"}},
+	}
+	for _, command := range commands {
+		for _, flag := range command.filters {
+			for _, value := range []string{"", "  "} {
+				_, err := runCLI(t, append(slices.Clone(command.args), "--"+flag, value)...)
+				require.ErrorContains(t, err, "invalid --"+flag+": blank value", command.args)
+				assert.Equal(t, exitUsage, commandExitCode(err, true))
+			}
+		}
+	}
+	assert.Zero(t, requests.Load())
 }

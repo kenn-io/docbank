@@ -72,8 +72,9 @@ var searchCmd = &cobra.Command{
 	Use:     "search [<query>...]",
 	Short:   "Find files and folders by name, text, tag, type, folder, or date",
 	RunE: func(cmd *cobra.Command, args []string) (retErr error) {
-		if cmd.Flags().Changed("under") && searchUnder == "" {
-			return usageError(errors.New("--under must not be empty"))
+		if err := rejectBlankFilters(cmd, "tag", "mime-type", "under", "modified-since",
+			"modified-before", "as-of", "pdf-filter", "version"); err != nil {
+			return err
 		}
 		if searchAgent && searchJSON {
 			return usageError(errors.New("--agent and --json are mutually exclusive"))

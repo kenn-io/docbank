@@ -257,7 +257,7 @@ func (s *Store) Children(ctx context.Context, dirID int64) ([]Node, error) {
 func (s *Store) ChildrenPage(
 	ctx context.Context, dirID int64, limit, offset int,
 ) ([]Node, int, error) {
-	page, err := s.DirectoryChildrenPage(ctx, dirID, limit, offset)
+	page, err := s.DirectoryChildrenPage(ctx, dirID, ChildOrder{}, limit, offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -273,7 +273,7 @@ const directoryChildrenCountSQL = `SELECT COUNT(*) FROM nodes WHERE parent_id = 
 // DirectoryChildrenPage returns a live directory's current canonical path and
 // one ordered child page from a single read transaction.
 func (s *Store) DirectoryChildrenPage(
-	ctx context.Context, dirID int64, limit, offset int,
+	ctx context.Context, dirID int64, order ChildOrder, limit, offset int,
 ) (DirectoryPageView, error) {
 	if limit < 1 || limit > 5000 {
 		return DirectoryPageView{}, errors.New("children limit must be between 1 and 5000")
@@ -310,30 +310,9 @@ func (s *Store) DirectoryChildrenPage(
 	).Scan(&total); err != nil {
 		return DirectoryPageView{}, fmt.Errorf("counting children of %d: %w", dirID, err)
 	}
-	// Select the page before joining content metadata so a large directory
-	// only loads versions and checksums for the children being returned.
-	rows, err := tx.QueryContext(ctx,
-		`SELECT `+nodeCols+` FROM `+nodeFrom+`
-		 WHERE n.id IN (`+directoryChildrenPageIDsSQL+`)
-		 ORDER BY n.kind, n.name`, dirID, limit, offset)
+	children, err := s.childrenTx(ctx, tx, dirID, order, limit, offset)
 	if err != nil {
 		return DirectoryPageView{}, fmt.Errorf("listing children of %d: %w", dirID, err)
-	}
-	defer func() { _ = rows.Close() }()
-
-	children := make([]Node, 0)
-	for rows.Next() {
-		child, err := scanNode(rows)
-		if err != nil {
-			return DirectoryPageView{}, err
-		}
-		children = append(children, child)
-	}
-	if err := rows.Err(); err != nil {
-		return DirectoryPageView{}, fmt.Errorf("listing children of %d: %w", dirID, err)
-	}
-	if err := rows.Close(); err != nil {
-		return DirectoryPageView{}, fmt.Errorf("closing children of %d: %w", dirID, err)
 	}
 	if err := tx.Commit(); err != nil {
 		return DirectoryPageView{}, fmt.Errorf("closing directory snapshot: %w", err)

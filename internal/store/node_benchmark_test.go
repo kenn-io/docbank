@@ -25,7 +25,7 @@ func BenchmarkDirectoryChildrenPage(b *testing.B) {
 				b.Run(fmt.Sprintf("offset=%d", offset), func(b *testing.B) {
 					b.ReportAllocs()
 					for b.Loop() {
-						page, err := s.DirectoryChildrenPage(b.Context(), s.RootID(), 100, offset)
+						page, err := s.DirectoryChildrenPage(b.Context(), s.RootID(), ChildOrder{}, 100, offset)
 						require.NoError(b, err)
 						require.Equal(b, children, page.Total)
 						require.Len(b, page.Children, 100)

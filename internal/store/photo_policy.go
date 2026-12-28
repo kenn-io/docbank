@@ -281,9 +281,13 @@ func photoPreviewable(mediaType string) bool {
 }
 
 func selectPhotoDisplay(files []PhotoFile, preference *string, override *string) photoDisplayChoice {
+	hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
+		return !f.trashed && f.Role != PhotoRoleSidecar
+	})
 	if override != nil {
 		for _, file := range files {
-			if file.ID == *override && file.Role != PhotoRoleSidecar {
+			// A trashed choice gives way to a live file until it is restored.
+			if file.ID == *override && file.Role != PhotoRoleSidecar && (!file.trashed || !hasLive) {
 				id := file.ID
 				return photoDisplayChoice{FileID: &id, Source: PhotoDisplayAsset}
 			}
@@ -297,9 +301,6 @@ func selectPhotoDisplay(files []PhotoFile, preference *string, override *string)
 			roles = []string{PhotoRoleImage, PhotoRoleRAW, PhotoRoleVideo}
 		}
 	}
-	hasLive := slices.ContainsFunc(files, func(f PhotoFile) bool {
-		return !f.trashed && (f.Role == PhotoRoleRAW || f.Role == PhotoRoleImage)
-	})
 	best := firstPhotoDisplay(files, roles, false, hasLive)
 	if best == nil {
 		return photoDisplayChoice{Source: PhotoDisplayNone}

@@ -27,6 +27,58 @@ func TestDirectoryChildrenPageUsesLiveChildIndex(t *testing.T) {
 	}
 }
 
+func TestDirectoryChildrenPageOrdersBeforeItCutsThePage(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			s, err := photoBackendOpener(t, backend, OpenOptions{})()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			dir := mustDir(t, s, s.RootID(), "list")
+			modified := func(node Node, day string) {
+				mustExec(t, s.writeDB, `UPDATE nodes SET modified_at=$1 WHERE id=$2`, "2026-01-"+day+"T00:00:00.000000000Z", node.ID)
+			}
+			modified(mustDir(t, s, dir.ID, "zdir"), "05")
+			modified(mustDir(t, s, dir.ID, "adir"), "04")
+			for _, file := range []struct {
+				name, mime, day string
+				size            int64
+			}{
+				{"a.txt", "text/plain", "03", 1},
+				{"b.pdf", "application/pdf", "01", 5},
+				{"c.txt", "text/plain; charset=utf-8", "01", 5},
+				{"d.eml", "message/rfc822", "02", 2},
+			} {
+				modified(mustFile(t, s, dir.ID, file.name, fakeHash(file.name), file.size, file.mime), file.day)
+			}
+			for _, tc := range []struct {
+				order ChildOrder
+				want  string
+			}{
+				{ChildOrder{}, "adir zdir a.txt b.pdf c.txt d.eml"},
+				{ChildOrder{Sort: ChildSortName, Descending: true}, "zdir adir d.eml c.txt b.pdf a.txt"},
+				{ChildOrder{Sort: ChildSortSize}, "adir zdir a.txt d.eml b.pdf c.txt"},
+				{ChildOrder{Sort: ChildSortSize, Descending: true}, "adir zdir b.pdf c.txt d.eml a.txt"},
+				{ChildOrder{Sort: ChildSortModified}, "adir zdir b.pdf c.txt d.eml a.txt"},
+				{ChildOrder{Sort: ChildSortModified, Descending: true}, "zdir adir a.txt d.eml b.pdf c.txt"},
+				{ChildOrder{Sort: ChildSortType}, "adir zdir d.eml b.pdf a.txt c.txt"},
+				{ChildOrder{Sort: ChildSortType, Descending: true}, "adir zdir a.txt c.txt b.pdf d.eml"},
+			} {
+				var names []string
+				for offset := 0; offset <= 6; offset += 4 {
+					page, err := s.DirectoryChildrenPage(t.Context(), dir.ID, tc.order, 4, offset)
+					require.NoError(t, err)
+					assert.Equal(t, 6, page.Total)
+					for _, child := range page.Children {
+						names = append(names, child.Name)
+					}
+				}
+				assert.Equal(t, tc.want, strings.Join(names, " "), "%+v", tc.order)
+			}
+		})
+	}
+}
+
 func TestNodeViewPinsNodeAndPathAcrossConcurrentTrash(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)

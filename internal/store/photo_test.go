@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -930,6 +931,44 @@ func TestPhotoPreviewDisplayTrash(t *testing.T) {
 		require.Equal(t, after.Revision+1, restored.Revision)
 		require.Equal(t, raw.ID, *restored.DisplayFileID)
 		require.NoError(t, validatePhotoAssetGraph(ctx, s.db, asset.ID))
+	}
+}
+
+func TestPhotoPreviewDisplayTrashedChoice(t *testing.T) {
+	t.Parallel()
+	for _, backend := range []string{"sqlite", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			open := photoBackendOpener(t, backend, OpenOptions{})
+			s, err := open()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, s.Close()) })
+			asset := importDisplayPhoto(t, s, "choice", ".heic", ".jpg")
+			heic := asset.Files[slices.IndexFunc(asset.Files, func(f PhotoFile) bool {
+				return f.ID != *asset.DisplayFileID
+			})]
+			jpeg := asset.Files[slices.IndexFunc(asset.Files, func(f PhotoFile) bool { return f.ID != heic.ID })]
+			asset = mustSetDisplay(t, s, asset.ID, asset.Revision, &heic.ID)
+
+			trashed := mustTrash(t, s, heic.NodeID, UnconditionalRev)
+			shown := mustAsset(t, s, asset.ID)
+			require.Equal(t, jpeg.ID, *shown.DisplayFileID)
+			require.Equal(t, heic.ID, *shown.DisplayOverrideFileID)
+			page := browsePhotoPage(t, s, `{}`)
+			require.Len(t, page.Items, 1)
+			require.Equal(t, jpeg.ID, page.Items[0].DisplayFileID)
+
+			// An earlier release kept the trashed choice as the stored display.
+			mustExec(t, s.writeDB, `UPDATE photo_assets SET display_file_id=$1 WHERE asset_id=$2`, heic.ID, asset.ID)
+			closeAsOlderVault(t, s)
+			s, err = open()
+			require.NoError(t, err)
+			require.Equal(t, jpeg.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+
+			_, _, err = s.Restore(ctx, trashed.ID, trashed.Revision)
+			require.NoError(t, err)
+			require.Equal(t, heic.ID, *mustAsset(t, s, asset.ID).DisplayFileID)
+		})
 	}
 }
 

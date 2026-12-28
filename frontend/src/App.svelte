@@ -190,6 +190,7 @@
   import {
     columnSortField,
     orderRows,
+    folderOrder,
     readSavedSort,
     reconcileSearchView,
     saveSort,
@@ -1936,11 +1937,7 @@
   // stays listed while it is still in the folder or tag. A folder already keeps rows listed
   // after the first page.
   async function folderPage(folderID: number, options: { session: string }) {
-    const page = await generated.listChildren(
-      folderID,
-      { limit: folderPageSize, offset: 0 },
-      options,
-    );
+    const page = await generated.listChildren(folderID, folderPageParams(), options);
     const row = selected;
     let kept: Node | undefined;
     if (row && page.total > page.items.length && rows.indexOf(row) < folderPageSize) {
@@ -1948,6 +1945,12 @@
       if (node?.parent_id === folderID) kept = node;
     }
     return { page, kept };
+  }
+
+  // A folder list shows the kept order, so that is the order it is read in.
+  function folderPageParams() {
+    const order = folderOrder(keptSort?.field ?? "name", keptSort?.direction ?? "asc");
+    return { limit: folderPageSize, offset: 0, ...order };
   }
 
   async function tagPage(tagID: string, options: { session: string }) {
@@ -2902,11 +2905,9 @@
     error = "";
     loadFailure = null;
     try {
-      const page = await generated.listChildren(
-        nodeID,
-        { limit: folderPageSize, offset: 0 },
-        { session: webSession },
-      );
+      const page = await generated.listChildren(nodeID, folderPageParams(), {
+        session: webSession,
+      });
       if (request !== generation) return;
       if (preferredRow && !page.items.some((item) => item.id === preferredSelectedID)) {
         const current = await generated.resolvePath(
@@ -4000,6 +4001,13 @@
       sortDirection = field === "name" || field === "path" || field === "type" ? "asc" : "desc";
     }
     keepSort(sortField, sortDirection);
+    reorderFolder();
+  }
+
+  // A cut folder list holds the first entries of one order. Another order needs
+  // the folder read again, which the return check does in place.
+  function reorderFolder(): void {
+    if (truncated && !activeQuery && !activeTagID) returns += 1;
   }
 
   function refreshCurrentView(): void {
@@ -4930,6 +4938,7 @@
     keepRunSort();
     if (picked && !activeQuery && !snapshotActive) {
       applyKeptSort(tagBrowse);
+      reorderFolder();
       // A draft that only holds the order is no pending search; the order lives in the list now.
       const options = queryDraftSettings?.options;
       if (

@@ -46,16 +46,17 @@ func photoAssetByIDQuery(ctx context.Context, q metadataQuerier, id string) (Pho
 	return completePhotoAsset(asset, settings)
 }
 
-// Older vaults could keep a trashed or non-previewable file as the default
-// display when a better alternative existed. Find multi-file photos whose
-// stored display is trashed beside a live file or non-previewable beside a
+// Older vaults could keep a trashed or non-previewable file as the display when
+// a better alternative existed. Find multi-file photos whose stored display is
+// trashed beside a live file, or is a non-previewable default beside a
 // previewable one.
 func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error) {
 	var ids []string
 	err := queryRows(ctx, q, `SELECT a.asset_id, COALESCE(v.mime_type,''), COALESCE(ov.mime_type,''),
-       n.trashed_at IS NOT NULL AND o.trashed_at IS NULL
+       n.trashed_at IS NOT NULL AND o.trashed_at IS NULL,
+       a.display_override_file_id IS NULL AND f.role IN ('raw','image')
   FROM (SELECT asset_id FROM photo_files
-        WHERE asset_id IS NOT NULL AND role IN ('raw','image')
+        WHERE asset_id IS NOT NULL AND role<>'sidecar'
         GROUP BY asset_id HAVING COUNT(*) > 1) candidates
   JOIN photo_assets a ON a.asset_id=candidates.asset_id
   JOIN photo_files f ON f.file_id=a.display_file_id AND f.asset_id=a.asset_id
@@ -64,18 +65,18 @@ func stalePhotoDisplays(ctx context.Context, q metadataQuerier) ([]string, error
   JOIN photo_files other ON other.asset_id=a.asset_id AND other.file_id<>f.file_id
   JOIN nodes o ON o.id=other.node_id
   JOIN content_versions ov ON ov.version_id=o.current_version_id
-  WHERE a.display_override_file_id IS NULL AND f.role IN ('raw','image')
-    AND other.role IN ('raw','image')
+  WHERE other.role<>'sidecar'
     AND (o.trashed_at IS NULL OR NOT EXISTS (
         SELECT 1 FROM photo_files m JOIN nodes mn ON mn.id=m.node_id
-        WHERE m.asset_id=a.asset_id AND m.role IN ('raw','image') AND mn.trashed_at IS NULL))
+        WHERE m.asset_id=a.asset_id AND m.role<>'sidecar' AND mn.trashed_at IS NULL))
   ORDER BY a.asset_id`, nil, func(rows *sql.Rows) error {
 		var id, mime, alternative string
-		var trashedWithLive bool
-		if err := rows.Scan(&id, &mime, &alternative, &trashedWithLive); err != nil {
+		var trashedWithLive, defaulted bool
+		if err := rows.Scan(&id, &mime, &alternative, &trashedWithLive, &defaulted); err != nil {
 			return err
 		}
-		if (trashedWithLive || (!photoPreviewable(mime) && photoPreviewable(alternative))) && (len(ids) == 0 || ids[len(ids)-1] != id) {
+		stale := trashedWithLive || defaulted && !photoPreviewable(mime) && photoPreviewable(alternative)
+		if stale && (len(ids) == 0 || ids[len(ids)-1] != id) {
 			ids = append(ids, id)
 		}
 		return nil

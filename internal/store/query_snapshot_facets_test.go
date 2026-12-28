@@ -94,7 +94,12 @@ func TestQuerySnapshotCaptureDayMatchesPhotoScope(t *testing.T) {
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
 	_, err = s.SetPhotoAssetExcluded(ctx, asset.ID, asset.Revision, false)
 	require.NoError(t, err)
+	// The RAW stands in while the chosen JPEG is in the trash.
 	mustTrash(t, s, jpeg.ID, jpeg.Revision)
+	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"2024-02-29": 1}, facetCounts(facetByDimension(t, projection, "capture_day")))
+	mustTrash(t, s, raw.ID, UnconditionalRev)
 	projection, err = s.MaterializeQuerySnapshot(ctx, SnapshotRequest{FacetsOnly: true, Query: snapshotTestQuery(t, `{}`), Facets: []string{"capture_day"}})
 	require.NoError(t, err)
 	require.Zero(t, *facetByDimension(t, projection, "capture_day").Total)
