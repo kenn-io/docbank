@@ -386,12 +386,14 @@ func TestSavedRecipeBackfillRetriesHelperWhileProcessingFiles(t *testing.T) {
 		require.Equal(t, 1, renderer.calls, "backfill must render the PDF while helper startup is blocked")
 		close(release)
 		synctest.Wait()
+		require.True(t, setup.SavedStartupFailed())
 		time.Sleep(time.Minute - time.Second)
 		synctest.Wait()
 		require.Equal(t, int64(1), startups.Load())
 		time.Sleep(time.Second)
 		synctest.Wait()
 		require.Equal(t, int64(2), startups.Load(), "retry even without a catalog write")
+		require.False(t, setup.SavedStartupFailed())
 	})
 }
 

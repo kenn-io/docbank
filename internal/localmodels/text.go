@@ -744,6 +744,11 @@ func TextStatus(ctx context.Context, profiles map[string]processing.ProfileConfi
 		}
 		binding := profiles[profile.Name].EmbeddingDisclosures[name]
 		kind, endpoint := textEndpoint(binding.Endpoint)
+		if kind == "local" && profile.Name == setup.Selected && setup.SavedStartupFailed() {
+			status.State = "failed"
+			status.DownloadBytes, err = TextDownloadBytes(ctx, binding.Model)
+			return status, err
+		}
 		status.Active, status.Provider, status.State, status.Rebuilding = true, kind, "on", rebuilding && !restartPending
 		if startingRebuild {
 			status.State = "starting"

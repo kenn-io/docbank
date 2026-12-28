@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -188,7 +189,8 @@ type LocalTextSetup struct {
 	watches map[string]config.WatchConfig
 	// skippedStartup holds InitializeInherited's managed argument while the
 	// helper still waits for consent.
-	skippedStartup *bool
+	skippedStartup     *bool
+	savedStartupFailed atomic.Bool
 }
 
 func (setup *LocalTextSetup) review(ctx context.Context, mode string) (LocalTextPlan, *Service, error) {
@@ -830,6 +832,11 @@ func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) 
 	return eligible, err
 }
 
+// SavedStartupFailed stays true until the saved recipe's helper starts successfully.
+func (setup *LocalTextSetup) SavedStartupFailed() bool {
+	return setup.savedStartupFailed.Load()
+}
+
 // StartWhenConsented starts the saved recipe's helper independently of text extraction.
 func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
 	for {
@@ -837,6 +844,7 @@ func (setup *LocalTextSetup) StartWhenConsented(ctx context.Context) error {
 		if err == nil && active {
 			jobs.ReportBusy(ctx, true)
 			err = setup.inheritedStartup(ctx, true)
+			setup.savedStartupFailed.Store(err != nil)
 			if err == nil {
 				jobs.ReportError(ctx, nil)
 				return nil

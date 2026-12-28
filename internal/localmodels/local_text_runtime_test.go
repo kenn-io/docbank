@@ -297,6 +297,18 @@ func TestLocalTextStatusProvider(t *testing.T) {
 					require.NoError(t, err)
 					require.True(t, active)
 					if tc.moveFirst && profile.Name == "archive" {
+						ctx, cancel := context.WithCancel(t.Context())
+						defer cancel()
+						setup.Startup = func(context.Context, bool, string) error {
+							cancel()
+							return errors.New("download failed")
+						}
+						require.ErrorIs(t, setup.StartWhenConsented(ctx), context.Canceled)
+						choice := config.LocalTextConfig{Profile: profile.Name, Server: "local"}
+						status, err := TextStatus(t.Context(), profiles, service, setup, layout.Root, choice, false, true, false, phaseNone)
+						require.NoError(t, err)
+						require.False(t, status.Active)
+						require.Equal(t, "failed", status.State)
 						var approvedModel string
 						setup.Startup = TextStartup(func(ctx context.Context, model string, confirm func(context.Context, int64) (bool, error)) (string, error) {
 							require.NotNil(t, confirm)
@@ -308,6 +320,10 @@ func TestLocalTextStatusProvider(t *testing.T) {
 						}, nil)
 						require.NoError(t, setup.StartWhenConsented(t.Context()))
 						require.Equal(t, embedlocal.TextModel, approvedModel)
+						status, err = TextStatus(t.Context(), profiles, service, setup, layout.Root, choice, false, true, false, phaseNone)
+						require.NoError(t, err)
+						require.True(t, status.Active)
+						require.Equal(t, "on", status.State)
 					}
 				}
 			}
