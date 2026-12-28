@@ -71,7 +71,7 @@ var referencesCmd = &cobra.Command{
 			if ref.Node.TrashedAt != "" {
 				state, path = "trashed", "-"
 			}
-			rows = append(rows, []string{ref.Version.ID, formatNodeSelector(ref.Node.ID), strconv.FormatInt(ref.Version.NodeRevision, 10), current, state, strconv.FormatInt(ref.Version.Size, 10), ref.Version.RecordedAt, path})
+			rows = append(rows, []string{ref.Version.ID, formatNodeSelector(ref.Node.ID), strconv.FormatInt(ref.Version.NodeRevision, 10), current, state, strconv.FormatInt(ref.Version.Size, 10), ref.Version.RecordedAt, displayName(path)})
 		}
 		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing content references: %w", err)

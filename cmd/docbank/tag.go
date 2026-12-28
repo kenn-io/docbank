@@ -239,7 +239,7 @@ var tagNodesCmd = &cobra.Command{
 			if item.Node.TrashedAt != "" {
 				state, path = "trashed", "-"
 			}
-			rows = append(rows, []string{formatNodeSelector(item.Node.ID), strconv.FormatInt(item.Node.Revision, 10), state, path})
+			rows = append(rows, []string{formatNodeSelector(item.Node.ID), strconv.FormatInt(item.Node.Revision, 10), state, displayName(path)})
 		}
 		if err := termtext.WriteTable(cmd.OutOrStdout(), rows); err != nil {
 			return fmt.Errorf("writing tagged nodes: %w", err)
