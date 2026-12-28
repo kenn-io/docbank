@@ -205,6 +205,11 @@ var backupCreateCmd = &cobra.Command{
 		if backupCreateJSON {
 			return writeBackupJSON(cmd.OutOrStdout(), snapshot)
 		}
+		if snapshot.RepositoryWarning != "" {
+			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", snapshot.RepositoryWarning); err != nil {
+				return fmt.Errorf("writing backup folder warning: %w", err)
+			}
+		}
 		parent := snapshot.ParentID
 		if parent == "" {
 			parent = "initial"

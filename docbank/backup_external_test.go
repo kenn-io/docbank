@@ -118,6 +118,32 @@ func TestEmbeddedBackupRefusesSensitiveHostFileWithoutPlaintextOptIn(t *testing.
 	require.Empty(t, snapshots)
 }
 
+func TestEmbeddedBackupRefusesExtraNamedAsAnotherExtrasFolder(t *testing.T) {
+	t.Parallel()
+	vault := docbank.OpenTestVault(t, docbank.Config{Root: filepath.Join(t.TempDir(), "live")})
+	repository, err := docbank.InitBackupRepository(filepath.Join(t.TempDir(), "backups"))
+	require.NoError(t, err)
+	extra := filepath.Join(t.TempDir(), "extra")
+	require.NoError(t, os.WriteFile(extra, []byte("synthetic\n"), 0o600))
+
+	for _, names := range [][2]string{{"app", "app/b"}, {"host/App/b", "host/app"}} {
+		_, err = vault.CreateBackup(t.Context(), repository, docbank.BackupOptions{
+			ExtraFiles: []docbank.BackupExtraFile{
+				{Path: extra, RecordAs: names[0]}, {Path: extra, RecordAs: names[1]},
+			},
+		})
+		require.ErrorContains(t, err, "one is a folder of the other", names)
+	}
+	snapshots, err := repository.Snapshots()
+	require.NoError(t, err)
+	require.Empty(t, snapshots)
+
+	_, err = vault.CreateBackup(t.Context(), repository, docbank.BackupOptions{
+		ExtraFiles: []docbank.BackupExtraFile{{Path: extra, RecordAs: "app.db"}, {Path: extra, RecordAs: "app/b"}},
+	})
+	require.NoError(t, err)
+}
+
 func TestEmbeddedBackupPreparationFailureReleasesMutationGate(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

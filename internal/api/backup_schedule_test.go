@@ -142,6 +142,25 @@ func TestBackupScheduleCaptureAndRetention(t *testing.T) {
 	})
 }
 
+func TestBackupScheduleWarnsAboutFolderInsideVault(t *testing.T) {
+	t.Parallel()
+	warmPackEncoders()
+	synctest.Test(t, func(t *testing.T) {
+		d := scheduledDeps(t)
+		d.Cfg.Backup.Repo = filepath.Join(d.VaultRoot, "repo")
+		repo, err := backup.Init(d.Cfg.Backup.Repo)
+		require.NoError(t, err)
+		supervisor := jobs.New(t.Context(), d.Logger)
+		defer func() { require.NoError(t, supervisor.Shutdown(t.Context())) }()
+		require.NoError(t, supervisor.Start("backup:scheduled", func(ctx context.Context) error { return RunBackupSchedule(ctx, d) }))
+		synctest.Wait()
+		points, err := repo.ListSnapshots()
+		require.NoError(t, err)
+		require.Len(t, points, 1)
+		require.Contains(t, supervisor.Snapshot()[0].Error, "not separate from the vault")
+	})
+}
+
 func TestBackupSchedulePrunesOnlyAfterForgetting(t *testing.T) {
 	t.Parallel()
 	warmPackEncoders()

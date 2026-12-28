@@ -1225,6 +1225,8 @@ To include your application's catalog in the same backup:
 3. Keep the file unchanged until `CreateBackup` returns.
 
 `RecordAs` sets the file's relative location beneath the restored vault root.
+No two files can share a name, ignoring case, and one name can't be another's
+folder, such as `app` and `app/b`.
 Coordinate your application's own writes during `Prepare`; Docbank's freeze
 pauses Docbank mutations, not changes to an unrelated application database. Do
 not call vault mutations from `Prepare` while that lock is held.

@@ -1314,6 +1314,9 @@ components:
           type: integer
         parent_id:
           type: string
+        repository_warning:
+          description: Set on a new capture when the backup folder is not separate from the vault.
+          type: string
         tag:
           type: string
       required:

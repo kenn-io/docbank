@@ -1464,6 +1464,8 @@ type BackupSnapshot struct {
 	DurationSeconds float64                   `json:"duration_seconds"`
 	Coverage        *backupapp.BackupCoverage `json:"coverage,omitempty"`
 	CoverageWarning string                    `json:"coverage_warning,omitzero"`
+	// RepositoryWarning is set only on the result of a capture.
+	RepositoryWarning string `json:"repository_warning,omitzero" doc:"Set on a new capture when the backup folder is not separate from the vault."`
 }
 
 // BackupSnapshotList is returned as an object so later pagination can be
