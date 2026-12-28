@@ -33808,7 +33808,7 @@ paths:
       description: Streams exactly one multipart field named `file`. X-Docbank-Blob-Hash and X-Docbank-Blob-Size are required declarations for the file payload, not the multipart envelope. Success grants node/blob authority only after both match. Records push provenance atomically. Existing source identities keep their node and version changed source bytes; parent_path and name place only new nodes. A new identity always gets its own node.
       operationId: uploadPushFile
       parameters:
-        - description: Virtual filename; must equal the multipart filename
+        - description: Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
           in: query
           name: name
           required: true
@@ -36837,7 +36837,7 @@ paths:
           schema:
             format: int64
             type: integer
-        - description: Virtual filename; must equal the multipart filename
+        - description: Virtual filename; must equal the multipart filename, where CR and LF are written %0D and %0A
           in: query
           name: name
           required: true
