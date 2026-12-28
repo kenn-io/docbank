@@ -1493,7 +1493,7 @@ func (service *Service) runRenditionJob(ctx context.Context, jobID, waiterID str
 		return service.renditionResult(ctx, waiterID)
 	}
 	worker, err := NewRenditionWorker(RenditionWorkerConfig{Catalog: service.catalog, Blobs: service.blobs,
-		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker", Logger: service.logger,
+		Runtime: service.renditions, Gate: service.gate, Owner: "embedded-rendition-worker-" + uuid.New().String(), Logger: service.logger,
 		LeaseDuration: 5 * time.Minute, IdleDelay: time.Millisecond, Clock: service.clock})
 	if err != nil {
 		return renditionRun{}, err
