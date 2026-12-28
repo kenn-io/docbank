@@ -327,7 +327,10 @@
   };
   const systemPanelKinds: Panel["kind"][] = ["jobs", "backups", "storage"];
 
-  let { folderPageSize = 1000 }: { folderPageSize?: number } = $props();
+  let {
+    folderPageSize = 1000,
+    tagPageSize = 1000,
+  }: { folderPageSize?: number; tagPageSize?: number } = $props();
   let webSession = $state("");
   let hostedRoute = $state<HostedVaultRoute | null>(parseHostedVaultRoute(webPath()));
   let hostedProviders = $state<ProviderSummary[]>([]);
@@ -3840,8 +3843,8 @@
   // A background refresh rereads every page the user has loaded, so none of their options vanish.
   async function listLoadedTagPages(session: string, listed: number) {
     const pages: Awaited<ReturnType<typeof generated.listTags>>[] = [];
-    for (let offset = 0; offset === 0 || offset < listed; offset += 1000)
-      pages.push(await generated.listTags({ limit: 1000, offset }, { session }));
+    for (let offset = 0; offset === 0 || offset < listed; offset += tagPageSize)
+      pages.push(await generated.listTags({ limit: tagPageSize, offset }, { session }));
     return { items: pages.flatMap((page) => page.items), total: pages.at(-1)!.total };
   }
   async function loadTagCatalog(append = false, quiet = false): Promise<void> {
@@ -3857,7 +3860,7 @@
         quiet && !append
           ? await listLoadedTagPages(session, tagCatalogListed)
           : await generated.listTags(
-              { limit: 1000, offset: append ? tagCatalogListed : 0 },
+              { limit: tagPageSize, offset: append ? tagCatalogListed : 0 },
               { session },
             );
       if (request !== tagCatalogGeneration || session !== webSession) return;

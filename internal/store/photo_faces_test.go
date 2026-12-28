@@ -605,7 +605,7 @@ func TestPhotoFaceRestoreBoundsAndSemanticReferences(t *testing.T) {
 	require.ErrorIs(t, newTestStore(t).ImportMetadata(ctx, strings.NewReader(bounded.String())), ErrInvalidPhotoFace)
 }
 
-func TestPhotoFaceRetryAndBindingEpoch(t *testing.T) {
+func TestPhotoFaceRetryAndPeoplePublication(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
@@ -647,11 +647,10 @@ func TestPhotoFaceRetryAndBindingEpoch(t *testing.T) {
 	inputsSHA := requireDocumentEventInputsSHA256(t, s, target)
 	_, err = s.PublishDocumentEvents(ctx, target, DocumentEventsDeriverFingerprint, inputsSHA, raw)
 	require.NoError(t, err)
-	var beforeProjection, afterProjection int64
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state`).Scan(&beforeProjection))
+	publication := documentPeoplePublicationForInput(t, mustPeopleInputs(t, s, node.CurrentVersionID))
 	mustPhotoFace(t, s, node.CurrentVersionID, uuid.New().String(), document.FaceBox{Width: 0.2, Height: 0.2}, otherPerson.PersonID)
-	require.NoError(t, s.db.QueryRowContext(t.Context(), `SELECT binding_epoch FROM document_people_state`).Scan(&afterProjection))
-	require.Equal(t, beforeProjection+1, afterProjection)
+	_, err = s.PublishDocumentPeople(ctx, publication)
+	require.ErrorIs(t, err, ErrPeopleInputsChanged)
 }
 
 func checkPhotoFaceBoxStaysStoredWhenPhotoRotationChanges(t *testing.T, newStore func(*testing.T) *Store) {

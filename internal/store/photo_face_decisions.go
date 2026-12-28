@@ -449,7 +449,7 @@ func (s *Store) decidePhotoFaceTx(ctx context.Context, tx *sql.Tx, versionID str
 			return PhotoFaceDecisionReceipt{}, err
 		}
 	}
-	err = advancePersonBindingEpochForVersionTx(ctx, tx, stateVersion)
+	err = invalidateFaceDecisionPeopleTx(ctx, tx, stateVersion)
 	if err != nil {
 		return PhotoFaceDecisionReceipt{}, err
 	}
@@ -701,7 +701,7 @@ func (s *Store) undoFaceDecisionTx(ctx context.Context, tx *sql.Tx, r PhotoFaceD
 	if err = requireFaceDecisionUndoLimitsTx(ctx, tx, r); err != nil {
 		return PhotoFaceDecisionReceipt{}, err
 	}
-	if err = advancePersonBindingEpochForVersionTx(ctx, tx, r.After.VersionID); err != nil {
+	if err = invalidateFaceDecisionPeopleTx(ctx, tx, r.After.VersionID); err != nil {
 		return PhotoFaceDecisionReceipt{}, err
 	}
 	for _, p := range r.After.People {

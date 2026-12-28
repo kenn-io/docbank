@@ -316,7 +316,7 @@ func assertDepictedPersonTx(ctx context.Context, tx *sql.Tx, versionID, personID
 	}
 	assertion, changed, err := ensurePersonAssertionTx(ctx, tx, versionID, resolved, "depicted")
 	if err == nil && changed {
-		err = advancePersonBindingEpochForVersionTx(ctx, tx, versionID)
+		err = invalidateDocumentPeopleForVersionsTx(ctx, tx, []string{versionID})
 	}
 	return assertion, err
 }
@@ -446,7 +446,7 @@ func (s *Store) MarkPersonInPhoto(ctx context.Context, versionID, personID, pers
 			if err == nil {
 				assertion.PhotoMark = true
 				assertion.Revision++
-				err = advancePersonBindingEpochForVersionTx(ctx, tx, versionID)
+				err = invalidateDocumentPeopleForVersionsTx(ctx, tx, []string{versionID})
 			}
 		}
 		return err
