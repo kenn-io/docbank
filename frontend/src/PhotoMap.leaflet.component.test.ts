@@ -27,9 +27,6 @@ beforeEach(() => {
     },
   );
   vi.stubGlobal("fetch", () => new Promise(() => {}));
-  // jsdom has no animations, which the cluster group uses to move its markers.
-  Object.assign(Element.prototype, { animate: vi.fn(), getAnimations: () => [] });
-  vi.stubGlobal("matchMedia", () => ({ matches: true }));
 });
 afterEach(() => {
   cleanup();
