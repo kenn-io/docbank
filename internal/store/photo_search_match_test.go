@@ -99,6 +99,9 @@ func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
 	mustPublishPeople(t, s, withoutPeople)
 	execStorageTx(t, s, `UPDATE document_people_state SET binding_epoch=binding_epoch+1`)
 
+	// Adding a person clears saved results, so Grace must exist before the first
+	// search for the tag at the end to be what clears them.
+	grace := mustPerson(t, s, "Grace", "operator")
 	request := PhotoBrowseRequest{Query: snapshotTestQuery(t, `{"syntax":"simple","text":"harbor"}`)}
 	want := mustBrowse(t, s, request, nil)
 	require.Len(t, want.Items, 1)
@@ -133,7 +136,7 @@ func TestPhotoSearchCacheSurvivesPeopleUpdates(t *testing.T) {
 	require.Equal(t, want, page)
 	require.Zero(t, searches, "a people update being saved must not repeat the search")
 
-	mustMarkPerson(t, s, want.Items[0].ContentVersionID, mustPerson(t, s, "Grace", "operator").PersonID, "")
+	mustMarkPerson(t, s, want.Items[0].ContentVersionID, grace.PersonID, "")
 	mustBrowse(t, s, request, nil)
 	require.NotZero(t, searches, "a person tag can change which photos match")
 }
