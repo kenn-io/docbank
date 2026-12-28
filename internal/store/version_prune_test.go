@@ -23,7 +23,7 @@ func TestVersionPruneBlobStatsBatchesCandidateHashes(t *testing.T) {
 	for index := range hashes {
 		hashes[index] = fmt.Sprintf("%064x", index+1)
 	}
-	stats, err := versionPruneBlobStatsTx(t.Context(), tx, hashes)
+	stats, err := versionPruneBlobStatsTx(t.Context(), tx, hashes, nil)
 	require.NoError(t, err)
 	assert.Empty(t, stats)
 }
@@ -455,6 +455,52 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	exportMetadata(t, s)
 }
 
+func TestPruneContentVersionsReportsOperatorRequiredSourceBytes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		shared bool
+	}{
+		{"last version", false},
+		{"another version uses the source", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := t.Context()
+			file := mustFile(t, s, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
+			if tc.shared {
+				mustFile(t, s, s.RootID(), "copy.pdf", file.BlobHash, file.Size, "application/pdf")
+			}
+			request := renditionJobTestRequest(file.CurrentVersionID, catalogProcessingProfile(t, false))
+			job, waiter := queueRendition(t, s, request)
+			claim, now := claimRendition(t, s, job.ID, "worker:prune-bytes")
+			beginRendition(t, s, claim, waiter.ID, request, now)
+			require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+			node, _ := mustReplace(t, s, file.ID, file.Revision, testSHA256([]byte("replacement")), 11, "application/pdf")
+			for _, run := range []bool{false, true} {
+				receipt, err := s.PruneContentVersions(ctx, node.ID, node.Revision, VersionPruneSelector{KeepNewest: 1}, run)
+				require.NoError(t, err)
+				if tc.shared {
+					assert.Equal(t, 1, receipt.SharedBlobs, "run=%t", run)
+					assert.Zero(t, receipt.ReleasableBlobs, "run=%t", run)
+					assert.Zero(t, receipt.ReleasableBytes, "run=%t", run)
+				} else {
+					assert.Zero(t, receipt.SharedBlobs, "run=%t", run)
+					assert.Equal(t, 1, receipt.ReleasableBlobs, "run=%t", run)
+					assert.Equal(t, file.Size, receipt.ReleasableBytes, "run=%t", run)
+				}
+				_, err = s.RenditionJobByID(ctx, job.ID)
+				if run && !tc.shared {
+					require.ErrorIs(t, err, ErrNotFound)
+				} else {
+					require.NoError(t, err)
+				}
+			}
+		})
+	}
+}
+
 func TestPruneSoleWaiterKeepsAmbiguousJobUntilLastSourceIsPruned(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
@@ -557,7 +603,7 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	retryRequest := renditionJobTestRequest(versions[1], profile)
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
 	retryRequest.ExplicitStart = true
-	retryRequest.DirectBuild = true
+	retryRequest.RetryUnknownOutcome = true
 	grantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,

@@ -539,7 +539,7 @@ func populateVersionPruneBlobStats(
 		hashes = append(hashes, hash)
 	}
 	sort.Strings(hashes)
-	stats, err := versionPruneBlobStatsTx(ctx, tx, hashes)
+	stats, err := versionPruneBlobStatsTx(ctx, tx, hashes, result.Candidates)
 	if err != nil {
 		return err
 	}
@@ -645,7 +645,9 @@ func addVersionPruneOutputRefsBatchTx(
 	return nil
 }
 
-func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (map[string]pruneBlobStats, error) {
+func versionPruneBlobStatsTx(
+	ctx context.Context, tx *sql.Tx, hashes []string, pruned []ContentVersion,
+) (map[string]pruneBlobStats, error) {
 	const batchSize = 500
 	stats := make(map[string]pruneBlobStats, len(hashes))
 	for start := 0; start < len(hashes); start += batchSize {
@@ -654,7 +656,37 @@ func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (
 			return nil, err
 		}
 	}
-	return stats, nil
+	return stats, discountPrunedSourceJobRefsTx(ctx, tx, pruned, stats)
+}
+
+// discountPrunedSourceJobRefsTx ignores references held by unknown-outcome jobs
+// that deleteOrphanedAmbiguousJobsTx removes once pruning takes their source.
+func discountPrunedSourceJobRefsTx(
+	ctx context.Context, tx *sql.Tx, pruned []ContentVersion, stats map[string]pruneBlobStats,
+) (retErr error) {
+	selected := make(map[string]int, len(pruned))
+	for _, version := range pruned {
+		selected[version.BlobHash]++
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT j.source_sha256, COUNT(*),
+		(SELECT COUNT(*) FROM content_versions v WHERE v.blob_hash=j.source_sha256)
+		FROM rendition_jobs j WHERE j.state='operator_required' GROUP BY j.source_sha256`)
+	if err != nil {
+		return fmt.Errorf("inventorying version-prune conversion jobs: %w", err)
+	}
+	defer func() { retErr = errors.Join(retErr, rows.Close()) }()
+	for rows.Next() {
+		var hash string
+		var jobs, versions int
+		if err := rows.Scan(&hash, &jobs, &versions); err != nil {
+			return fmt.Errorf("inventorying version-prune conversion jobs: %w", err)
+		}
+		if item, ok := stats[hash]; ok && selected[hash] == versions {
+			item.refs -= jobs
+			stats[hash] = item
+		}
+	}
+	return rows.Err()
 }
 
 func versionPruneBlobStatsBatchTx(
