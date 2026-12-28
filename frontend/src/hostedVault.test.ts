@@ -142,7 +142,7 @@ describe("VaultSwitcher", () => {
     render(VaultSwitcher, {
       providers: [
         workProvider,
-        { ...workProvider, name: "studio", origin: "https://127.0.0.1:4611" },
+        { ...workProvider, name: "studio", origin: "https://127.0.0.1:8443" },
       ],
       discoveries: {
         studio: {

@@ -125,6 +125,9 @@ func TestForwarderFollowsAReplacedCertificate(t *testing.T) {
 	service.mu.Lock()
 	service.presented, service.certificate = second, secondText
 	service.mu.Unlock()
+	// Without this the next request could reuse a connection that the first
+	// certificate opened.
+	service.server.CloseClientConnections()
 
 	assert.Equal(t, http.StatusOK, serve(t, forwarder, http.MethodGet, target, "").Code)
 	// A page still showing the old connection must choose the vault again.
