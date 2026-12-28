@@ -377,7 +377,7 @@ func TestInspectWordHyperlinkAndLimits(t *testing.T) {
 		{"word/document.xml", `<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:r="http://purl.oclc.org/ooxml/officeDocument/relationships"><w:body><w:p><w:hyperlink r:id="r1" w:tooltip="https://example.invalid/"><w:r><w:t>Café</w:t></w:r></w:hyperlink></w:p></w:body></w:document>`},
 		{"word/settings.xml", `<w:compatSetting xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" w:uri="http://schemas.microsoft.com/office/word"/>`},
 		{"customXml/itemProps1.xml", `<ds:schemaRef xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml" ds:uri="https://example.invalid/schema"/>`},
-		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields"/></xs:schema>`},
+		{"customXml/item1.xml", `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="https://example.invalid/schema"><xs:import namespace="https://example.invalid/fields" schemaLocation="https://example.invalid/fields.xsd"/></xs:schema>`},
 	}
 	data := zipBytes(t, entries)
 	policy := inspectionPolicy(data, "report.docx", mime)
@@ -385,6 +385,16 @@ func TestInspectWordHyperlinkAndLimits(t *testing.T) {
 	require.True(t, record.Eligible, record.Reason)
 	require.EqualValues(t, 4, record.Measurements.Characters)
 	require.EqualValues(t, 1, record.Measurements.TextLines)
+	for _, part := range []zipEntry{
+		{"word/schema.xml", `<xs:import xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+		{"customXml/item2.xml", `<xs:include xmlns:xs="http://www.w3.org/2001/XMLSchema" schemaLocation="https://example.invalid/fields.xsd"/>`},
+	} {
+		t.Run(part.name, func(t *testing.T) {
+			data := zipBytes(t, append(entries, part))
+			policy := inspectionPolicy(data, "report.docx", mime)
+			require.Equal(t, media.CapabilityReasonExternalReference, mustInspect(t, bytes.NewReader(data), policy).Reason)
+		})
+	}
 	entries[2].body = strings.Replace(entries[2].body, "</w:p>", `<w:other r:link="r1"/></w:p>`, 1)
 	data = zipBytes(t, entries)
 	policy = inspectionPolicy(data, "report.docx", mime)
