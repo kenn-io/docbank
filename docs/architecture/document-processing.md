@@ -254,10 +254,11 @@ job has made fewer than three provider attempts. After three attempts or if
 the claim expires while the daemon stays up, automatic uploads stop.
 If Docbank can't tell whether the provider accepted an upload and has no
 saved task, only an explicit build request starts another upload: select
-**Extract text** or **Transcribe**, or run `docbank processing build` on the
-file with `--profile`, `--plan-fingerprint` from `docbank processing plan`, and
-`--consent`. Every run of that command counts, including from a script or agent,
-and the provider may process the file again each time. API clients must set
+**Extract text** or **Transcribe**, press `b` in the TUI's processing view, or
+run `docbank processing build` on the file with `--profile`,
+`--plan-fingerprint` from `docbank processing plan`, and `--consent`. Every
+run of that command counts, including from a script or agent, and the provider
+may process the file again each time. API clients must set
 `retry_unknown_outcome` to `true`. Consent alone, sent through the API, never
 retries the upload.
 MCP `start_processing` doesn't request retries.

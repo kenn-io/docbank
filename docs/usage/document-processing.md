@@ -1061,11 +1061,11 @@ or text longer than the profile's `max_document_chars` (audio and video must
 also fit `max_transcript_chars`). Text search setup skips files it couldn't convert and lists them.
 If Docbank couldn't finish a conversion, because the result never arrived or
 couldn't be saved, running setup again won't resend the file. Check the daemon
-log, then select **Extract text** or **Transcribe** on it, or run
-`docbank processing build` on this file with `--profile`, `--plan-fingerprint`
-from `docbank processing plan`, and `--consent`. Docbank uploads the file again
-only if it has no saved provider task, and the provider may then process it
-twice. If it still isn't converted, add a re-exported copy.
+log, then select **Extract text** or **Transcribe** on it, press `b` in the
+TUI's processing view, or run `docbank processing build` on this file with
+`--profile`, `--plan-fingerprint` from `docbank processing plan`, and
+`--consent`. Docbank uploads the file again only if it has no saved provider
+task, and the provider may then process it twice. If it still isn't converted, add a re-exported copy.
 A rejected API key stops setup instead: correct the key, restart
 Docbank, and run setup again. An unreadable PDF passwords file also stops it.
 

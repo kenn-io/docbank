@@ -1478,7 +1478,8 @@ it.each([
     expect(
       within(hint).getByText(
         "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
-          "To try again, select the file, then Extract text. The provider may process it twice.",
+          "To try again, select the file, then Extract text. The provider may process it twice. " +
+          "If it still isn't converted, check the daemon log and add a re-exported copy.",
       ),
     ).toBeTruthy();
     await waitFor(() =>
