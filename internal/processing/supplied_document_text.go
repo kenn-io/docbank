@@ -14,7 +14,7 @@ import (
 	"go.kenn.io/docbank/internal/processingstore"
 )
 
-const SuppliedDocumentProfileName = "supplied-text"
+const SuppliedDocumentProfileName = "supplied.text"
 const MaxSuppliedDocumentBytes = 1_000_000
 
 var ErrInvalidSuppliedText = errors.New("supply nonblank plain text up to 1,000,000 bytes and a valid provider name for a PDF or image")
@@ -35,7 +35,7 @@ func documentTextProfile(mediaType string, source packageSuppliedSource) (*plain
 		return nil, document.ProcessingProfileV1{}, err
 	}
 	profile := packageSuppliedTextProfile(provider.Descriptor(), documentTextBinding)
-	profile.Rendition.Name = SuppliedDocumentProfileName
+	profile.Rendition.Name = "supplied-text"
 	profile.Rendition.AdapterContract = "docbank-supplied-document-text/v1"
 	profile.EvidenceLexical.MaxSegmentRunes = 1 << 20
 	profile.EvidenceLexical.LexicalSegmenterFingerprint = renditionBytesSHA256([]byte("supplied-text-rune1048576-v1"))

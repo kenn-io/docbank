@@ -8,6 +8,8 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
+	"go.kenn.io/docbank/internal/modelruntimetest"
+	"go.kenn.io/docbank/internal/processing"
 )
 
 func TestMediaCLIKeepsPrivateReferencesOutOfArguments(t *testing.T) {
@@ -78,10 +80,10 @@ func TestMediaImportText(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "attachment_id")
 	require.Contains(t, out, "version_id")
-	for _, flags := range [][]string{nil, {"--profile", "supplied-text"}} {
+	for _, flags := range [][]string{nil, {"--profile", "supplied.text"}} {
 		window, err := runCLI(t, append([]string{"rendition", "window", "/scan.pdf"}, flags...)...)
 		require.NoError(t, err, window)
-		require.Contains(t, window, `profile: "supplied-text"`)
+		require.Contains(t, window, `profile: "supplied.text"`)
 		require.Contains(t, window, "Pet deposit")
 	}
 	for _, flags := range [][]string{{"--provider", "claude"}, {"--file", text}} {
@@ -91,4 +93,26 @@ func TestMediaImportText(t *testing.T) {
 	require.NoError(t, os.WriteFile(text, []byte{0xff}, 0600))
 	_, err = runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
 	require.ErrorContains(t, err, "UTF-8")
+}
+
+func TestImportedTextWindowWithConfiguredSuppliedTextReader(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DOCBANK_HOME", root)
+	cfg := newReportRenditionFixture(t).config
+	cfg.ProcessingProfiles["supplied-text"] = cfg.ProcessingProfiles["archive"]
+	delete(cfg.ProcessingProfiles, "archive")
+	require.NoError(t, modelruntimetest.WriteDaemonASRConfig(root, cfg))
+	startTestDaemon(t, root)
+	scan := writeSourceFile(t, "lease.pdf", "%PDF-1.4 synthetic scan")
+	text := writeSourceFile(t, "lease.txt", "Pet deposit")
+	_, err := runCLI(t, "add", scan, "--dest", "/")
+	require.NoError(t, err)
+	_, err = runCLI(t, "media", "import-text", "/lease.pdf", "--file", text, "--provider", "scanner")
+	require.NoError(t, err)
+	window, err := runCLI(t, "rendition", "window", "/lease.pdf")
+	require.NoError(t, err)
+	require.Contains(t, window, `profile: "`+processing.SuppliedDocumentProfileName+`"`)
+	pinned, err := runCLI(t, "rendition", "window", "/lease.pdf", "--profile", processing.SuppliedDocumentProfileName)
+	require.NoError(t, err)
+	require.Equal(t, window, pinned)
 }

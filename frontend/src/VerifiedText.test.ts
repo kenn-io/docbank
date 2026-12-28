@@ -298,7 +298,7 @@ it.each([
           media_type: mimeType,
         },
         profile: {
-          name: scan ? "supplied-text" : "supplied-captions",
+          name: scan ? "supplied.text" : "supplied-captions",
           configuration: "configured",
           fingerprint: "b".repeat(64),
         },

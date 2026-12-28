@@ -10,7 +10,7 @@ import (
 	"go.kenn.io/docbank/internal/daemonconn"
 )
 
-var inspectionProfilePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+var inspectionProfilePattern = regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`)
 
 func validateInspectionSelection(version, profile string) error {
 	if err := validateInspectionVersion(version); err != nil {
@@ -28,7 +28,7 @@ func validateInspectionVersion(version string) error {
 
 func validateInspectionProfile(profile string) error {
 	if len(profile) > 128 || !inspectionProfilePattern.MatchString(profile) {
-		return usageError(errors.New("--profile must match [a-z][a-z0-9_-]* (1–128 characters)"))
+		return usageError(errors.New("--profile must match [a-z][a-z0-9_.-]* (1–128 characters)"))
 	}
 	return nil
 }

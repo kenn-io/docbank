@@ -1394,7 +1394,7 @@ families, and they do not promise a successful
 ### Read and continue a text window
 
 `rendition window` reads the current version. It prefers text you imported for
-a scan or photo. You can also select it with `--profile supplied-text`.
+a scan or photo. You can also select it with `--profile supplied.text`.
 Without an import, if several renditions have text, it lists their names and
 exits with a usage error; pass `--profile` to choose one. When a profile was
 removed or edited, Docbank identifies its retained rendition by fingerprint, and
