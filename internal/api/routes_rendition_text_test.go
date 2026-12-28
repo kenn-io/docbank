@@ -594,12 +594,13 @@ func TestRenditionTextHTTPReadsPDFsWhenTheDefaultProfileCannot(t *testing.T) {
 			profile.Rendition.Name = name
 			profile.Rendition.AdapterContract = vision.AdapterContract
 			profile.Rendition.DiscloseFilename = false
-			if task == document.PDFPagesProviderID {
+			switch task {
+			case document.PDFPagesProviderID:
 				profile.Rendition.AdapterContract = document.PDFPagesAdapterContract
-			} else if task == vision.UnderstandingProviderID {
+			case vision.UnderstandingProviderID:
 				profile.Rendition.AdapterContract = vision.UnderstandingAdapterContract
 				profile.Rendition.MaxUnits = 4
-			} else {
+			default:
 				profile.RetentionDisclosure.RetainSanitizedMarkdown = false
 			}
 			profiles[name] = processing.ProfileConfig{Profile: profile, RenditionProvider: provider, RenditionDisclosure: processing.RuntimeDisclosure{Endpoint: endpoint.URL}}
