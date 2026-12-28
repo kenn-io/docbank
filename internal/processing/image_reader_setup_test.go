@@ -58,6 +58,7 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 
 type beforeScanEnqueue struct {
 	processingOperationGate
+
 	before func()
 }
 

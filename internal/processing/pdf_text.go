@@ -337,19 +337,19 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 	return err
 }
 
-func (s *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
+func (service *Service) enqueueAutomaticPDF(ctx context.Context, node corestore.Node, version corestore.ContentVersion, p configuredProfile, prepared *preparedRendition) error {
 	// Bind the enqueue to the grant from before discovery was checked. A later
 	// manual build can renew rendition consent without enabling discovery.
-	request := s.renditionConsentRequest(p)
-	grant, err := s.catalog.AuthorizeProviderOperation(ctx, request)
-	if active, checkErr := s.consentRequestsActive(ctx, s.readerConsentRequests(p)); checkErr != nil || !active {
+	request := service.renditionConsentRequest(p)
+	grant, err := service.catalog.AuthorizeProviderOperation(ctx, request)
+	if active, checkErr := service.consentRequestsActive(ctx, service.readerConsentRequests(p)); checkErr != nil || !active {
 		return checkErr
 	}
 	if err != nil {
 		return err
 	}
 	request.PriorAuthorization = &grant
-	_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, request, "", false, false, prepared)
+	_, _, err = service.enqueuePreparedRendition(ctx, node, version, p, request, "", false, false, prepared)
 	if errors.Is(err, processingstore.ErrProcessingConsentRevoked) {
 		return nil
 	}
