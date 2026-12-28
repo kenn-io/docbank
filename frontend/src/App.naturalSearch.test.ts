@@ -1470,8 +1470,8 @@ it.each([
     ).toBeTruthy();
     expect(
       within(hint).getByText(
-        "/Reports/lost.pdf: Docbank couldn't finish converting this file and won't send it again. " +
-          "Check the daemon log, then add a re-exported copy to convert it.",
+        "/Reports/lost.pdf: Docbank couldn't finish converting this file. " +
+          "Check the daemon log, then select Extract text or run `docbank processing build --consent`. The provider may process the file twice. If conversion still hasn't finished, add a re-exported copy.",
       ),
     ).toBeTruthy();
     await waitFor(() =>

@@ -533,8 +533,6 @@ func TestGCReleasesAmbiguousJobAfterLastSourceIsDeleted(t *testing.T) {
 		require.NoError(t, err)
 		_, err = s.TrashEmpty(ctx, 0, true)
 		require.NoError(t, err)
-		_, err = s.PurgeDerivatives(ctx, PurgeRequest{Operator: true})
-		require.NoError(t, err)
 	}
 	remove(first.ID)
 	request.ContentVersionID = second.CurrentVersionID

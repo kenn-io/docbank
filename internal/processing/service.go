@@ -1460,6 +1460,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 	if err != nil {
 		return renditionRun{}, err
 	}
+	directBuild := options == (processingRunOptions{})
 	job, waiter, err := service.enqueuePreparedRendition(ctx, node, version, profile,
 		store.ProviderOperationAuthorizationRequest{Principal: principal, Scope: scope,
 			ProfileFingerprint:      profile.record.Fingerprint,
@@ -1467,7 +1468,7 @@ func (service *Service) runRendition(ctx context.Context, node store.Node, versi
 			InputClasses:            []string{string(profileRenditionInput(profile))},
 			RetainedArtifactClasses: retainedRenditionClasses(profile.portable)}, inputBinding,
 		// Explicit setup requests retries; a single build sets no run options.
-		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || options == (processingRunOptions{}) || options.retryUnavailable, prepared)
+		profileRenditionInput(profile) == document.RenditionInputDerivedUpload || directBuild || options.retryUnavailable, directBuild, prepared)
 	if err != nil {
 		return renditionRun{}, err
 	}

@@ -311,8 +311,8 @@ func (s *Store) reconcileRenditionJobsAfterWaiterDeletionTx(
 	return nil
 }
 
-// Waiter deletion precedes version deletion. Only GC can tell whether
-// another version still needs the fence against automatic resubmission.
+// Run after version deletion, and during GC for older orphans. Keep blocking
+// automatic resubmission while any version still uses the source.
 func (s *Store) deleteOrphanedAmbiguousJobsTx(ctx context.Context, tx *sql.Tx) error {
 	const orphan = `state='operator_required' AND NOT EXISTS (
 		SELECT 1 FROM content_versions v WHERE v.blob_hash=rendition_jobs.source_sha256

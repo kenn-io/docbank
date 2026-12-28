@@ -174,6 +174,9 @@ func (s *Store) PruneContentVersions(
 				return fmt.Errorf("pruning content version %s: %w", version.ID, err)
 			}
 		}
+		if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx); err != nil {
+			return err
+		}
 		if err := s.refreshPhotoTimelineTx(ctx, tx, node.ID); err != nil {
 			return err
 		}

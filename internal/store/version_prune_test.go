@@ -455,11 +455,12 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	exportMetadata(t, s)
 }
 
-func TestPruneSoleWaiterKeepsAmbiguousJobUntilGC(t *testing.T) {
+func TestPruneSoleWaiterKeepsAmbiguousJobUntilLastSourceIsPruned(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
 	ctx := t.Context()
 	created := mustFile(t, s, s.RootID(), "single-waiter-source.pdf", catalogSourceHash, 20, "application/pdf")
+	other := mustFile(t, s, s.RootID(), "shared.pdf", catalogSourceHash, 20, "application/pdf")
 	profile := catalogProcessingProfile(t, false)
 	request := renditionJobTestRequest(created.CurrentVersionID, profile)
 	job, waiter := queueRendition(t, s, request)
@@ -472,7 +473,7 @@ func TestPruneSoleWaiterKeepsAmbiguousJobUntilGC(t *testing.T) {
 		VersionPruneSelector{VersionIDs: []string{created.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	assert.Equal(t, 1, receipt.SharedBlobs,
-		"the job still pins the pruned version's bytes, so prune must not call them releasable")
+		"another version still uses the source")
 	assert.Zero(t, receipt.ReleasableBlobs)
 	assert.Zero(t, receipt.ReleasableBytes)
 	current, err := s.RenditionJobByID(ctx, job.ID)
@@ -513,7 +514,8 @@ func TestPruneSoleWaiterKeepsAmbiguousJobUntilGC(t *testing.T) {
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,
 		"metadata restore must not join or restart a zero-waiter ambiguity fence")
 
-	_, err = s.PurgeDerivatives(ctx, PurgeRequest{})
+	replacement, _ := mustReplace(t, s, other.ID, other.Revision, testSHA256([]byte("other replacement")), 21, "application/pdf")
+	_, err = s.PruneContentVersions(ctx, other.ID, replacement.Revision, VersionPruneSelector{VersionIDs: []string{other.CurrentVersionID}}, true)
 	require.NoError(t, err)
 	_, err = s.RenditionJobByID(ctx, job.ID)
 	require.ErrorIs(t, err, ErrNotFound)
@@ -555,6 +557,7 @@ func TestPruneSoleWaiterKeepsRetriedProviderResumeFence(t *testing.T) {
 	retryRequest := renditionJobTestRequest(versions[1], profile)
 	retryRequest.Authorization.Principal = "operator:retry-after-prune"
 	retryRequest.ExplicitStart = true
+	retryRequest.DirectBuild = true
 	grantRenditionJobConsent(t, s, retryRequest)
 	_, _, err = s.EnqueueRenditionJob(ctx, retryRequest)
 	require.ErrorIs(t, err, ErrRenditionJobOperatorRequired,

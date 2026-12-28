@@ -123,6 +123,9 @@ func (s *Store) discardUnreceiptedPackageFilesTx(ctx context.Context, tx *sql.Tx
 	if _, err := tx.ExecContext(ctx, `DELETE FROM nodes WHERE id IN (`+selection+`)`, string(encoded)); err != nil {
 		return err
 	}
+	if err := s.deleteOrphanedAmbiguousJobsTx(ctx, tx); err != nil {
+		return err
+	}
 	for _, asset := range pairedAssets {
 		if err := s.refreshPhotoAssetWorkTx(ctx, tx, asset); err != nil {
 			return err

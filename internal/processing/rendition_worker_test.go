@@ -689,6 +689,7 @@ func checkRenditionWorkerPersistsAmbiguousOutcomeWithoutResubmission(t *testing.
 
 	provider.renderErr = nil
 	request.ExplicitStart = true
+	request.DirectBuild = true
 	mustEnqueueRendition(t, fixture.catalog, request)
 	require.True(t, mustRunRendition(t, worker))
 	assert.Equal(t, 2, provider.calls)
