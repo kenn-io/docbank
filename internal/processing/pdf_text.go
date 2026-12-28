@@ -300,6 +300,10 @@ func (r *PDFTextRunner) process(ctx context.Context, item processingstore.Docume
 				err = ErrPDFPasswordRequired
 			}
 			if err == nil {
+				active, consentErr := s.readerConsentActive(ctx, r.profileName())
+				if consentErr != nil || !active {
+					return consentErr
+				}
 				_, _, err = s.enqueuePreparedRendition(ctx, node, version, p, s.renditionConsentRequest(p), "", false, &prepared)
 			}
 		}

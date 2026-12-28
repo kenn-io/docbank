@@ -57,6 +57,49 @@ func TestImageReaderSetupDescribesPDFScope(t *testing.T) {
 	require.Equal(t, "Adds text from scanned pages", plan.VectorEffect)
 }
 
+func TestPDFReaderRechecksAutomaticConsentAfterListing(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := newPhotoDescriptionFixture(t)
+	service := f.newVisionServiceWith(t, map[string]string{"scan": "GLM-OCR"}, document.PDFPagesProviderID)
+	profile := service.profiles["scan"]
+	service.renditions.ScanReader = profile.portable.Rendition.Descriptor.Fingerprint
+	setup := ImageReaderSetup{Service: service, Profile: "scan"}
+	plan, err := setup.Plan(ctx)
+	require.NoError(t, err)
+	_, err = setup.Apply(ctx, plan.Fingerprint)
+	require.NoError(t, err)
+	run, err := f.catalog.BeginIngest(ctx, "cli", "Synthetic scans")
+	require.NoError(t, err)
+	for i, name := range []string{"first.pdf", "second.pdf"} {
+		written := mustWriteBlob(t, f.blobs, bytes.NewReader(mediatest.PDFScanPages(i+1)))
+		_, err = f.catalog.IngestFileExact(ctx, run, f.catalog.RootID(), name, written.Hash, written.Size, "application/pdf", name, "", processingBlobPhysical(t, written))
+		require.NoError(t, err)
+	}
+	runner := &PDFTextRunner{Service: service, Profile: "scan"}
+	items, err := runner.targets(ctx, "", 50)
+	require.NoError(t, err)
+	require.Len(t, items, 2)
+
+	_, err = service.RevokeConsent(ctx)
+	require.NoError(t, err)
+	// A manual build for the first PDF grants only rendition consent.
+	require.NoError(t, service.grantProfileConsent(ctx, profile, nil))
+	require.NoError(t, runner.process(ctx, items[1]))
+	worker := mustRenditionWorker(t, RenditionWorkerConfig{Catalog: f.catalog, Blobs: service.blobs, Runtime: service.renditions, Gate: service.gate, Owner: "pdf-test", LeaseDuration: time.Minute, IdleDelay: time.Millisecond})
+	processed, err := worker.RunOne(ctx)
+	require.NoError(t, err)
+	_, sent := f.counts()
+	require.Zero(t, sent)
+	require.False(t, processed)
+
+	_, err = setup.Apply(ctx, plan.Fingerprint)
+	require.NoError(t, err)
+	eligible, err := runner.targets(ctx, "", 50)
+	require.NoError(t, err)
+	require.Contains(t, eligible, items[1])
+}
+
 func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, processingstore.RenditionJob) {
 	t.Helper()
 	ctx := t.Context()
