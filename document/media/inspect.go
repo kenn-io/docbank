@@ -661,7 +661,7 @@ func embeddedOfficeFile(name string, policy InspectionPolicy) bool {
 	}
 	switch path.Dir(name) {
 	case "word/embeddings", "ppt/embeddings", "xl/embeddings":
-		return slices.Contains([]string{".docx", ".pptx", ".xlsx"}, strings.ToLower(path.Ext(name)))
+		return strings.EqualFold(path.Ext(name), ".xlsx")
 	}
 	return false
 }
@@ -680,10 +680,6 @@ func (container *zipContainer) inspectEmbedding(
 	measurements.MaxEntryBytes = max(measurements.MaxEntryBytes, inner.Measurements.MaxEntryBytes)
 	measurements.ExpandedBytes += inner.Measurements.ExpandedBytes
 	if !inner.Eligible && inner.Reason != CapabilityReasonOfficeExternalReference {
-		// Report the failing document's count without pooling text across files.
-		if inner.Reason == CapabilityReasonSemanticUnits && inner.Measurements.Characters > policy.MaxCharacters {
-			measurements.Characters = inner.Measurements.Characters
-		}
 		return inner.Reason
 	}
 	if _, err := formatdetect.DetectFormat(bytes.NewReader(body), int64(len(body)), format.MediaType); err != nil {

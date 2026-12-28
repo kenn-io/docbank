@@ -163,6 +163,9 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 		{"[Content_Types].xml", `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="` + docx + `.main+xml"/></Types>`},
 		{"word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ABC</w:t></w:r></w:p></w:body></w:document>`},
 	}
+	longWord := []zipEntry{word[0], {"word/document.xml", strings.Replace(word[1].body, "ABC", strings.Repeat("A", 100_001), 1)}}
+	slide := zipEntry{"ppt/slides/slide1.xml", `<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`}
+	deck := zipBytes(t, validPPTXEntries(slide))
 	sheet := zipEntry{"xl/worksheets/sheet1.xml", `<worksheet><sheetData><row><c><v>7</v></c></row></sheetData></worksheet>`}
 	book := string(zipBytes(t, validXLSXEntries(sheet)))
 	linked := zipBytes(t, validXLSXEntries(sheet, zipEntry{"xl/externalLinks/_rels/externalLink1.xml.rels",
@@ -182,6 +185,8 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 		depth                int64
 	}{
 		{"deck chart", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, book}), media.CapabilityReasonEligible, 1},
+		{"embedded Word over 100000 characters", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/report.docx", string(zipBytes(t, longWord))}), media.CapabilityReasonNestedContainer, 2},
+		{"embedded deck", "deck.pptx", pptx, validPPTXEntries(zipEntry{"ppt/embeddings/deck.pptx", string(deck)}), media.CapabilityReasonNestedContainer, 2},
 		{"Word chart", "report.docx", docx, append(word, zipEntry{"word/embeddings/data.xlsx", book}), media.CapabilityReasonEligible, 1},
 		{"linked workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(linked)}), media.CapabilityReasonOfficeExternalReference, 1},
 		{"nested workbook", "deck.pptx", pptx, validPPTXEntries(zipEntry{part, string(nested)}), media.CapabilityReasonNestedContainer, 2},
@@ -228,14 +233,10 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 		require.Equal(t, media.CapabilityReasonExpandedBytes, mustInspect(t, bytes.NewReader(data), policy).Reason)
 	})
 
-	slide := zipEntry{"ppt/slides/slide1.xml", `<sld xmlns="http://schemas.openxmlformats.org/presentationml/2006/main"/>`}
 	t.Run("separate unit counts", func(t *testing.T) {
-		deck := zipBytes(t, validPPTXEntries(slide))
 		data := zipBytes(t, validPPTXEntries(slide,
-			zipEntry{"ppt/embeddings/deck.pptx", string(deck)},
 			zipEntry{part, book},
 			zipEntry{"ppt/embeddings/more.xlsx", book},
-			zipEntry{"ppt/embeddings/report.docx", string(zipBytes(t, word))},
 		))
 		policy := inspectionPolicy(data, "deck.pptx", pptx)
 		policy.MaxSlides, policy.MaxSheets = 1, 1
@@ -246,18 +247,6 @@ func TestInspectOfficeEmbeddings(t *testing.T) {
 		require.Zero(t, record.Measurements.Cells)
 		require.Zero(t, record.Measurements.TextLines)
 		require.Zero(t, record.Measurements.Characters)
-	})
-
-	t.Run("report the oversized embedded Word document's character count", func(t *testing.T) {
-		report := zipBytes(t, word)
-		outer := []zipEntry{word[0], {"word/document.xml", strings.Replace(word[1].body, "ABC", "A", 1)},
-			{"word/embeddings/report.docx", string(report)}}
-		data := zipBytes(t, outer)
-		policy := inspectionPolicy(data, "letter.docx", docx)
-		policy.MaxCharacters = 2
-		record := mustInspect(t, bytes.NewReader(data), policy)
-		require.Equal(t, media.CapabilityReasonSemanticUnits, record.Reason)
-		require.Equal(t, int64(3), record.Measurements.Characters)
 	})
 
 	t.Run("embedded workbook over sheet limit", func(t *testing.T) {
