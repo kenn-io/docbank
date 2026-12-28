@@ -925,6 +925,10 @@ func initializeDaemonVault(p daemonVaultParams) (_ *daemonVault, retErr error) {
 				return atomicfile.WriteFile(filepath.Join(layout.Root, "local-text.covered"), []byte(fingerprint))
 			}
 		}
+		if !inherited && choice.Targets == nil {
+			// A saved custom recipe must use its own existing consent.
+			localText.StartWhenConsented(true)
+		}
 		if inherited && !saved {
 			phase.Store(int32(localmodels.PhaseStarting))
 		}

@@ -186,8 +186,7 @@ type LocalTextSetup struct {
 	coveredByLocalText bool
 	// watches holds, by name, the configured watches that can route to Selected.
 	watches map[string]config.WatchConfig
-	// skippedStartup holds InitializeInherited's managed argument while the
-	// helper still waits for consent.
+	// skippedStartup holds the server mode until backfill starts the helper.
 	skippedStartup *bool
 }
 
@@ -825,12 +824,17 @@ func (setup *LocalTextSetup) InheritedConsentEligible(ctx context.Context) (bool
 func (setup *LocalTextSetup) startupEligible(ctx context.Context, managed bool) (bool, error) {
 	eligible, _, err := setup.inheritedConsent(ctx)
 	if err == nil && !eligible {
-		setup.skippedStartup = &managed
+		setup.StartWhenConsented(managed)
 	}
 	return eligible, err
 }
 
-// Recheck consent before each retry of a skipped model start.
+// StartWhenConsented queues model startup for backfill without granting consent.
+func (setup *LocalTextSetup) StartWhenConsented(managed bool) {
+	setup.skippedStartup = &managed
+}
+
+// Recheck consent before each attempt to start the model.
 func (setup *LocalTextSetup) startedTargets(ctx context.Context, after string, limit int) ([]processingstore.DocumentSummary, error) {
 	for setup.skippedStartup != nil {
 		active, err := setup.Service.ProfileConsentActive(ctx, setup.Selected)
