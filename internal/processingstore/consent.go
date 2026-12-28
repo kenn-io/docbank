@@ -400,11 +400,6 @@ func (s *Processing) GrantConsentTx(
 func (s *Processing) RevokeConsent(
 	ctx context.Context, request ProcessingConsentRevocationRequest,
 ) (ProcessingConsentRevocation, error) {
-	if err := s.ProviderEgressMu.Lock(ctx); err != nil {
-		return ProcessingConsentRevocation{}, err
-	}
-	defer s.ProviderEgressMu.Unlock()
-
 	principal, err := normalizeConsentLabel("principal", request.Principal)
 	if err != nil {
 		return ProcessingConsentRevocation{}, fmt.Errorf("%w: %w", ErrInvalidProcessingConsentRequest, err)
@@ -426,6 +421,10 @@ func (s *Processing) RevokeConsent(
 	})
 	if err != nil {
 		return ProcessingConsentRevocation{}, fmt.Errorf("revoking processing consent: %w", err)
+	}
+	// The revocation is durable even if the request ends while providers finish.
+	if err := s.ProviderEgressMu.Lock(ctx); err == nil {
+		s.ProviderEgressMu.Unlock()
 	}
 	return result, nil
 }

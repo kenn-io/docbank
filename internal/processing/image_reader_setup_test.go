@@ -150,20 +150,44 @@ func queueTwoPageScan(t *testing.T) (*photoDescriptionFixture, *Service, process
 	return f, service, job
 }
 
+func revokeDuringScan(ctx context.Context, f *photoDescriptionFixture, service *Service) <-chan error {
+	revoked := make(chan error, 1)
+	go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()
+	// Wait until the writer has queued behind the scan.
+	for ctx.Err() == nil && f.catalog.ProviderEgressMu.TryRLock() {
+		f.catalog.ProviderEgressMu.RUnlock()
+		runtime.Gosched()
+	}
+	return revoked
+}
+
+func TestPDFReaderRevocationSurvivesRequestCancellation(t *testing.T) {
+	t.Parallel()
+	f, service, job := queueTwoPageScan(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	var revokeErr error
+	f.onDescribe = sync.OnceFunc(func() {
+		revoked := revokeDuringScan(ctx, f, service)
+		cancel()
+		revokeErr = <-revoked
+	})
+	runPDFTextWorker(t, service)
+	require.NoError(t, revokeErr)
+	setup := ImageReaderSetup{Service: service, Profile: "scan"}
+	enabled, err := setup.IsEnabled(t.Context())
+	require.NoError(t, err)
+	require.False(t, enabled)
+	assertRenditionOutcome(t, f.catalog, job.ID, processingstore.RenditionJobFailed, processingstore.RenditionFailureConsent)
+}
+
 func TestPDFReaderRevocationWaitsForScan(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	f, service, job := queueTwoPageScan(t)
-	revoked := make(chan error, 1)
-	f.onDescribe = sync.OnceFunc(func() {
-		go func() { _, err := service.RevokeConsent(ctx); revoked <- err }()
-		// Wait until the writer has queued behind the scan.
-		for ctx.Err() == nil && f.catalog.ProviderEgressMu.TryRLock() {
-			f.catalog.ProviderEgressMu.RUnlock()
-			runtime.Gosched()
-		}
-	})
+	var revoked <-chan error
+	f.onDescribe = sync.OnceFunc(func() { revoked = revokeDuringScan(ctx, f, service) })
 	runPDFTextWorker(t, service)
 	select {
 	case err := <-revoked:
