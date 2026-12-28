@@ -289,6 +289,27 @@ Run `processing build` again to retry a failed scanned PDF, for example after yo
 fix a rejected token. Restarts and the background scan leave it failed, because
 reading it again can bill you again.
 
+### Supply text for a scan or photo
+
+If another tool has already read a PDF or image in the vault, save its text
+as UTF-8 and name the tool when you import it. You don't need to set up a reader.
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use up to 1,024 lowercase ASCII letters, digits, periods, underscores, or
+hyphens for the name. The file must contain nonblank text, with no NUL bytes,
+and fit in 1,000,000 bytes. Long runs of backticks or many characters that
+need JSON escaping can exceed the stored text limits even in a smaller file.
+
+Search now finds the current version by phrases such as `pet deposit`.
+Importing again replaces that version's supplied text, even if you name a
+different tool. Search still includes text Docbank read itself. The **Text**
+tab shows the supplied text and the name you gave it.
+
+### Process a supplied recording
+
 For supplied recordings, `media submit` stores the original bytes and caller
 occurrence before processing starts. Get the recording's node ID with
 `docbank document versions show <content-version-id>`, using the

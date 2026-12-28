@@ -419,3 +419,10 @@ it("interleaves verified PDF sections and keeps only typed text on shared pages"
   await expect(read()).resolves.toBe("Start\n\n---\n\ncontinued\n\n---\n\nFooter\n");
   expect(lost).toHaveBeenCalledTimes(3);
 });
+
+it("unfences supplied scan text without interpreting its markup", async () => {
+  const text = "Pet deposit\n<non-refundable> **$250**";
+  await expect(
+    readArtifact(renditionArtifact("```\n" + text + "\n```"), "supplied-text.in-process-v1"),
+  ).resolves.toBe(text);
+});

@@ -781,6 +781,10 @@ entries as described in the
 
 ## Process a version and read its text
 
+When you [supply text for a scan or photo](document-processing.md#supply-text-for-a-scan-or-photo),
+the **Text** tab shows it below a line such as **Text supplied by claude**.
+If a search matched only the reader's text, you might not see the phrase here.
+
 A PDF's text layer appears in the **Text** tab without setup. With **Scanned
 PDFs** on, the tab shows the scanned reading alone if it covers every page
 with typed text. Otherwise, it shows pages in order and uses the scan

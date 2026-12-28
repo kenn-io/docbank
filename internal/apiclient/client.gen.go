@@ -18169,6 +18169,53 @@ func (c *Client) GetVersionPeople(ctx context.Context, options *GetVersionPeople
 	return responseParser(ctx, resp)
 }
 
+// SupplyDocumentText Supply or replace searchable text for a PDF or image
+func (c *Client) SupplyDocumentText(ctx context.Context, options *SupplyDocumentTextRequestOptions, reqEditors ...runtime.RequestEditorFn) (*SupplyDocumentTextResponse, error) {
+	var err error
+	reqParams := runtime.RequestOptionsParameters{
+		RequestURL:  c.apiClient.GetBaseURL() + "/api/v1/versions/{version_id}/text",
+		Method:      "PUT",
+		Options:     options,
+		ContentType: "application/json",
+	}
+
+	req, err := c.apiClient.CreateRequest(ctx, reqParams, reqEditors...)
+	if err != nil {
+		return nil, fmt.Errorf("error creating request: %w", err)
+	}
+
+	responseParser := func(_ context.Context, resp *runtime.Response) (*SupplyDocumentTextResponse, error) {
+		switch resp.StatusCode {
+
+		case 200:
+
+			target := new(SupplyDocumentTextResponse)
+			if err := json.Unmarshal(resp.Content, target); err != nil {
+				return nil, &runtime.ResponseDecodeError{
+					StatusCode: resp.StatusCode, ContentType: resp.Headers.Get("Content-Type"),
+					ContentLength: len(resp.Content), TargetType: "SupplyDocumentTextResponse", Body: resp.Content, Err: err,
+				}
+			}
+
+			return target, nil
+
+		default:
+
+			return nil, decodeAPIError[SupplyDocumentTextErrorResponse](resp, "SupplyDocumentTextErrorResponse")
+
+		}
+	}
+
+	resp, err := c.apiClient.ExecuteRequest(ctx, req, "/api/v1/versions/{version_id}/text")
+	if err != nil {
+		return nil, fmt.Errorf("error executing request: %w", err)
+	}
+	if resp.Streaming {
+		return nil, c.acceptStream(resp, 200)
+	}
+	return responseParser(ctx, resp)
+}
+
 // ListZIPEntries List sanitized ZIP entries in central directory order
 func (c *Client) ListZIPEntries(ctx context.Context, options *ListZIPEntriesRequestOptions, reqEditors ...runtime.RequestEditorFn) (*ListZIPEntriesResponse, error) {
 	var err error
@@ -29838,6 +29885,41 @@ func (o *GetVersionPeopleRequestOptions) GetHeader() (map[string]string, error) 
 	return nil, nil
 }
 
+// SupplyDocumentTextRequestOptions is the options needed to make a request to SupplyDocumentText.
+type SupplyDocumentTextRequestOptions struct {
+	PathParams *SupplyDocumentTextPath
+	Body       *SupplyDocumentTextBody
+}
+
+// GetPathParams returns the path params as a map.
+func (o *SupplyDocumentTextRequestOptions) GetPathParams() (map[string]any, error) {
+	encoded, err := json.Marshal(o.PathParams, json.StringifyNumbers(true))
+	if err != nil {
+		return nil, err
+	}
+	var params map[string]any
+	err = json.Unmarshal(encoded, &params)
+	return params, err
+}
+
+// GetQuery returns the query params as a map.
+func (o *SupplyDocumentTextRequestOptions) GetQuery() (map[string]any, error) {
+	return nil, nil
+}
+
+// GetBody returns the payload in any type that can be marshalled to JSON by the client.
+func (o *SupplyDocumentTextRequestOptions) GetBody() any {
+	if o.Body == nil {
+		return nil
+	}
+	return o.Body
+}
+
+// GetHeader returns the headers as a map.
+func (o *SupplyDocumentTextRequestOptions) GetHeader() (map[string]string, error) {
+	return nil, nil
+}
+
 // ListZIPEntriesRequestOptions is the options needed to make a request to ListZIPEntries.
 type ListZIPEntriesRequestOptions struct {
 	PathParams *ListZIPEntriesPath
@@ -31166,6 +31248,10 @@ type GetEmailPartPath struct {
 
 type GetVersionPeoplePath struct {
 	VersionID uuid.UUID `json:"version_id"`
+}
+
+type SupplyDocumentTextPath struct {
+	VersionID string `json:"version_id"`
 }
 
 type ListZIPEntriesPath struct {
@@ -33878,6 +33964,10 @@ type GetVersionPeopleResponse = api.VersionPeople
 
 type GetVersionPeopleErrorResponse = Error
 
+type SupplyDocumentTextResponse = api.SuppliedDocumentTextReceipt
+
+type SupplyDocumentTextErrorResponse = Error
+
 type ListZIPEntriesResponse = api.ZIPEntryPage
 
 type ListZIPEntriesErrorResponse = Error
@@ -35374,6 +35464,7 @@ type RenditionTextReceipt struct {
 	Scanned          *RenditionTextScanned             `json:"scanned,omitempty"`
 	Source           RenditionTextSource               `json:"source"`
 	State            RenditionTextReceiptState         `json:"state"`
+	SuppliedBy       *string                           `json:"supplied_by,omitempty"`
 }
 
 type RenditionTextRequest struct {
@@ -35696,6 +35787,10 @@ type Summary = report.Summary
 type SupersessionLink = api.SupersessionLink
 
 type SupersessionRequest = api.SupersessionRequest
+
+type SuppliedDocumentTextReceipt = api.SuppliedDocumentTextReceipt
+
+type SupplyDocumentTextBody = api.SupplyDocumentTextBody
 
 type Tag = api.Tag
 

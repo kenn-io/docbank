@@ -2416,6 +2416,16 @@ configured watched inboxes add `watch:<name>` tasks. See
 
 ## docbank media
 
+Supply searchable text for the current version of a PDF or image:
+
+```sh
+docbank media import-text /Leases/scan.pdf --file lease.txt --provider claude
+```
+
+Use a vault path or `id:N`. Both flags are required. The command prints
+`version_id` and `attachment_id`. See [Supply text for a scan or photo](usage/document-processing.md#supply-text-for-a-scan-or-photo)
+for file limits and replacement behavior.
+
 ```
 docbank media submit --file CALL.wav --operation-id UUID \
   --occurrence-ref REF --revision REV

@@ -324,6 +324,25 @@ func TestPublishRenditionRejectsForgedProducerGraph(t *testing.T) {
 		mutate func(*testing.T, *StagedRendition)
 	}{
 		{
+			name: "header names another build with matching checksums",
+			want: "does not match deterministic producer output",
+			mutate: func(t *testing.T, staged *StagedRendition) {
+				t.Helper()
+				staged.Envelope = &document.RenditionEnvelopeV1{SourceFormat: "pdf", SourceMediaType: "application/pdf", NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, UnitKind: document.EvidenceUnitPage, BuildID: processingHash("another build")}
+				other := staged.Build
+				other.ID = staged.Envelope.BuildID
+				rendered, err := envelopeForBuild(staged.Rendition, *staged.Envelope, other)
+				require.NoError(t, err)
+				staged.Rendition = rendered
+				staged.Build.RenditionChecksum = rendered.Checksum
+				staged.Build.MarkdownChecksum = rendered.MarkdownChecksum
+				artifact := &staged.Build.Artifacts[1]
+				artifact.Checksum, artifact.BlobHash = rendered.MarkdownChecksum, rendered.MarkdownChecksum
+				artifact.Size = int64(len(rendered.Markdown))
+				staged.Artifacts[1].Payload = bytes.NewReader(rendered.Markdown)
+			},
+		},
+		{
 			name: "noncanonical normalized evidence bytes with forged checksums",
 			want: "not canonical JSON",
 			mutate: func(t *testing.T, staged *StagedRendition) {

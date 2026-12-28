@@ -444,6 +444,11 @@
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else if text}
+    {#if resolution?.state === "ready" && resolution.suppliedBy}
+      <p class={searchContext ? "search-note" : "setup"}>
+        Text supplied by {resolution.suppliedBy}
+      </p>
+    {/if}
     {#if searchContext && !find && !searchMatches.length && !queryHighlightError && !queryHighlightsPending && queryTerms.length}
       <p class="search-note" role="status">
         No literal matches in this text. Result may match metadata or another word form.

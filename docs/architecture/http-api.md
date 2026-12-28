@@ -170,6 +170,7 @@ through `docbank openapi`, or at `GET /openapi.json`, `/openapi.yaml`, and
 | `POST /people/by-id/{person_id}/merge` · `POST /people/by-id/{person_id}/split` | merge or split person authority under revision and operation fences | Implemented |
 | `POST /versions/{version_id}/download-ticket` | issue a two-minute single-use original download capability for an exact vault, live file node, retained version, hash and size | Implemented |
 | `GET /versions/{version_id}` · `GET /versions/{version_id}/content` | inspect or stream one immutable version by stable UUID | Implemented |
+| `PUT /versions/{version_id}/text` | supply or replace [searchable PDF or image text](../usage/document-processing.md#supply-text-for-a-scan-or-photo) with JSON `{provider, text}` (4 MiB body limit); returns `version_id` and `attachment_id`, 404 for an unknown version, or 422 for invalid input | Implemented |
 | `GET /versions/{version_id}/zip-entries` | page through the ZIP directory for a retained version | Implemented |
 | `GET /versions/{version_id}/zip-entries/content?path=…` | stream and verify one ZIP entry | Implemented |
 | `GET /versions/{version_id}/dates` · `GET /versions/{version_id}/people` | read version dates or people with safe or full disclosure | Implemented |

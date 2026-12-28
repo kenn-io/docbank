@@ -20087,6 +20087,8 @@ components:
             - profile_required
             - historical_unavailable
           type: string
+        supplied_by:
+          type: string
       required:
         - state
         - source
@@ -22849,6 +22851,50 @@ components:
             - "null"
       type: object
       x-go-type: api.SupersessionRequest
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    SuppliedDocumentTextReceipt:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SuppliedDocumentTextReceipt.json
+          format: uri
+          readOnly: true
+          type: string
+        attachment_id:
+          type: string
+        version_id:
+          type: string
+      required:
+        - version_id
+        - attachment_id
+      type: object
+      x-go-type: api.SuppliedDocumentTextReceipt
+      x-go-type-import:
+        path: go.kenn.io/docbank/internal/api
+        name: api
+    SupplyDocumentTextBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/schemas/SupplyDocumentTextBody.json
+          format: uri
+          readOnly: true
+          type: string
+        provider:
+          type: string
+        text:
+          type: string
+      required:
+        - provider
+        - text
+      type: object
+      x-go-type: api.SupplyDocumentTextBody
       x-go-type-import:
         path: go.kenn.io/docbank/internal/api
         name: api
@@ -37432,6 +37478,35 @@ paths:
                 $ref: "#/components/schemas/Error"
           description: Error
       summary: Read a version's people
+  /api/v1/versions/{version_id}/text:
+    put:
+      operationId: supplyDocumentText
+      parameters:
+        - in: path
+          name: version_id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SupplyDocumentTextBody"
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SuppliedDocumentTextReceipt"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Error"
+          description: Error
+      summary: Supply or replace searchable text for a PDF or image
   /api/v1/versions/{version_id}/zip-entries:
     get:
       operationId: listZIPEntries

@@ -64,3 +64,25 @@ func TestMediaTranscriptCLIRequiresStableVersionFlags(t *testing.T) {
 		require.Equal(t, exitUsage, exit.code)
 	}
 }
+
+func TestMediaImportText(t *testing.T) {
+	setupVaultHome(t)
+	dir := t.TempDir()
+	scan := filepath.Join(dir, "scan.pdf")
+	text := filepath.Join(dir, "lease.txt")
+	require.NoError(t, os.WriteFile(scan, []byte("%PDF-1.4 synthetic scan"), 0600))
+	require.NoError(t, os.WriteFile(text, []byte("Pet deposit"), 0600))
+	_, err := runCLI(t, "add", scan, "--dest", "/")
+	require.NoError(t, err)
+	out, err := runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	require.NoError(t, err, out)
+	require.Contains(t, out, "attachment_id")
+	require.Contains(t, out, "version_id")
+	for _, flags := range [][]string{{"--provider", "claude"}, {"--file", text}} {
+		_, err = runCLI(t, append([]string{"media", "import-text", "/scan.pdf"}, flags...)...)
+		require.ErrorContains(t, err, "requires --file and --provider")
+	}
+	require.NoError(t, os.WriteFile(text, []byte{0xff}, 0600))
+	_, err = runCLI(t, "media", "import-text", "/scan.pdf", "--file", text, "--provider", "claude")
+	require.ErrorContains(t, err, "UTF-8")
+}

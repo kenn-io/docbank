@@ -121,7 +121,7 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	}
 	provider, err := plaintext.NewSuppliedTextProvider(plaintext.SuppliedTextProfile{
 		NativeFormat:  document.RenditionFormatCapability{MediaFamily: family, MediaType: mediaType, InputKind: document.RenditionInputOriginalFile},
-		Source:        packageSuppliedSource{digest: sealedSource.BlobHash, text: string(decoded)},
+		Source:        packageSuppliedSource{provider: "package", digest: sealedSource.BlobHash, text: string(decoded)},
 		SourceBinding: binding, MaxDocumentChars: packageSuppliedTextMaxBytes,
 	})
 	if err != nil {
@@ -142,22 +142,22 @@ func PublishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 		return "", err
 	}
 	for range 3 {
-		generation, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
-			sealedSource, family, mediaType, binding)
+		published, publishErr := publishPackageSuppliedText(ctx, catalog, blobs, provider, profileValue, profile,
+			sealedSource, family, mediaType, binding, false)
 		if !errors.Is(publishErr, photostore.ErrLexicalGenerationStale) {
-			return generation, publishErr
+			return published.LexicalGeneration.ID, publishErr
 		}
 	}
 	return "", photostore.ErrLexicalGenerationStale
 }
 
-type packageSuppliedSource struct{ digest, text string }
+type packageSuppliedSource struct{ provider, digest, text string }
 
 func (s packageSuppliedSource) SuppliedText(_ context.Context, digest string) (document.SuppliedText, error) {
 	if digest != s.digest {
 		return document.SuppliedText{}, errors.New("supplied-text source digest differs from sealed native")
 	}
-	return document.SuppliedText{Provider: "package", Text: s.text}, nil
+	return document.SuppliedText{Provider: s.provider, Text: s.text}, nil
 }
 
 type packageSuppliedUpload struct {
@@ -171,14 +171,14 @@ func (u *packageSuppliedUpload) Metadata() document.AuthorizedUploadMetadata { r
 func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs *blob.Store,
 	provider *plaintext.SuppliedTextProvider, profileValue document.ProcessingProfileV1,
 	profile processingstore.ProcessingProfileRecord, source corestore.ContentVersion,
-	family, mediaType, binding string,
-) (string, error) {
+	family, mediaType, binding string, enveloped bool,
+) (PublishedRendition, error) {
 	stream, size, err := blobs.OpenStreamContext(ctx, source.BlobHash)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	if size != source.Size {
-		return "", errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
+		return PublishedRendition{}, errors.Join(errors.New("native bytes differ from sealed version"), stream.Close())
 	}
 	metadata := document.AuthorizedUploadMetadata{
 		Filename: "source", MediaFamily: family, MediaType: mediaType,
@@ -206,33 +206,32 @@ func publishPackageSuppliedText(ctx context.Context, catalog *store.Store, blobs
 	result, err := document.RenderRendition(ctx, provider,
 		&packageSuppliedUpload{ReadCloser: stream, metadata: metadata}, authorization)
 	if err != nil {
-		return "", err
+		if enveloped && ctx.Err() == nil {
+			return PublishedRendition{}, fmt.Errorf("%w: %w", ErrInvalidSuppliedText, err)
+		}
+		return PublishedRendition{}, err
 	}
 	evidencePolicy, renditionPolicy, err := document.RenditionExecutionPoliciesForProfileV1(profileValue)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	policy := jsontext.Value(`{"roles":[{"max_count":1,"min_count":1,"role":"normalized_evidence"},{"max_count":1,"min_count":1,"role":"sanitized_markdown"},{"max_count":1,"min_count":1,"role":"structured_evidence"}],"version":1}`)
 	staged, err := stagePackageSuppliedText(catalog, profile, source, result,
-		authorization, evidencePolicy, renditionPolicy, policy, at)
+		authorization, evidencePolicy, renditionPolicy, policy, at, enveloped)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
 	publisher, err := NewArtifactPublisher(catalog, blobs)
 	if err != nil {
-		return "", err
+		return PublishedRendition{}, err
 	}
-	published, err := publisher.PublishRendition(ctx, staged)
-	if err != nil {
-		return "", err
-	}
-	return published.LexicalGeneration.ID, nil
+	return publisher.PublishRendition(ctx, staged)
 }
 
 func stagePackageSuppliedText(catalog *store.Store, profile processingstore.ProcessingProfileRecord,
 	source corestore.ContentVersion, result document.RenditionResult,
 	authorization document.RenditionAuthorization, evidencePolicy document.EvidencePolicy,
-	renditionPolicy document.RenditionPolicy, policy jsontext.Value, at time.Time,
+	renditionPolicy document.RenditionPolicy, policy jsontext.Value, at time.Time, enveloped bool,
 ) (StagedRendition, error) {
 	normalized, err := document.NormalizeEvidenceV1(result.Evidence, evidencePolicy)
 	if err != nil {
@@ -267,6 +266,18 @@ func stagePackageSuppliedText(catalog *store.Store, profile processingstore.Proc
 		EvidenceChecksum:                  evidenceHash, RenditionChecksum: rendition.Checksum,
 		MarkdownChecksum: rendition.MarkdownChecksum, Completeness: rendition.Completeness,
 		CompletedAt: result.Receipt.CompletedAt,
+	}
+	var envelope *document.RenditionEnvelopeV1
+	if enveloped {
+		envelope = &document.RenditionEnvelopeV1{
+			SourceFormat:    sourceFormat("", authorization.MediaFamily, authorization.MediaType),
+			SourceMediaType: authorization.MediaType, NormalizedEvidenceContract: document.NormalizedEvidenceContractV1, UnitKind: result.Evidence.UnitKind,
+		}
+		rendition, err = envelopeForBuild(rendition, *envelope, build)
+		if err != nil {
+			return StagedRendition{}, err
+		}
+		build.RenditionChecksum, build.MarkdownChecksum = rendition.Checksum, rendition.MarkdownChecksum
 	}
 	artifacts := []struct {
 		role string
@@ -310,7 +321,7 @@ func stagePackageSuppliedText(catalog *store.Store, profile processingstore.Proc
 		BuildID: buildID, Profile: profile, AttachedAt: attachedAt,
 	}
 	return StagedRendition{
-		Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build,
+		Envelope: envelope, Rendition: rendition, RenditionPolicy: renditionPolicy, Build: build,
 		Attachment: attachment,
 		Head: corestore.RenditionHeadRecord{
 			ContentVersionID: source.ID, ProcessingProfileFingerprint: profile.Fingerprint,
