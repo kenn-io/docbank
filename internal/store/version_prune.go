@@ -665,7 +665,7 @@ func versionPruneBlobStatsBatchTx(
 	rows, err := tx.QueryContext(ctx, `
 			SELECT refs.blob_hash, COUNT(*), b.size
 			FROM (
-			`+blobReferenceRowsSQL(gcBlobReferences(true))+`
+			`+blobReferenceRowsSQL(gcBlobReferences())+`
 			) refs
 			JOIN blobs b ON b.hash = refs.blob_hash
 			WHERE refs.blob_hash IN (`+numberedPlaceholders(len(hashes), 0)+`)

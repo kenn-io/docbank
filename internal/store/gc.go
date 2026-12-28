@@ -11,7 +11,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -1656,10 +1655,7 @@ func scanBlobInfos(rows *sql.Rows, op string) ([]BlobInfo, error) {
 
 // A job awaiting an operator survives cleanup only if a content version
 // keeps its source. That version already counts as a reference.
-func gcBlobReferences(afterJobCleanup bool) []blobReference {
-	if !afterJobCleanup {
-		return blobRootReferences
-	}
+func gcBlobReferences() []blobReference {
 	refs := slices.Clone(blobRootReferences)
 	for i := range refs {
 		if refs[i].table == "rendition_jobs" {
@@ -1677,13 +1673,9 @@ func gcBlobReferences(afterJobCleanup bool) []blobReference {
 // running, a concurrent ingest can dedup against a candidate's file between
 // this query and deletion, leaving a live node pointing at a removed blob.
 func (s *Store) UnreachableBlobs(ctx context.Context) ([]BlobInfo, error) {
-	return s.GCBlobs(ctx, false)
-}
-
-func (s *Store) GCBlobs(ctx context.Context, afterJobCleanup bool) ([]BlobInfo, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT b.hash, b.size FROM blobs b
-		WHERE `+blobUnreferencedSQL("b.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)+`
+		WHERE `+blobUnreferencedSQL("b.hash", blobRootReferences, blobGCHolds)+`
 		ORDER BY b.hash`)
 	if err != nil {
 		return nil, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1713,15 +1705,11 @@ func (s *Store) UnreachableDerivativePurgeBlobs(ctx context.Context) ([]BlobInfo
 func (s *Store) UnreachableBlobsPageFrom(
 	ctx context.Context, after *string, limit int,
 ) (GCCandidateScanPage, error) {
-	return s.GCBlobsPageFrom(ctx, after, limit, false)
-}
-
-func (s *Store) GCBlobsPageFrom(ctx context.Context, after *string, limit int, afterJobCleanup bool) (GCCandidateScanPage, error) {
 	queryLimit, err := pageLimitWithSentinel(limit)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("blob page limit: %w", err)
 	}
-	query, args := gcBlobScanQuery(after, queryLimit, afterJobCleanup)
+	query, args := unreachableBlobScanQuery(after, queryLimit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return GCCandidateScanPage{}, fmt.Errorf("finding unreachable blobs: %w", err)
@@ -1795,15 +1783,6 @@ func unreachableBlobScanQuery(after *string, limit int) (string, []any) {
 		return unreachableBlobsStartPageSQL, []any{limit}
 	}
 	return unreachableBlobsResumePageSQL, []any{*after, limit}
-}
-
-// gcBlobScanQuery also serves the vault gc preview, which looks past the jobs
-// that cleanup deletes before a real run scans.
-func gcBlobScanQuery(after *string, limit int, afterJobCleanup bool) (string, []any) {
-	query, args := unreachableBlobScanQuery(after, limit)
-	held := blobUnreferencedSQL("p.hash", blobRootReferences, blobGCHolds)
-	eligible := blobUnreferencedSQL("p.hash", gcBlobReferences(afterJobCleanup), blobGCHolds)
-	return strings.Replace(query, held, eligible, 1), args
 }
 
 // BlobsPage returns one bounded hash-keyset page of recorded blob identities.

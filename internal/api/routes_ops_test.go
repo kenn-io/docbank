@@ -1288,7 +1288,7 @@ func TestMaintenanceGateReportsBusyToMutations(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, resp.StatusCode, body)
 }
 
-func TestGCPreviewsSourceHeldByEarlierRelease(t *testing.T) {
+func TestGCRemovesSourceHeldByEarlierRelease(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	ts, s := newTestServer(t, configureProcessingTestServiceWithProvider(t, newUncertainUploadProvider(t)))
@@ -1314,16 +1314,6 @@ func TestGCPreviewsSourceHeldByEarlierRelease(t *testing.T) {
 	_, err = db.ExecContext(ctx, `DROP TRIGGER keep_job; DROP TRIGGER keep_roots`)
 	require.NoError(t, err)
 
-	gc := func(run bool) api.GCReport {
-		return doJSON[api.GCReport](t, ts, http.MethodPost, "/api/v1/gc", nil, map[string]bool{"run": run}, http.StatusOK)
-	}
-	preview := gc(false)
-	assert.Equal(t, 1, preview.CandidateBlobs)
-	assert.Equal(t, int64(len("lost upload")), preview.ReclaimableBytes)
-	ordinary, err := maintenance.GarbageCollect(ctx, s.Store, s.Blobs, maintenance.GCOptions{DryRun: true})
-	require.NoError(t, err)
-	require.Zero(t, ordinary.CandidateBlobs)
-	run := gc(true)
+	run := doJSON[api.GCReport](t, ts, http.MethodPost, "/api/v1/gc", nil, map[string]bool{"run": true}, http.StatusOK)
 	require.Equal(t, 1, run.RemovedBlobs)
-	assert.Equal(t, run.ReclaimableBytes, preview.ReclaimableBytes)
 }

@@ -583,7 +583,7 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 	if err != nil {
 		return GCReport{}, FromStoreError(err)
 	}
-	unreachable, err := d.Store.GCBlobs(ctx, !run)
+	unreachable, err := d.Store.UnreachableBlobs(ctx)
 	if err != nil {
 		return GCReport{}, FromStoreError(err)
 	}
@@ -640,7 +640,7 @@ func runGC(ctx context.Context, d Deps, run bool) (GCReport, error) {
 				Budget: maintenance.MaintenanceBudget{
 					MaxObjects: maintenance.DefaultMaintenanceMaxObjects, Cursor: cursor,
 				},
-				DryRun: !run, Operator: true,
+				DryRun: !run,
 			})
 		if err != nil {
 			return GCReport{}, FromStoreError(err)
