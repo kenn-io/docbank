@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -654,6 +655,18 @@ func versionPruneBlobStatsTx(ctx context.Context, tx *sql.Tx, hashes []string) (
 	return stats, nil
 }
 
+// A job awaiting an operator survives pruning only if a content version
+// keeps its source. That version already counts as a reference.
+func versionPruneBlobReferences() []blobReference {
+	refs := slices.Clone(blobRootReferences)
+	for i := range refs {
+		if refs[i].table == "rendition_jobs" {
+			refs[i].condition = "r.state <> 'operator_required'"
+		}
+	}
+	return refs
+}
+
 func versionPruneBlobStatsBatchTx(
 	ctx context.Context,
 	tx *sql.Tx, hashes []string, stats map[string]pruneBlobStats,
@@ -665,7 +678,7 @@ func versionPruneBlobStatsBatchTx(
 	rows, err := tx.QueryContext(ctx, `
 			SELECT refs.blob_hash, COUNT(*), b.size
 			FROM (
-			`+blobReferenceRowsSQL(blobRootReferences)+`
+			`+blobReferenceRowsSQL(versionPruneBlobReferences())+`
 			) refs
 			JOIN blobs b ON b.hash = refs.blob_hash
 			WHERE refs.blob_hash IN (`+numberedPlaceholders(len(hashes), 0)+`)

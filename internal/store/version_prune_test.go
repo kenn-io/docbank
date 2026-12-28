@@ -455,6 +455,43 @@ func TestPruneSelectedWaiterReleasesRootsWhenOnlyRejectedWaitersRemain(t *testin
 	exportMetadata(t, s)
 }
 
+func TestPruneAmbiguousJobSourceStats(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		shared     int
+		releasable int
+		bytes      int64
+	}{
+		{"last source", 0, 1, 20},
+		{"shared source", 1, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newTestStore(t)
+			ctx := t.Context()
+			file := mustFile(t, s, s.RootID(), "source.pdf", catalogSourceHash, 20, "application/pdf")
+			if tc.shared > 0 {
+				mustFile(t, s, s.RootID(), "copy.pdf", catalogSourceHash, 20, "application/pdf")
+			}
+			request := renditionJobTestRequest(file.CurrentVersionID, catalogProcessingProfile(t, false))
+			job, waiter := queueRendition(t, s, request)
+			claim, now := claimRendition(t, s, job.ID, "worker:prune-stats")
+			beginRendition(t, s, claim, waiter.ID, request, now)
+			require.NoError(t, s.MarkRenditionJobOperatorRequired(ctx, claim, now.Add(2*time.Second)))
+
+			node, _ := mustReplace(t, s, file.ID, file.Revision, testSHA256([]byte("replacement")), 11, "application/pdf")
+			selector := VersionPruneSelector{VersionIDs: []string{file.CurrentVersionID}}
+			for _, run := range []bool{false, true} {
+				result, err := s.PruneContentVersions(ctx, node.ID, node.Revision, selector, run)
+				require.NoError(t, err)
+				assert.Equal(t, tc.shared, result.SharedBlobs, "run=%t", run)
+				assert.Equal(t, tc.releasable, result.ReleasableBlobs, "run=%t", run)
+				assert.Equal(t, tc.bytes, result.ReleasableBytes, "run=%t", run)
+			}
+		})
+	}
+}
+
 func TestPruneSoleWaiterKeepsAmbiguousJobUntilLastSourceIsPruned(t *testing.T) {
 	t.Parallel()
 	s := newTestStore(t)
