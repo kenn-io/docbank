@@ -1,16 +1,15 @@
 services:
   docbank:
-    build: ../..
+    build:
+      context: ../..
+      target: compose
     restart: unless-stopped
-    entrypoint: [sh, -c, 'set -e; test -f /data/config.toml || cp /seed/config.toml /data/config.toml; exec docbank "$$@"', docbank]
-    command: [daemon, run]
     environment:
       DOCBANK_API_KEY_FILE: /run/secrets/api-key
     secrets: [api-key]
     volumes:
       - data:/data
       - locks:/var/lib/docbank-locks
-      - ./config.toml:/seed/config.toml:ro
       - type: bind
         source: ${DOCBANK_INBOX:?Set DOCBANK_INBOX in .env}
         target: /inbox
